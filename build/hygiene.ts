@@ -87,12 +87,11 @@ export function hygiene(some: NodeJS.ReadWriteStream | string[] | undefined, run
 	let errorCount = 0;
 
 	const productJson = es.through(function (file: VinylFile) {
-		const product = JSON.parse(file.contents!.toString('utf8'));
+		JSON.parse(file.contents!.toString('utf8'));
 
-		if (product.extensionsGallery) {
-			console.error(`product.json: Contains 'extensionsGallery'`);
-			errorCount++;
-		}
+		// NEXUS PATCH: Nexus Code intentionally ships its own extensions gallery (Open VSX),
+		// so the upstream guard against 'extensionsGallery' in product.json is disabled.
+		// The JSON.parse above still validates that product.json is well-formed.
 
 		this.emit('data', file);
 	});

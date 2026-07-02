@@ -88,29 +88,31 @@ interface IMcpRegistryResponse {
 	readonly mcp_registries: ReadonlyArray<IMcpRegistryProvider>;
 }
 
-function toDefaultAccountConfig(defaultChatAgent: IDefaultChatAgent): IDefaultAccountConfig {
+// NEXUS PATCH: accept a missing defaultChatAgent (removed in local-first build) and
+// degrade to an inert config — no provider is registered in that case, see below.
+function toDefaultAccountConfig(defaultChatAgent: IDefaultChatAgent | undefined): IDefaultAccountConfig {
 	return {
-		preferredExtensions: [
+		preferredExtensions: defaultChatAgent ? [
 			defaultChatAgent.chatExtensionId,
 			defaultChatAgent.extensionId,
-		],
+		] : [],
 		authenticationProvider: {
 			default: {
-				id: defaultChatAgent.provider.default.id,
-				name: defaultChatAgent.provider.default.name,
+				id: defaultChatAgent?.provider.default.id ?? '',
+				name: defaultChatAgent?.provider.default.name ?? '',
 			},
 			enterprise: {
-				id: defaultChatAgent.provider.enterprise.id,
-				name: defaultChatAgent.provider.enterprise.name,
+				id: defaultChatAgent?.provider.enterprise.id ?? '',
+				name: defaultChatAgent?.provider.enterprise.name ?? '',
 			},
-			enterpriseProviderConfig: `${defaultChatAgent.completionsAdvancedSetting}.authProvider`,
-			enterpriseProviderUriSetting: defaultChatAgent.providerUriSetting,
-			scopes: defaultChatAgent.providerScopes,
+			enterpriseProviderConfig: defaultChatAgent ? `${defaultChatAgent.completionsAdvancedSetting}.authProvider` : '',
+			enterpriseProviderUriSetting: defaultChatAgent?.providerUriSetting ?? '',
+			scopes: defaultChatAgent?.providerScopes ?? [],
 		},
-		entitlementUrl: defaultChatAgent.entitlementUrl,
-		tokenEntitlementUrl: defaultChatAgent.tokenEntitlementUrl,
-		mcpRegistryDataUrl: defaultChatAgent.mcpRegistryDataUrl,
-		managedSettingsUrl: defaultChatAgent.managedSettingsUrl,
+		entitlementUrl: defaultChatAgent?.entitlementUrl ?? '',
+		tokenEntitlementUrl: defaultChatAgent?.tokenEntitlementUrl ?? '',
+		mcpRegistryDataUrl: defaultChatAgent?.mcpRegistryDataUrl ?? '',
+		managedSettingsUrl: defaultChatAgent?.managedSettingsUrl ?? '',
 	};
 }
 
@@ -145,6 +147,11 @@ export class DefaultAccountService extends Disposable implements IDefaultAccount
 	) {
 		super();
 		this.defaultAccountConfig = toDefaultAccountConfig(productService.defaultChatAgent);
+		// NEXUS PATCH: without a default chat agent no account provider is ever registered —
+		// open the barrier immediately so getDefaultAccount()/refresh() callers never hang.
+		if (!productService.defaultChatAgent) {
+			this.initBarrier.open();
+		}
 	}
 
 	async getDefaultAccount(): Promise<IDefaultAccount | null> {
@@ -1175,6 +1182,10 @@ class DefaultAccountProviderContribution extends Disposable implements IWorkbenc
 		@IDefaultAccountService defaultAccountService: IDefaultAccountService,
 	) {
 		super();
+		// NEXUS PATCH: no default chat agent (local-first build) -> no cloud account provider.
+		if (!productService.defaultChatAgent) {
+			return;
+		}
 		const defaultAccountProvider = this._register(instantiationService.createInstance(DefaultAccountProvider, toDefaultAccountConfig(productService.defaultChatAgent)));
 		defaultAccountService.setDefaultAccountProvider(defaultAccountProvider);
 	}

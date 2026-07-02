@@ -10,7 +10,6 @@ import { isCancellationError } from '../../../../base/common/errors.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { URI } from '../../../../base/common/uri.js';
 import { isWindows, isMacintosh, isLinux } from '../../../../base/common/platform.js';
-import { assertDefined } from '../../../../base/common/types.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
@@ -77,8 +76,11 @@ type OnboardingActionEvent = {
 
 type EnterpriseSignInUiState = 'options' | 'instance' | 'progress';
 
-assertDefined(product.defaultChatAgent, 'Onboarding requires a default chat agent product configuration.');
-const defaultChat = product.defaultChatAgent;
+// NEXUS PATCH: do not assert on a missing default chat agent — Nexus Code ships without
+// a cloud chat agent (local-first AI). The onboarding wizard is skipped instead, see show().
+// The empty-object fallback is safe: every use is inside methods unreachable when show() bails.
+// eslint-disable-next-line local/code-no-dangerous-type-assertions
+const defaultChat = product.defaultChatAgent ?? {} as NonNullable<typeof product.defaultChatAgent>;
 
 /**
  * Variation A — Classic Wizard Modal
@@ -167,6 +169,13 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
 	}
 
 	show(): void {
+		// NEXUS PATCH: the onboarding wizard is built around cloud chat agent sign-in
+		// (GitHub Copilot / Google / Apple) — without a default chat agent there is
+		// nothing meaningful to onboard, so skip it entirely.
+		if (!product.defaultChatAgent) {
+			return;
+		}
+
 		if (this.overlay) {
 			return;
 		}

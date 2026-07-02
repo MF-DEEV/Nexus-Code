@@ -1,0 +1,76 @@
+{
+  "name": "nexus-ai",
+  "displayName": "Nexus AI",
+  "description": "Local-first AI assistant powered by your own models (Ollama).",
+  "version": "0.1.0",
+  "publisher": "nexus-code",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.126.0"
+  },
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [],
+  "main": "./out/extension",
+  "scripts": {
+    "compile": "gulp compile-extension:nexus-ai",
+    "watch": "gulp watch-extension:nexus-ai"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "nexus-ai",
+          "title": "Nexus AI",
+          "icon": "media/nexus.svg",
+          "order": 1
+        }
+      ]
+    },
+    "views": {
+      "nexus-ai": [
+        {
+          "type": "webview",
+          "id": "nexusAi.chat",
+          "name": "Chat",
+          "icon": "media/nexus.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "nexusAi.refreshModels",
+        "title": "Nexus AI: Refresh Local Models"
+      }
+    ],
+    "configuration": {
+      "title": "Nexus AI",
+      "properties": {
+        "nexusAi.ollama.baseUrl": {
+          "type": "string",
+          "default": "http://localhost:11434",
+          "description": "Base URL of the local Ollama server."
+        },
+        "nexusAi.context.maxChars": {
+          "type": "number",
+          "default": 12000,
+          "description": "Maximum number of characters of editor context (selection or active file) sent to the model."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "24.x"
+  }
+}
