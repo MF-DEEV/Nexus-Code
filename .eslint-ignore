@@ -60,3 +60,6 @@
 # Vendored third-party libraries
 src/vs/base/common/lit-html/**
 src/vs/base/common/signals-core/**
+
+# NEXUS PATCH: vendored third-party webview library
+extensions/nexus-graph/media/cytoscape.min.js

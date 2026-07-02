@@ -1,0 +1,91 @@
+{
+  "name": "nexus-graph",
+  "displayName": "Nexus Graph",
+  "description": "Architecture-first explorer: interactive dependency graph synced with the file tree.",
+  "version": "0.1.0",
+  "publisher": "nexus-code",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.126.0"
+  },
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [],
+  "main": "./out/extension",
+  "scripts": {
+    "compile": "gulp compile-extension:nexus-graph",
+    "watch": "gulp watch-extension:nexus-graph"
+  },
+  "categories": [
+    "Visualization"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "nexus-graph",
+          "title": "Architecture",
+          "icon": "media/graph.svg"
+        }
+      ]
+    },
+    "views": {
+      "nexus-graph": [
+        {
+          "type": "webview",
+          "id": "nexusGraph.view",
+          "name": "Dependency Graph",
+          "icon": "media/graph.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "nexusGraph.refresh",
+        "title": "Refresh Dependency Graph",
+        "category": "Nexus Graph",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "nexusGraph.toggle",
+        "title": "Toggle File Tree / Architecture Graph",
+        "category": "Nexus Graph"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "nexusGraph.refresh",
+          "when": "view == nexusGraph.view",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Nexus Graph",
+      "properties": {
+        "nexusGraph.maxFiles": {
+          "type": "number",
+          "default": 2000,
+          "description": "Maximum number of source files to analyze. Larger workspaces are truncated."
+        },
+        "nexusGraph.exclude": {
+          "type": "string",
+          "default": "**/{node_modules,out,dist,build,.build,.git,coverage,.next,.vscode-test}/**",
+          "description": "Glob of paths excluded from dependency analysis."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "24.x",
+    "cytoscape": "^3.30.0"
+  }
+}

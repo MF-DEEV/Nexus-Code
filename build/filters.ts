@@ -33,6 +33,9 @@ export const all = Object.freeze<string[]>([
 export const unicodeFilter = Object.freeze<string[]>([
 	'**',
 
+	// NEXUS PATCH: vendored third-party webview library
+	'!extensions/nexus-graph/media/cytoscape.min.js',
+
 	'!**/ThirdPartyNotices.txt',
 	'!**/ThirdPartyNotices.cli.txt',
 	'!**/LICENSE.{txt,rtf}',
@@ -156,6 +159,9 @@ export const indentationFilter = Object.freeze<string[]>([
 	'!**/*.dockerfile',
 	'!**/*.tiff',
 
+	// NEXUS PATCH: vendored third-party webview library
+	'!extensions/nexus-graph/media/cytoscape.min.js',
+
 	// except for built files
 	'!extensions/mermaid-markdown-features/chat-webview-out/*.js',
 	'!extensions/mermaid-markdown-features/markdown-preview-out/*.js',
@@ -222,6 +228,8 @@ export const copyrightFilter = Object.freeze<string[]>([
 	// vendored third-party libraries
 	'!src/vs/base/common/lit-html/**',
 	'!src/vs/base/common/signals-core/**',
+	// NEXUS PATCH: vendored third-party webview library
+	'!extensions/nexus-graph/media/cytoscape.min.js',
 
 	// extensions/copilot has its own code style
 	'!extensions/copilot/**',

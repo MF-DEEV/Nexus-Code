@@ -1,0 +1,64 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Nexus Graph webview styles — themed via VS Code CSS variables. */
+
+html,
+body {
+	height: 100%;
+	margin: 0;
+	padding: 0;
+	overflow: hidden;
+	font-family: var(--vscode-font-family);
+	font-size: var(--vscode-font-size);
+	color: var(--vscode-foreground);
+}
+
+.hidden {
+	display: none !important;
+}
+
+#status {
+	padding: 12px;
+	opacity: 0.8;
+}
+
+#warning {
+	padding: 4px 8px;
+	font-size: 0.85em;
+	background: var(--vscode-inputValidation-warningBackground, #352a05);
+	border-bottom: 1px solid var(--vscode-inputValidation-warningBorder, #b89500);
+}
+
+#toolbar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 8px;
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+#counts {
+	flex: 1;
+	font-size: 0.85em;
+	opacity: 0.8;
+}
+
+#toolbar button {
+	background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
+	color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
+	border: none;
+	padding: 2px 8px;
+	cursor: pointer;
+}
+
+#toolbar button:hover {
+	background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground));
+}
+
+#graph {
+	width: 100%;
+	height: calc(100% - 25px);
+}

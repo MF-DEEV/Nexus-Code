@@ -77,6 +77,7 @@ const compilations = [
 	'extensions/mermaid-markdown-features/tsconfig.json',
 	// NEXUS PATCH: Nexus Code built-in extensions
 	'extensions/nexus-ai/tsconfig.json',
+	'extensions/nexus-graph/tsconfig.json',
 	'extensions/terminal-suggest/tsconfig.json',
 	'extensions/microsoft-authentication/tsconfig.json',
 	'extensions/notebook-renderers/tsconfig.json',
