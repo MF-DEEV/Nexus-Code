@@ -1,0 +1,63 @@
+# CLAUDE.md — Guidance for AI Coding Agents
+
+This file orients AI agents (Claude Code and others) working in the **Nexus Code** repository. Read it before making changes. Human-facing planning lives in `docs/`.
+
+## What this project is
+
+Nexus Code is a **standalone code editor** — a fork of `microsoft/vscode` (VSCodium base) in the spirit of Cursor / Windsurf / Antigravity. It is **not** a VS Code extension pack; it is a full, rebranded desktop application. Three differentiating features layer on top of the VS Code core:
+
+1. **Architecture-First Explorer** — interactive dependency graph with two-way sync to the file tree.
+2. **Node-Code** — collapse a code selection into a visual node (inputs/outputs) inside the editor.
+3. **Local AI panel** — assistant backed by local models via **Ollama** (HTTP `http://localhost:11434`).
+
+The full vision, phased plan, and MVP scope are in `docs/ROADMAP.md` and `docs/MVP.md`. Architecture and where each feature lives (core patch vs. built-in extension) are in `docs/ARCHITECTURE.md`.
+
+## Current status: MVP functional (phases 0–3 done)
+
+**Phases 0–3 complete** (2026-07-03). The editor builds, runs rebranded as "Nexus Code", and ships both flagship extensions. The only open MVP item is the Windows installer (deliberately deferred; not needed for development).
+
+**Where the code lives:** this repository **is** the editor — GitHub fork **`DEV-industry/vscode`**, branch **`nexus`** (based on tag `1.126.0`; commits `06a222cd` rebrand+AI panel, `ba9eea86` Copilot chat removal, `c2c949eb` dependency graph). Docs and planning live in `docs/`. For upstream rebases add the `upstream`=microsoft/vscode remote. Setup from scratch: `docs/GETTING-STARTED.md`. (History note: docs used to live in a separate `DEV-industry/Nexus-Code` repo — now folded in here.)
+
+**What exists:**
+- `extensions/nexus-ai` — AI chat panel (secondary sidebar): Ollama behind a `ModelProvider` interface, model list, one-click model install with progress, streaming chat, editor context. E2E verified.
+- `extensions/nexus-graph` — dependency graph (activity bar): import-scan analyzer behind `DependencyAnalyzer`, vendored Cytoscape webview, two-way editor sync, `nexusGraph.*` settings. E2E verified.
+- Core patches, all marked **`NEXUS PATCH`** (grep for it): product.json identity/Open VSX, Copilot/defaultChatAgent removal guards (6+ files), chat UI hiding, hygiene/filters allowances, `code.bat` env hardening.
+- Conventions to keep: exact MS copyright header on new files (hygiene enforces), new JS files must be listed in `.eslint-allowed-javascript-files`, vendored libs need `build/filters.ts` + `.eslint-ignore` exclusions, don't commit lockfile drift.
+
+### Build & run (working directory: repo root)
+
+| Task | Command | Status |
+|---|---|---|
+| Install deps | `npm install` | `[available]` |
+| Compile | `npm run compile` | `[available]` (~2 min after install) |
+| Watch build | `npm run watch` | `[available]` |
+| Launch dev build (Windows) | `.\scripts\code.bat` | `[available]` |
+| Run unit tests | `npm run test-node` | `[untested]` |
+| Package Windows installer | `npm run gulp vscode-win32-x64` | `[untested]` |
+
+**Toolchain requirements (verified working):** Node 24.x (`.nvmrc` = 24.15.0; check enforces same major, ≥ minor.patch), npm < 12, Python 3, VS 2022 with C++ workload **plus** Spectre-mitigated libs + ATL + ATL/Spectre components (MSB8040 otherwise). Legacy `msvs_version` in `.npmrc` breaks node-gyp's VS discovery — must be absent. Details: `docs/SETUP-WINDOWS.md`.
+
+## Core principles for agents working here
+
+1. **Stay close to upstream.** This is a fork of a huge, actively-developed codebase. Prefer additive changes in isolated modules over edits scattered through VS Code core, so upstream rebases stay tractable. Every core patch is a future merge conflict — justify it.
+2. **Feature placement matters** (see `docs/ARCHITECTURE.md`):
+   - AI panel and Graph view should live as **built-in extensions / webviews** wherever possible (low upstream coupling).
+   - Node-Code needs editor internals (view zones aren't in the extension API) → **core patch**, kept in a clearly-marked, self-contained area.
+3. **Abstract the model provider.** All AI calls go through a provider interface. Ollama is the first implementation; LM Studio (OpenAI-compatible) and others come later. Never hardcode `localhost:11434` outside the Ollama provider.
+4. **Local-first, private by default.** No calls to remote AI APIs. No telemetry. If you touch product config, telemetry stays off.
+5. **Windows first.** Code must build and run on Windows 10/11 x64. Don't assume a POSIX shell in build scripts; the primary shell here is PowerShell (a Bash tool is also available for POSIX scripts).
+6. **Branding = "Nexus Code".** Product name is final. When rebranding, the source of truth is `product.json` (see `docs/ROADMAP.md` Phase 1).
+
+## Repo conventions
+
+- Language of code & code comments: **English**. Human planning docs in `docs/` are written in **Polish** (the maintainer's working language); `README`, `CLAUDE.md`, and `AGENTS.md` are in English for tooling/interop.
+- Keep new Nexus-specific code under a clearly namespaced area (proposed: `src/vs/workbench/contrib/nexus/…` for core patches, `extensions/nexus-*` for built-in extensions). Confirm the exact layout when Phase 0 lands and record it here.
+- Don't commit secrets, model weights, or `node_modules`.
+
+## Where to look
+
+- `docs/GETTING-STARTED.md` — zero-to-running runbook (clone from the `DEV-industry/vscode` fork, branch `nexus`; env traps: `msvs_version`, `ELECTRON_RUN_AS_NODE`; verified build steps).
+- `docs/MVP.md` — scope of the first shippable version + acceptance criteria.
+- `docs/ROADMAP.md` — phases 0–6, ordered.
+- `docs/ARCHITECTURE.md` — technical design, feature-by-feature placement, risks.
+- `docs/SETUP-WINDOWS.md` — build prerequisites on Windows.
