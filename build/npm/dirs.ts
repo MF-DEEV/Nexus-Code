@@ -40,6 +40,8 @@ export const dirs = [
 	'extensions/merge-conflict',
 	'extensions/mermaid-markdown-features',
 	'extensions/microsoft-authentication',
+	'extensions/nexus-ai',
+	'extensions/nexus-graph',
 	'extensions/notebook-renderers',
 	'extensions/npm',
 	'extensions/php-language-features',
