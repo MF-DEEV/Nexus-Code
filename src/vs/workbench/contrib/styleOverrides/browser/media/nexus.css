@@ -1,0 +1,82 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.style-override-nexus {
+	--vscode-cornerRadius-xLarge: 12px;
+}
+
+.style-override-nexus .monaco-button,
+.style-override-nexus .monaco-button.monaco-text-button {
+	border-radius: var(--vscode-cornerRadius-medium) !important;
+}
+
+.style-override-nexus .monaco-button-dropdown .monaco-button.monaco-text-button {
+	border-radius: var(--vscode-cornerRadius-medium) 0 0 var(--vscode-cornerRadius-medium) !important;
+}
+
+.style-override-nexus .monaco-button-dropdown .monaco-button.monaco-dropdown-button {
+	border-radius: 0 var(--vscode-cornerRadius-medium) var(--vscode-cornerRadius-medium) 0 !important;
+}
+
+.style-override-nexus .monaco-custom-toggle,
+.style-override-nexus .monaco-checkbox {
+	border-radius: var(--vscode-cornerRadius-xSmall) !important;
+}
+
+.style-override-nexus .monaco-custom-toggle.monaco-checkbox.checked {
+	background-color: var(--vscode-button-background) !important;
+	color: var(--vscode-button-foreground) !important;
+	border-color: transparent !important;
+}
+
+.style-override-nexus .monaco-inputbox {
+	border: 1px solid var(--vscode-input-border, transparent);
+}
+
+.style-override-nexus .monaco-inputbox.synthetic-focus,
+.style-override-nexus .monaco-inputbox:focus-within {
+	outline: none !important;
+	border-color: var(--vscode-focusBorder) !important;
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
+}
+
+.style-override-nexus .quick-input-widget {
+	border-radius: var(--vscode-cornerRadius-xLarge) !important;
+	box-shadow: 0 10px 38px -10px rgb(0 0 0 / 0.35), 0 10px 20px -15px rgb(0 0 0 / 0.2) !important;
+	padding-bottom: 6px;
+	overflow: hidden;
+}
+
+.style-override-nexus.style-override-tabs .part.editor .tabs-container > .tab.active {
+	background-color: color-mix(in srgb, var(--vscode-foreground) 15%, transparent) !important;
+}
+
+.style-override-nexus .monaco-menu .monaco-action-bar.vertical {
+	padding: 4px;
+}
+
+.style-override-nexus .monaco-menu .monaco-action-bar.vertical .action-item .action-menu-item {
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+.style-override-nexus .monaco-count-badge {
+	border-radius: 9999px !important;
+}
+
+.style-override-nexus .monaco-dialog-box {
+	border-radius: var(--vscode-cornerRadius-xLarge) !important;
+}
+
+.style-override-nexus .notification-toast {
+	border-radius: var(--vscode-cornerRadius-large) !important;
+}
+
+.style-override-nexus .monaco-progress-container {
+	border-radius: 9999px;
+}
+
+.style-override-nexus .monaco-workbench .part.statusbar > .items-container > .statusbar-item a {
+	border-radius: var(--vscode-cornerRadius-small);
+}
