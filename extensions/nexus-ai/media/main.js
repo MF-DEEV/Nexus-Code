@@ -14,6 +14,7 @@
 	const offlineDetail = $('offline-detail');
 	const modelSelect = /** @type {HTMLSelectElement} */ ($('model-select'));
 	const messagesEl = $('messages');
+	const heroEl = $('hero');
 	const promptEl = /** @type {HTMLTextAreaElement} */ ($('prompt'));
 	const sendBtn = $('send');
 	const stopBtn = $('stop');
@@ -27,12 +28,91 @@
 	const includeContext = /** @type {HTMLInputElement} */ ($('include-context'));
 
 	let generating = false;
-	let currentAssistantEl = null;
+	/** @type {{ body: HTMLElement; raw: string } | null} */
+	let currentAssistant = null;
+	/** @type {{ role: string; text: string }[]} */
+	let transcript = (vscode.getState() && vscode.getState().transcript) || [];
 
 	function show(el) { el.classList.remove('hidden'); }
 	function hide(el) { el.classList.add('hidden'); }
 
-	function addMessage(role, text) {
+	function saveState() {
+		vscode.setState({ transcript });
+	}
+
+	function scrollToBottom() {
+		messagesEl.scrollTop = messagesEl.scrollHeight;
+	}
+
+	function appendInline(target, text) {
+		const parts = text.split('`');
+		for (let i = 0; i < parts.length; i++) {
+			if (i % 2 === 1 && i < parts.length - 1) {
+				const code = document.createElement('code');
+				code.textContent = parts[i];
+				target.appendChild(code);
+			} else {
+				target.appendChild(document.createTextNode(parts[i]));
+			}
+		}
+	}
+
+	function buildCodeBlock(lang, code) {
+		const wrap = document.createElement('div');
+		wrap.className = 'code-block';
+		const head = document.createElement('div');
+		head.className = 'code-head';
+		const langEl = document.createElement('span');
+		langEl.className = 'code-lang';
+		langEl.textContent = lang || 'code';
+		const copy = document.createElement('button');
+		copy.className = 'code-copy';
+		copy.type = 'button';
+		copy.textContent = 'Copy';
+		copy.addEventListener('click', () => {
+			navigator.clipboard.writeText(code).then(() => {
+				copy.textContent = 'Copied';
+				setTimeout(() => { copy.textContent = 'Copy'; }, 1200);
+			}).catch(() => {});
+		});
+		head.append(langEl, copy);
+		const pre = document.createElement('pre');
+		const codeEl = document.createElement('code');
+		codeEl.textContent = code;
+		pre.appendChild(codeEl);
+		wrap.append(head, pre);
+		return wrap;
+	}
+
+	function renderBody(body, raw, streaming) {
+		body.textContent = '';
+		const segments = raw.split('```');
+		for (let i = 0; i < segments.length; i++) {
+			if (i % 2 === 1) {
+				let segment = segments[i];
+				let lang = '';
+				const newline = segment.indexOf('\n');
+				if (newline !== -1 && /^[\w.+-]*$/.test(segment.slice(0, newline).trim())) {
+					lang = segment.slice(0, newline).trim();
+					segment = segment.slice(newline + 1);
+				}
+				body.appendChild(buildCodeBlock(lang, segment.replace(/\n$/, '')));
+			} else if (segments[i].length > 0) {
+				const prose = document.createElement('div');
+				prose.className = 'prose';
+				appendInline(prose, segments[i]);
+				body.appendChild(prose);
+			}
+		}
+		if (streaming) {
+			const caret = document.createElement('span');
+			caret.className = 'caret';
+			body.appendChild(caret);
+		}
+	}
+
+	function addMessage(role, text, streaming) {
+		hide(heroEl);
 		const el = document.createElement('div');
 		el.className = 'message ' + role;
 		const label = document.createElement('div');
@@ -40,10 +120,10 @@
 		label.textContent = role === 'user' ? 'You' : 'Nexus AI';
 		const body = document.createElement('div');
 		body.className = 'message-body';
-		body.textContent = text;
 		el.append(label, body);
 		messagesEl.appendChild(el);
-		messagesEl.scrollTop = messagesEl.scrollHeight;
+		renderBody(body, text, !!streaming);
+		scrollToBottom();
 		return body;
 	}
 
@@ -52,22 +132,35 @@
 		sendBtn.classList.toggle('hidden', value);
 		stopBtn.classList.toggle('hidden', !value);
 		promptEl.disabled = value;
+		if (!value) {
+			promptEl.focus();
+		}
 	}
 
-	function send() {
-		const text = promptEl.value.trim();
+	function autosize() {
+		promptEl.style.height = 'auto';
+		promptEl.style.height = Math.min(promptEl.scrollHeight, 120) + 'px';
+	}
+
+	function send(textOverride) {
+		const text = (textOverride ?? promptEl.value).trim();
 		const model = modelSelect.value;
 		if (!text || !model || generating) {
 			return;
 		}
 		addMessage('user', text);
-		currentAssistantEl = addMessage('assistant', '');
+		transcript.push({ role: 'user', text });
+		const body = addMessage('assistant', '', true);
+		currentAssistant = { body, raw: '' };
 		promptEl.value = '';
+		autosize();
 		setGenerating(true);
+		saveState();
 		vscode.postMessage({ type: 'chat', model, text, includeContext: includeContext.checked });
 	}
 
-	sendBtn.addEventListener('click', send);
+	sendBtn.addEventListener('click', () => send());
+	promptEl.addEventListener('input', autosize);
 	promptEl.addEventListener('keydown', (e) => {
 		if (e.key === 'Enter' && !e.shiftKey) {
 			e.preventDefault();
@@ -78,6 +171,25 @@
 	$('retry').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
 	$('refresh').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
 	$('toggle-install').addEventListener('click', () => installSection.classList.toggle('hidden'));
+	$('new-chat').addEventListener('click', () => {
+		vscode.postMessage({ type: 'clearHistory' });
+		transcript = [];
+		saveState();
+		messagesEl.querySelectorAll('.message').forEach(el => el.remove());
+		show(heroEl);
+		setGenerating(false);
+		currentAssistant = null;
+	});
+
+	for (const chip of document.querySelectorAll('.chip')) {
+		chip.addEventListener('click', () => send(chip.getAttribute('data-prompt') || undefined));
+	}
+	for (const suggestion of document.querySelectorAll('.suggestion')) {
+		suggestion.addEventListener('click', () => {
+			installName.value = suggestion.getAttribute('data-model') || '';
+			installName.focus();
+		});
+	}
 
 	installStart.addEventListener('click', () => {
 		const model = installName.value.trim();
@@ -87,7 +199,7 @@
 		show(installProgress);
 		show(installCancel);
 		hide(installStart);
-		installStatus.textContent = 'starting...';
+		installStatus.textContent = 'starting…';
 		installBarFill.style.width = '0%';
 		vscode.postMessage({ type: 'pull', model });
 	});
@@ -100,6 +212,7 @@
 				if (msg.available) {
 					hide(offlineEl);
 					show(onlineEl);
+					autosize();
 				} else {
 					show(offlineEl);
 					hide(onlineEl);
@@ -113,7 +226,7 @@
 				for (const model of msg.models || []) {
 					const option = document.createElement('option');
 					option.value = model.name;
-					const size = model.sizeBytes ? ' (' + (model.sizeBytes / 1e9).toFixed(1) + ' GB)' : '';
+					const size = model.sizeBytes ? ' · ' + (model.sizeBytes / 1e9).toFixed(1) + ' GB' : '';
 					option.textContent = model.name + size;
 					modelSelect.appendChild(option);
 				}
@@ -123,7 +236,7 @@
 				if (!modelSelect.options.length) {
 					const option = document.createElement('option');
 					option.value = '';
-					option.textContent = 'no local models — install one (+)';
+					option.textContent = 'No local models — install one (+)';
 					modelSelect.appendChild(option);
 				}
 				break;
@@ -138,32 +251,44 @@
 				hide(installCancel);
 				show(installStart);
 				if (msg.error) {
-					installStatus.textContent = 'error: ' + msg.error;
+					installStatus.textContent = 'Error: ' + msg.error;
 				} else if (msg.cancelled) {
-					installStatus.textContent = 'cancelled';
+					installStatus.textContent = 'Cancelled';
 				} else {
-					installStatus.textContent = 'installed ✓';
+					installStatus.textContent = 'Installed ✓';
 					installBarFill.style.width = '100%';
 				}
 				break;
 			}
 			case 'chatToken': {
-				if (currentAssistantEl) {
-					currentAssistantEl.textContent += msg.token;
-					messagesEl.scrollTop = messagesEl.scrollHeight;
+				if (currentAssistant) {
+					currentAssistant.raw += msg.token;
+					renderBody(currentAssistant.body, currentAssistant.raw, true);
+					scrollToBottom();
 				}
 				break;
 			}
 			case 'chatDone': {
-				if (msg.error && currentAssistantEl) {
-					currentAssistantEl.textContent += '\n[error: ' + msg.error + ']';
+				if (currentAssistant) {
+					if (msg.error) {
+						currentAssistant.raw += '\n[error: ' + msg.error + ']';
+					}
+					renderBody(currentAssistant.body, currentAssistant.raw, false);
+					transcript.push({ role: 'assistant', text: currentAssistant.raw });
+					saveState();
 				}
 				setGenerating(false);
-				currentAssistantEl = null;
+				currentAssistant = null;
+				scrollToBottom();
 				break;
 			}
 		}
 	});
 
+	for (const entry of transcript) {
+		addMessage(entry.role, entry.text);
+	}
+
+	autosize();
 	vscode.postMessage({ type: 'ready' });
 })();

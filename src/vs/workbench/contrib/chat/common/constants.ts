@@ -8,6 +8,7 @@ import { IChatSessionsService, localChatSessionType, SessionType } from './chatS
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ContextKeyExpr, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import product from '../../../../platform/product/common/product.js';
 import { ChatEntitlementContextKeys } from '../../../services/chat/common/chatEntitlementService.js';
 import { IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../common/contextkeys.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -337,7 +338,8 @@ export const MANAGE_CHAT_COMMAND_ID = 'workbench.action.chat.manage';
 
 export const OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID = 'workbench.action.openWorkspaceInAgentsWindow';
 export const OPEN_AGENTS_WINDOW_COMMAND_ID = 'workbench.action.openAgentsWindow';
-export const OPEN_AGENTS_WINDOW_PRECONDITION = ContextKeyExpr.and(
+// NEXUS PATCH
+export const OPEN_AGENTS_WINDOW_PRECONDITION = !product.defaultChatAgent ? ContextKeyExpr.false() : ContextKeyExpr.and(
 	ChatEntitlementContextKeys.Setup.hidden.negate(),
 	ChatEntitlementContextKeys.Setup.disabledInWorkspace.negate(),
 	IsSessionsWindowContext.negate(),
