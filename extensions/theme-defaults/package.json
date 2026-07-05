@@ -14,6 +14,18 @@
   "contributes": {
     "themes": [
       {
+        "id": "Nexus Dark",
+        "label": "Nexus Dark",
+        "uiTheme": "vs-dark",
+        "path": "./themes/nexus-dark.json"
+      },
+      {
+        "id": "Nexus Light",
+        "label": "Nexus Light",
+        "uiTheme": "vs",
+        "path": "./themes/nexus-light.json"
+      },
+      {
         "id": "Light 2026",
         "label": "%light2026ThemeLabel%",
         "uiTheme": "vs",

@@ -17,6 +17,7 @@ import './media/activityBar.css';
 import './media/commandCenter.css';
 import './media/fontRamp.css';
 import './media/keyboardFocusOnly.css';
+import './media/nexus.css';
 import './media/padding.css';
 import './media/paneHeaders.css';
 import './media/roundedCorners.css';
@@ -45,6 +46,7 @@ const STYLE_OVERRIDE_MODULES: readonly IStyleOverrideModule[] = [
 	{ id: 'commandCenter' },
 	{ id: 'fontRamp' },
 	{ id: 'keyboardFocusOnly' },
+	{ id: 'nexus' },
 	{ id: 'padding' },
 	{ id: 'paneHeaders', layoutAffecting: true },
 	{ id: 'roundedCorners' },
