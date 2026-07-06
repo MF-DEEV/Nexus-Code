@@ -10,7 +10,7 @@ Instead of relying only on text files and folder trees, Nexus Code treats **code
 
 No cloud API keys. No telemetry. Your code and your models stay on your machine.
 
-> **Status:** ✅ MVP functional (phases 0–3). The editor builds and runs (Windows and Linux) with the AI panel (Ollama) and the dependency graph working end-to-end. **This repository is the editor** — a fork of [`microsoft/vscode`](https://github.com/microsoft/vscode) on branch `nexus`, with all planning and docs under [`docs/`](docs/). Remaining for formal MVP: the Windows installer. See [`docs/ROADMAP.md`](docs/ROADMAP.md) for phase status.
+> **Status:** ✅ MVP functional (phases 0–3). The editor builds and runs (Windows and Linux) with the AI panel (Ollama) and the dependency graph working end-to-end. **This repository is the editor** — a fork of [`microsoft/vscode`](https://github.com/microsoft/vscode) on branch `main`, with all planning and docs under [`docs/`](docs/). Remaining for formal MVP: the Windows installer. See [`docs/ROADMAP.md`](docs/ROADMAP.md) for phase status.
 
 ## Documentation
 

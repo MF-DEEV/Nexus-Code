@@ -16,7 +16,7 @@ The full vision, phased plan, and MVP scope are in `docs/ROADMAP.md` and `docs/M
 
 **Phases 0–3 complete** (2026-07-03). The editor builds, runs rebranded as "Nexus Code", and ships both flagship extensions. The only open MVP item is the Windows installer (deliberately deferred; not needed for development).
 
-**Where the code lives:** this repository **is** the editor — GitHub fork **`DEV-industry/vscode`**, branch **`nexus`** (based on tag `1.126.0`; commits `06a222cd` rebrand+AI panel, `ba9eea86` Copilot chat removal, `c2c949eb` dependency graph). Docs and planning live in `docs/`. For upstream rebases add the `upstream`=microsoft/vscode remote. Setup from scratch: `docs/GETTING-STARTED.md`. (History note: docs used to live in a separate `DEV-industry/Nexus-Code` repo — now folded in here.)
+**Where the code lives:** this repository **is** the editor — **`DEV-industry/Nexus-Code`**, trunk branch **`main`** (a standalone repo derived from `microsoft/vscode` at tag `1.126.0`; key commits `06a222cd` rebrand+AI panel, `ba9eea86` Copilot chat removal, `c2c949eb` dependency graph). Docs and planning live in `docs/`. For upstream rebases add the `upstream`=microsoft/vscode remote. Setup from scratch: `docs/GETTING-STARTED.md`. (History note: this repo was originally a GitHub fork of `microsoft/vscode` with docs in a separate repo — both were consolidated here and the fork was detached into a standalone repo so commits count as contributions.)
 
 **What exists:**
 - `extensions/nexus-ai` — AI chat panel (secondary sidebar): Ollama behind a `ModelProvider` interface, model list, one-click model install with progress, streaming chat, editor context. E2E verified.
@@ -56,7 +56,7 @@ The full vision, phased plan, and MVP scope are in `docs/ROADMAP.md` and `docs/M
 
 ## Where to look
 
-- `docs/GETTING-STARTED.md` — zero-to-running runbook (clone from the `DEV-industry/vscode` fork, branch `nexus`; env traps: `msvs_version`, `ELECTRON_RUN_AS_NODE`; verified build steps).
+- `docs/GETTING-STARTED.md` — zero-to-running runbook (clone from `DEV-industry/Nexus-Code`, branch `main`; env traps: `msvs_version`, `ELECTRON_RUN_AS_NODE`; verified build steps).
 - `docs/MVP.md` — scope of the first shippable version + acceptance criteria.
 - `docs/ROADMAP.md` — phases 0–6, ordered.
 - `docs/ARCHITECTURE.md` — technical design, feature-by-feature placement, risks.

@@ -8,7 +8,7 @@ This file is the ecosystem-standard entry point (`AGENTS.md`). The full, detaile
 
 - **Project:** Nexus Code — a standalone editor, forked from `microsoft/vscode` (VSCodium base), like Cursor/Windsurf. Not an extension pack.
 - **Three features:** (1) architecture dependency **graph** synced to the file tree, (2) **Node-Code** — collapse code selections into visual nodes, (3) **local AI panel** via **Ollama** (`http://localhost:11434`).
-- **Status:** MVP functional (phases 0–3 done; installer pending). This repo **is** the editor — fork `DEV-industry/vscode`, branch `nexus`. Setup: `docs/GETTING-STARTED.md`.
+- **Status:** MVP functional (phases 0–3 done; installer pending). This repo **is** the editor — standalone repo `DEV-industry/Nexus-Code`, trunk branch `main`. Setup: `docs/GETTING-STARTED.md`.
 - **Platform:** Windows first (10/11 x64; primary shell PowerShell); also builds/runs on Linux.
 - **Non-negotiables:** local-first (no remote AI APIs), telemetry off, stay close to upstream, abstract the model provider, product name is **"Nexus Code"**.
 - **VS Code core build/coding guidance:** see `.github/copilot-instructions.md` and `.claude/CLAUDE.md` (inherited from upstream — layering, TS validation, style).

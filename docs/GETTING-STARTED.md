@@ -6,7 +6,7 @@
 
 Cały projekt — edytor **i** dokumentacja — żyje w jednym repozytorium:
 
-- **`DEV-industry/vscode`**, branch **`nexus`** — fork `microsoft/vscode` (baza: tag `1.126.0`). Kod edytora w standardowym layoucie VS Code (`src/`, `extensions/`, `build/`…), a plany i dokumentacja w `docs/`.
+- **`DEV-industry/Nexus-Code`**, branch **`main`** (trunk) — samodzielne repo oparte na `microsoft/vscode` (baza: tag `1.126.0`). Kod edytora w standardowym layoucie VS Code (`src/`, `extensions/`, `build/`…), a plany i dokumentacja w `docs/`.
 
 > Historycznie dokumentacja była w osobnym repo `DEV-industry/Nexus-Code` — została scalona tutaj. Do rebase'ów na nowsze wersje VS Code dodaj remote `upstream` = `microsoft/vscode`.
 
@@ -51,8 +51,8 @@ Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 ## 2. Klonowanie
 
 ```powershell
-# Całość (edytor + docs) z naszego forka, branch nexus:
-git clone --branch nexus https://github.com/DEV-industry/vscode.git nexus-code
+# Całość (edytor + docs), trunk = main:
+git clone --branch main https://github.com/DEV-industry/Nexus-Code.git nexus-code
 cd nexus-code
 
 # (opcjonalnie, do rebase'ów na nowsze wersje VS Code)
@@ -61,7 +61,7 @@ git remote add upstream https://github.com/microsoft/vscode.git
 
 > **Linux (bez sudo do modułów natywnych):** doinstaluj `libxkbfile-dev libsecret-1-dev libkrb5-dev libglib2.0-dev`, a dev build odpalaj przez `./scripts/code.sh --no-sandbox` (albo raz `sudo chown root .build/electron/chrome-sandbox && sudo chmod 4755 …`). Repo bywa oznaczone jako LFS w globalnym gitconfigu — jeśli nie masz `git-lfs`, checkout wymaga wyłączenia filtra LFS (repo nie trzyma realnych plików LFS).
 
-> Uwaga: pełny klon forka jest duży (~2–3 GB z historią). Na słabym łączu można użyć
+> Uwaga: pełny klon repo jest duży (~2–3 GB z historią). Na słabym łączu można użyć
 > `--depth 50`, ale do rebase'ów na upstream potrzebna jest pełna historia.
 
 ## 3. Build (w katalogu `vscode/`)
@@ -110,7 +110,7 @@ i kliknij **Retry**. Model instaluje się z panelu (przycisk **+**; na start pol
 
 ## 6. Praca z gitem (źródła edytora)
 
-- Pracujemy na branchu **`nexus`**; push na `https://github.com/DEV-industry/vscode.git`.
+- Pracujemy na branchu **`main`**; push na `https://github.com/DEV-industry/Nexus-Code.git`.
 - Wszystkie modyfikacje rdzenia VS Code oznaczamy komentarzem **`NEXUS PATCH`**
   (wyszukiwanie: `grep -r "NEXUS PATCH"`), żeby rebase na nowsze wersje był tani.
 - Pre-commit (husky + hygiene) wymusza: dokładny nagłówek copyright MS w nowych plikach
