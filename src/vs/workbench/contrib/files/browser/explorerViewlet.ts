@@ -161,6 +161,8 @@ export class ExplorerViewPaneContainer extends ViewPaneContainer {
 
 	private viewletVisibleContextKey: IContextKey<boolean>;
 	private nexusViewTabs: HTMLElement | undefined; // NEXUS PATCH
+	private nexusLastDimension: Dimension | undefined; // NEXUS PATCH
+	private nexusTabsShown = false; // NEXUS PATCH
 	private readonly nexusTabButtons = new Map<string, HTMLElement>(); // NEXUS PATCH
 	private readonly nexusTabDisposables = this._register(new DisposableStore()); // NEXUS PATCH
 
@@ -193,7 +195,8 @@ export class ExplorerViewPaneContainer extends ViewPaneContainer {
 
 	// NEXUS PATCH
 	override layout(dimension: Dimension): void {
-		const tabsHeight = this.nexusViewTabs && this.nexusViewTabs.style.display !== 'none' ? NEXUS_VIEW_TABS_HEIGHT : 0;
+		this.nexusLastDimension = dimension;
+		const tabsHeight = this.nexusTabsShown ? NEXUS_VIEW_TABS_HEIGHT : 0;
 		super.layout(new Dimension(dimension.width, Math.max(0, dimension.height - tabsHeight)));
 	}
 
@@ -227,13 +230,18 @@ export class ExplorerViewPaneContainer extends ViewPaneContainer {
 		tabs.parentElement?.classList.toggle('nexus-has-view-tabs', showTabs);
 		tabs.style.display = showTabs ? '' : 'none';
 
-		if (!showTabs) {
-			return;
+		if (showTabs) {
+			this.nexusAddTab(tabs, VIEW_ID, localize('nexusTabTree', "Explorer"), Codicon.listTree);
+			this.nexusAddTab(tabs, NEXUS_GRAPH_VIEW_ID, localize('nexusTabGraph', "Architecture"), Codicon.typeHierarchySub);
+			this.nexusUpdateActiveTab();
 		}
 
-		this.nexusAddTab(tabs, VIEW_ID, localize('nexusTabTree', "Explorer"), Codicon.listTree);
-		this.nexusAddTab(tabs, NEXUS_GRAPH_VIEW_ID, localize('nexusTabGraph', "Architecture"), Codicon.typeHierarchySub);
-		this.nexusUpdateActiveTab();
+		if (showTabs !== this.nexusTabsShown) {
+			this.nexusTabsShown = showTabs;
+			if (this.nexusLastDimension) {
+				this.layout(this.nexusLastDimension);
+			}
+		}
 	}
 
 	// NEXUS PATCH
