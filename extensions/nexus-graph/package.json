@@ -27,22 +27,14 @@
     "Visualization"
   ],
   "contributes": {
-    "viewsContainers": {
-      "activitybar": [
-        {
-          "id": "nexus-graph",
-          "title": "Architecture",
-          "icon": "media/graph.svg"
-        }
-      ]
-    },
     "views": {
-      "nexus-graph": [
+      "explorer": [
         {
           "type": "webview",
           "id": "nexusGraph.view",
           "name": "Dependency Graph",
-          "icon": "media/graph.svg"
+          "icon": "media/graph.svg",
+          "visibility": "hidden"
         }
       ]
     },
@@ -52,11 +44,6 @@
         "title": "Refresh Dependency Graph",
         "category": "Nexus Graph",
         "icon": "$(refresh)"
-      },
-      {
-        "command": "nexusGraph.toggle",
-        "title": "Toggle File Tree / Architecture Graph",
-        "category": "Nexus Graph"
       }
     ],
     "menus": {
