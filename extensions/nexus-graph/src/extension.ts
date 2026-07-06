@@ -18,14 +18,6 @@ export function activate(context: vscode.ExtensionContext): void {
 			webviewOptions: { retainContextWhenHidden: true },
 		}),
 		vscode.commands.registerCommand('nexusGraph.refresh', () => graphView.refresh()),
-		vscode.commands.registerCommand('nexusGraph.toggle', async () => {
-			// Toggle between the classic file explorer and the architecture graph.
-			if (graphView.isVisible) {
-				await vscode.commands.executeCommand('workbench.view.explorer');
-			} else {
-				await vscode.commands.executeCommand('nexusGraph.view.focus');
-			}
-		}),
 	);
 }
 

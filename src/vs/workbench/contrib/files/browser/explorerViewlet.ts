@@ -21,7 +21,7 @@ import { IContextKeyService, IContextKey, ContextKeyExpr } from '../../../../pla
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IViewsRegistry, IViewDescriptor, Extensions, ViewContainer, IViewContainersRegistry, ViewContainerLocation, IViewDescriptorService, ViewContentGroups } from '../../../common/views.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
@@ -36,7 +36,8 @@ import { AddRootFolderAction, OpenFolderAction, OpenFolderViaWorkspaceAction } f
 import { OpenRecentAction } from '../../../browser/actions/windowActions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
-import { isMouseEvent } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, Dimension, EventType, isMouseEvent } from '../../../../base/browser/dom.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 
 const explorerViewIcon = registerIcon('explorer-view-icon', Codicon.files, localize('explorerViewIcon', 'View icon of the explorer view.'));
@@ -144,7 +145,7 @@ export class ExplorerViewletViewsContribution extends Disposable implements IWor
 			ctorDescriptor: new SyncDescriptor(ExplorerView),
 			order: 1,
 			canMoveView: true,
-			canToggleVisibility: false,
+			canToggleVisibility: true, // NEXUS PATCH
 			focusCommand: {
 				id: 'workbench.explorer.fileView.focus'
 			}
@@ -152,9 +153,16 @@ export class ExplorerViewletViewsContribution extends Disposable implements IWor
 	}
 }
 
+// NEXUS PATCH
+const NEXUS_GRAPH_VIEW_ID = 'nexusGraph.view';
+const NEXUS_VIEW_TABS_HEIGHT = 35;
+
 export class ExplorerViewPaneContainer extends ViewPaneContainer {
 
 	private viewletVisibleContextKey: IContextKey<boolean>;
+	private nexusViewTabs: HTMLElement | undefined; // NEXUS PATCH
+	private readonly nexusTabButtons = new Map<string, HTMLElement>(); // NEXUS PATCH
+	private readonly nexusTabDisposables = this._register(new DisposableStore()); // NEXUS PATCH
 
 	constructor(
 		@IWorkbenchLayoutService layoutService: IWorkbenchLayoutService,
@@ -180,6 +188,94 @@ export class ExplorerViewPaneContainer extends ViewPaneContainer {
 	override create(parent: HTMLElement): void {
 		super.create(parent);
 		parent.classList.add('explorer-viewlet');
+		this.nexusCreateViewTabs(parent); // NEXUS PATCH
+	}
+
+	// NEXUS PATCH
+	override layout(dimension: Dimension): void {
+		const tabsHeight = this.nexusViewTabs && this.nexusViewTabs.style.display !== 'none' ? NEXUS_VIEW_TABS_HEIGHT : 0;
+		super.layout(new Dimension(dimension.width, Math.max(0, dimension.height - tabsHeight)));
+	}
+
+	// NEXUS PATCH
+	private nexusCreateViewTabs(parent: HTMLElement): void {
+		const tabs = $('.nexus-view-tabs');
+		tabs.setAttribute('role', 'tablist');
+		parent.insertBefore(tabs, parent.firstChild);
+		this.nexusViewTabs = tabs;
+
+		this._register(this.viewContainerModel.onDidChangeAllViewDescriptors(() => this.nexusUpdateViewTabs()));
+		this._register(this.viewContainerModel.onDidChangeActiveViewDescriptors(() => this.nexusUpdateActiveTab()));
+		this._register(this.viewContainerModel.onDidAddVisibleViewDescriptors(() => this.nexusUpdateActiveTab()));
+		this._register(this.viewContainerModel.onDidRemoveVisibleViewDescriptors(() => this.nexusUpdateActiveTab()));
+
+		this.nexusUpdateViewTabs();
+	}
+
+	// NEXUS PATCH
+	private nexusUpdateViewTabs(): void {
+		const tabs = this.nexusViewTabs;
+		if (!tabs) {
+			return;
+		}
+		const descriptors = this.viewContainerModel.allViewDescriptors;
+		const showTabs = descriptors.some(v => v.id === VIEW_ID) && descriptors.some(v => v.id === NEXUS_GRAPH_VIEW_ID);
+
+		this.nexusTabDisposables.clear();
+		clearNode(tabs);
+		this.nexusTabButtons.clear();
+		tabs.parentElement?.classList.toggle('nexus-has-view-tabs', showTabs);
+		tabs.style.display = showTabs ? '' : 'none';
+
+		if (!showTabs) {
+			return;
+		}
+
+		this.nexusAddTab(tabs, VIEW_ID, localize('nexusTabTree', "Explorer"), Codicon.listTree);
+		this.nexusAddTab(tabs, NEXUS_GRAPH_VIEW_ID, localize('nexusTabGraph', "Architecture"), Codicon.typeHierarchySub);
+		this.nexusUpdateActiveTab();
+	}
+
+	// NEXUS PATCH
+	private nexusAddTab(container: HTMLElement, viewId: string, label: string, icon: ThemeIcon): void {
+		const tab = append(container, $('.nexus-view-tab'));
+		tab.setAttribute('role', 'tab');
+		tab.tabIndex = 0;
+		tab.title = label;
+		const iconEl = append(tab, $('.nexus-view-tab-icon'));
+		iconEl.classList.add(...ThemeIcon.asClassNameArray(icon));
+		const labelEl = append(tab, $('span.nexus-view-tab-label'));
+		labelEl.textContent = label;
+		this.nexusTabDisposables.add(addDisposableListener(tab, EventType.CLICK, () => this.nexusSelectView(viewId)));
+		this.nexusTabDisposables.add(addDisposableListener(tab, EventType.KEY_DOWN, (e: KeyboardEvent) => {
+			if (e.key === 'Enter' || e.key === ' ') {
+				e.preventDefault();
+				this.nexusSelectView(viewId);
+			}
+		}));
+		this.nexusTabButtons.set(viewId, tab);
+	}
+
+	// NEXUS PATCH
+	private nexusSelectView(viewId: string): void {
+		const other = viewId === VIEW_ID ? NEXUS_GRAPH_VIEW_ID : VIEW_ID;
+		if (!this.viewContainerModel.isVisible(viewId)) {
+			this.viewContainerModel.setVisible(viewId, true);
+		}
+		if (this.viewContainerModel.isVisible(other)) {
+			this.viewContainerModel.setVisible(other, false);
+		}
+		const view = this.getView(viewId);
+		view?.setExpanded(true);
+		view?.focus();
+		this.nexusUpdateActiveTab();
+	}
+
+	// NEXUS PATCH
+	private nexusUpdateActiveTab(): void {
+		for (const [viewId, tab] of this.nexusTabButtons) {
+			tab.classList.toggle('checked', this.viewContainerModel.isVisible(viewId));
+		}
 	}
 
 	protected override createView(viewDescriptor: IViewDescriptor, options: IViewletViewOptions): ViewPane {

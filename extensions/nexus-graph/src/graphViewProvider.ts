@@ -22,6 +22,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	private analysisCts: vscode.CancellationTokenSource | undefined;
 	private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 	private knownNodeIds = new Set<string>();
+	private visibilitySub: vscode.Disposable | undefined;
 	private readonly disposables: vscode.Disposable[] = [];
 
 	constructor(
@@ -34,15 +35,12 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		);
 	}
 
-	get isVisible(): boolean {
-		return this.view?.visible === true;
-	}
-
 	dispose(): void {
 		this.analysisCts?.cancel();
 		if (this.refreshTimer !== undefined) {
 			clearTimeout(this.refreshTimer);
 		}
+		this.visibilitySub?.dispose();
 		for (const disposable of this.disposables) {
 			disposable.dispose();
 		}
@@ -56,6 +54,12 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		};
 		webviewView.webview.html = this.renderHtml(webviewView.webview);
 		webviewView.webview.onDidReceiveMessage((message: WebviewRequest) => this.onMessage(message));
+		this.visibilitySub?.dispose();
+		this.visibilitySub = webviewView.onDidChangeVisibility(() => {
+			if (webviewView.visible) {
+				this.focusActiveEditorNode();
+			}
+		});
 	}
 
 	async refresh(): Promise<void> {
@@ -102,6 +106,13 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		}
 		const nodeId = this.toNodeId(editor.document.uri);
 		if (nodeId && this.knownNodeIds.has(nodeId)) {
+			this.post({ type: 'focus', id: nodeId });
+		}
+	}
+
+	private focusActiveEditorNode(): void {
+		const nodeId = this.activeEditorNodeId();
+		if (nodeId) {
 			this.post({ type: 'focus', id: nodeId });
 		}
 	}
