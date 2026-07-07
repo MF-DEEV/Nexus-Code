@@ -58,6 +58,42 @@ body {
 	background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground));
 }
 
+#errorBanner {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 8px;
+	font-size: 0.85em;
+	color: var(--vscode-inputValidation-errorForeground, #f14c4c);
+	background: var(--vscode-inputValidation-errorBackground, #5a1d1d);
+	border-bottom: 1px solid var(--vscode-inputValidation-errorBorder, #f14c4c);
+}
+
+#errorIcon {
+	flex: 0 0 auto;
+}
+
+#errorText {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+#errorDismiss {
+	flex: 0 0 auto;
+	background: transparent;
+	color: inherit;
+	border: none;
+	padding: 0 4px;
+	cursor: pointer;
+	opacity: 0.8;
+}
+
+#errorDismiss:hover {
+	opacity: 1;
+}
+
 #graph {
 	width: 100%;
 	height: calc(100% - 25px);

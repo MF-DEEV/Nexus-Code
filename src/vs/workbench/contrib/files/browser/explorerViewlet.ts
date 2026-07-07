@@ -156,6 +156,9 @@ export class ExplorerViewletViewsContribution extends Disposable implements IWor
 // NEXUS PATCH
 const NEXUS_GRAPH_VIEW_ID = 'nexusGraph.view';
 const NEXUS_VIEW_TABS_HEIGHT = 35;
+// Collapse the view tabs to icon-only once the labels come within this many px
+// of overflowing, so a label is never clipped. NEXUS PATCH
+const NEXUS_VIEW_TABS_NARROW_MARGIN = 8;
 
 export class ExplorerViewPaneContainer extends ViewPaneContainer {
 
@@ -198,6 +201,21 @@ export class ExplorerViewPaneContainer extends ViewPaneContainer {
 		this.nexusLastDimension = dimension;
 		const tabsHeight = this.nexusTabsShown ? NEXUS_VIEW_TABS_HEIGHT : 0;
 		super.layout(new Dimension(dimension.width, Math.max(0, dimension.height - tabsHeight)));
+		this.nexusUpdateTabDensity();
+	}
+
+	// NEXUS PATCH
+	// Collapse the view tabs to icon-only as soon as the labels would no longer
+	// fit, so a label never gets clipped. Measured in the expanded state to keep
+	// the decision stable (no flicker) across resizes.
+	private nexusUpdateTabDensity(): void {
+		const tabs = this.nexusViewTabs;
+		if (!tabs || !this.nexusTabsShown) {
+			return;
+		}
+		tabs.classList.remove('nexus-narrow');
+		const overflows = tabs.scrollWidth > tabs.clientWidth - NEXUS_VIEW_TABS_NARROW_MARGIN;
+		tabs.classList.toggle('nexus-narrow', overflows);
 	}
 
 	// NEXUS PATCH

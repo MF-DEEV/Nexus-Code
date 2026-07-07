@@ -17,7 +17,9 @@
   "extensionKind": [
     "ui"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "onDebug"
+  ],
   "main": "./out/extension",
   "scripts": {
     "compile": "gulp compile-extension:nexus-graph",
@@ -44,12 +46,23 @@
         "title": "Refresh Dependency Graph",
         "category": "Nexus Graph",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "nexusGraph.clearErrors",
+        "title": "Clear Crash Highlight",
+        "category": "Nexus Graph",
+        "icon": "$(clear-all)"
       }
     ],
     "menus": {
       "view/title": [
         {
           "command": "nexusGraph.refresh",
+          "when": "view == nexusGraph.view",
+          "group": "navigation"
+        },
+        {
+          "command": "nexusGraph.clearErrors",
           "when": "view == nexusGraph.view",
           "group": "navigation"
         }
@@ -67,6 +80,11 @@
           "type": "string",
           "default": "**/{node_modules,out,dist,build,.build,.git,coverage,.next,.vscode-test}/**",
           "description": "Glob of paths excluded from dependency analysis."
+        },
+        "nexusGraph.highlightExceptions": {
+          "type": "boolean",
+          "default": true,
+          "description": "Highlight the crash stack path in red on the dependency graph when a debug session stops on an unhandled exception (Visual Debugging)."
         }
       }
     }
