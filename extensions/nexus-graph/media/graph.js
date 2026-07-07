@@ -14,9 +14,14 @@
 	const toolbarEl = document.getElementById('toolbar');
 	const countsEl = document.getElementById('counts');
 	const graphEl = document.getElementById('graph');
+	const errorBannerEl = document.getElementById('errorBanner');
+	const errorTextEl = document.getElementById('errorText');
+	const errorDismissEl = document.getElementById('errorDismiss');
 
 	/** @type {any} */
 	let cy;
+	/** Crash path to re-apply after a graph re-render (survives refresh while an error is shown). */
+	let pendingErrorPath = null;
 
 	function themeColor(name, fallback) {
 		const value = getComputedStyle(document.body).getPropertyValue(name).trim();
@@ -110,6 +115,38 @@
 						'height': 20,
 					},
 				},
+				{
+					selector: 'node.error-node',
+					style: {
+						'background-color': '#f14c4c',
+						'border-width': 3,
+						'border-color': '#f14c4c',
+						'color': '#f14c4c',
+						'font-weight': 'bold',
+						'z-index': 100,
+					},
+				},
+				{
+					selector: 'node.error-top',
+					style: {
+						'background-color': '#f14c4c',
+						'border-width': 4,
+						'border-color': '#ffcf3f',
+						'width': 24,
+						'height': 24,
+						'z-index': 101,
+					},
+				},
+				{
+					selector: 'edge.error-edge',
+					style: {
+						'width': 3,
+						'line-color': '#f14c4c',
+						'target-arrow-color': '#f14c4c',
+						'line-style': 'dashed',
+						'z-index': 100,
+					},
+				},
 			],
 			layout: {
 				name: 'cose',
@@ -128,6 +165,64 @@
 		if (graph.activeId) {
 			focusNode(graph.activeId, false);
 		}
+		// A crash may have been highlighted before this (re-)render — re-apply it to the fresh graph.
+		if (pendingErrorPath) {
+			applyErrorPath(pendingErrorPath);
+		}
+	}
+
+	/** Highlights the crash stack path in red: nodes for each frame + dashed edges linking them. */
+	function applyErrorPath(errorPath) {
+		if (!cy) {
+			return;
+		}
+		clearErrorHighlight();
+		const frames = (errorPath.frames || []).filter(frame => {
+			const node = cy.getElementById(frame.id);
+			return node && !node.empty();
+		});
+		if (frames.length === 0) {
+			return;
+		}
+		frames.forEach((frame, index) => {
+			const node = cy.getElementById(frame.id);
+			node.addClass(index === 0 ? 'error-top error-node' : 'error-node');
+			// Draw a dashed trace edge from this frame to its caller (the next frame) so the
+			// broken data-flow path reads as one connected red line, even without an import edge.
+			const caller = frames[index + 1];
+			if (caller && caller.id !== frame.id) {
+				const traceId = 'trace:' + caller.id + '->' + frame.id;
+				if (cy.getElementById(traceId).empty()) { // recursion can repeat a caller->callee pair
+					cy.add({
+						group: 'edges',
+						data: { id: traceId, source: caller.id, target: frame.id },
+						classes: 'error-edge trace-edge',
+					});
+				}
+			}
+		});
+
+		const message = errorPath.message || 'Unhandled exception';
+		const top = frames[0];
+		errorTextEl.textContent = message + '  —  ' + top.id + ':' + top.line;
+		errorBannerEl.classList.remove('hidden');
+
+		const topNode = cy.getElementById(top.id);
+		cy.animate({ center: { eles: topNode }, zoom: Math.max(cy.zoom(), 0.8), duration: 300 });
+	}
+
+	function clearErrorHighlight() {
+		if (!cy) {
+			return;
+		}
+		cy.remove('.trace-edge');
+		cy.elements().removeClass('error-node error-top error-edge');
+	}
+
+	function clearErrorPath() {
+		pendingErrorPath = null;
+		clearErrorHighlight();
+		errorBannerEl.classList.add('hidden');
 	}
 
 	function focusNode(id, animate) {
@@ -155,6 +250,10 @@
 			cy.fit(undefined, 20);
 		}
 	});
+	errorDismissEl.addEventListener('click', () => {
+		clearErrorPath();
+		vscode.postMessage({ type: 'clearErrors' });
+	});
 
 	window.addEventListener('resize', () => {
 		if (cy) {
@@ -174,6 +273,13 @@
 				break;
 			case 'focus':
 				focusNode(message.id, true);
+				break;
+			case 'errorPath':
+				pendingErrorPath = { message: message.message, frames: message.frames };
+				applyErrorPath(pendingErrorPath);
+				break;
+			case 'clearErrors':
+				clearErrorPath();
 				break;
 			case 'error':
 				statusEl.textContent = 'Analysis failed: ' + message.message;

@@ -8,11 +8,19 @@
 
 import * as vscode from 'vscode';
 import { DependencyAnalyzer } from './analyzers/dependencyAnalyzer';
+import { ErrorPath } from './debugErrorTracker';
 
 type WebviewRequest =
 	| { type: 'ready' }
 	| { type: 'refresh' }
-	| { type: 'open'; id: string };
+	| { type: 'open'; id: string }
+	| { type: 'clearErrors' };
+
+/** A crash frame mapped onto the graph: node id (present in the current graph) + source line. */
+interface ErrorPathFrame {
+	readonly id: string;
+	readonly line: number;
+}
 
 export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
 
@@ -97,7 +105,53 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 				}
 				break;
 			}
+			case 'clearErrors':
+				this.clearErrorPath();
+				break;
 		}
+	}
+
+	/**
+	 * Lights up the crash path in red on the graph: reveals the view, ensures the graph is
+	 * built, maps each stack frame to a node and posts the ordered path to the webview.
+	 */
+	async showErrorPath(error: ErrorPath): Promise<void> {
+		// Reveal the graph so the red path is actually visible when the app crashes.
+		try {
+			await vscode.commands.executeCommand(`${GraphViewProvider.viewType}.focus`);
+		} catch {
+			// view container not available (e.g. no workspace) — nothing to reveal
+		}
+		if (!this.view) {
+			return;
+		}
+		if (this.knownNodeIds.size === 0) {
+			await this.refresh();
+		}
+
+		const frames: ErrorPathFrame[] = [];
+		let previousId: string | undefined;
+		for (const frame of error.frames) {
+			if (!frame.path) {
+				continue; // framework / anonymous frame — not a workspace file
+			}
+			const nodeId = this.toNodeId(vscode.Uri.file(frame.path));
+			if (!nodeId || !this.knownNodeIds.has(nodeId) || nodeId === previousId) {
+				continue; // outside the workspace, not in the graph, or a duplicate of the frame above
+			}
+			frames.push({ id: nodeId, line: frame.line });
+			previousId = nodeId;
+		}
+
+		if (frames.length === 0) {
+			return; // crash happened entirely outside the analyzed workspace — nothing to highlight
+		}
+		this.post({ type: 'errorPath', message: error.message, frames });
+	}
+
+	/** Clears any crash-path highlight from the graph. */
+	clearErrorPath(): void {
+		this.post({ type: 'clearErrors' });
 	}
 
 	private onActiveEditorChanged(editor: vscode.TextEditor | undefined): void {
@@ -165,6 +219,11 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 <body>
 	<div id="status">Analyzing workspace…</div>
 	<div id="warning" class="hidden"></div>
+	<div id="errorBanner" class="hidden">
+		<span id="errorIcon">&#x26A0;</span>
+		<span id="errorText"></span>
+		<button id="errorDismiss" title="Clear crash highlight">&#x2715;</button>
+	</div>
 	<div id="toolbar" class="hidden">
 		<span id="counts"></span>
 		<button id="fit" title="Fit graph to view">Fit</button>
