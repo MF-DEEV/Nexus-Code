@@ -60,6 +60,22 @@
 	align-items: center;
 }
 
+/* Narrow side bar: collapse tabs to icon-only. NEXUS PATCH */
+.explorer-viewlet > .nexus-view-tabs.nexus-narrow {
+	padding: 0 4px;
+}
+
+.explorer-viewlet > .nexus-view-tabs.nexus-narrow .nexus-view-tab {
+	flex: 1 1 0;
+	justify-content: center;
+	gap: 0;
+	padding: 0 4px;
+}
+
+.explorer-viewlet > .nexus-view-tabs.nexus-narrow .nexus-view-tab .nexus-view-tab-label {
+	display: none;
+}
+
 /* --- Explorer viewlet --- */
 .explorer-folders-view,
 .explorer-folders-view {

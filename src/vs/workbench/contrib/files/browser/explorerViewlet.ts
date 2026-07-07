@@ -156,6 +156,8 @@ export class ExplorerViewletViewsContribution extends Disposable implements IWor
 // NEXUS PATCH
 const NEXUS_GRAPH_VIEW_ID = 'nexusGraph.view';
 const NEXUS_VIEW_TABS_HEIGHT = 35;
+// Below this side bar width the view tabs collapse to icon-only (labels hidden). NEXUS PATCH
+const NEXUS_VIEW_TABS_NARROW_WIDTH = 200;
 
 export class ExplorerViewPaneContainer extends ViewPaneContainer {
 
@@ -197,6 +199,7 @@ export class ExplorerViewPaneContainer extends ViewPaneContainer {
 	override layout(dimension: Dimension): void {
 		this.nexusLastDimension = dimension;
 		const tabsHeight = this.nexusTabsShown ? NEXUS_VIEW_TABS_HEIGHT : 0;
+		this.nexusViewTabs?.classList.toggle('nexus-narrow', dimension.width < NEXUS_VIEW_TABS_NARROW_WIDTH);
 		super.layout(new Dimension(dimension.width, Math.max(0, dimension.height - tabsHeight)));
 	}
 
