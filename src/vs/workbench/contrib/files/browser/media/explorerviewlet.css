@@ -22,32 +22,40 @@
 	align-items: stretch;
 	height: 35px;
 	padding: 0 8px;
+	overflow: hidden;
 	border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border, transparent);
 }
 
 .explorer-viewlet > .nexus-view-tabs .nexus-view-tab {
+	flex: 0 0 auto;
 	display: flex;
 	align-items: center;
 	gap: 6px;
 	height: 100%;
 	padding: 0 10px;
+	white-space: nowrap;
 	cursor: pointer;
 	user-select: none;
 	font-size: 11px;
 	text-transform: uppercase;
 	letter-spacing: 0.02em;
 	color: var(--vscode-panelTitle-inactiveForeground);
-	border-bottom: 1px solid transparent;
+	border-bottom: 2px solid transparent;
 	outline-offset: -1px;
 }
 
 .explorer-viewlet > .nexus-view-tabs .nexus-view-tab:hover {
 	color: var(--vscode-panelTitle-activeForeground);
+	background-color: var(--vscode-list-hoverBackground);
 }
 
 .explorer-viewlet > .nexus-view-tabs .nexus-view-tab.checked {
-	color: var(--vscode-panelTitle-activeForeground);
-	border-bottom-color: var(--vscode-panelTitle-activeBorder, var(--vscode-focusBorder));
+	color: #ffffff;
+	border-bottom-color: #ffffff;
+}
+
+.explorer-viewlet > .nexus-view-tabs .nexus-view-tab.checked .nexus-view-tab-icon {
+	color: #ffffff;
 }
 
 .explorer-viewlet > .nexus-view-tabs .nexus-view-tab:focus-visible {
