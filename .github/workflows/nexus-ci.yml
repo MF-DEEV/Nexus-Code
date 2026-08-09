@@ -12,7 +12,10 @@ on:
     branches:
       - main
 
-permissions: {}
+# Upstream workflows run with no permissions at all, which works only because
+# microsoft/vscode is public. This repository is private, so checkout needs to read it.
+permissions:
+  contents: read
 
 jobs:
   checks:
