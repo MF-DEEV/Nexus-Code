@@ -22,6 +22,13 @@ interface ErrorPathFrame {
 	readonly line: number;
 }
 
+/** How long to wait for a freshly revealed webview view to resolve before giving up. */
+const VIEW_RESOLVE_TIMEOUT_MS = 5000;
+
+function delay(milliseconds: number): Promise<void> {
+	return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
 export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	static readonly viewType = 'nexusGraph.view';
@@ -31,6 +38,9 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 	private knownNodeIds = new Set<string>();
 	private visibilitySub: vscode.Disposable | undefined;
+	private lastErrorPath: { message: string; frames: ErrorPathFrame[] } | undefined;
+	private signalViewResolved: (() => void) | undefined;
+	private readonly viewResolved = new Promise<void>(resolve => { this.signalViewResolved = resolve; });
 	private readonly disposables: vscode.Disposable[] = [];
 
 	constructor(
@@ -56,6 +66,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
 		this.view = webviewView;
+		this.signalViewResolved?.();
 		webviewView.webview.options = {
 			enableScripts: true,
 			localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media')],
@@ -89,6 +100,11 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	private async onMessage(message: WebviewRequest): Promise<void> {
 		switch (message.type) {
 			case 'ready':
+				await this.refresh();
+				if (this.lastErrorPath) {
+					this.post({ type: 'errorPath', ...this.lastErrorPath });
+				}
+				break;
 			case 'refresh':
 				await this.refresh();
 				break;
@@ -122,6 +138,11 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		} catch {
 			// view container not available (e.g. no workspace) — nothing to reveal
 		}
+		// Revealing a never-opened view resolves its webview asynchronously, so the first
+		// crash of a session would otherwise find no view to post to.
+		if (!this.view) {
+			await Promise.race([this.viewResolved, delay(VIEW_RESOLVE_TIMEOUT_MS)]);
+		}
 		if (!this.view) {
 			return;
 		}
@@ -146,11 +167,13 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		if (frames.length === 0) {
 			return; // crash happened entirely outside the analyzed workspace — nothing to highlight
 		}
-		this.post({ type: 'errorPath', message: error.message, frames });
+		this.lastErrorPath = { message: error.message, frames };
+		this.post({ type: 'errorPath', ...this.lastErrorPath });
 	}
 
 	/** Clears any crash-path highlight from the graph. */
 	clearErrorPath(): void {
+		this.lastErrorPath = undefined;
 		this.post({ type: 'clearErrors' });
 	}
 
