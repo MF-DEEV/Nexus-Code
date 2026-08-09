@@ -5,7 +5,11 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { analyzePorts, stripNonCode } from '../../common/nodeCode.js';
+import { analyzePorts, INodeCode, relateNodes, stripNonCode } from '../../common/nodeCode.js';
+
+function node(name: string, inputs: string[], outputs: string[]): INodeCode {
+	return { id: name, name, startLineNumber: 1, endLineNumber: 2, inputs, outputs, collapsed: true };
+}
 
 suite('Nexus - Node-Code ports', () => {
 
@@ -63,6 +67,37 @@ suite('Nexus - Node-Code ports', () => {
 		assert.deepStrictEqual(analyzePorts(before, selection, after), {
 			inputs: ['response'],
 			outputs: ['status', 'body'],
+		});
+	});
+
+	test('a node reading what the selection produces is downstream, one feeding it is upstream', () => {
+		const loader = node('loader', [], ['rows']);
+		const mapper = node('mapper', ['rows'], ['users']);
+		const renderer = node('renderer', ['users'], []);
+		const unrelated = node('logger', ['clock'], ['line']);
+		const all = [loader, mapper, renderer, unrelated];
+
+		const relations = all.map(candidate => ({
+			name: candidate.name,
+			...relateNodes(candidate, mapper, all),
+			matchedPorts: [...relateNodes(candidate, mapper, all).matchedPorts],
+		}));
+
+		assert.deepStrictEqual(relations, [
+			{ name: 'loader', relation: 'upstream', matchedPorts: ['rows'] },
+			{ name: 'mapper', relation: 'selected', matchedPorts: ['rows', 'users'] },
+			{ name: 'renderer', relation: 'downstream', matchedPorts: ['users'] },
+			{ name: 'logger', relation: 'none', matchedPorts: [] },
+		]);
+	});
+
+	test('with nothing selected every node is unrelated', () => {
+		const first = node('first', [], ['value']);
+		const second = node('second', ['value'], []);
+
+		assert.deepStrictEqual(relateNodes(second, undefined, [first, second]), {
+			relation: 'none',
+			matchedPorts: new Set(),
 		});
 	});
 

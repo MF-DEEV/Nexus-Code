@@ -20,6 +20,61 @@ export interface INodeCodePorts {
 	readonly outputs: string[];
 }
 
+/** How a node stands to the currently selected one. */
+export type NodeCodeRelation = 'none' | 'selected' | 'upstream' | 'downstream';
+
+/** The ports a node shares with the selected one, and on which side of it they sit. */
+export interface INodeCodeRelation {
+	readonly relation: NodeCodeRelation;
+	readonly matchedPorts: ReadonlySet<string>;
+}
+
+export const NO_RELATION: INodeCodeRelation = { relation: 'none', matchedPorts: new Set() };
+
+function intersect(left: readonly string[], right: readonly string[]): Set<string> {
+	const other = new Set(right);
+	return new Set(left.filter(name => other.has(name)));
+}
+
+/**
+ * Relates a node to the selected one by the names crossing their boundaries: a node that reads
+ * what the selection produces sits downstream, one that produces what the selection reads sits
+ * upstream. The selected node reports every name that takes part in either direction.
+ */
+export function relateNodes(node: INodeCode, selected: INodeCode | undefined, all: readonly INodeCode[]): INodeCodeRelation {
+	if (!selected) {
+		return NO_RELATION;
+	}
+
+	if (node.id === selected.id) {
+		const matchedPorts = new Set<string>();
+		for (const other of all) {
+			if (other.id === selected.id) {
+				continue;
+			}
+			for (const name of intersect(selected.outputs, other.inputs)) {
+				matchedPorts.add(name);
+			}
+			for (const name of intersect(selected.inputs, other.outputs)) {
+				matchedPorts.add(name);
+			}
+		}
+		return { relation: 'selected', matchedPorts };
+	}
+
+	const consumes = intersect(node.inputs, selected.outputs);
+	if (consumes.size > 0) {
+		return { relation: 'downstream', matchedPorts: consumes };
+	}
+
+	const produces = intersect(node.outputs, selected.inputs);
+	if (produces.size > 0) {
+		return { relation: 'upstream', matchedPorts: produces };
+	}
+
+	return NO_RELATION;
+}
+
 const IDENTIFIER = /(\.\s*)?\b([A-Za-z_$][\w$]*)\b/g;
 
 const DECLARATION_PATTERNS = [

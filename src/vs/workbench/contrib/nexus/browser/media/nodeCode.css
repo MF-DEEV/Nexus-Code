@@ -131,9 +131,50 @@
 	color: var(--vscode-editor-background);
 }
 
+.monaco-editor .nexus-node-code.is-selected {
+	border-color: var(--vscode-focusBorder);
+	border-left-color: var(--vscode-focusBorder);
+	box-shadow: 0 0 0 1px var(--vscode-focusBorder) inset;
+}
+
+.monaco-editor .nexus-node-code.is-upstream {
+	border-left-color: var(--vscode-charts-blue, var(--vscode-focusBorder));
+}
+
+.monaco-editor .nexus-node-code.is-downstream {
+	border-left-color: var(--vscode-charts-green, var(--vscode-focusBorder));
+}
+
+.monaco-editor .nexus-node-code.is-upstream,
+.monaco-editor .nexus-node-code.is-downstream,
+.monaco-editor .nexus-node-code.is-selected {
+	opacity: 1;
+}
+
+.monaco-editor .nexus-node-code-port.is-matched {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+	font-weight: 600;
+}
+
 .monaco-editor .margin-view-overlays .nexus-node-code-margin {
 	width: 3px !important;
 	margin-left: 3px;
 	background-color: var(--vscode-focusBorder);
 	opacity: 0.6;
+}
+
+.monaco-editor .margin-view-overlays .nexus-node-code-margin.is-selected {
+	width: 4px !important;
+	opacity: 1;
+}
+
+.monaco-editor .margin-view-overlays .nexus-node-code-margin.is-upstream {
+	background-color: var(--vscode-charts-blue, var(--vscode-focusBorder));
+	opacity: 1;
+}
+
+.monaco-editor .margin-view-overlays .nexus-node-code-margin.is-downstream {
+	background-color: var(--vscode-charts-green, var(--vscode-focusBorder));
+	opacity: 1;
 }

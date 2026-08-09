@@ -14,18 +14,27 @@ import { ModelDecorationOptions } from '../../../../editor/common/model/textMode
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { localize } from '../../../../nls.js';
-import { analyzePorts, INodeCode } from '../common/nodeCode.js';
+import { analyzePorts, INodeCode, NodeCodeRelation, relateNodes } from '../common/nodeCode.js';
 import { INodeCodeBlock, renderNodeCodeBlock } from './nodeCodeBlock.js';
 import { NodeCodeZone } from './nodeCodeZone.js';
 
 const STORAGE_PREFIX = 'nexus.nodeCode:';
 const MAX_NAME_LENGTH = 48;
 
-const NODE_MARKER = ModelDecorationOptions.register({
-	description: 'nexus-node-code-marker',
-	stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
-	linesDecorationsClassName: 'nexus-node-code-margin',
-});
+function marker(modifier: string): ModelDecorationOptions {
+	return ModelDecorationOptions.register({
+		description: 'nexus-node-code-marker',
+		stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+		linesDecorationsClassName: `nexus-node-code-margin${modifier}`,
+	});
+}
+
+const MARKERS_BY_RELATION: Record<NodeCodeRelation, ModelDecorationOptions> = {
+	none: marker(''),
+	selected: marker(' is-selected'),
+	upstream: marker(' is-upstream'),
+	downstream: marker(' is-downstream'),
+};
 
 const NODE_TRACKER = ModelDecorationOptions.register({
 	description: 'nexus-node-code-range',
@@ -46,6 +55,7 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 	}
 
 	private nodes: INodeCode[] = [];
+	private selectedId: string | undefined;
 	private zoneIds: string[] = [];
 	private readonly ranges: IEditorDecorationsCollection;
 	private readonly markers: IEditorDecorationsCollection;
@@ -131,6 +141,9 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 
 	private remove(node: INodeCode): void {
 		this.nodes = this.nodes.filter(candidate => candidate !== node);
+		if (this.selectedId === node.id) {
+			this.selectedId = undefined;
+		}
 		this.persist();
 		this.render();
 	}
@@ -280,19 +293,35 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 			range: new Range(node.startLineNumber, 1, node.endLineNumber, model.getLineMaxColumn(node.endLineNumber)),
 			options: NODE_TRACKER,
 		})));
+		const selected = this.nodes.find(candidate => candidate.id === this.selectedId);
 		this.markers.set(this.nodes.filter(node => !node.collapsed).map(node => ({
 			range: new Range(node.startLineNumber, 1, node.endLineNumber, model.getLineMaxColumn(node.endLineNumber)),
-			options: NODE_MARKER,
+			options: MARKERS_BY_RELATION[relateNodes(node, selected, this.nodes).relation],
 		})));
 	}
 
 	private createBlock(node: INodeCode): INodeCodeBlock {
+		const selected = this.nodes.find(candidate => candidate.id === this.selectedId);
 		return renderNodeCodeBlock(node, {
 			onExpand: () => this.toggle(node),
 			onRemove: () => this.remove(node),
 			onEditPorts: () => void this.editPorts(node),
 			onRename: name => this.rename(node, name),
-		});
+			onSelect: () => this.select(node),
+		}, relateNodes(node, selected, this.nodes));
+	}
+
+	/** Clicking a node lights up the nodes on either side of its data flow; clicking it again clears. */
+	private select(node: INodeCode): void {
+		this.selectedId = this.selectedId === node.id ? undefined : node.id;
+		this.render();
+	}
+
+	clearSelection(): void {
+		if (this.selectedId !== undefined) {
+			this.selectedId = undefined;
+			this.render();
+		}
 	}
 }
 

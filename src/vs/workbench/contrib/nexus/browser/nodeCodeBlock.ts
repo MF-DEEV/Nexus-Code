@@ -8,13 +8,14 @@ import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
-import { INodeCode } from '../common/nodeCode.js';
+import { INodeCode, INodeCodeRelation, NO_RELATION } from '../common/nodeCode.js';
 
 export interface INodeCodeBlockCallbacks {
 	readonly onExpand: () => void;
 	readonly onRemove: () => void;
 	readonly onEditPorts: () => void;
 	readonly onRename: (name: string) => void;
+	readonly onSelect: () => void;
 }
 
 export interface INodeCodeBlock extends IDisposable {
@@ -22,22 +23,27 @@ export interface INodeCodeBlock extends IDisposable {
 	readonly heightInLines: number;
 }
 
-function appendPorts(container: HTMLElement, label: string, names: string[], className: string): void {
+function appendPorts(container: HTMLElement, label: string, names: string[], className: string, matched: ReadonlySet<string>): void {
 	if (names.length === 0) {
 		return;
 	}
 	const group = append(container, $('.nexus-node-code-ports-group'));
 	append(group, $('span.nexus-node-code-ports-label')).textContent = label;
 	for (const name of names) {
-		append(group, $(`span.nexus-node-code-port.${className}`)).textContent = name;
+		const port = append(group, $(`span.nexus-node-code-port.${className}`));
+		port.textContent = name;
+		port.classList.toggle('is-matched', matched.has(name));
 	}
 }
 
 /** Builds the block that stands in for a collapsed range: title, ports and its actions. */
-export function renderNodeCodeBlock(node: INodeCode, callbacks: INodeCodeBlockCallbacks): INodeCodeBlock {
+export function renderNodeCodeBlock(node: INodeCode, callbacks: INodeCodeBlockCallbacks, relation: INodeCodeRelation = NO_RELATION): INodeCodeBlock {
 	const store = new DisposableStore();
 	const domNode = $('.nexus-node-code-overlay');
 	const card = append(domNode, $('.nexus-node-code'));
+	if (relation.relation !== 'none') {
+		card.classList.add(`is-${relation.relation}`);
+	}
 
 	const header = append(card, $('.nexus-node-code-header'));
 
@@ -103,12 +109,13 @@ export function renderNodeCodeBlock(node: INodeCode, callbacks: INodeCodeBlockCa
 	}));
 
 	const ports = append(card, $('.nexus-node-code-ports'));
-	appendPorts(ports, localize('nexus.nodeCode.inputs', "in"), node.inputs, 'is-input');
-	appendPorts(ports, localize('nexus.nodeCode.outputs', "out"), node.outputs, 'is-output');
+	appendPorts(ports, localize('nexus.nodeCode.inputs', "in"), node.inputs, 'is-input', relation.matchedPorts);
+	appendPorts(ports, localize('nexus.nodeCode.outputs', "out"), node.outputs, 'is-output', relation.matchedPorts);
 	if (node.inputs.length === 0 && node.outputs.length === 0) {
 		append(ports, $('span.nexus-node-code-ports-empty')).textContent = localize('nexus.nodeCode.noPorts', "no detected inputs or outputs");
 	}
 
+	store.add(addDisposableListener(card, EventType.CLICK, () => callbacks.onSelect()));
 	store.add(addDisposableListener(card, EventType.DBLCLICK, () => callbacks.onExpand()));
 
 	return {
