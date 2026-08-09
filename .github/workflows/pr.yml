@@ -1,10 +1,9 @@
 name: Code OSS
 
+# NEXUS PATCH: manual only — the upstream build/smoke pipeline compiles the Copilot Chat
+# extension, which this fork removed. Nexus CI covers compile, lint and the unit suites.
 on:
-  pull_request:
-    branches:
-      - main
-      - 'release/*'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

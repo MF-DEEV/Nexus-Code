@@ -1,6 +1,9 @@
 name: Prevent engineering system changes in PRs
 
-on: pull_request
+# NEXUS PATCH: manual only — this guard exists to stop PRs touching microsoft/vscode's
+# engineering system, which is exactly what this fork has to do.
+on:
+  workflow_dispatch:
 permissions: {}
 
 jobs:

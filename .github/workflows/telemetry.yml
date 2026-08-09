@@ -1,5 +1,8 @@
 name: 'Telemetry'
-on: pull_request
+# NEXUS PATCH: manual only — telemetry is stripped from this fork, and the job cannot even
+# check out a private repository with the upstream's empty permissions.
+on:
+  workflow_dispatch:
 permissions: {}
 jobs:
   check-metadata:
