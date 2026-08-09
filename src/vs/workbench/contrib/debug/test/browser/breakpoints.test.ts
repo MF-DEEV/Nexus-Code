@@ -246,6 +246,24 @@ suite('Debug - Breakpoints', () => {
 		assert.strictEqual(exceptionBreakpoints[2].label, 'ALL');
 	});
 
+	// NEXUS PATCH
+	test('uncaught exception filters default to enabled, caught ones do not', () => {
+		model.setExceptionBreakpointsForSession('session-id-nexus', [
+			{ filter: 'uncaught', label: 'UNCAUGHT' },
+			{ filter: 'user-unhandled', label: 'USER UNHANDLED' },
+			{ filter: 'all', label: 'ALL' },
+			{ filter: 'caught', label: 'CAUGHT' },
+		]);
+
+		const enabledByFilter = new Map(model.getExceptionBreakpointsForSession('session-id-nexus').map(bp => [bp.filter, bp.enabled]));
+		assert.deepStrictEqual(Object.fromEntries(enabledByFilter), {
+			uncaught: true,
+			'user-unhandled': true,
+			all: false,
+			caught: false,
+		});
+	});
+
 	test('exception breakpoints multiple sessions', () => {
 		let eventCount = 0;
 		disposables.add(model.onDidChangeBreakpoints(() => eventCount++));

@@ -19,7 +19,7 @@ import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/w
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IContextKeyService, IContextKey, ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { IViewsRegistry, IViewDescriptor, Extensions, ViewContainer, IViewContainersRegistry, ViewContainerLocation, IViewDescriptorService, ViewContentGroups } from '../../../common/views.js';
+import { IViewsRegistry, IViewDescriptor, Extensions, ViewContainer, IViewContainersRegistry, ViewContainerLocation, IViewDescriptorService, ViewContentGroups, IAddedViewDescriptorRef } from '../../../common/views.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
@@ -36,7 +36,7 @@ import { AddRootFolderAction, OpenFolderAction, OpenFolderViaWorkspaceAction } f
 import { OpenRecentAction } from '../../../browser/actions/windowActions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
-import { $, addDisposableListener, append, clearNode, Dimension, EventType, isMouseEvent } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, Dimension, EventType, getWindow, isMouseEvent } from '../../../../base/browser/dom.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 
@@ -166,6 +166,7 @@ export class ExplorerViewPaneContainer extends ViewPaneContainer {
 	private nexusViewTabs: HTMLElement | undefined; // NEXUS PATCH
 	private nexusLastDimension: Dimension | undefined; // NEXUS PATCH
 	private nexusTabsShown = false; // NEXUS PATCH
+	private nexusApplyingViewSelection = false; // NEXUS PATCH
 	private readonly nexusTabButtons = new Map<string, HTMLElement>(); // NEXUS PATCH
 	private readonly nexusTabDisposables = this._register(new DisposableStore()); // NEXUS PATCH
 
@@ -205,17 +206,19 @@ export class ExplorerViewPaneContainer extends ViewPaneContainer {
 	}
 
 	// NEXUS PATCH
-	// Collapse the view tabs to icon-only as soon as the labels would no longer
-	// fit, so a label never gets clipped. Measured in the expanded state to keep
-	// the decision stable (no flicker) across resizes.
 	private nexusUpdateTabDensity(): void {
 		const tabs = this.nexusViewTabs;
 		if (!tabs || !this.nexusTabsShown) {
 			return;
 		}
 		tabs.classList.remove('nexus-narrow');
-		const overflows = tabs.scrollWidth > tabs.clientWidth - NEXUS_VIEW_TABS_NARROW_MARGIN;
-		tabs.classList.toggle('nexus-narrow', overflows);
+		let labelledWidth = 0;
+		for (const tab of tabs.children) {
+			labelledWidth += (tab as HTMLElement).offsetWidth;
+		}
+		const style = getWindow(tabs).getComputedStyle(tabs);
+		const available = tabs.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+		tabs.classList.toggle('nexus-narrow', labelledWidth > available - NEXUS_VIEW_TABS_NARROW_MARGIN);
 	}
 
 	// NEXUS PATCH
@@ -227,7 +230,7 @@ export class ExplorerViewPaneContainer extends ViewPaneContainer {
 
 		this._register(this.viewContainerModel.onDidChangeAllViewDescriptors(() => this.nexusUpdateViewTabs()));
 		this._register(this.viewContainerModel.onDidChangeActiveViewDescriptors(() => this.nexusUpdateActiveTab()));
-		this._register(this.viewContainerModel.onDidAddVisibleViewDescriptors(() => this.nexusUpdateActiveTab()));
+		this._register(this.viewContainerModel.onDidAddVisibleViewDescriptors(added => this.nexusOnViewsBecameVisible(added)));
 		this._register(this.viewContainerModel.onDidRemoveVisibleViewDescriptors(() => this.nexusUpdateActiveTab()));
 
 		this.nexusUpdateViewTabs();
@@ -283,13 +286,30 @@ export class ExplorerViewPaneContainer extends ViewPaneContainer {
 	}
 
 	// NEXUS PATCH
+	private nexusOnViewsBecameVisible(added: IAddedViewDescriptorRef[]): void {
+		if (this.nexusTabsShown && !this.nexusApplyingViewSelection) {
+			const tabbed = added.find(ref => ref.viewDescriptor.id === VIEW_ID || ref.viewDescriptor.id === NEXUS_GRAPH_VIEW_ID);
+			if (tabbed) {
+				this.nexusSelectView(tabbed.viewDescriptor.id);
+				return;
+			}
+		}
+		this.nexusUpdateActiveTab();
+	}
+
+	// NEXUS PATCH
 	private nexusSelectView(viewId: string): void {
 		const other = viewId === VIEW_ID ? NEXUS_GRAPH_VIEW_ID : VIEW_ID;
-		if (!this.viewContainerModel.isVisible(viewId)) {
-			this.viewContainerModel.setVisible(viewId, true);
-		}
-		if (this.viewContainerModel.isVisible(other)) {
-			this.viewContainerModel.setVisible(other, false);
+		this.nexusApplyingViewSelection = true;
+		try {
+			if (!this.viewContainerModel.isVisible(viewId)) {
+				this.viewContainerModel.setVisible(viewId, true);
+			}
+			if (this.viewContainerModel.isVisible(other)) {
+				this.viewContainerModel.setVisible(other, false);
+			}
+		} finally {
+			this.nexusApplyingViewSelection = false;
 		}
 		const view = this.getView(viewId);
 		view?.setExpanded(true);

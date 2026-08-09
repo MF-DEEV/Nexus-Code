@@ -18,6 +18,9 @@
 	const errorTextEl = document.getElementById('errorText');
 	const errorDismissEl = document.getElementById('errorDismiss');
 
+	/** Upper bound on the zoom used when framing a crash path, so a short path is not blown up. */
+	const MAX_ERROR_PATH_ZOOM = 1.5;
+
 	/** @type {any} */
 	let cy;
 	/** Crash path to re-apply after a graph re-render (survives refresh while an error is shown). */
@@ -207,8 +210,21 @@
 		errorTextEl.textContent = message + '  —  ' + top.id + ':' + top.line;
 		errorBannerEl.classList.remove('hidden');
 
-		const topNode = cy.getElementById(top.id);
-		cy.animate({ center: { eles: topNode }, zoom: Math.max(cy.zoom(), 0.8), duration: 300 });
+		// Frame the whole crash path, not just its top, so the broken flow is readable at a glance.
+		let pathNodes = cy.collection();
+		frames.forEach(frame => {
+			pathNodes = pathNodes.union(cy.getElementById(frame.id));
+		});
+		cy.animate({
+			fit: { eles: pathNodes, padding: 40 },
+			duration: 300,
+			complete: () => {
+				if (cy.zoom() > MAX_ERROR_PATH_ZOOM) {
+					cy.zoom(MAX_ERROR_PATH_ZOOM);
+					cy.center(pathNodes);
+				}
+			},
+		});
 	}
 
 	function clearErrorHighlight() {

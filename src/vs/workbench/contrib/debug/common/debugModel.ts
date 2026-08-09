@@ -1451,6 +1451,11 @@ interface IBreakpointModeInternal extends DebugProtocol.BreakpointMode {
 	firstFromDebugType: string;
 }
 
+// NEXUS PATCH
+// DAP filter ids that mean "break on an exception that nothing handles". Names differ per
+// adapter: js-debug uses 'uncaught', debugpy 'uncaught', C# 'user-unhandled'/'unhandled'.
+const NEXUS_UNCAUGHT_EXCEPTION_FILTERS = new Set(['uncaught', 'unhandled', 'user-unhandled', 'uncaughtExceptions']);
+
 export class DebugModel extends Disposable implements IDebugModel {
 
 	private sessions: IDebugSession[];
@@ -1728,6 +1733,11 @@ export class DebugModel extends Disposable implements IDebugModel {
 		return this.instructionBreakpoints;
 	}
 
+	// NEXUS PATCH
+	// Adapters ship the uncaught-exception filter switched off, so a crash never pauses and
+	// Nexus Graph's crash-path highlight never fires. Enable those filters on first sight;
+	// the user's own toggle is persisted per workspace and keeps winning afterwards. Filters
+	// that break on *caught* exceptions ('all', 'caught', 'raised') are deliberately untouched.
 	setExceptionBreakpointsForSession(sessionId: string, filters: DebugProtocol.ExceptionBreakpointsFilter[]): void {
 		if (!filters) {
 			return;
@@ -1742,7 +1752,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 				ebp = new ExceptionBreakpoint({
 					filter: d.filter,
 					label: d.label,
-					enabled: !!d.default,
+					enabled: !!d.default || NEXUS_UNCAUGHT_EXCEPTION_FILTERS.has(d.filter), // NEXUS PATCH
 					supportsCondition: !!d.supportsCondition,
 					description: d.description,
 					conditionDescription: d.conditionDescription,
