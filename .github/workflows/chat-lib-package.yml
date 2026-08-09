@@ -1,7 +1,8 @@
 name: chat-lib tests
 
+# NEXUS PATCH: manual only — this fork ships no bundled Copilot extension, so the job
+# fails at setup looking for extensions/copilot/.nvmrc.
 on:
-  pull_request:
   workflow_dispatch:
 
 permissions:

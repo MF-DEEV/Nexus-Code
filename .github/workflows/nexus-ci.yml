@@ -1,0 +1,100 @@
+name: Nexus CI
+
+on:
+  push:
+    branches:
+      - main
+      - feat/*
+      - fix/*
+      - chore/*
+      - ci/*
+  pull_request:
+    branches:
+      - main
+
+# Upstream workflows run with no permissions at all, which works only because
+# microsoft/vscode is public. This repository is private, so checkout needs to read it.
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Compile, lint and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+
+      - name: Compute node modules cache key
+        id: nodeModulesCacheKey
+        run: echo "value=$(node build/azure-pipelines/common/computeNodeModulesCacheKey.ts)" >> $GITHUB_OUTPUT
+
+      - name: Cache node modules
+        id: cacheNodeModules
+        uses: actions/cache@v5
+        with:
+          path: "**/node_modules"
+          key: ${{ runner.os }}-nexusNodeModules-${{ steps.nodeModulesCacheKey.outputs.value }}
+          restore-keys: ${{ runner.os }}-nexusNodeModules-
+
+      - name: Install system dependencies
+        if: ${{ steps.cacheNodeModules.outputs.cache-hit != 'true' }}
+        run: |
+          sudo apt update
+          sudo apt install -y libxkbfile-dev pkg-config libkrb5-dev libxss1
+
+      - name: Install dependencies
+        if: ${{ steps.cacheNodeModules.outputs.cache-hit != 'true' }}
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+        run: npm ci
+
+      # Cheap and specific: fails on a corrupt .ico or an in-app icon that paints its own ground.
+      - name: Validate branding assets
+        run: node build/nexus/validate-branding.ts
+
+      - name: Compile sources and built-in extensions
+        run: npm run compile
+
+      # The type-checker walks the whole tree; the runner's default heap is not enough for it.
+      - name: Check layering
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: npm run valid-layers-check
+
+      # --no-error-on-unmatched-pattern: not every branch carries every Nexus area yet.
+      - name: Lint Nexus code
+        run: |
+          npx eslint --no-error-on-unmatched-pattern \
+            src/vs/workbench/contrib/nexus \
+            extensions/nexus-ai/src \
+            extensions/nexus-graph/src \
+            extensions/nexus-graph/media/graph.js \
+            src/vs/workbench/contrib/files/browser/explorerViewlet.ts \
+            src/vs/workbench/contrib/debug/common/debugModel.ts
+
+      # Tests run against transpiled output, like upstream CI does: the mangling that
+      # `npm run compile` applies renames classes, and suites that assert on class names fail.
+      - name: Transpile for tests
+        run: npm run gulp transpile-client-esbuild transpile-extensions
+
+      - name: Unit tests (node)
+        run: npm run test-node
+
+      - name: Install Chromium for browser tests
+        run: npm run playwright-install
+
+      # Scoped to the areas Nexus owns or patches until the fork's full browser baseline is
+      # known to be green; widen the glob once it is.
+      - name: Unit tests (browser)
+        run: |
+          npm run test-browser-no-install -- \
+            --browser chromium \
+            --glob "**/vs/workbench/contrib/{nexus,debug,files}/test/**/*.test.js"
