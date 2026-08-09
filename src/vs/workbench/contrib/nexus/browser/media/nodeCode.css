@@ -1,0 +1,139 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.monaco-editor .nexus-node-code-overlay {
+	box-sizing: border-box;
+	padding: 2px 14px 2px 12px;
+	pointer-events: none;
+}
+
+.monaco-editor .nexus-node-code {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	gap: 2px;
+	box-sizing: border-box;
+	height: 100%;
+	padding: 4px 10px;
+	pointer-events: auto;
+	border: 1px solid var(--vscode-widget-border, var(--vscode-editorWidget-border));
+	border-left: 3px solid var(--vscode-focusBorder);
+	border-radius: 6px;
+	background-color: var(--vscode-editorWidget-background);
+	color: var(--vscode-editorWidget-foreground);
+	font-size: 12px;
+	overflow: hidden;
+	cursor: pointer;
+}
+
+.monaco-editor .nexus-node-code:hover {
+	border-color: var(--vscode-focusBorder);
+}
+
+.monaco-editor .nexus-node-code-header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.monaco-editor .nexus-node-code-title {
+	font-weight: 600;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.monaco-editor .nexus-node-code-rename {
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 1px 4px;
+	border: 1px solid var(--vscode-focusBorder);
+	border-radius: 3px;
+	background-color: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	font-family: inherit;
+	font-size: inherit;
+}
+
+.monaco-editor .nexus-node-code-lines {
+	flex: 0 0 auto;
+	opacity: 0.7;
+	font-size: 11px;
+}
+
+.monaco-editor .nexus-node-code-actions {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin-left: auto;
+}
+
+.monaco-editor .nexus-node-code-action {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: 4px;
+	color: inherit;
+	opacity: 0.75;
+	cursor: pointer;
+}
+
+.monaco-editor .nexus-node-code-action:hover {
+	opacity: 1;
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.monaco-editor .nexus-node-code-ports {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+.monaco-editor .nexus-node-code-ports-group {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+}
+
+.monaco-editor .nexus-node-code-ports-label {
+	opacity: 0.6;
+	font-size: 10px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.monaco-editor .nexus-node-code-ports-empty {
+	opacity: 0.5;
+	font-size: 11px;
+	font-style: italic;
+}
+
+.monaco-editor .nexus-node-code-port {
+	padding: 0 6px;
+	border-radius: 8px;
+	background-color: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+	font-size: 11px;
+	line-height: 16px;
+}
+
+.monaco-editor .nexus-node-code-port.is-output {
+	background-color: var(--vscode-charts-green, var(--vscode-badge-background));
+	color: var(--vscode-editor-background);
+}
+
+.monaco-editor .margin-view-overlays .nexus-node-code-margin {
+	width: 3px !important;
+	margin-left: 3px;
+	background-color: var(--vscode-focusBorder);
+	opacity: 0.6;
+}
