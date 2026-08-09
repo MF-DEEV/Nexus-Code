@@ -2,19 +2,23 @@
 
 > Dokument roboczy. Fazy są uporządkowane od fundamentu do pełnego produktu. Każda faza ma jasny cel, zakres i „definicję ukończenia" (Definition of Done). Nie zaczynamy fazy N+1 dopóki DoD fazy N nie jest spełniona — chyba że świadomie zdecydujemy inaczej.
 
-## Stan realizacji (aktualizacja: 2026-07-03)
+## Stan realizacji (aktualizacja: 2026-08-09)
 
 | Faza | Status | Uwagi |
 |---|---|---|
 | **0 — Fundament** | ✅ zrobione | Build ze źródeł działa na Windows (tag 1.126.0); runbook: `GETTING-STARTED.md` |
 | **1 — Rebranding** | ✅ zrobione* | Tożsamość „Nexus Code", Open VSX działa, telemetria wycięta z product.json, ikony placeholder. *Instalator `.exe` odłożony (niepotrzebny do rozwoju; pierwszy build był uruchomiony — patrz uwagi niżej) |
 | **2 — Panel AI + Ollama** | ✅ zrobione | `extensions/nexus-ai`; E2E potwierdzone: instalacja modelu z panelu + czat streaming (qwen2.5-coder:1.5b); prawy sidebar wyczyszczony z UI Copilota |
-| **3 — Graf architektury** | ✅ v1 zrobione | `extensions/nexus-graph`; analiza importów JS/TS, Cytoscape, sync graf↔edytor potwierdzony E2E. Polish otwarty: weryfikacja poprawki fit/resize, aliasy tsconfig, wydajność na dużych repo |
+| **3 — Graf architektury** | ✅ v1 zrobione | `extensions/nexus-graph`; analiza importów JS/TS, Cytoscape, sync graf↔edytor potwierdzony E2E. Polish otwarty: aliasy tsconfig, wydajność na dużych repo |
+| **3a — Zakładki Drzewo/Architektura** | ✅ zrobione | Zakładki w Sidebarze zamiast osobnych paneli; zwijanie do ikon przy wąskim pasku. E2E: etykiety przy 294 px, ikony przy 224/189 px, powrót bez zacięcia |
+| **3b — Visual Debugging** | ✅ v1 zrobione | Crash przy nieobsłużonym wyjątku maluje ścieżkę stosu na czerwono na grafie (`nexusGraph.highlightExceptions`). Działa od pierwszego uruchomienia — filtr „Uncaught Exceptions" włączony domyślnie łatką w rdzeniu. E2E na czystym profilu: `index.js → service.js → repo.js → db.js` |
 | **4 — Node-Code** | ⏸️ następne | Najtrudniejsza funkcja (view zones w rdzeniu Monaco) |
 | **5 — AI ↔ Graf/Node** | ⏸️ czeka | Po fazie 4 |
 | **6 — Dystrybucja** | ⏸️ czeka | Instalator, auto-update, code-signing |
 
-**Gdzie żyje kod:** fork `https://github.com/DEV-industry/vscode`, branch **`nexus`** (commity: `06a222cd` rebrand+AI, `ba9eea86` wycinka czatu Copilota, `c2c949eb` graf). Modyfikacje rdzenia oznaczone `NEXUS PATCH` (grep). Dokumentacja: to repo (`DEV-industry/Nexus-Code`).
+**Uwaga o Visual Debuggingu:** VS Code domyślnie **nie** zatrzymuje się na nieobsłużonych wyjątkach (filtr „Uncaught Exceptions" jest odznaczony), a bez zatrzymania adapter nie wysyła zdarzenia `stopped` i podświetlenie nigdy się nie odpala. Nexus Code włącza filtry typu „uncaught" domyślnie (`NEXUS PATCH` w `debugModel.ts`); filtry łapiące *obsłużone* wyjątki (`all`, `caught`, `raised`) zostają wyłączone, a własny wybór użytkownika jest zapisywany per workspace i ma pierwszeństwo.
+
+**Gdzie żyje kod:** samodzielne repo `https://github.com/DEV-industry/Nexus-Code`, trunk **`main`** (kod + dokumentacja razem; wywodzi się z `microsoft/vscode` tag 1.126.0 — commity: `06a222cd` rebrand+AI, `ba9eea86` wycinka czatu Copilota, `c2c949eb` graf). Praca idzie na gałęziach `feat/*` mergowanych do `main`. Modyfikacje rdzenia oznaczone `NEXUS PATCH` (grep).
 
 ## Zasady nadrzędne
 

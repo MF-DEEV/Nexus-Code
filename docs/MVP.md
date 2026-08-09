@@ -33,7 +33,7 @@ Odpowiada **Fazom 0–3** z roadmapy.
 
 ## Kryteria akceptacji MVP (Definition of Done)
 
-MVP jest gotowe, gdy **wszystkie** poniższe są prawdziwe na czystym Windowsie (stan: 2026-07-03):
+MVP jest gotowe, gdy **wszystkie** poniższe są prawdziwe na czystym Windowsie (stan: 2026-08-09):
 
 - [x] `npm install && npm run compile` przechodzi bez błędów; dev build startuje.
 - [ ] Powstaje instalator; po instalacji aplikacja uruchamia się jako **„Nexus Code"** z własną ikoną. *(jedyny otwarty punkt MVP — build instalatora uruchomiony, niedokończony/niezweryfikowany)*
@@ -45,7 +45,7 @@ MVP jest gotowe, gdy **wszystkie** poniższe są prawdziwe na czystym Windowsie 
 - [x] Można przeprowadzić rozmowę z modelem ze streamingiem odpowiedzi — offline.
 - [x] Do promptu trafia kontekst zaznaczonego kodu / aktywnego pliku.
 - [x] Dla przykładowego projektu JS/TS graf pokazuje realne zależności między plikami. *(zweryfikowane na extensions/nexus-ai: 5 plików, 4 zależności)*
-- [ ] Przełącznik Drzewo ↔ Graf działa. *(komenda „Toggle File Tree / Architecture Graph" zaimplementowana — brak testu użytkownika)*
+- [x] Przełącznik Drzewo ↔ Graf działa. *(zweryfikowane E2E na zakładkach w Sidebarze: klik przełącza widoki wyłącznie, zwijanie do ikon przy wąskim pasku)*
 - [x] Klik pliku w drzewie centruje węzeł na grafie; klik węzła otwiera plik w edytorze.
 
 ## Ryzyka MVP i jak je tniemy

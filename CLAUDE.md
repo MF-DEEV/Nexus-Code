@@ -20,7 +20,9 @@ The full vision, phased plan, and MVP scope are in `docs/ROADMAP.md` and `docs/M
 
 **What exists:**
 - `extensions/nexus-ai` — AI chat panel (secondary sidebar): Ollama behind a `ModelProvider` interface, model list, one-click model install with progress, streaming chat, editor context. E2E verified.
-- `extensions/nexus-graph` — dependency graph (activity bar): import-scan analyzer behind `DependencyAnalyzer`, vendored Cytoscape webview, two-way editor sync, `nexusGraph.*` settings. E2E verified.
+- `extensions/nexus-graph` — dependency graph (side bar): import-scan analyzer behind `DependencyAnalyzer`, vendored Cytoscape webview, two-way editor sync, `nexusGraph.*` settings. E2E verified.
+- Visual Debugging (`nexus-graph`): a DAP tracker requests the full stack on an exception stop and paints the crash path red on the graph. Needs the debugger to actually pause, so a core patch in `debugModel.ts` enables "uncaught"-style exception filters by default (VS Code ships them off).
+- Explorer/Architecture tabs (core patch in `explorerViewlet.ts`): the file tree and the graph are exclusive tabs in the side bar, collapsing to icons when the labels no longer fit.
 - Core patches, all marked **`NEXUS PATCH`** (grep for it): product.json identity/Open VSX, Copilot/defaultChatAgent removal guards (6+ files), chat UI hiding, hygiene/filters allowances, `code.bat` env hardening.
 - Conventions to keep: exact MS copyright header on new files (hygiene enforces), new JS files must be listed in `.eslint-allowed-javascript-files`, vendored libs need `build/filters.ts` + `.eslint-ignore` exclusions, don't commit lockfile drift.
 
