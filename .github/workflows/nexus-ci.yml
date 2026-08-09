@@ -63,7 +63,10 @@ jobs:
       - name: Compile sources and built-in extensions
         run: npm run compile
 
+      # The type-checker walks the whole tree; the runner's default heap is not enough for it.
       - name: Check layering
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: npm run valid-layers-check
 
       # --no-error-on-unmatched-pattern: not every branch carries every Nexus area yet.
