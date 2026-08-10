@@ -50,6 +50,11 @@
     },
     "commands": [
       {
+        "command": "nexusAi.mapFileIntoNodes",
+        "title": "Map This File into Nodes",
+        "category": "Nexus AI"
+      },
+      {
         "command": "nexusAi.filterGraph",
         "title": "Filter the Dependency Graph…",
         "category": "Nexus AI"

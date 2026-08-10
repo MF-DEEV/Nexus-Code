@@ -19,7 +19,7 @@ import { ModelProvider } from './providers/modelProvider';
 const PLAN_TIMEOUT_MS = 20000;
 
 /** The model used for planning: the configured one, else whatever is installed. */
-async function resolveModel(provider: ModelProvider): Promise<string | undefined> {
+export async function resolveModel(provider: ModelProvider): Promise<string | undefined> {
 	const configured = vscode.workspace.getConfiguration('nexusAi').get<string>('plan.model', '').trim();
 	if (configured) {
 		return configured;
