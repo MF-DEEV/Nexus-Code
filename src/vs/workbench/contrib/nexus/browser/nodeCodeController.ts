@@ -20,6 +20,8 @@ import { NodeCodeZone } from './nodeCodeZone.js';
 
 const STORAGE_PREFIX = 'nexus.nodeCode:';
 const MAX_NAME_LENGTH = 48;
+/** Long enough that a burst of typing settles into one write, short enough to survive a crash. */
+const SYNC_DEBOUNCE_MS = 500;
 
 function marker(modifier: string): ModelDecorationOptions {
 	return ModelDecorationOptions.register({
@@ -57,6 +59,7 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 	private nodes: INodeCode[] = [];
 	private selectedId: string | undefined;
 	private zoneIds: string[] = [];
+	private syncTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly ranges: IEditorDecorationsCollection;
 	private readonly markers: IEditorDecorationsCollection;
 	private readonly blocks = this._register(new DisposableStore());
@@ -72,12 +75,35 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 		this.markers = this.editor.createDecorationsCollection();
 
 		this._register(this.editor.onDidChangeModel(() => this.load()));
+		// Without this, editing above a node leaves storage pointing at the lines the node used
+		// to cover: the decorations move, but nothing writes the corrected range back.
+		this._register(this.editor.onDidChangeModelContent(() => this.scheduleSync()));
 		this.load();
 	}
 
 	override dispose(): void {
+		if (this.syncTimer !== undefined) {
+			clearTimeout(this.syncTimer);
+		}
+		// Decorations are the only live record of where the nodes are; once clearRendering()
+		// drops them the moved ranges are gone for good.
+		if (this.syncFromDecorations()) {
+			this.persist();
+		}
 		this.clearRendering();
 		super.dispose();
+	}
+
+	private scheduleSync(): void {
+		if (this.syncTimer !== undefined) {
+			clearTimeout(this.syncTimer);
+		}
+		this.syncTimer = setTimeout(() => {
+			this.syncTimer = undefined;
+			if (this.syncFromDecorations()) {
+				this.persist();
+			}
+		}, SYNC_DEBOUNCE_MS);
 	}
 
 	/** Collapses the current selection into a new node. */
@@ -114,8 +140,8 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 		});
 		this.nodes.sort((a, b) => a.startLineNumber - b.startLineNumber);
 
-		this.persist();
 		this.render();
+		this.persist();
 	}
 
 	/** Expands or collapses the node covering the given line, if any. */
@@ -132,8 +158,8 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 
 	private toggle(node: INodeCode): void {
 		node.collapsed = !node.collapsed;
-		this.persist();
 		this.render();
+		this.persist();
 		if (!node.collapsed) {
 			this.editor.revealLineInCenterIfOutsideViewport(node.startLineNumber);
 		}
@@ -144,14 +170,14 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 		if (this.selectedId === node.id) {
 			this.selectedId = undefined;
 		}
-		this.persist();
 		this.render();
+		this.persist();
 	}
 
 	private rename(node: INodeCode, name: string): void {
 		node.name = name.slice(0, MAX_NAME_LENGTH);
-		this.persist();
 		this.render();
+		this.persist();
 	}
 
 	private async editPorts(node: INodeCode): Promise<void> {
@@ -172,8 +198,8 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 
 		node.inputs = splitPorts(inputs);
 		node.outputs = splitPorts(outputs);
-		this.persist();
 		this.render();
+		this.persist();
 	}
 
 	private suggestName(model: ITextModel, startLineNumber: number, endLineNumber: number): string {
@@ -219,26 +245,34 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 		}
 	}
 
-	/** Pulls the live ranges back out of the decorations, dropping nodes whose code is gone. */
-	private syncFromDecorations(): void {
+	/**
+	 * Pulls the live ranges back out of the decorations, dropping nodes whose code is gone.
+	 * Returns whether anything moved, so the caller can decide to write it down.
+	 */
+	private syncFromDecorations(): boolean {
 		if (this.ranges.length !== this.nodes.length) {
-			return;
+			return false; // mid-mutation: the collection is rebuilt at the end of render()
 		}
 		const surviving: INodeCode[] = [];
+		let changed = false;
 		for (let index = 0; index < this.nodes.length; index++) {
 			const range = this.ranges.getRange(index);
-			if (!range) {
+			// Deleting every line a node covered leaves an empty range rather than removing the
+			// decoration, and an empty range is the one shape a real node can never have.
+			if (!range || (range.startLineNumber === range.endLineNumber && range.startColumn === range.endColumn)) {
+				changed = true;
 				continue;
 			}
 			const node = this.nodes[index];
+			if (node.startLineNumber !== range.startLineNumber || node.endLineNumber !== range.endLineNumber) {
+				changed = true;
+			}
 			node.startLineNumber = range.startLineNumber;
 			node.endLineNumber = range.endLineNumber;
 			surviving.push(node);
 		}
-		if (surviving.length !== this.nodes.length) {
-			this.nodes = surviving;
-			this.persist();
-		}
+		this.nodes = surviving;
+		return changed;
 	}
 
 	private clearRendering(): void {
