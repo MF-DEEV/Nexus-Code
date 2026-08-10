@@ -12,9 +12,11 @@
 | **3 — Graf architektury** | ✅ v1 zrobione | `extensions/nexus-graph`; analiza importów JS/TS, Cytoscape, sync graf↔edytor potwierdzony E2E. Polish otwarty: aliasy tsconfig, wydajność na dużych repo |
 | **3a — Zakładki Drzewo/Architektura** | ✅ zrobione | Zakładki w Sidebarze zamiast osobnych paneli; zwijanie do ikon przy wąskim pasku. E2E: etykiety przy 294 px, ikony przy 224/189 px, powrót bez zacięcia |
 | **3b — Visual Debugging** | ✅ v1 zrobione | Crash przy nieobsłużonym wyjątku maluje ścieżkę stosu na czerwono na grafie (`nexusGraph.highlightExceptions`). Działa od pierwszego uruchomienia — filtr „Uncaught Exceptions" włączony domyślnie łatką w rdzeniu. E2E na czystym profilu: `index.js → service.js → repo.js → db.js` |
-| **4 — Node-Code** | ⏸️ następne | Najtrudniejsza funkcja (view zones w rdzeniu Monaco) |
-| **5 — AI ↔ Graf/Node** | ⏸️ czeka | Po fazie 4 |
+| **4 — Node-Code** | ✅ v1 zrobione | `src/vs/workbench/contrib/nexus/`. `Ctrl+Alt+N` zwija zaznaczenie w blok, `Ctrl+Alt+M` przełącza Node pod kursorem; we/wy wykrywane heurystycznie i edytowalne; klik pokazuje relacje. Node'y zapisywane per plik w storage workspace. E2E potwierdzone, 8 testów jednostkowych |
+| **5 — AI ↔ Graf/Node** | ⏸️ następne | AI czytające graf i Node'y, filtrowanie grafu komendą, generowanie Nodów |
 | **6 — Dystrybucja** | ⏸️ czeka | Instalator, auto-update, code-signing |
+
+**Otwarte po Fazie 4 (v1 wystarcza, ale warto wrócić):** Node'y są odnajdywane po numerach linii z zapisu, więc edycja pliku poza Nexusem może je rozsynchronizować (w otwartym edytorze zakresy trzymają się na dekoracjach); heurystyka we/wy jest tekstowa, nie składniowa — dla JS/TS dałoby się ją oprzeć o TypeScript Language Service; brak zagnieżdżania Nodów (nakładające się zakresy są odrzucane).
 
 **Uwaga o Visual Debuggingu:** VS Code domyślnie **nie** zatrzymuje się na nieobsłużonych wyjątkach (filtr „Uncaught Exceptions" jest odznaczony), a bez zatrzymania adapter nie wysyła zdarzenia `stopped` i podświetlenie nigdy się nie odpala. Nexus Code włącza filtry typu „uncaught" domyślnie (`NEXUS PATCH` w `debugModel.ts`); filtry łapiące *obsłużone* wyjątki (`all`, `caught`, `raised`) zostają wyłączone, a własny wybór użytkownika jest zapisywany per workspace i ma pierwszeństwo.
 
@@ -94,7 +96,12 @@
 - Rozwijanie kodu pod spodem (Peek View / Zone Widget).
 - Podświetlanie relacji między Nodami po kliknięciu.
 
-**Definition of Done:** można zamienić zaznaczenie w Node, zwinąć/rozwinąć je, a Node pokazuje wejścia/wyjścia; relacje podświetlają się.
+**Definition of Done:** można zamienić zaznaczenie w Node, zwinąć/rozwinąć je, a Node pokazuje wejścia/wyjścia; relacje podświetlają się. — ✅ **spełnione**
+
+**Jak to zrobiono (dwie pułapki warte zapamiętania):**
+- Strefa widoku (view zone) zakotwiczona *nad* ukrytym zakresem i tak zwija się do zera — widoczność oceniana jest po linii **następnej** po kotwicy, czyli pierwszej ukrytej (`viewZones.ts:190`). Potrzebne `showInHiddenAreas`.
+- DOM przekazany wprost do strefy **nie dostaje kliknięć** — przechwytuje je `.view-lines`. Blok żyje więc w warstwie overlay, a pusta strefa tylko rezerwuje wysokość i podaje mu `onDomNodeTop`/`onComputedHeight`. Tak samo robi edytor diff dla swoich zwiniętych regionów.
+- Linie ukrywa `setHiddenAreas(ranges, this)` — kluczowane po źródle, więc folding działa równolegle, a nie zamiast.
 
 ---
 
