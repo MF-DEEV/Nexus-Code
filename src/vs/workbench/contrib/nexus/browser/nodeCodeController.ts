@@ -14,7 +14,8 @@ import { ModelDecorationOptions } from '../../../../editor/common/model/textMode
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { localize } from '../../../../nls.js';
-import { analyzePorts, INodeCode, NodeCodeRelation, relateNodes } from '../common/nodeCode.js';
+import { analyzePorts, INodeCode, INodeCodePorts, NodeCodeRelation, relateNodes } from '../common/nodeCode.js';
+import { INodeCodeCreateResult, INodeCodeCreateSpec, INodeCodeDto, toDto, validateCreateSpecs } from '../common/nodeCodeApi.js';
 import { INodeCodeBlock, renderNodeCodeBlock } from './nodeCodeBlock.js';
 import { NodeCodeZone } from './nodeCodeZone.js';
 
@@ -123,11 +124,7 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 			return; // overlapping nodes would fight over the same hidden lines
 		}
 
-		const ports = analyzePorts(
-			startLineNumber > 1 ? model.getValueInRange(new Range(1, 1, startLineNumber - 1, model.getLineMaxColumn(startLineNumber - 1))) : '',
-			model.getValueInRange(new Range(startLineNumber, 1, endLineNumber, model.getLineMaxColumn(endLineNumber))),
-			endLineNumber < model.getLineCount() ? model.getValueInRange(new Range(endLineNumber + 1, 1, model.getLineCount(), model.getLineMaxColumn(model.getLineCount()))) : ''
-		);
+		const ports = this.portsForRange(model, startLineNumber, endLineNumber);
 
 		this.nodes.push({
 			id: generateUuid(),
@@ -142,6 +139,96 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 
 		this.render();
 		this.persist();
+	}
+
+	/** The nodes of this editor's file, with the line numbers they actually occupy right now. */
+	getNodes(): INodeCodeDto[] {
+		this.syncFromDecorations();
+		return this.nodes.map(toDto);
+	}
+
+	/**
+	 * Creates a batch of nodes, or none of them. Half a batch applied over a file is worse than
+	 * a clean refusal, and the caller is usually acting on a model's proposal.
+	 */
+	createNodes(specs: readonly INodeCodeCreateSpec[]): INodeCodeCreateResult {
+		const model = this.editor.getModel();
+		if (!model) {
+			return { created: [], rejected: specs.map((_, index) => ({ index, reason: 'no file is open' })) };
+		}
+
+		this.syncFromDecorations();
+		const rejected = validateCreateSpecs(model.getLineCount(), this.nodes.map(toDto), specs);
+		if (rejected.length > 0) {
+			return { created: [], rejected };
+		}
+
+		const created: string[] = [];
+		for (const spec of specs) {
+			const ports = spec.inputs && spec.outputs
+				? { inputs: [...spec.inputs], outputs: [...spec.outputs] }
+				: this.portsForRange(model, spec.startLineNumber, spec.endLineNumber);
+			const node: INodeCode = {
+				id: generateUuid(),
+				name: (spec.name?.trim() || this.suggestName(model, spec.startLineNumber, spec.endLineNumber)).slice(0, MAX_NAME_LENGTH),
+				startLineNumber: spec.startLineNumber,
+				endLineNumber: spec.endLineNumber,
+				inputs: ports.inputs,
+				outputs: ports.outputs,
+				collapsed: spec.collapsed ?? true,
+			};
+			this.nodes.push(node);
+			created.push(node.id);
+		}
+		this.nodes.sort((a, b) => a.startLineNumber - b.startLineNumber);
+
+		this.render();
+		this.persist();
+		return { created, rejected: [] };
+	}
+
+	/** Removes nodes by id, returning how many actually went. Backs an undo of createNodes. */
+	removeNodes(ids: readonly string[]): number {
+		const wanted = new Set(ids);
+		const before = this.nodes.length;
+		this.nodes = this.nodes.filter(node => !wanted.has(node.id));
+		if (this.selectedId && wanted.has(this.selectedId)) {
+			this.selectedId = undefined;
+		}
+		if (this.nodes.length === before) {
+			return 0;
+		}
+		this.render();
+		this.persist();
+		return before - this.nodes.length;
+	}
+
+	/** Expands the node and brings it into view. False when there is no such node. */
+	revealNode(id: string): boolean {
+		const node = this.nodes.find(candidate => candidate.id === id);
+		if (!node) {
+			return false;
+		}
+		if (node.collapsed) {
+			this.toggle(node);
+		}
+		this.editor.revealLineInCenterIfOutsideViewport(node.startLineNumber);
+		this.editor.setSelection(new Range(node.startLineNumber, 1, node.startLineNumber, 1));
+		return true;
+	}
+
+	/** The model this controller is bound to, if any. */
+	getModel(): ITextModel | null {
+		return this.editor.getModel();
+	}
+
+	/** The ports a range would have, without creating anything. */
+	portsForRange(model: ITextModel, startLineNumber: number, endLineNumber: number): INodeCodePorts {
+		return analyzePorts(
+			startLineNumber > 1 ? model.getValueInRange(new Range(1, 1, startLineNumber - 1, model.getLineMaxColumn(startLineNumber - 1))) : '',
+			model.getValueInRange(new Range(startLineNumber, 1, endLineNumber, model.getLineMaxColumn(endLineNumber))),
+			endLineNumber < model.getLineCount() ? model.getValueInRange(new Range(endLineNumber + 1, 1, model.getLineCount(), model.getLineMaxColumn(model.getLineCount()))) : ''
+		);
 	}
 
 	/** Expands or collapses the node covering the given line, if any. */
