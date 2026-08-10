@@ -63,6 +63,10 @@ jobs:
       - name: Validate branding assets
         run: node build/nexus/validate-branding.ts
 
+      # One extension's API contract is duplicated into its consumer; drift must break the build.
+      - name: Check API copies
+        run: node build/nexus/check-api-copies.ts
+
       # Type errors only — `npm run compile` also emits and mangles, which costs minutes and
       # which the test jobs cannot use anyway (mangled class names break upstream suites).
       - name: Type-check sources
