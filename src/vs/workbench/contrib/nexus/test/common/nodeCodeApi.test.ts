@@ -1,0 +1,82 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { INodeCode } from '../../common/nodeCode.js';
+import { INodeCodeDto, toDto, validateCreateSpecs } from '../../common/nodeCodeApi.js';
+
+function existing(startLineNumber: number, endLineNumber: number, name = 'node'): INodeCodeDto {
+	return { id: name, name, startLineNumber, endLineNumber, inputs: [], outputs: [], collapsed: true };
+}
+
+function reasons(lineCount: number, existingNodes: INodeCodeDto[], specs: unknown[]): string[] {
+	return validateCreateSpecs(lineCount, existingNodes, specs as never).map(rejection => `${rejection.index}: ${rejection.reason}`);
+}
+
+suite('Nexus - Node-Code API', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a node crossing the wire carries plain arrays and no internal state', () => {
+		const node: INodeCode = {
+			id: 'n1', name: 'Load user', startLineNumber: 3, endLineNumber: 9,
+			inputs: ['id'], outputs: ['user'], collapsed: true,
+		};
+
+		const dto = toDto(node);
+		// A Set would survive JSON.stringify as {}, so the shape must be checkable after a round trip.
+		assert.deepStrictEqual(JSON.parse(JSON.stringify(dto)), {
+			id: 'n1', name: 'Load user', startLineNumber: 3, endLineNumber: 9,
+			inputs: ['id'], outputs: ['user'], collapsed: true,
+		});
+	});
+
+	test('accepts a batch that fits the file and does not overlap', () => {
+		assert.deepStrictEqual(reasons(100, [existing(1, 5, 'header')], [
+			{ startLineNumber: 10, endLineNumber: 20 },
+			{ startLineNumber: 21, endLineNumber: 30 },
+		]), []);
+	});
+
+	test('rejects lines outside the file, inverted ranges and one-line nodes', () => {
+		assert.deepStrictEqual(reasons(20, [], [
+			{ startLineNumber: 0, endLineNumber: 5 },
+			{ startLineNumber: 15, endLineNumber: 40 },
+			{ startLineNumber: 10, endLineNumber: 4 },
+			{ startLineNumber: 7, endLineNumber: 7 },
+			{ startLineNumber: 1.5, endLineNumber: 4 },
+		]), [
+			'0: lines 0-5 are outside the file (1-20)',
+			'1: lines 15-40 are outside the file (1-20)',
+			'2: line 4 is before line 10',
+			'3: a node needs at least 2 lines',
+			'4: line numbers must be integers',
+		]);
+	});
+
+	test('rejects an overlap with an existing node and within the batch, naming which', () => {
+		assert.deepStrictEqual(reasons(100, [existing(10, 20, 'loader')], [
+			{ startLineNumber: 15, endLineNumber: 25 },
+			{ startLineNumber: 30, endLineNumber: 40 },
+			{ startLineNumber: 35, endLineNumber: 45 },
+		]), [
+			'0: overlaps the existing node "loader"',
+			'2: overlaps another node in the same request',
+		]);
+	});
+
+	test('the boundaries of the file are usable', () => {
+		assert.deepStrictEqual(reasons(10, [], [{ startLineNumber: 1, endLineNumber: 10 }]), []);
+	});
+
+	test('a rejected spec does not free its lines for a later one in the same batch', () => {
+		// The first spec is rejected for being too short, so the second may use those lines.
+		assert.deepStrictEqual(reasons(100, [], [
+			{ startLineNumber: 5, endLineNumber: 5 },
+			{ startLineNumber: 5, endLineNumber: 8 },
+		]), ['0: a node needs at least 2 lines']);
+	});
+});

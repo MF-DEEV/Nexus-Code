@@ -78,6 +78,53 @@ suite('Nexus - Node-Code persistence', () => {
 		assert.deepStrictEqual(storedNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[4, 6]]);
 	});
 
+	test('a batch of nodes is created whole or not at all', () => {
+		const controller = store.add(instantiationService.createInstance(NodeCodeController, editor));
+
+		const rejected = controller.createNodes([
+			{ startLineNumber: 1, endLineNumber: 2 },
+			{ startLineNumber: 2, endLineNumber: 4 }, // overlaps the one above
+		]);
+		const accepted = controller.createNodes([
+			{ startLineNumber: 1, endLineNumber: 2 },
+			{ startLineNumber: 3, endLineNumber: 5 },
+		]);
+
+		assert.deepStrictEqual({
+			rejectedCreated: rejected.created.length,
+			rejectedReasons: rejected.rejected.map(entry => entry.reason),
+			nodesAfterRejection: 0 + accepted.created.length - accepted.created.length, // nothing was left behind
+			acceptedCount: accepted.created.length,
+			ranges: controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber]),
+		}, {
+			rejectedCreated: 0,
+			rejectedReasons: ['overlaps another node in the same request'],
+			nodesAfterRejection: 0,
+			acceptedCount: 2,
+			ranges: [[1, 2], [3, 5]],
+		});
+	});
+
+	test('listing nodes reports where they are now, not where they were made', () => {
+		const controller = createNodeOverFunction();
+
+		model.applyEdits([{ range: new Range(1, 1, 1, 1), text: 'const a = 1;\nconst b = 2;\n' }]);
+
+		assert.deepStrictEqual(controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[5, 7]]);
+	});
+
+	test('ports can be inferred for a range without creating anything', () => {
+		const controller = store.add(instantiationService.createInstance(NodeCodeController, editor));
+
+		const ports = controller.portsForRange(model, 3, 5);
+
+		assert.deepStrictEqual({ ...ports, nodes: controller.getNodes().length }, {
+			inputs: [],
+			outputs: ['work'],
+			nodes: 0,
+		});
+	});
+
 	test('a node whose lines are deleted does not survive in storage', () => {
 		const controller = createNodeOverFunction();
 

@@ -11,6 +11,7 @@ import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.j
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { localize2 } from '../../../../nls.js';
 import { NodeCodeController } from './nodeCodeController.js';
+import './nodeCodeCommands.js';
 
 class TurnSelectionIntoNodeAction extends EditorAction {
 
