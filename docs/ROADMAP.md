@@ -2,7 +2,7 @@
 
 > Dokument roboczy. Fazy są uporządkowane od fundamentu do pełnego produktu. Każda faza ma jasny cel, zakres i „definicję ukończenia" (Definition of Done). Nie zaczynamy fazy N+1 dopóki DoD fazy N nie jest spełniona — chyba że świadomie zdecydujemy inaczej.
 
-## Stan realizacji (aktualizacja: 2026-08-09)
+## Stan realizacji (aktualizacja: 2026-08-11)
 
 | Faza | Status | Uwagi |
 |---|---|---|
@@ -13,8 +13,17 @@
 | **3a — Zakładki Drzewo/Architektura** | ✅ zrobione | Zakładki w Sidebarze zamiast osobnych paneli; zwijanie do ikon przy wąskim pasku. E2E: etykiety przy 294 px, ikony przy 224/189 px, powrót bez zacięcia |
 | **3b — Visual Debugging** | ✅ v1 zrobione | Crash przy nieobsłużonym wyjątku maluje ścieżkę stosu na czerwono na grafie (`nexusGraph.highlightExceptions`). Działa od pierwszego uruchomienia — filtr „Uncaught Exceptions" włączony domyślnie łatką w rdzeniu. E2E na czystym profilu: `index.js → service.js → repo.js → db.js` |
 | **4 — Node-Code** | ✅ v1 zrobione | `src/vs/workbench/contrib/nexus/`. `Ctrl+Alt+N` zwija zaznaczenie w blok, `Ctrl+Alt+M` przełącza Node pod kursorem; we/wy wykrywane heurystycznie i edytowalne; klik pokazuje relacje. Node'y zapisywane per plik w storage workspace. E2E potwierdzone, 8 testów jednostkowych |
-| **5 — AI ↔ Graf/Node** | ⏸️ następne | AI czytające graf i Node'y, filtrowanie grafu komendą, generowanie Nodów |
-| **6 — Dystrybucja** | ⏸️ czeka | Instalator, auto-update, code-signing |
+| **5 — AI ↔ Graf/Node** | ✅ v1 zrobione | Oba kryteria akceptacji spełnione: „Nexus AI: Filter the Dependency Graph…" filtruje graf zdaniem, „Map This File into Nodes" tworzy Node'y z propozycji modelu. Most do rdzenia: pięć komend w `contrib/nexus`, zero plików wspólnych z upstreamem. Otwarte: czat czytający graf/Node'y jako kontekst rozmowy |
+| **6 — Dystrybucja** | ⏸️ następne | Instalator, auto-update, code-signing |
+
+**Zasady, na których stoi Faza 5** (wynikły z pomiaru `qwen2.5-coder:1.5b`, nie z założeń):
+- **Model nigdy nie podaje identyfikatorów.** Przy filtrowaniu proponuje *terminy*, które czysty kod rozwiązuje względem żywego grafu; przy mapowaniu — granice i nazwy, a wejścia/wyjścia liczy edytor z prawdziwego kodu. Halucynacja daje „nic nie pasuje", nigdy złej akcji.
+- **Filtr jest odrzucany, gdy byłby bezużyteczny**: brak terminów, zero trafień albo więcej niż 60% grafu. Ten ostatni próg wziął się stąd, że model na „just the AI panel files" odpowiedział wszystkimi katalogami workspace'u (143/143 węzły).
+- **`exclude` nie trafia do schematu modelu** — wypełnił je poprawnie 0 na 2 razy. Negację obsługuje parser literalny.
+- **Filtrowanie jest komendą, nie reakcją na każdą turę czatu** — 1 pytanie konwersacyjne na 3 nadal produkowało filtr.
+- **Nic nie dotyka pliku przed zatwierdzeniem, a tworzenie Node'ów jest atomowe.**
+
+**Infrastruktura dołożona przy okazji:** tor testowy dla rozszerzeń (wcześniej nic spod `extensions/**` nie było testowane), CI w GitHub Actions z walidacją assetów marki i kontraktów API, oraz przyspieszenie pipeline'u z 7 do ~4 minut.
 
 **Otwarte po Fazie 4 (v1 wystarcza, ale warto wrócić):** Node'y są odnajdywane po numerach linii z zapisu, więc edycja pliku poza Nexusem może je rozsynchronizować (w otwartym edytorze zakresy trzymają się na dekoracjach); heurystyka we/wy jest tekstowa, nie składniowa — dla JS/TS dałoby się ją oprzeć o TypeScript Language Service; brak zagnieżdżania Nodów (nakładające się zakresy są odrzucane).
 
@@ -114,7 +123,13 @@
 - AI **generuje Nody** z opisu tekstowego („Stwórz Node pobierający dane użytkownika z API").
 - AI **refaktoryzuje** wiele powiązanych węzłów naraz.
 
-**Definition of Done:** komenda w języku naturalnym potrafi przefiltrować graf i wygenerować sensowny Node; AI operuje na kontekście struktury, nie tylko surowego tekstu.
+**Definition of Done:** komenda w języku naturalnym potrafi przefiltrować graf i wygenerować sensowny Node; AI operuje na kontekście struktury, nie tylko surowego tekstu. — ✅ **spełnione**
+
+**Jak to zweryfikowano (E2E, nie tylko testy):**
+- filtr: „show me only the nexus graph extension and what it imports" na 993 plikach zostawił 13, z etykietą wygenerowaną przez model; przy **wyłączonej Ollamie** to samo zdanie zadziałało na gramatyce literalnej
+- Node'y: model znalazł trzy funkcje w pliku i nazwał je `connect`, `loadOrders`, `summarise`; zatwierdzenie zwinęło 16 widocznych linii do 6, cofnięcie przywróciło 16
+
+**Otwarte na v2:** czat czytający graf i Node'y jako kontekst rozmowy (czwarty punkt zakresu); heurystyka we/wy jest tekstowa, nie składniowa; brak zagnieżdżania Nodów.
 
 ---
 
