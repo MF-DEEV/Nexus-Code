@@ -9,12 +9,15 @@
 import * as vscode from 'vscode';
 import { DependencyAnalyzer } from './analyzers/dependencyAnalyzer';
 import { ErrorPath } from './debugErrorTracker';
+import { DependencyGraph } from './pure/graph';
+import { GraphFilter, ResolvedFilter, resolveFilter } from './pure/graphQuery';
 
 type WebviewRequest =
 	| { type: 'ready' }
 	| { type: 'refresh' }
 	| { type: 'open'; id: string }
-	| { type: 'clearErrors' };
+	| { type: 'clearErrors' }
+	| { type: 'clearFilter' };
 
 /** A crash frame mapped onto the graph: node id (present in the current graph) + source line. */
 interface ErrorPathFrame {
@@ -37,10 +40,14 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	private analysisCts: vscode.CancellationTokenSource | undefined;
 	private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 	private knownNodeIds = new Set<string>();
+	private lastGraph: DependencyGraph | undefined;
+	private activeFilter: GraphFilter | undefined;
 	private visibilitySub: vscode.Disposable | undefined;
 	private lastErrorPath: { message: string; frames: ErrorPathFrame[] } | undefined;
 	private signalViewResolved: (() => void) | undefined;
 	private readonly viewResolved = new Promise<void>(resolve => { this.signalViewResolved = resolve; });
+	private readonly onDidChangeGraphEmitter = new vscode.EventEmitter<void>();
+	readonly onDidChangeGraph = this.onDidChangeGraphEmitter.event;
 	private readonly disposables: vscode.Disposable[] = [];
 
 	constructor(
@@ -59,6 +66,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			clearTimeout(this.refreshTimer);
 		}
 		this.visibilitySub?.dispose();
+		this.onDidChangeGraphEmitter.dispose();
 		for (const disposable of this.disposables) {
 			disposable.dispose();
 		}
@@ -81,20 +89,83 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		});
 	}
 
-	async refresh(): Promise<void> {
-		if (!this.view) {
-			return;
+	/**
+	 * The current graph, analysing it if necessary. Deliberately independent of the webview:
+	 * anything asking for graph data while the Explorer tab is selected would otherwise get
+	 * nothing at all.
+	 */
+	async ensureGraph(options?: { refresh?: boolean }): Promise<DependencyGraph> {
+		if (this.lastGraph && !options?.refresh) {
+			return this.lastGraph;
 		}
 		this.analysisCts?.cancel();
 		this.analysisCts = new vscode.CancellationTokenSource();
+		const graph = await this.analyzer.analyze(this.analysisCts.token);
+		this.lastGraph = graph;
+		this.knownNodeIds = new Set(graph.nodes.map(node => node.id));
+		this.onDidChangeGraphEmitter.fire();
+		return graph;
+	}
+
+	async refresh(): Promise<void> {
 		this.post({ type: 'busy' });
 		try {
-			const graph = await this.analyzer.analyze(this.analysisCts.token);
-			this.knownNodeIds = new Set(graph.nodes.map(node => node.id));
+			const graph = await this.ensureGraph({ refresh: true });
 			this.post({ type: 'graph', ...graph, activeId: this.activeEditorNodeId() });
+			// The filter names terms, not ids, so it is re-resolved against the new graph
+			// rather than replayed — files that appeared since now match too. No reveal here:
+			// re-analysis happens on every save and must not steal the side bar.
+			if (this.activeFilter) {
+				await this.applyFilter(this.activeFilter);
+			}
 		} catch (error) {
 			this.post({ type: 'error', message: error instanceof Error ? error.message : String(error) });
 		}
+	}
+
+	/**
+	 * Dims everything outside the filter. Returns what was refused, if anything.
+	 * `reveal` brings the graph on screen — without it a filter typed while the file tree is
+	 * showing would post into a view that does not exist yet and appear to do nothing.
+	 */
+	async applyFilter(filter: GraphFilter, options?: { reveal?: boolean }): Promise<ResolvedFilter> {
+		const graph = await this.ensureGraph();
+		const resolved = resolveFilter(graph, filter);
+		if (resolved.refused) {
+			return resolved;
+		}
+		this.activeFilter = filter;
+		if (options?.reveal) {
+			await this.reveal();
+		}
+		this.post({ type: 'filter', ids: [...resolved.ids], label: resolved.label });
+		return resolved;
+	}
+
+	clearFilter(): void {
+		this.activeFilter = undefined;
+		this.post({ type: 'clearFilter' });
+	}
+
+	/**
+	 * Brings the graph on screen and waits for its webview. Revealing a never-opened view
+	 * resolves the webview asynchronously, so posting straight afterwards would go nowhere.
+	 */
+	async reveal(): Promise<boolean> {
+		try {
+			await vscode.commands.executeCommand(`${GraphViewProvider.viewType}.focus`);
+		} catch {
+			// view container not available (e.g. no workspace) — nothing to reveal
+		}
+		if (!this.view) {
+			await Promise.race([this.viewResolved, delay(VIEW_RESOLVE_TIMEOUT_MS)]);
+		}
+		return this.view !== undefined;
+	}
+
+	async revealNode(id: string): Promise<void> {
+		await this.reveal();
+		this.post({ type: 'focus', id });
 	}
 
 	private async onMessage(message: WebviewRequest): Promise<void> {
@@ -124,6 +195,9 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			case 'clearErrors':
 				this.clearErrorPath();
 				break;
+			case 'clearFilter':
+				this.clearFilter();
+				break;
 		}
 	}
 
@@ -133,17 +207,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	 */
 	async showErrorPath(error: ErrorPath): Promise<void> {
 		// Reveal the graph so the red path is actually visible when the app crashes.
-		try {
-			await vscode.commands.executeCommand(`${GraphViewProvider.viewType}.focus`);
-		} catch {
-			// view container not available (e.g. no workspace) — nothing to reveal
-		}
-		// Revealing a never-opened view resolves its webview asynchronously, so the first
-		// crash of a session would otherwise find no view to post to.
-		if (!this.view) {
-			await Promise.race([this.viewResolved, delay(VIEW_RESOLVE_TIMEOUT_MS)]);
-		}
-		if (!this.view) {
+		if (!await this.reveal()) {
 			return;
 		}
 		if (this.knownNodeIds.size === 0) {
@@ -246,6 +310,11 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		<span id="errorIcon">&#x26A0;</span>
 		<span id="errorText"></span>
 		<button id="errorDismiss" title="Clear crash highlight">&#x2715;</button>
+	</div>
+	<div id="filterBanner" class="hidden">
+		<span id="filterText"></span>
+		<span id="filterCount"></span>
+		<button id="filterDismiss" title="Clear filter">&#x2715;</button>
 	</div>
 	<div id="toolbar" class="hidden">
 		<span id="counts"></span>

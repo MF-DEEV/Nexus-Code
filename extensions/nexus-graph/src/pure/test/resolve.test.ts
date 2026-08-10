@@ -23,7 +23,12 @@ suite('Nexus Graph - module resolution', () => {
 		].join('\n');
 
 		assert.deepStrictEqual(extractSpecifiers(source), [
-			'./a', './side-effect', '../b', './d', './e', './f',
+			{ specifier: './a', kind: 'import' },
+			{ specifier: './side-effect', kind: 'import' },
+			{ specifier: '../b', kind: 'import' },
+			{ specifier: './d', kind: 'export-from' },
+			{ specifier: './e', kind: 'require' },
+			{ specifier: './f', kind: 'dynamic' },
 		]);
 	});
 

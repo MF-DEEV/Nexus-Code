@@ -15,6 +15,9 @@ import { extractSpecifiers, resolveRelative } from '../pure/resolve';
 
 const SOURCE_GLOB = '**/*.{ts,tsx,js,jsx,mjs,cjs}';
 
+/** How many files to read at once. Each read is an RPC, so serial reads dominate the analysis. */
+const READ_CONCURRENCY = 64;
+
 export class ImportScanAnalyzer implements DependencyAnalyzer {
 
 	readonly id = 'import-scan';
@@ -40,23 +43,36 @@ export class ImportScanAnalyzer implements DependencyAnalyzer {
 		const edgeKeys = new Set<string>();
 		const edges: GraphEdge[] = [];
 
-		for (const [uri, fromPath] of relPathByUri) {
+		// Every read crosses the extension host boundary, so reading one file at a time makes a
+		// large workspace take tens of seconds. Batched, the same work is a fraction of that.
+		const entries = [...relPathByUri];
+		for (let start = 0; start < entries.length; start += READ_CONCURRENCY) {
 			if (token.isCancellationRequested) {
 				break;
 			}
-			let content: string;
-			try {
-				content = decoder.decode(await vscode.workspace.fs.readFile(uri));
-			} catch {
-				continue; // unreadable file — skip
-			}
-			for (const specifier of extractSpecifiers(content)) {
-				const target = resolveRelative(fromPath, specifier, knownFiles);
-				if (target && target !== fromPath) {
-					const key = `${fromPath}|${target}`;
-					if (!edgeKeys.has(key)) {
-						edgeKeys.add(key);
-						edges.push({ source: fromPath, target });
+			const batch = entries.slice(start, start + READ_CONCURRENCY);
+			const contents = await Promise.all(batch.map(async ([uri]) => {
+				try {
+					return decoder.decode(await vscode.workspace.fs.readFile(uri));
+				} catch {
+					return undefined; // unreadable file — skip
+				}
+			}));
+
+			for (let index = 0; index < batch.length; index++) {
+				const content = contents[index];
+				if (content === undefined) {
+					continue;
+				}
+				const fromPath = batch[index][1];
+				for (const { specifier, kind } of extractSpecifiers(content)) {
+					const target = resolveRelative(fromPath, specifier, knownFiles);
+					if (target && target !== fromPath) {
+						const key = `${fromPath}|${target}`;
+						if (!edgeKeys.has(key)) {
+							edgeKeys.add(key);
+							edges.push({ source: fromPath, target, kind, specifier });
+						}
 					}
 				}
 			}
