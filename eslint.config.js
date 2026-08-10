@@ -2365,6 +2365,30 @@ export default defineConfig(
 		}
 	},
 	{
+		// NEXUS PATCH: pure/ modules are the only extension code the mocha lane can run —
+		// importing vscode there makes the file crash outside the extension host.
+		files: [
+			'extensions/nexus-ai/src/pure/**/*.ts',
+			'extensions/nexus-graph/src/pure/**/*.ts'
+		],
+		languageOptions: {
+			parser: tseslint.parser,
+		},
+		rules: {
+			'no-restricted-imports': [
+				'error',
+				{
+					'patterns': [
+						{
+							'group': ['vscode'],
+							'message': 'Modules under pure/ must stay free of vscode so the mocha test lane can run them.'
+						}
+					]
+				}
+			]
+		}
+	},
+	{
 		files: [
 			'src/vs/workbench/contrib/notebook/browser/view/renderers/*.ts'
 		],

@@ -78,12 +78,18 @@ jobs:
             extensions/nexus-graph/src \
             extensions/nexus-graph/media/graph.js \
             src/vs/workbench/contrib/files/browser/explorerViewlet.ts \
-            src/vs/workbench/contrib/debug/common/debugModel.ts
+            src/vs/workbench/contrib/debug/common/debugModel.ts \
+            build/nexus
 
       # Tests run against transpiled output, like upstream CI does: the mangling that
       # `npm run compile` applies renames classes, and suites that assert on class names fail.
       - name: Transpile for tests
         run: npm run gulp transpile-client-esbuild transpile-extensions
+
+      # Nothing under extensions/** is reachable by test-node: it globs REPO_ROOT/out, while
+      # extensions compile to extensions/<name>/out. This lane covers their pure modules.
+      - name: Unit tests (extensions)
+        run: npm run test-nexus-extensions-ci
 
       - name: Unit tests (node)
         run: npm run test-node
