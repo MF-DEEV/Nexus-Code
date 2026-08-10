@@ -17,6 +17,10 @@
 	const errorBannerEl = document.getElementById('errorBanner');
 	const errorTextEl = document.getElementById('errorText');
 	const errorDismissEl = document.getElementById('errorDismiss');
+	const filterBannerEl = document.getElementById('filterBanner');
+	const filterTextEl = document.getElementById('filterText');
+	const filterCountEl = document.getElementById('filterCount');
+	const filterDismissEl = document.getElementById('filterDismiss');
 
 	/** Upper bound on the zoom used when framing a crash path, so a short path is not blown up. */
 	const MAX_ERROR_PATH_ZOOM = 1.5;
@@ -25,6 +29,8 @@
 	let cy;
 	/** Crash path to re-apply after a graph re-render (survives refresh while an error is shown). */
 	let pendingErrorPath = null;
+	/** Active filter to re-apply after a graph re-render. */
+	let pendingFilter = null;
 
 	function themeColor(name, fallback) {
 		const value = getComputedStyle(document.body).getPropertyValue(name).trim();
@@ -168,9 +174,12 @@
 		if (graph.activeId) {
 			focusNode(graph.activeId, false);
 		}
-		// A crash may have been highlighted before this (re-)render — re-apply it to the fresh graph.
+		// A crash or a filter may have been active before this (re-)render — re-apply to the fresh graph.
 		if (pendingErrorPath) {
 			applyErrorPath(pendingErrorPath);
+		}
+		if (pendingFilter) {
+			applyFilter(pendingFilter);
 		}
 	}
 
@@ -227,6 +236,45 @@
 		});
 	}
 
+	/**
+	 * Dims everything outside the filter. Deliberately a class toggle on the live graph rather
+	 * than a re-render: render() destroys the instance and re-runs the layout, which would
+	 * reshuffle every node position under the user for what is only a change of emphasis.
+	 */
+	function applyFilter(filter) {
+		if (!cy) {
+			return;
+		}
+		const kept = cy.collection();
+		filter.ids.forEach(id => {
+			const node = cy.getElementById(id);
+			if (node && !node.empty()) {
+				kept.merge(node);
+			}
+		});
+
+		cy.batch(() => {
+			cy.elements().removeClass('dimmed in-filter');
+			// A crash path stays legible: the whole point of the red path is that it is visible.
+			const exempt = cy.elements('.error-node, .error-top, .error-edge');
+			const outside = cy.elements().difference(kept.union(kept.connectedEdges())).difference(exempt);
+			outside.addClass('dimmed');
+			kept.addClass('in-filter');
+		});
+
+		filterTextEl.textContent = filter.label;
+		filterCountEl.textContent = `${kept.length}/${cy.nodes().length}`;
+		filterBannerEl.classList.remove('hidden');
+	}
+
+	function clearFilter() {
+		pendingFilter = null;
+		if (cy) {
+			cy.batch(() => cy.elements().removeClass('dimmed in-filter'));
+		}
+		filterBannerEl.classList.add('hidden');
+	}
+
 	function clearErrorHighlight() {
 		if (!cy) {
 			return;
@@ -270,6 +318,10 @@
 		clearErrorPath();
 		vscode.postMessage({ type: 'clearErrors' });
 	});
+	filterDismissEl.addEventListener('click', () => {
+		clearFilter();
+		vscode.postMessage({ type: 'clearFilter' });
+	});
 
 	window.addEventListener('resize', () => {
 		if (cy) {
@@ -293,6 +345,13 @@
 			case 'errorPath':
 				pendingErrorPath = { message: message.message, frames: message.frames };
 				applyErrorPath(pendingErrorPath);
+				break;
+			case 'filter':
+				pendingFilter = { ids: message.ids, label: message.label };
+				applyFilter(pendingFilter);
+				break;
+			case 'clearFilter':
+				clearFilter();
 				break;
 			case 'clearErrors':
 				clearErrorPath();

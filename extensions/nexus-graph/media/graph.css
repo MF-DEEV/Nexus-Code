@@ -98,3 +98,39 @@ body {
 	width: 100%;
 	height: calc(100% - 25px);
 }
+
+#filterBanner {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 8px;
+	background-color: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+	font-size: 11px;
+}
+
+#filterText {
+	flex: 1 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+#filterCount {
+	flex: 0 0 auto;
+	opacity: 0.75;
+}
+
+#filterBanner button {
+	flex: 0 0 auto;
+	padding: 0 4px;
+	border: none;
+	background: none;
+	color: inherit;
+	cursor: pointer;
+}
+
+/* Filtering is emphasis, not removal: dimmed nodes stay in place so the layout never moves. */
+.dimmed {
+	opacity: 0.12 !important;
+}

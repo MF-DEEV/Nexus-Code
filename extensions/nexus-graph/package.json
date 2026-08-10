@@ -52,6 +52,18 @@
         "title": "Clear Crash Highlight",
         "category": "Nexus Graph",
         "icon": "$(clear-all)"
+      },
+      {
+        "command": "nexusGraph.filter",
+        "title": "Filter…",
+        "category": "Nexus Graph",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "nexusGraph.clearFilter",
+        "title": "Clear Filter",
+        "category": "Nexus Graph",
+        "icon": "$(filter-filled)"
       }
     ],
     "menus": {
@@ -63,6 +75,11 @@
         },
         {
           "command": "nexusGraph.clearErrors",
+          "when": "view == nexusGraph.view",
+          "group": "navigation"
+        },
+        {
+          "command": "nexusGraph.filter",
           "when": "view == nexusGraph.view",
           "group": "navigation"
         }

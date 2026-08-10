@@ -11,28 +11,9 @@
 
 import * as vscode from 'vscode';
 
-export interface GraphNode {
-	/** Workspace-relative path with forward slashes — stable node identity. */
-	readonly id: string;
-	/** Basename shown as the node label. */
-	readonly label: string;
-	/** Top-level folder, used for grouping/coloring. */
-	readonly folder: string;
-}
-
-export interface GraphEdge {
-	readonly source: string;
-	readonly target: string;
-}
-
-export interface DependencyGraph {
-	readonly nodes: GraphNode[];
-	readonly edges: GraphEdge[];
-	/** True when the workspace had more source files than the configured limit. */
-	readonly truncated: boolean;
-}
+export { DependencyGraph, EdgeKind, GraphEdge, GraphNode } from '../pure/graph';
 
 export interface DependencyAnalyzer {
 	readonly id: string;
-	analyze(token: vscode.CancellationToken): Promise<DependencyGraph>;
+	analyze(token: vscode.CancellationToken): Promise<import('../pure/graph').DependencyGraph>;
 }
