@@ -7,7 +7,8 @@
 // value. Both extensions declare extensionKind "ui", so they share one extension host and this
 // hands over real object references rather than a JSON round trip.
 //
-// This file is duplicated in extensions/nexus-ai/src/api and the copies are compared in CI.
+// This file is duplicated in extensions/nexus-ai/src/api; build/nexus/check-api-copies.ts fails
+// the build if the two drift apart.
 
 import type { Event } from 'vscode';
 

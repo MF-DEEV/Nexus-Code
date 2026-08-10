@@ -32,6 +32,22 @@ export interface ProviderStatus {
 	readonly error?: string;
 }
 
+/** A JSON Schema constraining the reply. Deliberately untyped: it is passed through verbatim. */
+export type JsonSchema = Record<string, unknown>;
+
+/**
+ * Backend-neutral knobs. A provider maps what it can and ignores the rest — nothing here may
+ * leak the shape of one backend's HTTP API into the abstraction.
+ */
+export interface CompletionOptions {
+	/** true asks for any JSON; a schema constrains the reply to that shape. */
+	readonly json?: boolean | JsonSchema;
+	readonly temperature?: number;
+	/** Context window in tokens. Backends may need to reload the model to change it. */
+	readonly contextWindow?: number;
+	readonly timeoutMs?: number;
+}
+
 export interface ModelProvider {
 	readonly id: string;
 	readonly displayName: string;
@@ -46,5 +62,8 @@ export interface ModelProvider {
 	pullModel(model: string, onProgress: (progress: PullProgress) => void, signal: AbortSignal): Promise<void>;
 
 	/** Streams a chat completion token-by-token. Cancels via the signal. */
-	chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal): Promise<void>;
+	chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<void>;
+
+	/** One non-streamed reply. Used when the caller needs the whole answer before acting on it. */
+	complete(model: string, messages: readonly ChatMessage[], signal: AbortSignal, options?: CompletionOptions): Promise<string>;
 }
