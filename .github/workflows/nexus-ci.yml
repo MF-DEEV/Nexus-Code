@@ -1,13 +1,11 @@
 name: Nexus CI
 
+# Only main on push: a branch with an open PR would otherwise run the same commit twice,
+# once for the push and once for the pull_request, doubling the wait before a merge.
 on:
   push:
     branches:
       - main
-      - feat/*
-      - fix/*
-      - chore/*
-      - ci/*
   pull_request:
     branches:
       - main
@@ -17,11 +15,16 @@ on:
 permissions:
   contents: read
 
+# A push and its pull_request would otherwise run the same commit twice.
+concurrency:
+  group: nexus-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  checks:
-    name: Compile, lint and test
+  static:
+    name: Types, layers and lint
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
@@ -60,10 +63,14 @@ jobs:
       - name: Validate branding assets
         run: node build/nexus/validate-branding.ts
 
-      - name: Compile sources and built-in extensions
-        run: npm run compile
+      # Type errors only — `npm run compile` also emits and mangles, which costs minutes and
+      # which the test jobs cannot use anyway (mangled class names break upstream suites).
+      - name: Type-check sources
+        run: npm run typecheck-client
 
-      # The type-checker walks the whole tree; the runner's default heap is not enough for it.
+      - name: Type-check built-in extensions
+        run: npm run gulp compile-extensions
+
       - name: Check layering
         env:
           NODE_OPTIONS: --max-old-space-size=8192
@@ -81,9 +88,47 @@ jobs:
             src/vs/workbench/contrib/debug/common/debugModel.ts \
             build/nexus
 
+  tests:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+
+      - name: Compute node modules cache key
+        id: nodeModulesCacheKey
+        run: echo "value=$(node build/azure-pipelines/common/computeNodeModulesCacheKey.ts)" >> $GITHUB_OUTPUT
+
+      - name: Cache node modules
+        id: cacheNodeModules
+        uses: actions/cache@v5
+        with:
+          path: "**/node_modules"
+          key: ${{ runner.os }}-nexusNodeModules-${{ steps.nodeModulesCacheKey.outputs.value }}
+          restore-keys: ${{ runner.os }}-nexusNodeModules-
+
+      - name: Install system dependencies
+        if: ${{ steps.cacheNodeModules.outputs.cache-hit != 'true' }}
+        run: |
+          sudo apt update
+          sudo apt install -y libxkbfile-dev pkg-config libkrb5-dev libxss1
+
+      - name: Install dependencies
+        if: ${{ steps.cacheNodeModules.outputs.cache-hit != 'true' }}
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+        run: npm ci
+
       # Tests run against transpiled output, like upstream CI does: the mangling that
-      # `npm run compile` applies renames classes, and suites that assert on class names fail.
-      - name: Transpile for tests
+      # `npm run compile` applies renames classes, and suites that assert on them fail.
+      - name: Transpile
         run: npm run gulp transpile-client-esbuild transpile-extensions
 
       # Nothing under extensions/** is reachable by test-node: it globs REPO_ROOT/out, while
@@ -94,7 +139,16 @@ jobs:
       - name: Unit tests (node)
         run: npm run test-node
 
+      - name: Cache Chromium
+        id: cachePlaywright
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          restore-keys: ${{ runner.os }}-playwright-
+
       - name: Install Chromium for browser tests
+        if: ${{ steps.cachePlaywright.outputs.cache-hit != 'true' }}
         run: npm run playwright-install
 
       # Scoped to the areas Nexus owns or patches until the fork's full browser baseline is
