@@ -338,6 +338,9 @@ import './contrib/relauncher/browser/relauncher.contribution.js';
 // Style Overrides (experimental)
 import './contrib/styleOverrides/browser/styleOverrides.contribution.js';
 
+// Nexus (Node-Code) NEXUS PATCH
+import './contrib/nexus/browser/nexus.contribution.js';
+
 // Tasks
 import './contrib/tasks/browser/task.contribution.js';
 
