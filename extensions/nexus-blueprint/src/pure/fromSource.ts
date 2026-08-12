@@ -59,9 +59,13 @@ class Builder {
 		return this.source.text.slice(node.getStart(this.source), node.getEnd());
 	}
 
-	/** A pin reading an expression: labelled with its source, and pointing back at it. */
+	/**
+	 * A pin reading an expression: labelled with as much of its source as fits, carrying all of it,
+	 * and pointing back at where it lives.
+	 */
 	valuePin(id: string, expression: ts.Expression): Pin {
-		return dataPin(id, this.textOf(expression).slice(0, PIN_LABEL_LENGTH), undefined, this.spanOf(expression));
+		const text = this.textOf(expression);
+		return dataPin(id, label(text), undefined, this.spanOf(expression), text);
 	}
 
 	add(node: BlueprintNode): BlueprintNode {
@@ -91,6 +95,12 @@ class Builder {
 			this.wires.push({ from: end, to: { node: toNode, pin: 'in' }, kind: 'exec' });
 		}
 	}
+}
+
+/** What a pin says on the canvas: one line, short enough for a box. */
+function label(text: string): string {
+	const single = text.replace(/\s*\r?\n\s*/g, ' ');
+	return single.length > PIN_LABEL_LENGTH ? `${single.slice(0, PIN_LABEL_LENGTH - 3)}...` : single;
 }
 
 /** The name an expression ultimately reads from: `a`, `a.b`, `a.b()` all root at `a`. */

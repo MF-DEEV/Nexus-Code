@@ -225,7 +225,10 @@
 
 	function pin(node, model, side) {
 		const element = document.createElement('span');
-		const editable = model.kind === 'data' && !!model.span && side === 'input';
+		// A single-line field cannot hold a multi-line expression without flattening it, and
+		// flattening a template literal changes what the program prints. Those go to the text.
+		const editable = model.kind === 'data' && !!model.span && side === 'input'
+			&& typeof model.text === 'string' && !/[\r\n]/.test(model.text);
 		element.className = `pin is-${side} is-${model.kind}${editable ? ' is-editable' : ''}`;
 
 		const dot = document.createElement('span');
@@ -238,10 +241,13 @@
 		element.appendChild(text);
 
 		if (editable) {
+			text.title = model.text;
 			element.addEventListener('dblclick', event => {
 				event.stopPropagation();
 				editPin(node, model, text);
 			});
+		} else if (model.kind === 'data' && model.span && side === 'input') {
+			element.title = 'Too long to edit here - double-click the node to open it in the text';
 		}
 		return element;
 	}
@@ -249,10 +255,13 @@
 	// Retyping a pin is the smallest real edit the canvas can make: the model turns it into a
 	// replacement of exactly the bytes that expression occupies.
 	function editPin(node, model, text) {
+		// Seeded with the source, never with the label: the label is an abbreviation, and writing
+		// an abbreviation back would replace the expression with a shortened copy of itself.
+		const source = model.text;
 		const field = document.createElement('input');
 		field.className = 'pin-input';
-		field.value = model.name;
-		field.size = Math.max(6, model.name.length);
+		field.value = source;
+		field.size = Math.max(6, source.length);
 		text.replaceWith(field);
 		field.focus();
 		field.select();
@@ -264,7 +273,7 @@
 			}
 			done = true;
 			field.replaceWith(text);
-			if (commit && field.value.trim() && field.value !== model.name) {
+			if (commit && field.value.trim() && field.value !== source) {
 				vscode.postMessage({ type: 'edit', edit: { op: 'setPin', node: node.id, pin: model.id, text: field.value } });
 			}
 		};

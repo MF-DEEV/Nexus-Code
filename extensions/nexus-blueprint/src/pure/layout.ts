@@ -44,9 +44,13 @@ const PIN_HEIGHT = 20;
 const PIN_PADDING = 8;
 const MIN_WIDTH = 140;
 const MAX_WIDTH = 380;
-const COLUMN_INDENT = 44;
-const ROW_GAP = 26;
+const COLUMN_INDENT = 16;
+const ROW_GAP = 20;
 const MARGIN = 24;
+/** How far a wire steps sideways off a pin before it turns. */
+const STUB = 8;
+/** How far right of every box the shared descent runs. */
+const TRUNK_MARGIN = 12;
 
 /** Exec pins run down the left and right edges; data pins sit between them, on their own rows. */
 export function pinRows(node: BlueprintNode): number {
@@ -74,89 +78,67 @@ function label(pin: Pin | undefined): string {
 	return pin ? pin.name || pin.id : '';
 }
 
-/** Pins whose exec output opens a nested body rather than continuing the current one. */
-const NESTING_PINS = new Set(['then', 'else', 'body', 'catch', 'finally']);
-
-function opensNesting(pinId: string): boolean {
-	return NESTING_PINS.has(pinId) || /^c\d+$/.test(pinId);
-}
-
 /**
- * How deep each node sits. Following exec wires from the entry, a node entered through a pin that
- * opens a body is one level below the node it came from; anything else stays on its parent's level.
- * A node reachable by several paths keeps the shallowest, which is what a reader expects where two
- * arms of a branch rejoin.
+ * How deep each node sits, read off the spans rather than the wires: a statement inside a branch
+ * has its span inside the branch's span, and nodes arrive in source order, so one stack is enough.
+ * The entry node is never a container - its span covers the function, which would indent everything.
  */
 function depths(blueprint: Blueprint): Map<string, number> {
-	const outgoing = new Map<string, { pin: string; to: string }[]>();
-	for (const wire of blueprint.wires) {
-		if (wire.kind !== 'exec') {
-			continue;
-		}
-		const list = outgoing.get(wire.from.node) ?? [];
-		list.push({ pin: wire.from.pin, to: wire.to.node });
-		outgoing.set(wire.from.node, list);
-	}
-
 	const depth = new Map<string, number>();
-	const entry = blueprint.nodes.find(node => node.kind === 'entry');
-	if (!entry) {
-		return depth;
-	}
+	const enclosing: BlueprintNode[] = [];
 
-	const queue: { id: string; depth: number }[] = [{ id: entry.id, depth: 0 }];
-	while (queue.length) {
-		const current = queue.shift()!;
-		const known = depth.get(current.id);
-		if (known !== undefined && known <= current.depth) {
+	for (const node of blueprint.nodes) {
+		if (node.kind === 'entry') {
+			depth.set(node.id, 0);
 			continue;
 		}
-		depth.set(current.id, current.depth);
-		for (const edge of outgoing.get(current.id) ?? []) {
-			queue.push({ id: edge.to, depth: current.depth + (opensNesting(edge.pin) ? 1 : 0) });
+		while (enclosing.length) {
+			const top = enclosing[enclosing.length - 1];
+			if (top.span.start <= node.span.start && node.span.end <= top.span.end) {
+				break;
+			}
+			enclosing.pop();
 		}
+		depth.set(node.id, enclosing.length);
+		enclosing.push(node);
 	}
 	return depth;
 }
 
-/** How far outside a box a wire runs before it turns. */
-const GUTTER = 12;
-/** Spacing between the corridors two overlapping wires descend in. */
-const LANE_WIDTH = 8;
 
 /**
- * A wire leaves its box on the right, runs down a corridor clear of everything it passes, crosses
- * back through the gap beside the target row, and arrives at the target pin from the left. Routed
- * rather than drawn straight because a straight line between two pins passes through every box in
- * between, and a drawing you cannot follow is worse than no drawing.
+ * One node per row means no two boxes share a band of the canvas, so every gap between rows is
+ * empty and every horizontal run drawn in one touches nothing. A wire steps off its pin onto a
+ * riser, drops into the gap, crosses to a single shared trunk, descends, and comes back in through
+ * the gap beside its target. Because every wire meets that trunk at an endpoint and trunk segments
+ * are collinear, wires meet without crossing.
+ *
+ * Each output pin gets its own riser, ordered so that pins lower down the box use the nearer
+ * channel; a wire leaving a higher pin therefore passes outside the runs leaving the pins beneath
+ * it rather than through them.
  */
-function route(from: Point, to: Point, fromBox: Box, toBox: Box, corridorX: number): Point[] {
-	const arriveX = toBox.x - GUTTER;
-	const descending = toBox.y > fromBox.y;
-	// The crossing runs through the empty band beside the target, never over a box.
-	const crossY = descending ? toBox.y - ROW_GAP / 2 : toBox.y + toBox.height + ROW_GAP / 2;
+function route(from: Point, to: Point, fromBox: Box, toBox: Box, rank: number, trunkX: number): Point[] {
+	const riserX = Math.min(fromBox.x + fromBox.width + STUB * (1 + rank), trunkX);
+	const descending = toBox.y >= fromBox.y;
+	const leaveY = descending ? fromBox.y + fromBox.height + ROW_GAP / 2 : fromBox.y - ROW_GAP / 2;
+	const arriveY = descending ? toBox.y - ROW_GAP / 2 : toBox.y + toBox.height + ROW_GAP / 2;
+	const arriveX = toBox.x - STUB;
+
+	// The row immediately below needs no trunk at all: the two gaps are the same one.
+	if (Math.abs(leaveY - arriveY) < 0.001) {
+		return [from, { x: riserX, y: from.y }, { x: riserX, y: leaveY }, { x: arriveX, y: leaveY }, { x: arriveX, y: to.y }, to];
+	}
 
 	return [
 		from,
-		{ x: corridorX, y: from.y },
-		{ x: corridorX, y: crossY },
-		{ x: arriveX, y: crossY },
+		{ x: riserX, y: from.y },
+		{ x: riserX, y: leaveY },
+		{ x: trunkX, y: leaveY },
+		{ x: trunkX, y: arriveY },
+		{ x: arriveX, y: arriveY },
 		{ x: arriveX, y: to.y },
 		to,
 	];
-}
-
-/** Far enough right of everything the wire passes that its descent crosses nothing. */
-function corridorFor(boxes: readonly Box[], fromY: number, toY: number, lane: number): number {
-	const top = Math.min(fromY, toY);
-	const bottom = Math.max(fromY, toY);
-	let rightmost = 0;
-	for (const box of boxes) {
-		if (box.y < bottom + ROW_GAP && top - ROW_GAP < box.y + box.height) {
-			rightmost = Math.max(rightmost, box.x + box.width);
-		}
-	}
-	return rightmost + GUTTER + lane * LANE_WIDTH;
 }
 
 function pinPoint(box: Box, node: BlueprintNode, pinId: string, side: 'in' | 'out'): Point {
@@ -193,10 +175,7 @@ export function layoutBlueprint(blueprint: Blueprint): Layout {
 	const byId = new Map(boxes.map(box => [box.id, box]));
 	const nodesById = new Map(blueprint.nodes.map(node => [node.id, node]));
 	const wires: RoutedWire[] = [];
-	// Wires sharing a stretch of canvas get their own corridor, so two of them never sit on top of
-	// each other and become one line the reader cannot separate.
-	const lanes: { top: number; bottom: number }[] = [];
-	let furthest = widest;
+	const trunkX = widest + TRUNK_MARGIN;
 
 	for (const wire of blueprint.wires) {
 		const fromBox = byId.get(wire.from.node);
@@ -206,23 +185,20 @@ export function layoutBlueprint(blueprint: Blueprint): Layout {
 		if (!fromBox || !toBox || !fromNode || !toNode) {
 			continue;
 		}
-		const from = pinPoint(fromBox, fromNode, wire.from.pin, 'out');
-		const to = pinPoint(toBox, toNode, wire.to.pin, 'in');
-		const top = Math.min(from.y, to.y);
-		const bottom = Math.max(from.y, to.y);
-
-		let lane = lanes.findIndex(taken => taken.bottom <= top || bottom <= taken.top);
-		if (lane < 0) {
-			lane = lanes.length;
-			lanes.push({ top, bottom });
-		} else {
-			lanes[lane] = { top: Math.min(lanes[lane].top, top), bottom: Math.max(lanes[lane].bottom, bottom) };
-		}
-
-		const corridorX = corridorFor(boxes, from.y, to.y, lane);
-		furthest = Math.max(furthest, corridorX);
-		wires.push({ wire, points: route(from, to, fromBox, toBox, corridorX) });
+		const outputIndex = fromNode.outputs.findIndex(pin => pin.id === wire.from.pin);
+		const rank = fromNode.outputs.length - 1 - Math.max(0, outputIndex);
+		wires.push({
+			wire,
+			points: route(
+				pinPoint(fromBox, fromNode, wire.from.pin, 'out'),
+				pinPoint(toBox, toNode, wire.to.pin, 'in'),
+				fromBox,
+				toBox,
+				rank,
+				trunkX,
+			),
+		});
 	}
 
-	return { boxes, wires, width: furthest + GUTTER + MARGIN, height: y + MARGIN };
+	return { boxes, wires, width: trunkX + MARGIN, height: y + MARGIN };
 }

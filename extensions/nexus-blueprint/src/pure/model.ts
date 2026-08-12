@@ -54,6 +54,12 @@ export interface Pin {
 	 * writable: retyping a pin is a replacement of exactly these bytes, with nothing reprinted.
 	 */
 	readonly span?: SourceSpan;
+	/**
+	 * The verbatim source of that expression. The name is only as much of it as fits in a box, so
+	 * anything that edits a pin has to start from this instead: seeding an editor with the label
+	 * and writing it back replaces the code with an abbreviation of itself.
+	 */
+	readonly text?: string;
 }
 
 export interface BlueprintNode {
@@ -90,8 +96,8 @@ export function execPin(id: string, name = ''): Pin {
 	return { id, name, kind: 'exec' };
 }
 
-export function dataPin(id: string, name: string, type?: string, span?: SourceSpan): Pin {
-	return { id, name, kind: 'data', type, span };
+export function dataPin(id: string, name: string, type?: string, span?: SourceSpan, text?: string): Pin {
+	return { id, name, kind: 'data', type, span, text };
 }
 
 /**

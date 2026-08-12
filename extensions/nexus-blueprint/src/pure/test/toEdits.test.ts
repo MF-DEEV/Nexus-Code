@@ -165,6 +165,34 @@ suite('Nexus Blueprint - writing an edit back', () => {
 		});
 	});
 
+	// Found by opening the pin editor on a multi-line template literal and pressing Enter without
+	// typing anything: the editor had been seeded with the pin's label, which is one line and cut
+	// to fit a box, so committing it replaced the expression with an abbreviation of itself. It
+	// parsed, so nothing downstream caught it.
+	test('a pin carries the source it reads, not just the label that fits in the box', () => {
+		const source = 'function greet(mail, u) {\n\tsend(`Hi ${u.n},\nbye`, aVeryLongArgumentNameIndeedYesReally + more);\n}\n';
+		const blueprint = blueprintsFromSource('x.ts', source)[0];
+		const call = blueprint.nodes.find(node => node.kind === 'call')!;
+		const pins = call.inputs.filter(pin => pin.span);
+
+		const unchanged = pins.map(pin => {
+			const plan = planEdit(blueprint, source, { op: 'setPin', node: call.id, pin: pin.id, text: pin.text! });
+			return plan.ok && applyEdits(source, plan.edits).ok && (applyEdits(source, plan.edits) as { text: string }).text === source;
+		});
+
+		assert.deepStrictEqual({
+			textIsTheSource: pins.every(pin => source.slice(pin.span!.start, pin.span!.end) === pin.text),
+			labelsFitAndAreOneLine: pins.every(pin => pin.name.length <= 40 && !/[\r\n]/.test(pin.name)),
+			labelDiffersWhereItMust: pins.filter(pin => pin.name !== pin.text).length,
+			writingTheSourceBackChangesNothing: unchanged,
+		}, {
+			textIsTheSource: true,
+			labelsFitAndAreOneLine: true,
+			labelDiffersWhereItMust: 2,
+			writingTheSourceBackChangesNothing: [true, true],
+		});
+	});
+
 	test('overlapping edits are reported rather than silently mangling the file', () => {
 		const applied = applyEdits('abcdef', [{ start: 0, end: 3, newText: 'X' }, { start: 2, end: 5, newText: 'Y' }]);
 

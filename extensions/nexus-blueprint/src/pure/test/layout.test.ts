@@ -73,7 +73,9 @@ suite('Nexus Blueprint - laying out the canvas', () => {
 			loop: [1],
 			insideLoop: [2],
 			insideElse: [1],
-			afterRejoin: [1],
+			// Back at the function's level: what follows an `if` is not inside it, however the
+			// execution wires happen to rejoin.
+			afterRejoin: [0],
 		});
 	});
 
