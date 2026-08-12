@@ -43,6 +43,15 @@ function lineStartOf(text: string, offset: number): number {
 	return text.lastIndexOf('\n', offset - 1) + 1;
 }
 
+/**
+ * The line ending this file already uses. Text this module inserts has to match it, or a file
+ * written on Windows quietly ends up with two kinds of line ending in it.
+ */
+function lineEndingOf(text: string): string {
+	const firstBreak = text.indexOf('\n');
+	return firstBreak > 0 && text[firstBreak - 1] === '\r' ? '\r\n' : '\n';
+}
+
 function indentOf(text: string, offset: number): string {
 	const match = /^[ \t]*/.exec(text.slice(lineStartOf(text, offset), offset));
 	return match ? match[0] : '';
@@ -57,7 +66,8 @@ function spanWithOwnLine(text: string, span: SourceSpan): { start: number; end: 
 	const lineStart = lineStartOf(text, span.start);
 	const aloneBefore = /^[ \t]*$/.test(text.slice(lineStart, span.start));
 	const lineEnd = text.indexOf('\n', span.end);
-	const aloneAfter = /^[ \t]*$/.test(lineEnd < 0 ? text.slice(span.end) : text.slice(span.end, lineEnd));
+	// The carriage return of a CRLF file is part of the line ending, not content sharing the line.
+	const aloneAfter = /^[ \t\r]*$/.test(lineEnd < 0 ? text.slice(span.end) : text.slice(span.end, lineEnd));
 
 	if (!aloneBefore || !aloneAfter) {
 		return { start: span.start, end: span.end };
@@ -65,10 +75,16 @@ function spanWithOwnLine(text: string, span: SourceSpan): { start: number; end: 
 	return { start: lineStart, end: lineEnd < 0 ? text.length : lineEnd + 1 };
 }
 
-/** The end of the line a statement finishes on, which is where the next one is inserted. */
+/**
+ * The end of the line a statement finishes on, which is where the next one is inserted. Any
+ * carriage return belongs to the line ending that follows, so the insertion goes in front of it.
+ */
 function endOfLine(text: string, span: SourceSpan): number {
 	const newline = text.indexOf('\n', span.end);
-	return newline < 0 ? text.length : newline;
+	if (newline < 0) {
+		return text.length;
+	}
+	return newline > 0 && text[newline - 1] === '\r' ? newline - 1 : newline;
 }
 
 /**
@@ -134,7 +150,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 				return { ok: false, reason: 'nothing to insert' };
 			}
 			const at = endOfLine(text, node.span);
-			return { ok: true, edits: [{ start: at, end: at, newText: `\n${indentOf(text, node.span.start)}${edit.text}` }] };
+			return { ok: true, edits: [{ start: at, end: at, newText: `${lineEndingOf(text)}${indentOf(text, node.span.start)}${edit.text}` }] };
 		}
 
 		case 'move': {
@@ -155,7 +171,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 				ok: true,
 				edits: sortEdits([
 					{ start: moved.start, end: moved.end, newText: '' },
-					{ start: at, end: at, newText: `\n${indentOf(text, anchor.span.start)}${body}` },
+					{ start: at, end: at, newText: `${lineEndingOf(text)}${indentOf(text, anchor.span.start)}${body}` },
 				]),
 			};
 		}

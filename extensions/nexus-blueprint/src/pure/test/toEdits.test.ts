@@ -147,6 +147,24 @@ suite('Nexus Blueprint - writing an edit back', () => {
 		});
 	});
 
+	// Found by running the same edits against the same file written both ways: removing a node left
+	// an indented blank line behind, and inserting one put a bare newline into a CRLF file.
+	test('a file written with CRLF is edited the same way, and keeps its line endings', () => {
+		const crlf = SOURCE.replace(/\n/g, '\r\n');
+		const sameAsLf = (edit: (source: string) => BlueprintEdit) =>
+			edited(edit(crlf), crlf).replace(/\r\n/g, '\n') === edited(edit(SOURCE), SOURCE);
+
+		assert.deepStrictEqual({
+			remove: sameAsLf(source => ({ op: 'remove', node: id('log', source) })),
+			insert: sameAsLf(source => ({ op: 'insertAfter', node: id('sum', source), text: 'audit(total);' })),
+			move: sameAsLf(source => ({ op: 'move', node: id('log', source), after: id('return', source) })),
+			setPin: sameAsLf(source => ({ op: 'setPin', node: id('log', source), pin: 'a1', text: 'user.name' })),
+			noBareNewline: !/[^\r]\n/.test(edited({ op: 'insertAfter', node: id('sum', crlf), text: 'audit(total);' }, crlf)),
+		}, {
+			remove: true, insert: true, move: true, setPin: true, noBareNewline: true,
+		});
+	});
+
 	test('overlapping edits are reported rather than silently mangling the file', () => {
 		const applied = applyEdits('abcdef', [{ start: 0, end: 3, newText: 'X' }, { start: 2, end: 5, newText: 'Y' }]);
 
