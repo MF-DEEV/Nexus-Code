@@ -1,0 +1,226 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// @ts-check
+(function () {
+	'use strict';
+
+	const vscode = acquireVsCodeApi();
+	const surface = document.getElementById('surface');
+	const nodesLayer = document.getElementById('nodes');
+	const wiresLayer = document.getElementById('wires');
+	const picker = document.getElementById('functions');
+	const status = document.getElementById('status');
+
+	let current;
+	let selected;
+
+	picker.addEventListener('change', () => {
+		vscode.postMessage({ type: 'pick', index: Number(picker.value) });
+	});
+
+	window.addEventListener('message', event => {
+		const message = event.data;
+		switch (message.type) {
+			case 'render':
+				current = message;
+				draw(message);
+				break;
+			case 'empty':
+				current = undefined;
+				nodesLayer.replaceChildren();
+				wiresLayer.replaceChildren();
+				picker.replaceChildren();
+				say(message.reason, false);
+				break;
+			case 'highlight':
+				select(message.node, false);
+				break;
+			case 'refused':
+				say(message.reason, true);
+				break;
+		}
+	});
+
+	function say(text, isRefusal) {
+		status.textContent = text;
+		status.classList.toggle('is-refusal', !!isRefusal);
+	}
+
+	function draw(message) {
+		const { blueprint, layout, functions, active } = message;
+
+		picker.replaceChildren();
+		functions.forEach((entry, index) => {
+			const option = document.createElement('option');
+			option.value = String(index);
+			option.textContent = `${entry.name}  (line ${entry.startLine})`;
+			picker.appendChild(option);
+		});
+		picker.value = String(active);
+
+		const opaque = blueprint.nodes.filter(node => node.kind === 'code').length;
+		say(opaque === 0
+			? `${blueprint.nodes.length} nodes, fully drawn`
+			: `${blueprint.nodes.length} nodes, ${opaque} shown as code`, false);
+
+		const byId = new Map(blueprint.nodes.map(node => [node.id, node]));
+
+		wiresLayer.replaceChildren();
+		wiresLayer.setAttribute('width', String(layout.width));
+		wiresLayer.setAttribute('height', String(layout.height));
+		for (const routed of layout.wires) {
+			const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+			path.setAttribute('d', routed.points.map((point, index) => `${index === 0 ? 'M' : 'L'}${point.x} ${point.y}`).join(' '));
+			path.setAttribute('class', `wire is-${routed.wire.kind}`);
+			wiresLayer.appendChild(path);
+		}
+
+		nodesLayer.replaceChildren();
+		nodesLayer.style.width = `${layout.width}px`;
+		nodesLayer.style.height = `${layout.height}px`;
+		for (const box of layout.boxes) {
+			const node = byId.get(box.id);
+			if (node) {
+				nodesLayer.appendChild(renderNode(node, box));
+			}
+		}
+
+		select(selected, false);
+	}
+
+	function renderNode(node, box) {
+		const element = document.createElement('div');
+		element.className = `node kind-${node.kind}`;
+		element.dataset.node = node.id;
+		element.style.left = `${box.x}px`;
+		element.style.top = `${box.y}px`;
+		element.style.width = `${box.width}px`;
+		element.style.height = `${box.height}px`;
+
+		const header = document.createElement('div');
+		header.className = 'node-header';
+		header.textContent = node.title;
+		header.title = node.title;
+		element.appendChild(header);
+
+		const body = document.createElement('div');
+		body.className = 'node-body';
+		const rows = Math.max(node.inputs.length, node.outputs.length);
+		for (let index = 0; index < rows; index++) {
+			body.appendChild(pinRow(node, node.inputs[index], node.outputs[index]));
+		}
+		element.appendChild(body);
+
+		if (node.kind === 'code' && node.text) {
+			const code = document.createElement('pre');
+			code.className = 'node-code';
+			code.textContent = node.text;
+			element.appendChild(code);
+		}
+		if (node.opaqueReason) {
+			const reason = document.createElement('div');
+			reason.className = 'node-reason';
+			reason.textContent = node.opaqueReason;
+			element.appendChild(reason);
+		}
+
+		element.addEventListener('click', () => select(node.id, true));
+		element.addEventListener('dblclick', () => vscode.postMessage({ type: 'reveal', node: node.id }));
+		return element;
+	}
+
+	function pinRow(node, input, output) {
+		const row = document.createElement('div');
+		row.className = 'pin-row';
+		row.appendChild(input ? pin(node, input, 'input') : document.createElement('span'));
+		row.appendChild(output ? pin(node, output, 'output') : document.createElement('span'));
+		return row;
+	}
+
+	function pin(node, model, side) {
+		const element = document.createElement('span');
+		const editable = model.kind === 'data' && !!model.span && side === 'input';
+		element.className = `pin is-${side} is-${model.kind}${editable ? ' is-editable' : ''}`;
+
+		const dot = document.createElement('span');
+		dot.className = 'pin-dot';
+		element.appendChild(dot);
+
+		const text = document.createElement('span');
+		text.textContent = model.name || model.id;
+		text.title = model.name || model.id;
+		element.appendChild(text);
+
+		if (editable) {
+			element.addEventListener('dblclick', event => {
+				event.stopPropagation();
+				editPin(node, model, text);
+			});
+		}
+		return element;
+	}
+
+	// Retyping a pin is the smallest real edit the canvas can make: the model turns it into a
+	// replacement of exactly the bytes that expression occupies.
+	function editPin(node, model, text) {
+		const field = document.createElement('input');
+		field.className = 'pin-input';
+		field.value = model.name;
+		field.size = Math.max(6, model.name.length);
+		text.replaceWith(field);
+		field.focus();
+		field.select();
+
+		let done = false;
+		const finish = commit => {
+			if (done) {
+				return;
+			}
+			done = true;
+			field.replaceWith(text);
+			if (commit && field.value.trim() && field.value !== model.name) {
+				vscode.postMessage({ type: 'edit', edit: { op: 'setPin', node: node.id, pin: model.id, text: field.value } });
+			}
+		};
+
+		field.addEventListener('keydown', event => {
+			if (event.key === 'Enter') {
+				finish(true);
+			} else if (event.key === 'Escape') {
+				finish(false);
+			}
+			event.stopPropagation();
+		});
+		field.addEventListener('blur', () => finish(true));
+	}
+
+	function select(id, reveal) {
+		selected = id;
+		for (const element of nodesLayer.querySelectorAll('.node')) {
+			element.classList.toggle('is-selected', element.dataset.node === id);
+		}
+		if (reveal && id) {
+			const element = nodesLayer.querySelector(`.node[data-node="${id}"]`);
+			if (element) {
+				element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+			}
+		}
+	}
+
+	document.addEventListener('keydown', event => {
+		if (event.key === 'Delete' && selected && current) {
+			vscode.postMessage({ type: 'edit', edit: { op: 'remove', node: selected } });
+		}
+	});
+
+	surface.addEventListener('click', event => {
+		if (event.target === surface || event.target === nodesLayer) {
+			select(undefined, false);
+		}
+	});
+
+	vscode.postMessage({ type: 'ready' });
+}());

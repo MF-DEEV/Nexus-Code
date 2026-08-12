@@ -1,0 +1,203 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+body {
+	margin: 0;
+	padding: 0;
+	font-family: var(--vscode-font-family);
+	font-size: var(--vscode-font-size);
+	color: var(--vscode-foreground);
+	background: var(--vscode-editor-background);
+	overflow: hidden;
+}
+
+#bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-editorWidget-border));
+	background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+}
+
+#functions {
+	font-family: inherit;
+	font-size: inherit;
+	color: var(--vscode-dropdown-foreground);
+	background: var(--vscode-dropdown-background);
+	border: 1px solid var(--vscode-dropdown-border, transparent);
+	border-radius: 2px;
+	padding: 2px 6px;
+}
+
+#status {
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.9em;
+}
+
+#status.is-refusal {
+	color: var(--vscode-errorForeground);
+}
+
+#surface {
+	position: absolute;
+	inset: 37px 0 0 0;
+	overflow: auto;
+}
+
+#wires {
+	position: absolute;
+	top: 0;
+	left: 0;
+	overflow: visible;
+	pointer-events: none;
+}
+
+.wire {
+	fill: none;
+	stroke-width: 1.5;
+}
+
+.wire.is-exec {
+	stroke: var(--vscode-charts-foreground, var(--vscode-foreground));
+	stroke-width: 2;
+}
+
+.wire.is-data {
+	stroke: var(--vscode-charts-blue, var(--vscode-textLink-foreground));
+	stroke-dasharray: 4 3;
+}
+
+.node {
+	position: absolute;
+	box-sizing: border-box;
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+	border-radius: 4px;
+	background: var(--vscode-editorWidget-background);
+	box-shadow: 0 1px 3px var(--vscode-widget-shadow, transparent);
+	overflow: hidden;
+	cursor: default;
+}
+
+.node.is-selected {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.node-header {
+	height: 26px;
+	display: flex;
+	align-items: center;
+	padding: 0 8px;
+	font-weight: 600;
+	color: var(--vscode-editor-foreground);
+	background: var(--vscode-titleBar-inactiveBackground, var(--vscode-editorGroupHeader-tabsBackground));
+	border-bottom: 1px solid var(--vscode-editorWidget-border, transparent);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.node.kind-branch .node-header,
+.node.kind-switch .node-header {
+	background: var(--vscode-inputValidation-warningBackground, var(--vscode-editorGroupHeader-tabsBackground));
+}
+
+.node.kind-return .node-header,
+.node.kind-throw .node-header,
+.node.kind-jump .node-header {
+	background: var(--vscode-inputValidation-errorBackground, var(--vscode-editorGroupHeader-tabsBackground));
+}
+
+.node.kind-entry .node-header {
+	background: var(--vscode-inputValidation-infoBackground, var(--vscode-editorGroupHeader-tabsBackground));
+}
+
+.node.kind-code {
+	border-style: dashed;
+}
+
+.node-body {
+	padding: 8px 0;
+}
+
+.pin-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	height: 20px;
+	gap: 8px;
+	padding: 0 8px;
+}
+
+.pin {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.92em;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.pin.is-output {
+	flex-direction: row-reverse;
+}
+
+.pin-dot {
+	flex: 0 0 auto;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--vscode-charts-blue, var(--vscode-textLink-foreground));
+}
+
+.pin.is-exec .pin-dot {
+	border-radius: 0;
+	clip-path: polygon(0 0, 100% 50%, 0 100%);
+	background: var(--vscode-charts-foreground, var(--vscode-foreground));
+}
+
+.pin.is-editable {
+	color: var(--vscode-foreground);
+	cursor: text;
+}
+
+.pin-input {
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.92em;
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-focusBorder);
+	border-radius: 2px;
+	padding: 0 3px;
+	min-width: 40px;
+}
+
+.node-code {
+	margin: 0;
+	padding: 6px 8px;
+	font-family: var(--vscode-editor-font-family);
+	font-size: var(--vscode-editor-font-size);
+	color: var(--vscode-editor-foreground);
+	background: var(--vscode-textCodeBlock-background, transparent);
+	white-space: pre;
+	overflow: hidden;
+}
+
+.node-reason {
+	padding: 0 8px 6px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.85em;
+	font-style: italic;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.node {
+		transition: outline-color 80ms linear;
+	}
+}

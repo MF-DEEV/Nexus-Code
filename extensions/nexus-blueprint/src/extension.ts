@@ -4,12 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { CanvasPanel } from './canvasPanel';
 import { blueprintsFromSource } from './pure/fromSource';
 import { Blueprint } from './pure/model';
 
 export function activate(context: vscode.ExtensionContext): void {
 	const output = vscode.window.createOutputChannel('Nexus Blueprint');
 	context.subscriptions.push(output);
+
+	context.subscriptions.push(vscode.commands.registerCommand('nexusBlueprint.open', () => {
+		const editor = vscode.window.activeTextEditor;
+		if (!editor) {
+			vscode.window.showInformationMessage(vscode.l10n.t('Open a TypeScript or JavaScript file first.'));
+			return;
+		}
+		CanvasPanel.show(context, editor.document, editor.selection.active);
+	}));
 
 	context.subscriptions.push(vscode.commands.registerCommand('nexusBlueprint.describeFunction', () => {
 		const editor = vscode.window.activeTextEditor;

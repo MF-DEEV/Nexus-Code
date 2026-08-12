@@ -87,6 +87,7 @@ jobs:
             src/vs/workbench/contrib/nexus \
             extensions/nexus-ai/src \
             extensions/nexus-blueprint/src \
+            extensions/nexus-blueprint/media/canvas.js \
             extensions/nexus-graph/src \
             extensions/nexus-graph/media/graph.js \
             src/vs/workbench/contrib/files/browser/explorerViewlet.ts \

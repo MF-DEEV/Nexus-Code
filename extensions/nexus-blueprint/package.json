@@ -28,16 +28,41 @@
   "contributes": {
     "commands": [
       {
+        "command": "nexusBlueprint.open",
+        "title": "Open Blueprint Beside",
+        "category": "Nexus Blueprint",
+        "icon": "$(type-hierarchy)"
+      },
+      {
         "command": "nexusBlueprint.describeFunction",
         "title": "Describe This Function as a Graph",
         "category": "Nexus Blueprint"
       }
     ],
+    "keybindings": [
+      {
+        "command": "nexusBlueprint.open",
+        "key": "ctrl+alt+b",
+        "mac": "cmd+alt+b",
+        "when": "editorLangId == typescript || editorLangId == javascript || editorLangId == typescriptreact || editorLangId == javascriptreact"
+      }
+    ],
     "menus": {
       "commandPalette": [
         {
+          "command": "nexusBlueprint.open",
+          "when": "editorLangId == typescript || editorLangId == javascript || editorLangId == typescriptreact || editorLangId == javascriptreact"
+        },
+        {
           "command": "nexusBlueprint.describeFunction",
           "when": "editorLangId == typescript || editorLangId == javascript || editorLangId == typescriptreact || editorLangId == javascriptreact"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "nexusBlueprint.open",
+          "when": "editorLangId == typescript || editorLangId == javascript || editorLangId == typescriptreact || editorLangId == javascriptreact",
+          "group": "navigation"
         }
       ]
     }
