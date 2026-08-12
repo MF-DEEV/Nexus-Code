@@ -40,6 +40,7 @@ export const dirs = [
 	'extensions/mermaid-markdown-features',
 	'extensions/microsoft-authentication',
 	'extensions/nexus-ai',
+	'extensions/nexus-blueprint',
 	'extensions/nexus-graph',
 	'extensions/notebook-renderers',
 	'extensions/npm',

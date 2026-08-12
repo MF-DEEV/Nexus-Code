@@ -1,0 +1,49 @@
+{
+  "name": "nexus-blueprint",
+  "displayName": "Nexus Blueprint",
+  "description": "Node-graph view of a function, editable in both directions with the source file.",
+  "version": "0.1.0",
+  "publisher": "nexus-code",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.126.0"
+  },
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "main": "./out/extension",
+  "scripts": {
+    "compile": "gulp compile-extension:nexus-blueprint",
+    "watch": "gulp watch-extension:nexus-blueprint"
+  },
+  "categories": [
+    "Visualization"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "nexusBlueprint.describeFunction",
+        "title": "Describe This Function as a Graph",
+        "category": "Nexus Blueprint"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "nexusBlueprint.describeFunction",
+          "when": "editorLangId == typescript || editorLangId == javascript || editorLangId == typescriptreact || editorLangId == javascriptreact"
+        }
+      ]
+    }
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "24.x"
+  }
+}
