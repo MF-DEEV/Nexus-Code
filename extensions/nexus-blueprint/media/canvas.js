@@ -127,9 +127,92 @@
 			element.appendChild(reason);
 		}
 
+		const add = document.createElement('button');
+		add.className = 'node-add';
+		add.textContent = '+';
+		add.title = 'Add a statement after this one';
+		add.addEventListener('click', event => {
+			event.stopPropagation();
+			insertAfter(node, element);
+		});
+		header.appendChild(add);
+
 		element.addEventListener('click', () => select(node.id, true));
 		element.addEventListener('dblclick', () => vscode.postMessage({ type: 'reveal', node: node.id }));
+		header.addEventListener('mousedown', event => startDrag(event, node, element));
 		return element;
+	}
+
+	// Dragging one node onto another is how a statement is reordered: the model turns it into a
+	// move, and refuses if the result would not parse.
+	function startDrag(event, node, element) {
+		if (event.button !== 0 || node.kind === 'entry' || event.target.classList.contains('node-add')) {
+			return;
+		}
+		event.preventDefault();
+		select(node.id, false);
+		element.classList.add('is-dragging');
+
+		let over;
+		const mark = target => {
+			if (over && over !== target) {
+				over.classList.remove('is-drop-target');
+			}
+			over = target;
+			if (over) {
+				over.classList.add('is-drop-target');
+			}
+		};
+
+		const move = moveEvent => {
+			const under = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
+			const box = under && under.closest ? under.closest('.node') : undefined;
+			mark(box && box !== element ? box : undefined);
+		};
+
+		const up = () => {
+			document.removeEventListener('mousemove', move);
+			document.removeEventListener('mouseup', up);
+			element.classList.remove('is-dragging');
+			const target = over;
+			mark(undefined);
+			if (target) {
+				vscode.postMessage({ type: 'edit', edit: { op: 'move', node: node.id, after: target.dataset.node } });
+			}
+		};
+
+		document.addEventListener('mousemove', move);
+		document.addEventListener('mouseup', up);
+	}
+
+	function insertAfter(node, element) {
+		const field = document.createElement('input');
+		field.className = 'pin-input node-insert';
+		field.placeholder = 'a statement, e.g. log(total);';
+		element.appendChild(field);
+		field.focus();
+
+		let done = false;
+		const finish = commit => {
+			if (done) {
+				return;
+			}
+			done = true;
+			field.remove();
+			if (commit && field.value.trim()) {
+				vscode.postMessage({ type: 'edit', edit: { op: 'insertAfter', node: node.id, text: field.value.trim() } });
+			}
+		};
+
+		field.addEventListener('keydown', event => {
+			if (event.key === 'Enter') {
+				finish(true);
+			} else if (event.key === 'Escape') {
+				finish(false);
+			}
+			event.stopPropagation();
+		});
+		field.addEventListener('blur', () => finish(false));
 	}
 
 	function pinRow(node, input, output) {

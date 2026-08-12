@@ -86,6 +86,43 @@ body {
 	outline-offset: -1px;
 }
 
+.node.is-dragging {
+	opacity: 0.55;
+}
+
+.node.is-drop-target {
+	outline: 2px dashed var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.node-add {
+	margin-left: auto;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	line-height: 1;
+	font-family: inherit;
+	font-size: 13px;
+	color: var(--vscode-descriptionForeground);
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	cursor: pointer;
+}
+
+.node-add:hover {
+	color: var(--vscode-foreground);
+	background: var(--vscode-toolbar-hoverBackground, transparent);
+}
+
+.node-insert {
+	position: absolute;
+	left: 8px;
+	right: 8px;
+	bottom: 4px;
+	width: auto;
+}
+
 .node-header {
 	height: 26px;
 	display: flex;
