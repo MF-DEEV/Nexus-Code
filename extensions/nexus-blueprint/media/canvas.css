@@ -72,8 +72,10 @@ button {
 }
 
 .bar-button {
+	flex: 0 0 auto;
 	height: 22px;
 	padding: 0 8px;
+	white-space: nowrap;
 	color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
 	background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
 	border: none;
@@ -94,10 +96,16 @@ button {
 	background: var(--vscode-button-hoverBackground);
 }
 
+/* Whatever the canvas has to say gives way to the buttons rather than pushing them off the bar. */
 #status {
+	flex: 0 1 auto;
+	min-width: 0;
 	margin-left: auto;
 	font-size: 0.85em;
 	color: var(--muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 #status.is-refusal {
@@ -656,6 +664,36 @@ body.is-reviewing #review {
 	gap: 8px;
 	padding: 9px 12px 7px;
 	border-bottom: 1px solid var(--card-border);
+	cursor: move;
+}
+
+#review-fold {
+	margin-left: auto;
+	width: 20px;
+	height: 18px;
+	padding: 0;
+	line-height: 15px;
+	font-size: 14px;
+	color: var(--muted);
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	cursor: pointer;
+}
+
+#review-fold:hover {
+	color: var(--vscode-foreground);
+	background: var(--vscode-toolbar-hoverBackground, transparent);
+}
+
+/* Folded away to its title bar, so the graph underneath can be looked at. */
+#review.is-folded #review-list,
+#review.is-folded footer {
+	display: none;
+}
+
+#review.is-folded header {
+	border-bottom: none;
 }
 
 #review-badge {

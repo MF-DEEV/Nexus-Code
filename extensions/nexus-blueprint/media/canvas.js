@@ -978,16 +978,27 @@
 	// touched the file, and nothing does until the reader picks.
 	const review = {
 		panel: document.getElementById('review'),
+		grip: document.getElementById('review-grip'),
+		fold: document.getElementById('review-fold'),
 		title: document.getElementById('review-title'),
 		list: document.getElementById('review-list'),
 		apply: document.getElementById('review-apply'),
 		dismiss: document.getElementById('review-dismiss'),
 		items: [],
+		/** Where the reader dragged it last, so a new set does not jump back across the canvas. */
+		at: undefined,
 	};
 
 	function showReview(label, items) {
 		// Somebody asked for something concrete; the introduction can wait for another opening.
 		document.body.classList.remove('is-touring');
+		review.panel.classList.remove('is-folded');
+		review.fold.textContent = '-';
+		if (review.at) {
+			review.panel.style.left = `${review.at.left}px`;
+			review.panel.style.top = `${review.at.top}px`;
+			review.panel.style.right = 'auto';
+		}
 		review.title.textContent = label;
 		showItems(items);
 		document.body.classList.add('is-reviewing');
@@ -1074,6 +1085,39 @@
 
 	review.dismiss.addEventListener('click', () => {
 		document.body.classList.remove('is-reviewing');
+	});
+
+	// The list covers the graph it is talking about, so it folds away to its title bar and can be
+	// dragged wherever it is not in the way. Where it was put is kept for the next set.
+	review.fold.addEventListener('click', () => {
+		const folded = review.panel.classList.toggle('is-folded');
+		review.fold.textContent = folded ? '+' : '-';
+		review.fold.title = folded ? 'Expand' : 'Collapse';
+	});
+
+	review.grip.addEventListener('pointerdown', event => {
+		if (event.button !== 0 || event.target === review.fold) {
+			return;
+		}
+		event.preventDefault();
+		capture(review.grip, event.pointerId);
+		const box = review.panel.getBoundingClientRect();
+		const start = { x: event.clientX, y: event.clientY, left: box.left, top: box.top };
+
+		const move = moveEvent => {
+			const left = Math.min(Math.max(6, start.left + moveEvent.clientX - start.x), window.innerWidth - box.width - 6);
+			const top = Math.min(Math.max(36, start.top + moveEvent.clientY - start.y), window.innerHeight - 44);
+			review.panel.style.left = `${left}px`;
+			review.panel.style.top = `${top}px`;
+			review.panel.style.right = 'auto';
+			review.at = { left, top };
+		};
+		const up = () => {
+			review.grip.removeEventListener('pointermove', move);
+			review.grip.removeEventListener('pointerup', up);
+		};
+		review.grip.addEventListener('pointermove', move);
+		review.grip.addEventListener('pointerup', up);
 	});
 
 	// --- the walkthrough ------------------------------------------------------------------------
@@ -1267,3 +1311,4 @@
 	applyView();
 	vscode.postMessage({ type: 'ready' });
 }());
+

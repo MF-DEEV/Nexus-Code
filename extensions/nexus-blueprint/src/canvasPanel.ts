@@ -44,8 +44,19 @@ function summarise(change: BlueprintChangeDto): string {
 export class CanvasPanel {
 	private static open = new Map<string, CanvasPanel>();
 
-	/** Puts a set of proposed changes on the canvas for the file, opening it if it is not up. */
+	/**
+	 * Puts a set of proposed changes on the canvas for the file, opening it if it is not up.
+	 * Deliberately does not go looking for a function to draw: the canvas is already showing one,
+	 * often somewhere the reader panned to, and moving it out from under them to say "here is a
+	 * suggestion" throws away the thing they were looking at.
+	 */
 	static review(context: vscode.ExtensionContext, document: vscode.TextDocument, fn: string, verdicts: readonly ChangeVerdictDto[], label: string, apply: ApplyChanges): void {
+		const existing = CanvasPanel.open.get(document.uri.toString());
+		if (existing) {
+			existing.panel.reveal(vscode.ViewColumn.Beside, true);
+			existing.showReview(fn, verdicts, label, apply);
+			return;
+		}
 		CanvasPanel.show(context, document, document.positionAt(0));
 		CanvasPanel.open.get(document.uri.toString())?.showReview(fn, verdicts, label, apply);
 	}
@@ -200,7 +211,8 @@ export class CanvasPanel {
 	 */
 	private showReview(fn: string, verdicts: readonly ChangeVerdictDto[], label: string, apply: ApplyChanges): void {
 		const index = this.blueprints.findIndex(blueprint => blueprint.name === fn);
-		if (index >= 0) {
+		// Only redraw if the proposals are about some other function than the one on screen.
+		if (index >= 0 && index !== this.active) {
 			this.active = index;
 			this.render();
 		}
@@ -423,7 +435,7 @@ export class CanvasPanel {
 <div id="hint"></div>
 <nav id="menu"></nav>
 <aside id="review">
-<header><span id="review-badge">Proposed</span><span id="review-title"></span></header>
+<header id="review-grip"><span id="review-badge">Proposed</span><span id="review-title"></span><button id="review-fold" title="Collapse">-</button></header>
 <div id="review-list"></div>
 <footer><button id="review-dismiss" class="bar-button">Dismiss</button><button id="review-apply" class="primary">Apply</button></footer>
 </aside>
@@ -457,5 +469,6 @@ function nonceOf(uri: string, version: number): string {
 	}
 	return `${hash.toString(36)}${version.toString(36)}`;
 }
+
 
 
