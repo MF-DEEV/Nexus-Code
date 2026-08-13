@@ -13,7 +13,7 @@
 // and nothing else in the file is ever touched.
 
 import * as ts from 'typescript';
-import { Blueprint, BlueprintNode, computeCoverage, dataPin, execPin, Pin, SourceSpan, Wire } from './model';
+import { Blueprint, BlueprintNode, checksumOf, computeCoverage, dataPin, execPin, Pin, SourceSpan, Wire } from './model';
 
 /** Pin labels are drawn in a box, so the source they show is cut to something that fits. */
 const PIN_LABEL_LENGTH = 40;
@@ -506,6 +506,8 @@ export function blueprintFromFunction(source: ts.SourceFile, fn: FunctionLike, n
 
 	return {
 		name,
+		fileName: source.fileName,
+		checksum: checksumOf(source.text),
 		span: builder.spanOf(fn),
 		nodes: builder.nodes,
 		wires: builder.wires,

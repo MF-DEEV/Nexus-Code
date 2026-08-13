@@ -85,11 +85,30 @@ export interface Wire {
 export interface Blueprint {
 	/** The function this graph is of. */
 	readonly name: string;
+	/** The file it was read from. `.tsx` and `.ts` are not the same language, so this matters. */
+	readonly fileName: string;
+	/**
+	 * The text this drawing was made from. Every span here is an offset into that exact text, so
+	 * an edit planned against anything else would land on whatever now happens to sit there.
+	 */
+	readonly checksum: number;
 	readonly span: SourceSpan;
 	readonly nodes: readonly BlueprintNode[];
 	readonly wires: readonly Wire[];
 	/** How much of the function the graph actually expresses, 0..1. One opaque node lowers it. */
 	readonly coverage: number;
+}
+
+/**
+ * Identifies the text a drawing was made from. Not a security measure - it only has to notice that
+ * the file moved under a drawing, which is the case where an edit lands on the wrong statement.
+ */
+export function checksumOf(text: string): number {
+	let hash = 5381;
+	for (let index = 0; index < text.length; index++) {
+		hash = ((hash << 5) + hash + text.charCodeAt(index)) >>> 0;
+	}
+	return hash;
 }
 
 export function execPin(id: string, name = ''): Pin {

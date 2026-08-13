@@ -103,8 +103,7 @@ suite('Nexus Blueprint - writing an edit back', () => {
 		assert.strictEqual(edited({ op: 'remove', node: id('first', source) }, source), 'function f() {  second(); }');
 	});
 
-	test('an edit that would stop the file parsing is refused, however it was reached', () => {
-		// Removing an `else if` would leave the `} else` that introduced it dangling.
+	test('removing an else-if empties the else rather than leaving it dangling', () => {
 		const source = [
 			'function classify(n) {',
 			'\tif (n < 0) {',
@@ -116,7 +115,13 @@ suite('Nexus Blueprint - writing an edit back', () => {
 		].join('\n');
 		const inner = blueprintsFromSource('sample.ts', source)[0].nodes.filter(node => node.kind === 'branch')[1];
 
-		assert.strictEqual(edited({ op: 'remove', node: inner.id }, source), 'refused: that edit would not leave the file parsing');
+		assert.strictEqual(edited({ op: 'remove', node: inner.id }, source), [
+			'function classify(n) {',
+			'\tif (n < 0) {',
+			'\t\tnegative();',
+			'\t} else ;',
+			'}',
+		].join('\n'));
 	});
 
 	test('what the graph cannot place exactly is refused, not guessed', () => {
@@ -190,6 +195,84 @@ suite('Nexus Blueprint - writing an edit back', () => {
 			labelsFitAndAreOneLine: true,
 			labelDiffersWhereItMust: 2,
 			writingTheSourceBackChangesNothing: [true, true],
+		});
+	});
+
+	// Everything below was found by an adversarial pass that looked for edits which leave the file
+	// parsing - so the guard sees nothing wrong - while changing what the program does.
+	suite('edits that parse but change the meaning', () => {
+
+		test('emptying a braceless body does not hand it the next statement', () => {
+			const source = 'function charge(user, amount) {\n\tif (user.blocked) refuse(user);\n\tcapture(amount);\n}\n';
+
+			assert.deepStrictEqual({
+				removed: edited({ op: 'remove', node: id('refuse', source) }, source),
+				cannotAddASecond: edited({ op: 'insertAfter', node: id('refuse', source), text: 'log();' }, source),
+			}, {
+				removed: 'function charge(user, amount) {\n\tif (user.blocked) ;\n\tcapture(amount);\n}\n',
+				cannotAddASecond: 'refused: that statement is the whole body of a branch written without braces',
+			});
+		});
+
+		test('a statement added to a one-line body stays inside it', () => {
+			assert.deepStrictEqual({
+				body: edited({ op: 'insertAfter', node: id('a', 'function f() { a(); }\n'), text: 'b();' }, 'function f() { a(); }\n'),
+				sharedLine: edited(
+					{ op: 'insertAfter', node: id('open', 'function order() {\n\topen(); close();\n}\n'), text: 'write();' },
+					'function order() {\n\topen(); close();\n}\n'),
+			}, {
+				body: 'function f() { a();\nb(); }\n',
+				sharedLine: 'function order() {\n\topen();\n\twrite(); close();\n}\n',
+			});
+		});
+
+		test('a drawing made from different text is refused rather than applied blind', () => {
+			const before = 'function f(a) {\n\tsend(a);\n\treturn a;\n}\n';
+			const after = 'function f(a) {\n\tconst b = wrap(a);\n\tsend(a);\n\treturn a;\n}\n';
+			const stale = blueprintsFromSource('sample.ts', before)[0];
+			const plan = planEdit(stale, after, { op: 'remove', node: id('send', before) });
+
+			assert.deepStrictEqual(plan, { ok: false, reason: 'the file changed since this drawing was made' });
+		});
+
+		test('a .tsx file is judged as .tsx, not as .ts', () => {
+			const source = 'export function Row(props) {\n\tconst label = format(props.value);\n\treturn <li>{label}</li>;\n}\n';
+			const blueprint = blueprintsFromSource('Row.tsx', source)[0];
+			const call = blueprint.nodes.find(node => node.kind === 'call')!;
+			const attempt = (text: string) => {
+				const plan = planEdit(blueprint, source, { op: 'setPin', node: call.id, pin: 'a0', text });
+				return plan.ok ? 'allowed' : plan.reason;
+			};
+
+			assert.deepStrictEqual({
+				legalInTsx: attempt('props.value as <T,>(x: T) => T'),
+				breaksTheJsx: attempt('props.value + <div>'),
+			}, {
+				legalInTsx: 'allowed',
+				breaksTheJsx: 'that edit would not leave the file parsing',
+			});
+		});
+
+		test('a node is not moved above something it reads, because the wire says it cannot be', () => {
+			const source = 'function report(items) {\n\tconst total = sum(items);\n\tconst label = name(items);\n\tlog(label, total);\n}\n';
+
+			assert.strictEqual(
+				edited({ op: 'move', node: id('log', source), after: id('sum', source) }, source),
+				'refused: that would put it above name, which it reads from',
+			);
+		});
+
+		test('a comment written against a statement goes with it', () => {
+			const trailing = 'function pay(order) {\n\tcheck(order); // TODO: retry on 429\n\treturn order;\n}\n';
+			const directive = 'function scan(list) {\n\t// eslint-disable-next-line no-console\n\tconsole.log(list);\n\teval(list);\n}\n';
+
+			assert.deepStrictEqual({
+				trailing: edited({ op: 'remove', node: id('check', trailing) }, trailing),
+				directive: edited({ op: 'remove', node: id('log', directive) }, directive),
+			}, {
+				trailing: 'function pay(order) {\n\treturn order;\n}\n',
+				directive: 'function scan(list) {\n\teval(list);\n}\n',
+			});
 		});
 	});
 
