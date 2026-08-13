@@ -11,10 +11,21 @@
 
 import * as vscode from 'vscode';
 import { blueprintsFromSource } from './pure/fromSource';
-import { layoutBlueprint } from './pure/layout';
-import { Blueprint } from './pure/model';
-import { FunctionEntry, parseFromCanvas, ToCanvas } from './pure/protocol';
+import { HEADER_HEIGHT, layoutBlueprint, PIN_PADDING, PIN_ROW_HEIGHT } from './pure/layout';
+import { Blueprint, BlueprintNode } from './pure/model';
+import { HEADER_COLORS, PIN_COLORS, pinType } from './pure/palette';
+import { DrawingContext, FunctionEntry, parseFromCanvas, ToCanvas } from './pure/protocol';
 import { applyEdits, planEdit } from './pure/toEdits';
+
+/**
+ * How a remembered position finds its node again after the file has been edited. Node ids are
+ * counted out as the function is read, so they shift the moment a statement is added above; what
+ * a node is called and what kind it is survives that.
+ */
+function placeKey(blueprint: Blueprint, node: BlueprintNode): string {
+	const same = blueprint.nodes.filter(candidate => candidate.kind === node.kind && candidate.title === node.title);
+	return `${node.kind}:${node.title}:${same.indexOf(node)}`;
+}
 
 export class CanvasPanel {
 	private static open = new Map<string, CanvasPanel>();
@@ -46,7 +57,7 @@ export class CanvasPanel {
 	private blueprints: Blueprint[] = [];
 
 	private constructor(
-		context: vscode.ExtensionContext,
+		private readonly context: vscode.ExtensionContext,
 		private readonly panel: vscode.WebviewPanel,
 		private readonly document: vscode.TextDocument,
 		selection: vscode.Position,
@@ -103,7 +114,75 @@ export class CanvasPanel {
 			startLine: entry.span.startLine,
 			coverage: entry.coverage,
 		}));
-		this.post({ type: 'render', blueprint, layout: layoutBlueprint(blueprint), functions, active: this.active });
+		this.post({
+			type: 'render',
+			blueprint,
+			layout: layoutBlueprint(blueprint),
+			functions,
+			active: this.active,
+			...this.contextFor(blueprint),
+		});
+	}
+
+	private contextFor(blueprint: Blueprint): DrawingContext {
+		const types: Record<string, string> = {};
+		const connected: Record<string, true> = {};
+		for (const node of blueprint.nodes) {
+			for (const pin of [...node.inputs, ...node.outputs]) {
+				types[`${node.id}:${pin.id}`] = pinType(pin);
+			}
+			// An output pin has no expression of its own to read a colour from, so it takes the
+			// colour of whatever the node hands out: the value a name was given, or the call's
+			// result. Without this every wire on the canvas would leave its node the same grey.
+			const value = node.inputs.find(pin => pin.id === 'value');
+			for (const pin of node.outputs) {
+				if (pin.kind !== 'data') {
+					continue;
+				}
+				const key = `${node.id}:${pin.id}`;
+				if (types[key] === 'unknown') {
+					types[key] = value ? types[`${node.id}:${value.id}`] : 'object';
+				}
+			}
+		}
+		for (const wire of blueprint.wires) {
+			connected[`${wire.from.node}:${wire.from.pin}`] = true;
+			connected[`${wire.to.node}:${wire.to.pin}`] = true;
+		}
+
+		const remembered = this.remembered();
+		const places: Record<string, { x: number; y: number }> = {};
+		for (const node of blueprint.nodes) {
+			const at = remembered[placeKey(blueprint, node)];
+			if (at) {
+				places[node.id] = at;
+			}
+		}
+
+		return {
+			colors: { pins: PIN_COLORS, headers: HEADER_COLORS },
+			metrics: { headerHeight: HEADER_HEIGHT, pinRowHeight: PIN_ROW_HEIGHT, pinPadding: PIN_PADDING },
+			types,
+			connected,
+			places,
+		};
+	}
+
+	private storageKey(): string {
+		return `nexusBlueprint.places:${this.document.uri.toString()}:${this.blueprints[this.active]?.name ?? ''}`;
+	}
+
+	private remembered(): Record<string, { x: number; y: number }> {
+		return this.context.workspaceState.get(this.storageKey(), {});
+	}
+
+	private remember(nodeId: string, x: number, y: number): void {
+		const blueprint = this.blueprints[this.active];
+		const node = blueprint?.nodes.find(candidate => candidate.id === nodeId);
+		if (!blueprint || !node) {
+			return;
+		}
+		void this.context.workspaceState.update(this.storageKey(), { ...this.remembered(), [placeKey(blueprint, node)]: { x, y } });
 	}
 
 	/** Draws whichever function the cursor is inside, preferring the innermost. */
@@ -161,6 +240,12 @@ export class CanvasPanel {
 				return;
 			case 'reveal':
 				this.reveal(message.node);
+				return;
+			case 'place':
+				this.remember(message.node, message.x, message.y);
+				return;
+			case 'rearrange':
+				void this.context.workspaceState.update(this.storageKey(), undefined);
 				return;
 			case 'edit':
 				await this.apply(message.edit);
@@ -224,8 +309,16 @@ export class CanvasPanel {
 <title>Blueprint</title>
 </head>
 <body>
-<header id="bar"><select id="functions" aria-label="Function"></select><span id="status"></span></header>
-<div id="surface"><svg id="wires" xmlns="http://www.w3.org/2000/svg"></svg><div id="nodes"></div></div>
+<header id="bar">
+<select id="functions" aria-label="Function"></select>
+<button id="rearrange" class="bar-button" title="Lay the function out again">Rearrange</button>
+<span id="status"></span>
+</header>
+<div id="surface">
+<div id="viewport"><svg id="wires" xmlns="http://www.w3.org/2000/svg"></svg><div id="nodes"></div></div>
+</div>
+<div id="empty"></div>
+<div id="zoom">1:1</div>
 <script nonce="${nonce}" src="${script}"></script>
 </body>
 </html>`;

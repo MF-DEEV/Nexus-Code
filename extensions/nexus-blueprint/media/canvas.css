@@ -3,48 +3,108 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+:root {
+	--grid: #262626;
+	--grid-line: rgba(0, 0, 0, 0.32);
+	--grid-rule: rgba(0, 0, 0, 0.55);
+	--node-body: rgba(15, 15, 15, 0.88);
+	--node-border: rgba(0, 0, 0, 0.75);
+	--node-edge: rgba(255, 255, 255, 0.06);
+	--node-text: #e8e8e8;
+	--node-muted: #b4b4b4;
+	--selected: #ffb733;
+	--wire-exec: #f0f0f0;
+}
+
+* {
+	box-sizing: border-box;
+}
+
 body {
 	margin: 0;
 	padding: 0;
-	font-family: var(--vscode-font-family);
-	font-size: var(--vscode-font-size);
-	color: var(--vscode-foreground);
-	background: var(--vscode-editor-background);
+	font-family: 'Segoe UI', var(--vscode-font-family);
+	font-size: 12px;
+	color: var(--node-text);
+	background: var(--grid);
 	overflow: hidden;
+	user-select: none;
+	-webkit-user-select: none;
 }
 
 #bar {
+	position: absolute;
+	inset: 0 0 auto 0;
+	z-index: 3;
 	display: flex;
 	align-items: center;
-	gap: 8px;
-	padding: 6px 10px;
-	border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-editorWidget-border));
-	background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+	gap: 10px;
+	height: 34px;
+	padding: 0 10px;
+	background: rgba(20, 20, 20, 0.94);
+	border-bottom: 1px solid #000;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
 }
 
 #functions {
 	font-family: inherit;
-	font-size: inherit;
-	color: var(--vscode-dropdown-foreground);
-	background: var(--vscode-dropdown-background);
-	border: 1px solid var(--vscode-dropdown-border, transparent);
-	border-radius: 2px;
-	padding: 2px 6px;
+	font-size: 12px;
+	color: #dcdcdc;
+	background: #1c1c1c;
+	border: 1px solid #0a0a0a;
+	border-radius: 3px;
+	padding: 3px 6px;
+	max-width: 260px;
+}
+
+.bar-button {
+	font-family: inherit;
+	font-size: 12px;
+	color: #dcdcdc;
+	background: #2b2b2b;
+	border: 1px solid #0a0a0a;
+	border-radius: 3px;
+	padding: 3px 9px;
+	cursor: pointer;
+}
+
+.bar-button:hover {
+	background: #383838;
 }
 
 #status {
-	color: var(--vscode-descriptionForeground);
-	font-size: 0.9em;
+	margin-left: auto;
+	color: #9a9a9a;
 }
 
 #status.is-refusal {
-	color: var(--vscode-errorForeground);
+	color: #ff7b72;
 }
 
+/* The graph surface: an endless grid whose spacing follows the zoom. */
 #surface {
 	position: absolute;
-	inset: 37px 0 0 0;
-	overflow: auto;
+	inset: 34px 0 0 0;
+	overflow: hidden;
+	cursor: default;
+	background-color: var(--grid);
+	background-image:
+		linear-gradient(var(--grid-rule) 1px, transparent 1px),
+		linear-gradient(90deg, var(--grid-rule) 1px, transparent 1px),
+		linear-gradient(var(--grid-line) 1px, transparent 1px),
+		linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+}
+
+#surface.is-panning {
+	cursor: grabbing;
+}
+
+#viewport {
+	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
+	will-change: transform;
 }
 
 #wires {
@@ -57,53 +117,99 @@ body {
 
 .wire {
 	fill: none;
-	stroke-width: 1.5;
+	stroke-linecap: round;
 }
 
-.wire.is-exec {
-	stroke: var(--vscode-charts-foreground, var(--vscode-foreground));
-	stroke-width: 2;
+#zoom {
+	position: absolute;
+	left: 10px;
+	bottom: 8px;
+	z-index: 3;
+	color: #8f8f8f;
+	font-size: 11px;
+	pointer-events: none;
+	text-shadow: 0 1px 2px #000;
 }
 
-.wire.is-data {
-	stroke: var(--vscode-charts-blue, var(--vscode-textLink-foreground));
-	stroke-dasharray: 4 3;
-}
-
+/* A node: dark rounded slab, coloured title bar, pins facing outwards. Never clipped, because a
+pin sits astride the edge it belongs to and half a pin inside the box would be half a pin. */
 .node {
 	position: absolute;
-	box-sizing: border-box;
-	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
-	border-radius: 4px;
-	background: var(--vscode-editorWidget-background);
-	box-shadow: 0 1px 3px var(--vscode-widget-shadow, transparent);
-	overflow: hidden;
-	cursor: default;
+	border-radius: 5px;
+	background: var(--node-body);
+	border: 1px solid var(--node-border);
+	box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55), inset 0 0 0 1px var(--node-edge);
+	cursor: move;
 }
 
 .node.is-selected {
-	outline: 2px solid var(--vscode-focusBorder);
-	outline-offset: -1px;
-}
-
-.node.is-dragging {
-	opacity: 0.55;
+	box-shadow: 0 0 0 2px var(--selected), 0 3px 14px rgba(0, 0, 0, 0.6);
 }
 
 .node.is-drop-target {
-	outline: 2px dashed var(--vscode-focusBorder);
-	outline-offset: 2px;
+	box-shadow: 0 0 0 2px #7ec8ff, 0 3px 14px rgba(0, 0, 0, 0.6);
+}
+
+.node.is-dragging {
+	opacity: 0.9;
+	box-shadow: 0 0 0 2px var(--selected), 0 10px 22px rgba(0, 0, 0, 0.7);
+}
+
+.node-header {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 30px;
+	padding: 0 8px;
+	font-weight: 600;
+	font-size: 12.5px;
+	color: #fff;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+	white-space: nowrap;
+	border-radius: 4px 4px 0 0;
+	border-bottom: 1px solid rgba(0, 0, 0, 0.55);
+	background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.28));
+	background-color: var(--header);
+	overflow: hidden;
+}
+
+/* The title fades into the body towards the right, as a Blueprint header does. */
+.node-header::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	background: linear-gradient(90deg, rgba(0, 0, 0, 0) 35%, rgba(10, 10, 10, 0.75) 100%);
+	pointer-events: none;
+}
+
+.node-title {
+	position: relative;
+	z-index: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.node-icon {
+	position: relative;
+	z-index: 1;
+	flex: 0 0 auto;
+	width: 14px;
+	height: 14px;
+	opacity: 0.92;
 }
 
 .node-add {
+	position: relative;
+	z-index: 1;
 	margin-left: auto;
 	width: 18px;
 	height: 18px;
 	padding: 0;
-	line-height: 1;
+	line-height: 15px;
 	font-family: inherit;
-	font-size: 13px;
-	color: var(--vscode-descriptionForeground);
+	font-size: 14px;
+	color: rgba(255, 255, 255, 0.55);
 	background: transparent;
 	border: 1px solid transparent;
 	border-radius: 3px;
@@ -111,130 +217,155 @@ body {
 }
 
 .node-add:hover {
-	color: var(--vscode-foreground);
-	background: var(--vscode-toolbar-hoverBackground, transparent);
-}
-
-.node-insert {
-	position: absolute;
-	left: 8px;
-	right: 8px;
-	bottom: 4px;
-	width: auto;
-}
-
-.node-header {
-	height: 26px;
-	display: flex;
-	align-items: center;
-	padding: 0 8px;
-	font-weight: 600;
-	color: var(--vscode-editor-foreground);
-	background: var(--vscode-titleBar-inactiveBackground, var(--vscode-editorGroupHeader-tabsBackground));
-	border-bottom: 1px solid var(--vscode-editorWidget-border, transparent);
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-.node.kind-branch .node-header,
-.node.kind-switch .node-header {
-	background: var(--vscode-inputValidation-warningBackground, var(--vscode-editorGroupHeader-tabsBackground));
-}
-
-.node.kind-return .node-header,
-.node.kind-throw .node-header,
-.node.kind-jump .node-header {
-	background: var(--vscode-inputValidation-errorBackground, var(--vscode-editorGroupHeader-tabsBackground));
-}
-
-.node.kind-entry .node-header {
-	background: var(--vscode-inputValidation-infoBackground, var(--vscode-editorGroupHeader-tabsBackground));
-}
-
-.node.kind-code {
-	border-style: dashed;
+	color: #fff;
+	background: rgba(255, 255, 255, 0.14);
 }
 
 .node-body {
-	padding: 8px 0;
+	padding: 6px 0;
 }
 
 .pin-row {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	height: 20px;
-	gap: 8px;
-	padding: 0 8px;
+	height: 22px;
+	gap: 14px;
+	padding: 0 9px;
 }
 
 .pin {
 	display: flex;
 	align-items: center;
-	gap: 5px;
+	gap: 7px;
 	min-width: 0;
-	color: var(--vscode-descriptionForeground);
-	font-size: 0.92em;
+	color: var(--node-muted);
+	font-size: 11.5px;
 	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
 }
 
 .pin.is-output {
 	flex-direction: row-reverse;
+	text-align: right;
 }
 
+/* The label is what gets cut when a row is too narrow. The pin itself never is. */
+.pin-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* A data pin is a ring, filled once something is wired into it, centred on the edge it faces. */
 .pin-dot {
 	flex: 0 0 auto;
-	width: 8px;
-	height: 8px;
+	width: 10px;
+	height: 10px;
 	border-radius: 50%;
-	background: var(--vscode-charts-blue, var(--vscode-textLink-foreground));
+	border: 2px solid var(--pin);
+	background: transparent;
 }
 
-.pin.is-exec .pin-dot {
-	border-radius: 0;
-	clip-path: polygon(0 0, 100% 50%, 0 100%);
-	background: var(--vscode-charts-foreground, var(--vscode-foreground));
+.pin.is-input .pin-dot {
+	margin-left: -14px;
+}
+
+.pin.is-output .pin-dot {
+	margin-right: -14px;
+}
+
+.pin.is-connected .pin-dot {
+	background: var(--pin);
+}
+
+/* An execution pin is an arrowhead, hollow until execution reaches it. */
+.pin-arrow {
+	flex: 0 0 auto;
+	width: 12px;
+	height: 14px;
+	overflow: visible;
+}
+
+.pin.is-input .pin-arrow {
+	margin-left: -15px;
+}
+
+.pin.is-output .pin-arrow {
+	margin-right: -15px;
 }
 
 .pin.is-editable {
-	color: var(--vscode-foreground);
+	color: #dcdcdc;
 	cursor: text;
 }
 
-.pin-input {
-	font-family: var(--vscode-editor-font-family);
-	font-size: 0.92em;
-	color: var(--vscode-input-foreground);
-	background: var(--vscode-input-background);
-	border: 1px solid var(--vscode-focusBorder);
+.pin.is-editable:hover {
+	color: #fff;
+	text-decoration: underline dotted rgba(255, 255, 255, 0.4);
+}
+
+/* An unwired input shows its value the way a Blueprint shows a default. */
+.pin-literal {
+	padding: 1px 5px;
+	color: #d6d6d6;
+	background: #0b0b0b;
+	border: 1px solid #000;
 	border-radius: 2px;
-	padding: 0 3px;
-	min-width: 40px;
+	font-family: var(--vscode-editor-font-family), Consolas, monospace;
+	font-size: 11px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.pin-input {
+	font-family: var(--vscode-editor-font-family), Consolas, monospace;
+	font-size: 11px;
+	color: #fff;
+	background: #000;
+	border: 1px solid var(--selected);
+	border-radius: 2px;
+	padding: 1px 4px;
+	min-width: 50px;
 }
 
 .node-code {
-	margin: 0;
+	margin: 0 8px 8px;
 	padding: 6px 8px;
-	font-family: var(--vscode-editor-font-family);
-	font-size: var(--vscode-editor-font-size);
-	color: var(--vscode-editor-foreground);
-	background: var(--vscode-textCodeBlock-background, transparent);
+	font-family: var(--vscode-editor-font-family), Consolas, monospace;
+	font-size: 11px;
+	color: #cfcfcf;
+	background: rgba(0, 0, 0, 0.45);
+	border: 1px solid rgba(255, 255, 255, 0.07);
+	border-radius: 3px;
 	white-space: pre;
 	overflow: hidden;
 }
 
 .node-reason {
-	padding: 0 8px 6px;
-	color: var(--vscode-descriptionForeground);
-	font-size: 0.85em;
+	padding: 0 10px 7px;
+	color: #8a8a8a;
+	font-size: 10.5px;
 	font-style: italic;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-	.node {
-		transition: outline-color 80ms linear;
-	}
+.node-insert {
+	position: absolute;
+	left: 8px;
+	right: 8px;
+	bottom: 5px;
+	width: auto;
+}
+
+#empty {
+	position: absolute;
+	inset: 34px 0 0 0;
+	display: none;
+	align-items: center;
+	justify-content: center;
+	color: #7a7a7a;
+	text-align: center;
+	padding: 0 24px;
+}
+
+body.is-empty #empty {
+	display: flex;
 }

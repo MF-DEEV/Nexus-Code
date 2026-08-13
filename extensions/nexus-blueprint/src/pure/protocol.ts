@@ -20,9 +20,21 @@ export interface FunctionEntry {
 	readonly coverage: number;
 }
 
+/** Everything the canvas needs to draw that is not in the blueprint itself. */
+export interface DrawingContext {
+	readonly colors: { readonly pins: Record<string, string>; readonly headers: Record<string, string> };
+	readonly metrics: { readonly headerHeight: number; readonly pinRowHeight: number; readonly pinPadding: number };
+	/** `nodeId:pinId` to the colour family its value belongs to. */
+	readonly types: Record<string, string>;
+	/** `nodeId:pinId` for every pin a wire actually reaches, which is drawn filled. */
+	readonly connected: Record<string, true>;
+	/** Where the reader last put each node, for the nodes they have moved. */
+	readonly places: Record<string, { readonly x: number; readonly y: number }>;
+}
+
 export type ToCanvas =
 	/** Draw this function. Sent on open, on every text change, and after any accepted edit. */
-	| { readonly type: 'render'; readonly blueprint: Blueprint; readonly layout: Layout; readonly functions: readonly FunctionEntry[]; readonly active: number }
+	| ({ readonly type: 'render'; readonly blueprint: Blueprint; readonly layout: Layout; readonly functions: readonly FunctionEntry[]; readonly active: number } & DrawingContext)
 	/** The file holds nothing this canvas can draw. */
 	| { readonly type: 'empty'; readonly reason: string }
 	/** Mark the node the text cursor is inside, so the two views point at the same statement. */
@@ -37,6 +49,10 @@ export type FromCanvas =
 	| { readonly type: 'pick'; readonly index: number }
 	/** Put the text cursor on this node's statement. */
 	| { readonly type: 'reveal'; readonly node: string }
+	/** Remember where a node was dragged to. This moves nothing in the file. */
+	| { readonly type: 'place'; readonly node: string; readonly x: number; readonly y: number }
+	/** Forget every remembered position and lay the function out again. */
+	| { readonly type: 'rearrange' }
 	/** Change the file. */
 	| { readonly type: 'edit'; readonly edit: BlueprintEdit };
 
@@ -53,6 +69,12 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 			return Number.isInteger(message.index) ? { type: 'pick', index: message.index as number } : undefined;
 		case 'reveal':
 			return typeof message.node === 'string' ? { type: 'reveal', node: message.node } : undefined;
+		case 'place':
+			return typeof message.node === 'string' && Number.isFinite(message.x) && Number.isFinite(message.y)
+				? { type: 'place', node: message.node, x: message.x as number, y: message.y as number }
+				: undefined;
+		case 'rearrange':
+			return { type: 'rearrange' };
 		case 'edit': {
 			const edit = parseEdit(message.edit);
 			return edit ? { type: 'edit', edit } : undefined;

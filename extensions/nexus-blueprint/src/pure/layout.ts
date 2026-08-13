@@ -3,13 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Where each node sits on the canvas.
+// Where each node starts out on the canvas.
 //
-// The reading order of the drawing is the reading order of the file: nodes go down the canvas in the
-// order their statements appear, and what a branch or a loop contains is indented under it. A
-// programmer opening a function should recognise it before reading a single wire.
+// Execution runs left to right, as it does in a Blueprint: a node sits one column right of
+// whatever runs before it, and what a branch or a loop contains hangs below the arm that opened
+// it. This is only a starting arrangement - the canvas is free, and a node stays wherever the
+// reader puts it.
 
-import { Blueprint, BlueprintNode, Pin, Wire } from './model';
+import { Blueprint, BlueprintNode, Pin } from './model';
 
 export interface Box {
 	readonly id: string;
@@ -17,188 +18,159 @@ export interface Box {
 	readonly y: number;
 	readonly width: number;
 	readonly height: number;
-	/** How deeply this node is nested inside branches and loops. */
-	readonly depth: number;
-}
-
-export interface Point {
-	readonly x: number;
-	readonly y: number;
-}
-
-export interface RoutedWire {
-	readonly wire: Wire;
-	readonly points: readonly Point[];
 }
 
 export interface Layout {
 	readonly boxes: readonly Box[];
-	readonly wires: readonly RoutedWire[];
 	readonly width: number;
 	readonly height: number;
 }
 
-const CHAR_WIDTH = 7.2;
-const HEADER_HEIGHT = 26;
-const PIN_HEIGHT = 20;
-const PIN_PADDING = 8;
-const MIN_WIDTH = 140;
-const MAX_WIDTH = 380;
-const COLUMN_INDENT = 16;
-const ROW_GAP = 20;
-const MARGIN = 24;
-/** How far a wire steps sideways off a pin before it turns. */
-const STUB = 8;
-/** How far right of every box the shared descent runs. */
-const TRUNK_MARGIN = 12;
+const CHAR_WIDTH = 6.6;
+export const HEADER_HEIGHT = 30;
+export const PIN_ROW_HEIGHT = 22;
+export const PIN_PADDING = 6;
+const MIN_WIDTH = 148;
+const MAX_WIDTH = 420;
+const COLUMN_GAP = 88;
+const ROW_GAP = 34;
 
-/** Exec pins run down the left and right edges; data pins sit between them, on their own rows. */
+/** Input and output pins face each other, so a box needs one row per facing pair. */
 export function pinRows(node: BlueprintNode): number {
 	return Math.max(node.inputs.length, node.outputs.length);
 }
 
 export function nodeSize(node: BlueprintNode): { width: number; height: number } {
-	const widest = [node.title, ...longestPinPair(node)].reduce((most, text) => Math.max(most, text.length), 0);
-	const width = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(widest * CHAR_WIDTH) + 48));
-	const body = pinRows(node) * PIN_HEIGHT + PIN_PADDING * 2;
+	const widest = Math.max(node.title.length + 4, ...rowLengths(node));
+	const width = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(widest * CHAR_WIDTH) + 44));
 	const codeLines = node.kind === 'code' && node.text ? node.text.split('\n').length : 0;
-	return { width, height: HEADER_HEIGHT + body + codeLines * 16 };
+	return { width, height: HEADER_HEIGHT + pinRows(node) * PIN_ROW_HEIGHT + PIN_PADDING * 2 + codeLines * 15 };
 }
 
-/** The widest thing on any one row: an input label and the output label facing it. */
-function longestPinPair(node: BlueprintNode): string[] {
-	const rows: string[] = [];
+function rowLengths(node: BlueprintNode): number[] {
+	const lengths: number[] = [];
 	for (let index = 0; index < pinRows(node); index++) {
-		rows.push(`${label(node.inputs[index])}  ${label(node.outputs[index])}`);
+		lengths.push(label(node.inputs[index]).length + label(node.outputs[index]).length + 6);
 	}
-	return rows;
+	return lengths;
 }
 
 function label(pin: Pin | undefined): string {
 	return pin ? pin.name || pin.id : '';
 }
 
-/**
- * How deep each node sits, read off the spans rather than the wires: a statement inside a branch
- * has its span inside the branch's span, and nodes arrive in source order, so one stack is enough.
- * The entry node is never a container - its span covers the function, which would indent everything.
- */
-function depths(blueprint: Blueprint): Map<string, number> {
-	const depth = new Map<string, number>();
-	const enclosing: BlueprintNode[] = [];
-
-	for (const node of blueprint.nodes) {
-		if (node.kind === 'entry') {
-			depth.set(node.id, 0);
-			continue;
-		}
-		while (enclosing.length) {
-			const top = enclosing[enclosing.length - 1];
-			if (top.span.start <= node.span.start && node.span.end <= top.span.end) {
-				break;
-			}
-			enclosing.pop();
-		}
-		depth.set(node.id, enclosing.length);
-		enclosing.push(node);
-	}
-	return depth;
-}
-
-
-/**
- * One node per row means no two boxes share a band of the canvas, so every gap between rows is
- * empty and every horizontal run drawn in one touches nothing. A wire steps off its pin onto a
- * riser, drops into the gap, crosses to a single shared trunk, descends, and comes back in through
- * the gap beside its target. Because every wire meets that trunk at an endpoint and trunk segments
- * are collinear, wires meet without crossing.
- *
- * Each output pin gets its own riser, ordered so that pins lower down the box use the nearer
- * channel; a wire leaving a higher pin therefore passes outside the runs leaving the pins beneath
- * it rather than through them.
- */
-function route(from: Point, to: Point, fromBox: Box, toBox: Box, rank: number, trunkX: number): Point[] {
-	const riserX = Math.min(fromBox.x + fromBox.width + STUB * (1 + rank), trunkX);
-	const descending = toBox.y >= fromBox.y;
-	const leaveY = descending ? fromBox.y + fromBox.height + ROW_GAP / 2 : fromBox.y - ROW_GAP / 2;
-	const arriveY = descending ? toBox.y - ROW_GAP / 2 : toBox.y + toBox.height + ROW_GAP / 2;
-	const arriveX = toBox.x - STUB;
-
-	// The row immediately below needs no trunk at all: the two gaps are the same one.
-	if (Math.abs(leaveY - arriveY) < 0.001) {
-		return [from, { x: riserX, y: from.y }, { x: riserX, y: leaveY }, { x: arriveX, y: leaveY }, { x: arriveX, y: to.y }, to];
-	}
-
-	return [
-		from,
-		{ x: riserX, y: from.y },
-		{ x: riserX, y: leaveY },
-		{ x: trunkX, y: leaveY },
-		{ x: trunkX, y: arriveY },
-		{ x: arriveX, y: arriveY },
-		{ x: arriveX, y: to.y },
-		to,
-	];
-}
-
-function pinPoint(box: Box, node: BlueprintNode, pinId: string, side: 'in' | 'out'): Point {
+/** Where a pin sits inside its box, measured from the box's own top-left corner. */
+export function pinOffset(node: BlueprintNode, pinId: string, side: 'in' | 'out'): { x: number; y: number } {
 	const pins = side === 'in' ? node.inputs : node.outputs;
 	const index = Math.max(0, pins.findIndex(pin => pin.id === pinId));
 	return {
-		x: side === 'in' ? box.x : box.x + box.width,
-		y: box.y + HEADER_HEIGHT + PIN_PADDING + index * PIN_HEIGHT + PIN_HEIGHT / 2,
+		x: side === 'in' ? 0 : nodeSize(node).width,
+		y: HEADER_HEIGHT + PIN_PADDING + index * PIN_ROW_HEIGHT + PIN_ROW_HEIGHT / 2,
 	};
 }
 
-export function layoutBlueprint(blueprint: Blueprint): Layout {
-	const depth = depths(blueprint);
-	const boxes: Box[] = [];
-	let y = MARGIN;
-	let widest = 0;
+/** Pins whose execution output opens a nested body rather than continuing the current one. */
+const NESTING_PINS = new Set(['then', 'else', 'body', 'catch', 'finally']);
 
-	for (const node of blueprint.nodes) {
-		const size = nodeSize(node);
-		const level = depth.get(node.id) ?? 0;
-		const box: Box = {
-			id: node.id,
-			x: MARGIN + level * COLUMN_INDENT,
-			y,
-			width: size.width,
-			height: size.height,
-			depth: level,
-		};
-		boxes.push(box);
-		y += size.height + ROW_GAP;
-		widest = Math.max(widest, box.x + box.width);
-	}
+function opensNesting(pinId: string): boolean {
+	return NESTING_PINS.has(pinId) || /^c\d+$/.test(pinId);
+}
 
-	const byId = new Map(boxes.map(box => [box.id, box]));
-	const nodesById = new Map(blueprint.nodes.map(node => [node.id, node]));
-	const wires: RoutedWire[] = [];
-	const trunkX = widest + TRUNK_MARGIN;
-
+/**
+ * How far along the execution each node is. Following exec wires from the entry, everything moves
+ * one column to the right of what runs before it, so the drawing reads the way the code runs.
+ */
+function columns(blueprint: Blueprint): Map<string, number> {
+	const outgoing = new Map<string, { pin: string; to: string }[]>();
 	for (const wire of blueprint.wires) {
-		const fromBox = byId.get(wire.from.node);
-		const toBox = byId.get(wire.to.node);
-		const fromNode = nodesById.get(wire.from.node);
-		const toNode = nodesById.get(wire.to.node);
-		if (!fromBox || !toBox || !fromNode || !toNode) {
+		if (wire.kind !== 'exec') {
 			continue;
 		}
-		const outputIndex = fromNode.outputs.findIndex(pin => pin.id === wire.from.pin);
-		const rank = fromNode.outputs.length - 1 - Math.max(0, outputIndex);
-		wires.push({
-			wire,
-			points: route(
-				pinPoint(fromBox, fromNode, wire.from.pin, 'out'),
-				pinPoint(toBox, toNode, wire.to.pin, 'in'),
-				fromBox,
-				toBox,
-				rank,
-				trunkX,
-			),
-		});
+		const list = outgoing.get(wire.from.node) ?? [];
+		list.push({ pin: wire.from.pin, to: wire.to.node });
+		outgoing.set(wire.from.node, list);
 	}
 
-	return { boxes, wires, width: trunkX + MARGIN, height: y + MARGIN };
+	const column = new Map<string, number>();
+	const entry = blueprint.nodes.find(node => node.kind === 'entry');
+	const queue: { id: string; column: number }[] = entry ? [{ id: entry.id, column: 0 }] : [];
+	// Longest path, so a node never sits left of anything that reaches it.
+	while (queue.length) {
+		const current = queue.shift()!;
+		const known = column.get(current.id);
+		if (known !== undefined && known >= current.column) {
+			continue;
+		}
+		column.set(current.id, current.column);
+		for (const edge of outgoing.get(current.id) ?? []) {
+			queue.push({ id: edge.to, column: current.column + 1 });
+		}
+	}
+
+	// Anything the execution never reaches still has to go somewhere it can be read.
+	let spare = 0;
+	for (const node of blueprint.nodes) {
+		if (!column.has(node.id)) {
+			column.set(node.id, spare++);
+		}
+	}
+	return column;
+}
+
+/** Which nodes hang below the arm that opened them rather than continuing the main line. */
+function nested(blueprint: Blueprint): Set<string> {
+	const inside = new Set<string>();
+	for (const wire of blueprint.wires) {
+		if (wire.kind === 'exec' && opensNesting(wire.from.pin)) {
+			inside.add(wire.to.node);
+		}
+	}
+	return inside;
+}
+
+export function layoutBlueprint(blueprint: Blueprint): Layout {
+	const column = columns(blueprint);
+	const inside = nested(blueprint);
+	const sizes = new Map(blueprint.nodes.map(node => [node.id, nodeSize(node)]));
+
+	const perColumn = new Map<number, BlueprintNode[]>();
+	for (const node of blueprint.nodes) {
+		const index = column.get(node.id) ?? 0;
+		perColumn.set(index, [...(perColumn.get(index) ?? []), node]);
+	}
+
+	const ordered = [...perColumn.keys()].sort((a, b) => a - b);
+	const columnX = new Map<number, number>();
+	let x = 0;
+	for (const index of ordered) {
+		columnX.set(index, x);
+		const widest = Math.max(...perColumn.get(index)!.map(node => sizes.get(node.id)!.width));
+		x += widest + COLUMN_GAP;
+	}
+
+	const boxes: Box[] = [];
+	const placed = new Map<string, Box>();
+	let widest = 0;
+	let tallest = 0;
+
+	for (const index of ordered) {
+		let y = 0;
+		for (const node of perColumn.get(index)!) {
+			const size = sizes.get(node.id)!;
+			// A node lines up with whatever runs into it, then drops below anything already there.
+			const source = blueprint.wires.find(wire => wire.kind === 'exec' && wire.to.node === node.id);
+			const from = source && placed.get(source.from.node);
+			const wanted = from ? from.y + (inside.has(node.id) ? from.height + ROW_GAP : 0) : 0;
+			const top = Math.max(y, wanted);
+
+			const box: Box = { id: node.id, x: columnX.get(index)!, y: top, width: size.width, height: size.height };
+			boxes.push(box);
+			placed.set(node.id, box);
+			y = top + size.height + ROW_GAP;
+			widest = Math.max(widest, box.x + box.width);
+			tallest = Math.max(tallest, box.y + box.height);
+		}
+	}
+
+	return { boxes, width: widest, height: tallest };
 }
