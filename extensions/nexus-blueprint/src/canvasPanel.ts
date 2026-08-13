@@ -221,6 +221,25 @@ export class CanvasPanel {
 		};
 	}
 
+	/**
+	 * Hands the function on screen to whoever can propose changes to it. The canvas does not know
+	 * about models; it knows which function is drawn, which is the part the asker needs.
+	 */
+	private async ask(): Promise<void> {
+		const blueprint = this.blueprints[this.active];
+		if (!blueprint) {
+			return;
+		}
+		try {
+			await vscode.commands.executeCommand('nexusAi.changeFunction', {
+				uri: this.document.uri.toString(),
+				fn: blueprint.name,
+			});
+		} catch {
+			this.post({ type: 'refused', reason: vscode.l10n.t('Nexus AI is not available.') });
+		}
+	}
+
 	private async applyReviewed(indexes: readonly number[]): Promise<void> {
 		const pending = this.pending;
 		if (!pending) {
@@ -323,6 +342,9 @@ export class CanvasPanel {
 			case 'applyChanges':
 				await this.applyReviewed(message.indexes);
 				return;
+			case 'ask':
+				await this.ask();
+				return;
 			case 'edit':
 				await this.apply(message.edit);
 				return;
@@ -387,6 +409,7 @@ export class CanvasPanel {
 <body>
 <header id="bar">
 <select id="functions" aria-label="Function"></select>
+<button id="ask" class="bar-button is-primary" title="Describe a change and see what it would do before it happens">Ask AI...</button>
 <button id="rearrange" class="bar-button" title="Lay the function out again">Rearrange</button>
 <button id="help" class="bar-button" title="Show the walkthrough">?</button>
 <span id="status"></span>

@@ -8,7 +8,7 @@
 import * as vscode from 'vscode';
 import { ChatViewProvider } from './chatViewProvider';
 import { filterGraphFromDescription, resolveModel } from './filterCommand';
-import { changeFunction } from './changeFunctionCommand';
+import { ChangeTarget, changeFunction } from './changeFunctionCommand';
 import { mapFileIntoNodes } from './mapFileCommand';
 import { OllamaProvider } from './providers/ollamaProvider';
 
@@ -26,9 +26,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nexusAi.refreshModels', () => chatView.refreshModels()),
 		vscode.commands.registerCommand('nexusAi.filterGraph', () => filterGraphFromDescription(provider)),
 		vscode.commands.registerCommand('nexusAi.mapFileIntoNodes', () => mapFileIntoNodes(provider, () => resolveModel(provider))),
-		vscode.commands.registerCommand('nexusAi.changeFunction', () => changeFunction(provider, () => resolveModel(provider))),
+		vscode.commands.registerCommand('nexusAi.changeFunction', (target?: ChangeTarget) => changeFunction(provider, () => resolveModel(provider), target)),
 	);
 }
 
 export function deactivate(): void { }
+
 

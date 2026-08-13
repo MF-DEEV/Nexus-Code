@@ -56,26 +56,40 @@ function describeDrawing(blueprint: BlueprintDto): string {
 	return lines.join('\n');
 }
 
-export async function changeFunction(provider: ModelProvider, resolveModel: () => Promise<string | undefined>): Promise<void> {
-	const editor = vscode.window.activeTextEditor;
-	if (!editor) {
-		void vscode.window.showInformationMessage('Open a TypeScript or JavaScript file first.');
-		return;
-	}
+/** Which function to work on, when the asker already knows - the canvas, for one. */
+export interface ChangeTarget {
+	readonly uri: string;
+	readonly fn: string;
+}
 
+export async function changeFunction(provider: ModelProvider, resolveModel: () => Promise<string | undefined>, target?: ChangeTarget): Promise<void> {
 	const api = await getBlueprintApi();
 	if (typeof api === 'string') {
 		void vscode.window.showWarningMessage(describeBlueprintUnavailable(api));
 		return;
 	}
 
-	const uri = editor.document.uri.toString();
-	const blueprints = await api.read(uri);
-	const blueprint = functionAt(blueprints, editor.selection.active.line + 1);
-	if (!blueprint) {
-		void vscode.window.showInformationMessage('The cursor is not inside a function that can be drawn.');
+	// Asked from the canvas, the function is already known; asked from the palette, it is whichever
+	// one the cursor is in. The canvas has no cursor, which is why it says so itself.
+	const editor = vscode.window.activeTextEditor;
+	if (!target && !editor) {
+		void vscode.window.showInformationMessage('Open a TypeScript or JavaScript file first.');
 		return;
 	}
+
+	const uri = target?.uri ?? editor!.document.uri.toString();
+	const blueprints = await api.read(uri);
+	const blueprint = target
+		? blueprints.find(candidate => candidate.name === target.fn)
+		: functionAt(blueprints, editor!.selection.active.line + 1);
+	if (!blueprint) {
+		void vscode.window.showInformationMessage(target
+			? `${target.fn} is no longer in that file.`
+			: 'The cursor is not inside a function that can be drawn.');
+		return;
+	}
+
+	const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(uri));
 
 	const instruction = await vscode.window.showInputBox({
 		title: `Change ${blueprint.name}`,
@@ -92,7 +106,7 @@ export async function changeFunction(provider: ModelProvider, resolveModel: () =
 		return;
 	}
 
-	const source = editor.document.getText(new vscode.Range(
+	const source = document.getText(new vscode.Range(
 		new vscode.Position(blueprint.startLine - 1, 0),
 		new vscode.Position(blueprint.endLine, 0)));
 

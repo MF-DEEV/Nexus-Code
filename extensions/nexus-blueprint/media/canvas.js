@@ -917,6 +917,8 @@
 				{ label: 'Delete', shortcut: 'Del', run: removeSelected },
 			]
 			: [
+				{ label: 'Ask AI to Change This Function...', run: askAi },
+				{ separator: true },
 				{ label: 'Frame All', shortcut: 'F', run: frameAll },
 				{ label: 'Reset Zoom', shortcut: 'Ctrl+0', run: () => { view.scale = 1; applyView(); } },
 				{ separator: true },
@@ -955,6 +957,11 @@
 
 	function closeMenu() {
 		menu.style.display = 'none';
+	}
+
+	function askAi() {
+		say('Nexus AI is looking at this function...', false);
+		vscode.postMessage({ type: 'ask' });
 	}
 
 	function rearrangeAll() {
@@ -1132,6 +1139,11 @@
 			target: () => status,
 		},
 		{
+			title: 'Asking for a change',
+			body: '<kbd>Ask AI</kbd> takes a sentence about what should change and answers with a list of changes to this function. Each one is put to the same check your own edits are, so the list tells you which it would refuse before you agree to anything - and nothing reaches the file until you do.',
+			target: () => document.getElementById('ask'),
+		},
+		{
 			title: 'Back to the text',
 			body: 'Double-click a node to jump to its line in the editor. Right-click anywhere for the rest, including this walkthrough again.',
 			target: firstNode,
@@ -1211,6 +1223,7 @@
 		vscode.postMessage({ type: 'pick', index: Number(picker.value) });
 	});
 
+	document.getElementById('ask').addEventListener('click', askAi);
 	document.getElementById('rearrange').addEventListener('click', rearrangeAll);
 	document.getElementById('help').addEventListener('click', startTour);
 	document.addEventListener('pointerdown', event => {

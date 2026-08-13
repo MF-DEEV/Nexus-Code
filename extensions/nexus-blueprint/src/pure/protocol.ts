@@ -81,6 +81,8 @@ export type FromCanvas =
 	| { readonly type: 'tourDone' }
 	/** Apply these proposals, named by their place in the set the canvas was shown. */
 	| { readonly type: 'applyChanges'; readonly indexes: readonly number[] }
+	/** Ask the model for changes to the function currently drawn. */
+	| { readonly type: 'ask' }
 	/** Change the file. */
 	| { readonly type: 'edit'; readonly edit: BlueprintEdit };
 
@@ -109,6 +111,8 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 			return Array.isArray(message.indexes) && message.indexes.every(Number.isInteger)
 				? { type: 'applyChanges', indexes: message.indexes as number[] }
 				: undefined;
+		case 'ask':
+			return { type: 'ask' };
 		case 'edit': {
 			const edit = parseEdit(message.edit);
 			return edit ? { type: 'edit', edit } : undefined;

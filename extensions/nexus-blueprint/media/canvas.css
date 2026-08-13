@@ -84,6 +84,16 @@ button {
 	background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground));
 }
 
+/* The one thing on this bar that does something to the code, so it is the one that looks it. */
+.bar-button.is-primary {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+}
+
+.bar-button.is-primary:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
 #status {
 	margin-left: auto;
 	font-size: 0.85em;
