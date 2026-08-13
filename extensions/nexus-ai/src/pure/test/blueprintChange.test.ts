@@ -71,7 +71,7 @@ suite('Nexus AI - changes proposed on a Blueprint', () => {
 			changes: [],
 			unresolved: [
 				'no statement on line 99',
-				'line 3 has no value written currency',
+				'line 3 has no value "currency"; it reads total, "eur"',
 				'did not say what to change it to',
 				'did not say which value to change',
 				'did not say what to add',
@@ -81,6 +81,22 @@ suite('Nexus AI - changes proposed on a Blueprint', () => {
 				'no line was given',
 			],
 		});
+	});
+
+	// The model once quoted a whole line of the description back as the expression to find. The
+	// reason it gets told has to be readable when that happens, and has to say what is really there.
+	test('when the model quotes the wrong thing, the reason says what the line actually reads', () => {
+		const echoed = 'return return reading fetchRow(\'users\', id) giving nothing at all whatsoever';
+
+		assert.deepStrictEqual(resolve({
+			changes: [
+				{ op: 'setValue', line: 3, find: echoed, text: 'x' },
+				{ op: 'setValue', line: 4, find: 'nope', text: 'x' },
+			],
+		}).unresolved, [
+			'line 3 has no value "return return reading fetchRow(\'users\', id) g..."; it reads total, "eur"',
+			'line 4 has no value "nope"; it reads total',
+		]);
 	});
 
 	test('a line inside a function resolves to the statement on it, not to the function', () => {

@@ -70,6 +70,12 @@ function firstObject(text: string): string | undefined {
 	return undefined;
 }
 
+/** Long enough to recognise, short enough to read in a notification. */
+function shorten(text: string): string {
+	const single = text.replace(/\s+/g, ' ').trim();
+	return single.length > 48 ? `${single.slice(0, 45)}...` : single;
+}
+
 /** The node whose statement covers a line, preferring the innermost where several do. */
 function nodeAt(blueprint: BlueprintDto, line: number): BlueprintNodeDto | undefined {
 	return blueprint.nodes
@@ -135,7 +141,11 @@ export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution
 				const pin = node.values.find(value => value.text === find)
 					?? node.values.find(value => value.text.trim() === find);
 				if (!pin) {
-					complain(`line ${line} has no value written ${find}`);
+					// Saying what is there turns a dead end into something the reader can act on,
+					// and shows at a glance when the model has quoted the wrong thing entirely.
+					const available = node.values.map(value => shorten(value.text)).join(', ');
+					complain(`line ${line} has no value "${shorten(find)}"`
+						+ (available ? `; it reads ${available}` : ', and nothing on it can be changed'));
 					break;
 				}
 				if (!written) {

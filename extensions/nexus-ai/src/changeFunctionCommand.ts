@@ -24,8 +24,12 @@ const CHANGE_TIMEOUT_MS = 90000;
 const SYSTEM_PROMPT = `You are changing one function, shown to you with every line numbered.
 Answer with JSON only: a list of changes, each naming a line of the function.
 
+You are changing this one function only. You cannot add a new function, rename it, or touch
+anything outside it. If what is asked for cannot be done inside this function, answer with an
+empty list.
+
 The operations are:
-- setValue: replace one expression on a line. "find" must be the expression exactly as it appears; "text" is what to put there.
+- setValue: replace one expression on a line. "find" must be one of the values listed for that line, copied exactly; "text" is what to put there.
 - comment: set the comment on a line. "text" is the comment, without slashes. An empty text clears it.
 - insertAfter: add a statement after a line. "text" is the whole statement, ending in a semicolon.
 - remove: delete the statement on a line.
@@ -44,16 +48,23 @@ function functionAt(blueprints: readonly BlueprintDto[], line: number): Blueprin
 		.sort((a, b) => (a.endLine - a.startLine) - (b.endLine - b.startLine))[0];
 }
 
-/** What the model is told about the drawing, beyond the source: which names each line hands out. */
+/**
+ * What the model is told about the drawing, beyond the source. The values it may change are the
+ * only things in backticks, because whatever this text calls a value is what comes back as `find`:
+ * a description that reads like prose invites the model to quote the prose.
+ */
 function describeDrawing(blueprint: BlueprintDto): string {
-	const lines = blueprint.nodes
+	return blueprint.nodes
 		.filter(node => node.kind !== 'entry')
 		.map(node => {
-			const values = node.values.map(value => value.text).join(', ');
+			const what = node.title === node.kind ? node.kind : `${node.kind} ${node.title}`;
+			const values = node.values.map(value => `\`${value.text}\``).join(', ');
 			const gives = node.produces.join(', ');
-			return `line ${node.startLine}: ${node.kind} ${node.title}${values ? ` reading ${values}` : ''}${gives ? ` giving ${gives}` : ''}`;
-		});
-	return lines.join('\n');
+			return `line ${node.startLine}: ${what}`
+				+ (values ? `, values: ${values}` : ', no values to change')
+				+ (gives ? `, gives: ${gives}` : '');
+		})
+		.join('\n');
 }
 
 /** Which function to work on, when the asker already knows - the canvas, for one. */
@@ -93,8 +104,8 @@ export async function changeFunction(provider: ModelProvider, resolveModel: () =
 
 	const instruction = await vscode.window.showInputBox({
 		title: `Change ${blueprint.name}`,
-		prompt: 'What should change? Nothing is applied until you say so.',
-		placeHolder: 'e.g. charge in euros instead of dollars, and say why',
+		prompt: `Changes ${blueprint.name} itself - a value it uses, the order of its statements, one added or removed, or their comments. Nothing is applied until you say so.`,
+		placeHolder: 'e.g. explain each step with a comment, or read the limit from settings instead',
 	});
 	if (!instruction?.trim()) {
 		return;
@@ -135,8 +146,21 @@ export async function changeFunction(provider: ModelProvider, resolveModel: () =
 
 	const { changes, unresolved } = resolveChanges(reply, blueprint);
 	if (changes.length === 0) {
-		const why = unresolved.length ? ` It asked for ${unresolved.length} thing${unresolved.length === 1 ? '' : 's'} that could not be found: ${unresolved[0].reason}.` : '';
-		void vscode.window.showInformationMessage(`Nexus AI proposed no change to ${blueprint.name}.${why}`);
+		// This changes the function on screen; it cannot write a new one, and saying so is more
+		// use than repeating whichever line the model failed to find.
+		const detail = unresolved.length
+			? ` It asked for ${unresolved.length} thing${unresolved.length === 1 ? '' : 's'} that is not there: ${unresolved[0].reason}.`
+			: '';
+		void vscode.window.showInformationMessage(
+			`Nexus AI proposed no change to ${blueprint.name}.${detail}`,
+			{ modal: false, detail: '' },
+			'What can I ask for?',
+		).then(choice => {
+			if (choice === 'What can I ask for?') {
+				void vscode.window.showInformationMessage(
+					`This changes ${blueprint.name} itself: a value it uses, the order of its statements, a statement added or removed, or the comments on them. It cannot write a new function or touch anything outside this one.`);
+			}
+		});
 		return;
 	}
 
