@@ -53,7 +53,7 @@ export class CanvasPanel {
 	static review(context: vscode.ExtensionContext, document: vscode.TextDocument, fn: string, verdicts: readonly ChangeVerdictDto[], label: string, apply: ApplyChanges): void {
 		const existing = CanvasPanel.open.get(document.uri.toString());
 		if (existing) {
-			existing.panel.reveal(vscode.ViewColumn.Beside, true);
+			existing.bringForward();
 			existing.showReview(fn, verdicts, label, apply);
 			return;
 		}
@@ -65,7 +65,7 @@ export class CanvasPanel {
 		const key = document.uri.toString();
 		const existing = CanvasPanel.open.get(key);
 		if (existing) {
-			existing.panel.reveal(vscode.ViewColumn.Beside, true);
+			existing.bringForward();
 			existing.focusFunctionAt(selection);
 			return;
 		}
@@ -117,6 +117,16 @@ export class CanvasPanel {
 
 		this.read();
 		this.focusFunctionAt(selection);
+	}
+
+	/**
+	 * Brings the canvas to the front of wherever it already lives. Never says which column: giving
+	 * reveal() one moves the panel there, and "beside" is worked out from whatever is active - so
+	 * revealing a canvas that is itself active walks it into the editor's own group and the split
+	 * the reader arranged disappears.
+	 */
+	private bringForward(): void {
+		this.panel.reveal(undefined, true);
 	}
 
 	private dispose(): void {
