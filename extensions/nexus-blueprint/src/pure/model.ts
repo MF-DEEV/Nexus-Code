@@ -72,6 +72,12 @@ export interface BlueprintNode {
 	readonly span: SourceSpan;
 	/** Verbatim source, kept for code nodes so the canvas can show exactly what is there. */
 	readonly text?: string;
+	/**
+	 * The comment written against this statement, and where it lives. A note on a node is the
+	 * file's own comment rather than a label stuck to the drawing, so editing one edits the code
+	 * and reading the code shows what the drawing says.
+	 */
+	readonly note?: { readonly text: string; readonly span: SourceSpan };
 	/** Why this became an opaque code node - shown to the user rather than hidden. */
 	readonly opaqueReason?: string;
 }

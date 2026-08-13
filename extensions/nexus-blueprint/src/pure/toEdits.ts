@@ -28,7 +28,9 @@ export type BlueprintEdit =
 	/** Add a statement immediately after a node, indented to match it. */
 	| { readonly op: 'insertAfter'; readonly node: string; readonly text: string }
 	/** Move a node to sit immediately after another one. */
-	| { readonly op: 'move'; readonly node: string; readonly after: string };
+	| { readonly op: 'move'; readonly node: string; readonly after: string }
+	/** Write the comment on a statement, or clear it by giving nothing. */
+	| { readonly op: 'setNote'; readonly node: string; readonly text: string };
 
 export type EditPlan =
 	| { readonly ok: true; readonly edits: readonly TextEdit[] }
@@ -94,6 +96,45 @@ function trailingCommentEnd(text: string, end: number): number {
 	const lineEnd = text.indexOf('\n', end);
 	const rest = lineEnd < 0 ? text.slice(end) : text.slice(end, lineEnd);
 	return /^[ \t]*\/\/[^\n]*$/.test(rest) ? end + rest.replace(/\r$/, '').length : end;
+}
+
+/**
+ * Taking a comment out. One on its own lines goes with those lines; one written after a statement
+ * goes with the space that separated it, so the statement is not left trailing whitespace.
+ */
+function clearNote(text: string, span: SourceSpan): TextEdit {
+	const own = spanWithOwnLine(text, span);
+	if (own.start !== span.start || own.end !== span.end) {
+		return { start: own.start, end: own.end, newText: '' };
+	}
+	const before = /[ \t]*$/.exec(text.slice(lineStartOf(text, span.start), span.start));
+	return { start: span.start - (before ? before[0].length : 0), end: span.end, newText: '' };
+}
+
+/**
+ * A comment written back where one already was. A comment that ran over several lines stays over
+ * several lines, indented as it was, so rewording it does not reflow the file around it.
+ */
+function commentText(written: string, span: SourceSpan, text: string): string {
+	if (span.startLine === span.endLine) {
+		return `// ${written}`;
+	}
+	const indent = indentOf(text, span.start);
+	const width = Math.max(40, 96 - indent.length);
+	const lines: string[] = [];
+	let line = '';
+	for (const word of written.split(/\s+/)) {
+		if (line && line.length + word.length + 1 > width) {
+			lines.push(line);
+			line = word;
+		} else {
+			line = line ? `${line} ${word}` : word;
+		}
+	}
+	if (line) {
+		lines.push(line);
+	}
+	return lines.map((each, index) => (index === 0 ? `// ${each}` : `${indent}// ${each}`)).join(lineEndingOf(text));
 }
 
 /** Comments that are instructions about the line below them rather than prose about the code. */
@@ -192,6 +233,26 @@ function scriptKindOf(fileName: string): ts.ScriptKind {
 	return ts.ScriptKind.TS;
 }
 
+/**
+ * The name in an expression that some node further down the file is the one to hand out, if there
+ * is one. Only names the graph itself introduces are considered: everything else - imports, fields,
+ * whatever the file already had - is none of this canvas's business.
+ */
+function laterProducer(blueprint: Blueprint, text: string, before: number): string | undefined {
+	const names = new Set(text.match(/[A-Za-z_$][\w$]*/g) ?? []);
+	for (const node of blueprint.nodes) {
+		if (node.kind === 'entry' || node.span.start < before) {
+			continue;
+		}
+		for (const pin of node.outputs) {
+			if (pin.kind === 'data' && pin.name && names.has(pin.name)) {
+				return pin.name;
+			}
+		}
+	}
+	return undefined;
+}
+
 /** Where a statement sits, as far as anything editing it needs to care. */
 interface StatementContext {
 	/** It is the entire body of an `if`, loop or `with` written without braces. */
@@ -246,7 +307,34 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			if (edit.text.trim() === '') {
 				return { ok: false, reason: 'a pin cannot be given an empty expression' };
 			}
+			// A name that is introduced further down the file parses perfectly well here and then
+			// fails the moment the line runs, which is exactly the kind of break the parser cannot
+			// see. The graph knows which node hands out which name, so it can say no.
+			const tooLate = laterProducer(blueprint, edit.text, node.span.start);
+			if (tooLate) {
+				return { ok: false, reason: `${tooLate} does not exist yet at this point` };
+			}
 			return { ok: true, edits: [{ start: pin.span.start, end: pin.span.end, newText: edit.text }] };
+		}
+
+		case 'setNote': {
+			// A note is the file's own comment, so writing one writes a comment: over the one that
+			// is there, or on a new line above the statement, indented to match it.
+			const written = edit.text.trim();
+			if (node.note) {
+				return {
+					ok: true,
+					edits: [written === ''
+						? clearNote(text, node.note.span)
+						: { start: node.note.span.start, end: node.note.span.end, newText: commentText(written, node.note.span, text) }],
+				};
+			}
+			if (written === '') {
+				return { ok: false, reason: 'there is no comment here to clear' };
+			}
+			const lineStart = lineStartOf(text, node.span.start);
+			const indent = indentOf(text, node.span.start);
+			return { ok: true, edits: [{ start: lineStart, end: lineStart, newText: `${indent}// ${written}${lineEndingOf(text)}` }] };
 		}
 
 		case 'remove': {

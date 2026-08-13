@@ -113,6 +113,8 @@ function parseEdit(raw: unknown): BlueprintEdit | undefined {
 			return typeof edit.text === 'string' ? { op: 'insertAfter', node, text: edit.text } : undefined;
 		case 'move':
 			return typeof edit.after === 'string' ? { op: 'move', node, after: edit.after } : undefined;
+		case 'setNote':
+			return typeof edit.text === 'string' ? { op: 'setNote', node, text: edit.text } : undefined;
 		default:
 			return undefined;
 	}

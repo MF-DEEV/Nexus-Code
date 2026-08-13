@@ -73,6 +73,50 @@ class Builder {
 		return node;
 	}
 
+	/**
+	 * The comment a statement was written with: the run of `//` lines directly above it, or the
+	 * one after it on its own line. Comments further up belong to the block, not to this line, so
+	 * only a run that touches the statement counts.
+	 */
+	noteOn(statement: ts.Node): BlueprintNode['note'] {
+		const ranges = ts.getLeadingCommentRanges(this.source.text, statement.getFullStart()) ?? [];
+		const above = ranges.filter(range => range.kind === ts.SyntaxKind.SingleLineCommentTrivia);
+		const touching: ts.CommentRange[] = [];
+		for (let index = above.length - 1; index >= 0; index--) {
+			const next = touching.length ? touching[0].pos : statement.getStart(this.source);
+			const between = this.source.text.slice(above[index].end, next);
+			// One line ending means the comment is on the line above. Two means a blank line was
+			// left between them, and a comment set apart like that is about the block, not the line.
+			if (between.trim() !== '' || (between.match(/\n/g) ?? []).length > 1) {
+				break;
+			}
+			touching.unshift(above[index]);
+		}
+		if (touching.length) {
+			const start = touching[0].pos;
+			const end = touching[touching.length - 1].end;
+			return { text: readComment(this.source.text.slice(start, end)), span: this.spanAt(start, end) };
+		}
+
+		const lineEnd = this.source.text.indexOf('\n', statement.getEnd());
+		const rest = lineEnd < 0 ? this.source.text.slice(statement.getEnd()) : this.source.text.slice(statement.getEnd(), lineEnd);
+		const trailing = /^[ \t]*(\/\/[^\r\n]*)/.exec(rest);
+		if (trailing) {
+			const start = statement.getEnd() + rest.indexOf('//');
+			return { text: readComment(trailing[1]), span: this.spanAt(start, start + trailing[1].length) };
+		}
+		return undefined;
+	}
+
+	spanAt(start: number, end: number): SourceSpan {
+		return {
+			start,
+			end,
+			startLine: this.source.getLineAndCharacterOfPosition(start).line + 1,
+			endLine: this.source.getLineAndCharacterOfPosition(end).line + 1,
+		};
+	}
+
 	produce(name: string, node: string, pin: string): void {
 		this.scope.set(name, { node, pin });
 	}
@@ -95,6 +139,15 @@ class Builder {
 			this.wires.push({ from: end, to: { node: toNode, pin: 'in' }, kind: 'exec' });
 		}
 	}
+}
+
+/** A comment as prose: the slashes and the indentation between lines are punctuation, not words. */
+function readComment(source: string): string {
+	return source
+		.split('\n')
+		.map(line => line.trim().replace(/^\/\/\s?/, ''))
+		.join(' ')
+		.trim();
 }
 
 /** What a pin says on the canvas: one line, short enough for a box. */
@@ -437,6 +490,14 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 
 		} else {
 			emitted = emitOpaque(builder, statement, `a ${ts.SyntaxKind[statement.kind]}`);
+		}
+
+		// Whatever the statement turned into, the comment written against it belongs to it.
+		const note = builder.noteOn(statement);
+		if (note) {
+			const index = builder.nodes.indexOf(emitted);
+			emitted = { ...emitted, note };
+			builder.nodes[index] = emitted;
 		}
 
 		builder.connectExec(previous, emitted.id);

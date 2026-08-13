@@ -398,6 +398,21 @@
 		element.style.width = `${box.width}px`;
 		element.style.setProperty('--kind', `var(--kind-${current.families[node.kind] || 'plain'})`);
 
+		if (node.note) {
+			// The comment the code was written with, shown where the code is. Editing it here
+			// edits the comment in the file, because that is the only place it exists.
+			const note = document.createElement('div');
+			note.className = 'node-note';
+			note.textContent = node.note.text;
+			note.title = 'Double-click to change this comment';
+			note.addEventListener('pointerdown', event => event.stopPropagation());
+			note.addEventListener('dblclick', event => {
+				event.stopPropagation();
+				editNote(node, note);
+			});
+			element.appendChild(note);
+		}
+
 		const header = document.createElement('div');
 		header.className = 'node-header';
 		header.appendChild(icon(node.kind));
@@ -521,6 +536,11 @@
 
 	function pin(node, model, side) {
 		const element = document.createElement('span');
+		element.dataset.node = node.id;
+		element.dataset.pin = model.id;
+		element.dataset.side = side;
+		element.dataset.pinKind = model.kind;
+		element.dataset.pinName = model.name || '';
 		const connected = current.connected[`${node.id}:${model.id}`];
 		// A single-line field cannot hold a multi-line expression without flattening it, and
 		// flattening a template literal changes what the program prints. Those go to the text.
@@ -529,7 +549,9 @@
 		element.className = `pin is-${side} is-${model.kind}${connected ? ' is-connected' : ''}${editable ? ' is-editable' : ''}`;
 		element.style.setProperty('--pin', `var(--family-${current.types[`${node.id}:${model.id}`] || 'unknown'})`);
 
-		element.appendChild(model.kind === 'exec' ? arrow(connected) : dot());
+		const knob = model.kind === 'exec' ? arrow(connected) : dot();
+		knob.addEventListener('pointerdown', event => startWire(event, element));
+		element.appendChild(knob);
 
 		const text = document.createElement('span');
 		// An input nobody wired into is showing a value, which is drawn as one.
@@ -549,6 +571,95 @@
 			element.title = 'Too long to edit here - double-click the node to open it in the text';
 		}
 		return element;
+	}
+
+	// --- dragging a wire ------------------------------------------------------------------------
+
+	// Pulling a wire is a request about the code, not about the picture. Between two values it
+	// means "read that instead of what you read now"; between two execution pins it means "run
+	// after that one". Both are edits the file can actually take, and both go through the same
+	// planning as anything else, so an impossible one comes back refused with a reason.
+	function pairing(from, to) {
+		if (!to || from === to || from.dataset.pinKind !== to.dataset.pinKind) {
+			return undefined;
+		}
+		if (from.dataset.side === to.dataset.side) {
+			return undefined;
+		}
+		const output = from.dataset.side === 'output' ? from : to;
+		const input = from.dataset.side === 'output' ? to : from;
+		if (output.dataset.node === input.dataset.node) {
+			return undefined;
+		}
+
+		if (from.dataset.pinKind === 'exec') {
+			return { op: 'move', node: input.dataset.node, after: output.dataset.node };
+		}
+		const name = output.dataset.pinName;
+		if (!name) {
+			return undefined;
+		}
+		return { op: 'setPin', node: input.dataset.node, pin: input.dataset.pin, text: name };
+	}
+
+	function startWire(event, from) {
+		if (event.button !== 0) {
+			return;
+		}
+		event.preventDefault();
+		event.stopPropagation();
+		capture(from, event.pointerId);
+
+		const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+		path.setAttribute('class', 'wire is-dragged');
+		path.setAttribute('stroke', 'currentColor');
+		path.setAttribute('stroke-width', from.dataset.pinKind === 'exec' ? '2.2' : '1.6');
+		path.style.color = getComputedStyle(from).getPropertyValue('--pin');
+		wiresLayer.appendChild(path);
+
+		const start = knobPoint(from);
+		for (const candidate of nodesLayer.querySelectorAll('.pin')) {
+			candidate.classList.toggle('is-candidate', !!pairing(from, candidate));
+		}
+
+		let over;
+		const move = moveEvent => {
+			const at = toGraph(moveEvent.clientX, moveEvent.clientY);
+			path.setAttribute('d', from.dataset.side === 'output' ? spline(start, at) : spline(at, start));
+			const under = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
+			const target = under && under.closest ? under.closest('.pin') : undefined;
+			const next = target && pairing(from, target) ? target : undefined;
+			if (over !== next) {
+				if (over) { over.classList.remove('is-hovered'); }
+				over = next;
+				if (over) { over.classList.add('is-hovered'); }
+			}
+		};
+
+		const up = () => {
+			from.removeEventListener('pointermove', move);
+			from.removeEventListener('pointerup', up);
+			path.remove();
+			for (const candidate of nodesLayer.querySelectorAll('.pin')) {
+				candidate.classList.remove('is-candidate', 'is-hovered');
+			}
+			const edit = over && pairing(from, over);
+			if (edit) {
+				vscode.postMessage({ type: 'edit', edit });
+			} else if (over === undefined) {
+				say('Drop a wire on a pin of the same kind facing the other way', false);
+			}
+		};
+
+		from.addEventListener('pointermove', move);
+		from.addEventListener('pointerup', up);
+	}
+
+	/** Where a pin's knob sits in graph coordinates, which is where its wire starts. */
+	function knobPoint(element) {
+		const node = current.blueprint.nodes.find(candidate => candidate.id === element.dataset.node);
+		const byId = new Map(current.blueprint.nodes.map(candidate => [candidate.id, candidate]));
+		return node ? anchor(node.id, element.dataset.pin, element.dataset.side === 'input' ? 'in' : 'out', byId) : { x: 0, y: 0 };
 	}
 
 	// --- moving things ------------------------------------------------------------------------
@@ -686,6 +797,45 @@
 		field.addEventListener('blur', () => finish(true));
 	}
 
+	function editNote(node, element) {
+		const before = node.note ? node.note.text : '';
+		const field = document.createElement('input');
+		field.className = 'pin-input node-note-input';
+		field.value = before;
+		field.placeholder = 'a comment on this statement';
+		element.replaceWith(field);
+		field.focus();
+		field.select();
+
+		let done = false;
+		const finish = commit => {
+			if (done) {
+				return;
+			}
+			done = true;
+			field.replaceWith(element);
+			if (commit && field.value !== before) {
+				vscode.postMessage({ type: 'edit', edit: { op: 'setNote', node: node.id, text: field.value } });
+			}
+		};
+
+		field.addEventListener('keydown', event => {
+			if (event.key === 'Enter') { finish(true); }
+			else if (event.key === 'Escape') { finish(false); }
+			event.stopPropagation();
+		});
+		field.addEventListener('pointerdown', event => event.stopPropagation());
+		field.addEventListener('blur', () => finish(true));
+	}
+
+	/** Somewhere to type when a node has no comment yet. */
+	function addNote(node, element) {
+		const placeholder = document.createElement('div');
+		placeholder.className = 'node-note';
+		element.insertBefore(placeholder, element.firstChild);
+		editNote(node, placeholder);
+	}
+
 	function insertAfter(node, element) {
 		const field = document.createElement('input');
 		field.className = 'pin-input node-insert';
@@ -736,6 +886,11 @@
 
 	// --- the menu -----------------------------------------------------------------------------
 
+	function nodeHas(nodeId, field) {
+		const node = current && current.blueprint.nodes.find(candidate => candidate.id === nodeId);
+		return !!(node && node[field]);
+	}
+
 	function openMenu(clientX, clientY, nodeId) {
 		const items = nodeId
 			? [
@@ -744,6 +899,13 @@
 					const element = nodesLayer.querySelector(`.node[data-node="${nodeId}"]`);
 					const node = current.blueprint.nodes.find(candidate => candidate.id === nodeId);
 					if (element && node) { insertAfter(node, element); }
+				} },
+				{ label: nodeHas(nodeId, 'note') ? 'Edit Comment' : 'Add Comment', run: () => {
+					const element = nodesLayer.querySelector(`.node[data-node="${nodeId}"]`);
+					const node = current.blueprint.nodes.find(candidate => candidate.id === nodeId);
+					if (!element || !node) { return; }
+					const existing = element.querySelector('.node-note');
+					existing ? editNote(node, existing) : addNote(node, element);
 				} },
 				{ separator: true },
 				{ label: 'Delete', shortcut: 'Del', run: removeSelected },

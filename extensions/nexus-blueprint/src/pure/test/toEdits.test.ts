@@ -262,6 +262,31 @@ suite('Nexus Blueprint - writing an edit back', () => {
 			);
 		});
 
+		// Dropping a wire onto a pin asks it to read that value. Reading one that the file has not
+		// introduced yet parses perfectly and throws the moment the line runs.
+		test('a pin is not given a value that does not exist yet', () => {
+			const source = 'function f(items) {\n\tsend(items);\n\tconst later = count(items);\n\treturn later;\n}\n';
+			const blueprint = blueprintsFromSource('x.ts', source)[0];
+			const send = blueprint.nodes.find(node => node.title === 'send')!;
+			const count = blueprint.nodes.find(node => node.title === 'count')!;
+			const attempt = (node: string, text: string) => {
+				const plan = planEdit(blueprint, source, { op: 'setPin', node, pin: 'a0', text });
+				return plan.ok ? 'allowed' : plan.reason;
+			};
+
+			assert.deepStrictEqual({
+				fromBelow: attempt(send.id, 'later'),
+				insideAnExpression: attempt(send.id, 'later.length'),
+				fromAbove: attempt(count.id, 'items'),
+				somethingTheGraphNeverMade: attempt(send.id, 'globalThing'),
+			}, {
+				fromBelow: 'later does not exist yet at this point',
+				insideAnExpression: 'later does not exist yet at this point',
+				fromAbove: 'allowed',
+				somethingTheGraphNeverMade: 'allowed',
+			});
+		});
+
 		test('a comment written against a statement goes with it', () => {
 			const trailing = 'function pay(order) {\n\tcheck(order); // TODO: retry on 429\n\treturn order;\n}\n';
 			const directive = 'function scan(list) {\n\t// eslint-disable-next-line no-console\n\tconsole.log(list);\n\teval(list);\n}\n';
@@ -272,6 +297,52 @@ suite('Nexus Blueprint - writing an edit back', () => {
 			}, {
 				trailing: 'function pay(order) {\n\treturn order;\n}\n',
 				directive: 'function scan(list) {\n\teval(list);\n}\n',
+			});
+		});
+	});
+
+	// A note on a node is the file's own comment. There is nowhere else for it to live, so writing
+	// one writes a comment and clearing one removes it.
+	suite('comments belong to the code', () => {
+		const ABOVE = 'function pay(order) {\n\t// retry on 429\n\tcharge(order);\n\treturn order;\n}\n';
+		const BESIDE = 'function pay(order) {\n\tcharge(order); // fire and forget\n\treturn order;\n}\n';
+		const BARE = 'function pay(order) {\n\tcharge(order);\n}\n';
+
+		test('a node carries the comment written against it, above or beside', () => {
+			const read = (source: string) => blueprintsFromSource('x.ts', source)[0].nodes
+				.filter(node => node.kind !== 'entry')
+				.map(node => node.note?.text);
+
+			assert.deepStrictEqual({
+				above: read(ABOVE),
+				beside: read(BESIDE),
+				none: read(BARE),
+				// Two lines of comment are one note, and the slashes are punctuation, not words.
+				wrapped: read('function f() {\n\t// first half\n\t// second half\n\tgo();\n}\n'),
+				// A comment with a blank line under it was written about the block, not the line.
+				detached: read('function f() {\n\t// about everything below\n\n\tgo();\n}\n'),
+			}, {
+				above: ['retry on 429', undefined],
+				beside: ['fire and forget', undefined],
+				none: [undefined],
+				wrapped: ['first half second half'],
+				detached: [undefined],
+			});
+		});
+
+		test('writing a note writes the comment where the comment belongs', () => {
+			assert.deepStrictEqual({
+				changedAbove: edited({ op: 'setNote', node: id('charge', ABOVE), text: 'give up after three' }, ABOVE),
+				changedBeside: edited({ op: 'setNote', node: id('charge', BESIDE), text: 'awaited elsewhere' }, BESIDE),
+				addedWhereThereWasNone: edited({ op: 'setNote', node: id('charge', BARE), text: 'the only side effect' }, BARE),
+				cleared: edited({ op: 'setNote', node: id('charge', ABOVE), text: '' }, ABOVE),
+				nothingToClear: edited({ op: 'setNote', node: id('charge', BARE), text: '' }, BARE),
+			}, {
+				changedAbove: 'function pay(order) {\n\t// give up after three\n\tcharge(order);\n\treturn order;\n}\n',
+				changedBeside: 'function pay(order) {\n\tcharge(order); // awaited elsewhere\n\treturn order;\n}\n',
+				addedWhereThereWasNone: 'function pay(order) {\n\t// the only side effect\n\tcharge(order);\n}\n',
+				cleared: 'function pay(order) {\n\tcharge(order);\n\treturn order;\n}\n',
+				nothingToClear: 'refused: there is no comment here to clear',
 			});
 		});
 	});
