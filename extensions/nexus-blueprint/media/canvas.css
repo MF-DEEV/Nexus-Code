@@ -1,0 +1,633 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* The Blueprint canvas, themed the way the rest of Nexus Code is: every colour comes from the
+editor's own tokens, so the graph belongs to whatever theme the reader chose rather than
+insisting on a dark one of its own. The shapes are the ones a node graph needs - an arrow for
+execution, a ring for a value, a spline between them - but the surfaces are ours: flat cards
+with a coloured rail down the side, on a quiet dot grid. */
+
+:root {
+	--surface: var(--vscode-editor-background);
+	--card: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+	--card-border: var(--vscode-widget-border, var(--vscode-panel-border));
+	--dot: var(--vscode-editorIndentGuide-background1, var(--vscode-panel-border));
+	--accent: var(--vscode-focusBorder);
+	--muted: var(--vscode-descriptionForeground);
+
+	/* Every --family-* and --kind-* is set in canvas.js, where a theme that leaves a chart colour
+	indistinct can be noticed and stepped around. */
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	height: 100%;
+	margin: 0;
+	padding: 0;
+	overflow: hidden;
+	font-family: var(--vscode-font-family);
+	font-size: var(--vscode-font-size);
+	color: var(--vscode-foreground);
+	background: var(--surface);
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+button {
+	font-family: inherit;
+	font-size: inherit;
+	cursor: pointer;
+}
+
+/* --- the bar ------------------------------------------------------------------------------- */
+
+#bar {
+	position: absolute;
+	inset: 0 0 auto 0;
+	z-index: 4;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 8px;
+	background: var(--vscode-editor-background);
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+#functions {
+	height: 22px;
+	max-width: 240px;
+	color: var(--vscode-dropdown-foreground);
+	background: var(--vscode-dropdown-background);
+	border: 1px solid var(--vscode-dropdown-border, transparent);
+	border-radius: 3px;
+	padding: 0 4px;
+	font-family: inherit;
+	font-size: inherit;
+}
+
+.bar-button {
+	height: 22px;
+	padding: 0 8px;
+	color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
+	background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
+	border: none;
+	border-radius: 3px;
+}
+
+.bar-button:hover {
+	background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground));
+}
+
+#status {
+	margin-left: auto;
+	font-size: 0.85em;
+	color: var(--muted);
+}
+
+#status.is-refusal {
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+/* --- the surface --------------------------------------------------------------------------- */
+
+/* A dot grid rather than ruled lines: it says "there is space here" without drawing attention. */
+#surface {
+	position: absolute;
+	inset: 31px 0 0 0;
+	overflow: hidden;
+	background-color: var(--surface);
+	background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+}
+
+#surface.is-panning {
+	cursor: grabbing;
+}
+
+#viewport {
+	position: absolute;
+	top: 0;
+	left: 0;
+	transform-origin: 0 0;
+	will-change: transform;
+}
+
+#wires {
+	position: absolute;
+	top: 0;
+	left: 0;
+	overflow: visible;
+	pointer-events: none;
+}
+
+.wire {
+	fill: none;
+	stroke-linecap: round;
+	opacity: 0.85;
+}
+
+.wire.is-lit {
+	opacity: 1;
+	filter: drop-shadow(0 0 3px currentColor);
+}
+
+.wire.is-dragged {
+	opacity: 1;
+	stroke-dasharray: 5 4;
+}
+
+/* While a wire is in the air, the pins it could land on say so, and the one under the pointer
+says it louder. */
+.pin.is-candidate .pin-dot,
+.pin.is-candidate .pin-arrow {
+	filter: drop-shadow(0 0 4px var(--pin));
+}
+
+.pin.is-candidate {
+	color: var(--vscode-foreground);
+}
+
+.pin.is-hovered .pin-dot {
+	background: var(--pin);
+	transform: scale(1.35);
+}
+
+.pin.is-hovered .pin-arrow {
+	transform: scale(1.3);
+}
+
+#marquee {
+	position: absolute;
+	display: none;
+	z-index: 2;
+	border: 1px solid var(--accent);
+	background: color-mix(in srgb, var(--accent) 14%, transparent);
+	pointer-events: none;
+}
+
+#zoom {
+	position: absolute;
+	left: 10px;
+	bottom: 8px;
+	z-index: 3;
+	font-size: 0.85em;
+	color: var(--muted);
+	pointer-events: none;
+}
+
+#hint {
+	position: absolute;
+	right: 10px;
+	bottom: 8px;
+	z-index: 3;
+	font-size: 0.85em;
+	color: var(--muted);
+	pointer-events: none;
+	opacity: 0.75;
+}
+
+/* --- a node ------------------------------------------------------------------------------- */
+
+/* Never clipped: a pin sits astride the edge it belongs to, and half a pin inside the box would
+be half a pin. */
+.node {
+	position: absolute;
+	border-radius: 6px;
+	background: var(--card);
+	border: 1px solid var(--card-border);
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+	cursor: default;
+}
+
+/* The colour lives in a rail down the leading edge instead of a painted title bar. It reads at a
+glance, it costs the title no contrast, and it works in a light theme. */
+.node::before {
+	content: '';
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	width: 3px;
+	border-radius: 6px 0 0 6px;
+	background: var(--kind);
+}
+
+.node.is-selected {
+	border-color: var(--accent);
+	box-shadow: 0 0 0 1px var(--accent), 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.node.is-drop-target {
+	border-color: var(--kind-set);
+	box-shadow: 0 0 0 1px var(--kind-set);
+}
+
+.node.is-dragging {
+	box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38);
+}
+
+.node.kind-code {
+	border-style: dashed;
+}
+
+/* The comment the code was written with, sitting above the node the way it sits above the line. */
+.node-note {
+	padding: 5px 10px 4px 11px;
+	font-size: 0.88em;
+	font-style: italic;
+	line-height: 1.4;
+	color: var(--muted);
+	border-bottom: 1px solid var(--card-border);
+	border-radius: 6px 6px 0 0;
+	background: var(--vscode-textBlockQuote-background, transparent);
+	white-space: normal;
+	overflow: hidden;
+	cursor: text;
+}
+
+.node-note:hover {
+	color: var(--vscode-foreground);
+}
+
+.node-note-input {
+	width: calc(100% - 16px);
+	margin: 5px 8px;
+}
+
+.node-header {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 30px;
+	padding: 0 8px 0 11px;
+	border-bottom: 1px solid var(--card-border);
+	white-space: nowrap;
+	cursor: move;
+}
+
+.node-title {
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.node-kind {
+	font-size: 0.8em;
+	color: var(--muted);
+	text-transform: lowercase;
+}
+
+.node-icon {
+	flex: 0 0 auto;
+	width: 13px;
+	height: 13px;
+	color: var(--kind);
+}
+
+.node-add {
+	margin-left: auto;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	line-height: 16px;
+	font-size: 14px;
+	color: var(--muted);
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	opacity: 0;
+}
+
+.node:hover .node-add,
+.node.is-selected .node-add {
+	opacity: 1;
+}
+
+.node-add:hover {
+	color: var(--vscode-foreground);
+	background: var(--vscode-toolbar-hoverBackground, transparent);
+}
+
+.node-body {
+	padding: 6px 0;
+}
+
+.pin-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	height: 22px;
+	gap: 14px;
+	padding: 0 10px;
+}
+
+.pin {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-width: 0;
+	font-size: 0.92em;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.pin.is-output {
+	flex-direction: row-reverse;
+	text-align: right;
+}
+
+.pin-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* A value pin is a ring on the edge it faces, filled once something is wired into it. */
+.pin-dot {
+	flex: 0 0 auto;
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	border: 1.5px solid var(--pin);
+	background: var(--surface);
+}
+
+.pin.is-connected .pin-dot {
+	background: var(--pin);
+}
+
+.pin.is-input .pin-dot {
+	margin-left: -14px;
+}
+
+.pin.is-output .pin-dot {
+	margin-right: -14px;
+}
+
+/* An execution pin is an arrowhead, hollow until execution reaches it. */
+.pin-arrow {
+	flex: 0 0 auto;
+	width: 11px;
+	height: 13px;
+	overflow: visible;
+	color: var(--pin);
+}
+
+.pin.is-input .pin-arrow {
+	margin-left: -15px;
+}
+
+.pin.is-output .pin-arrow {
+	margin-right: -15px;
+}
+
+.pin.is-editable {
+	color: var(--vscode-foreground);
+	cursor: text;
+}
+
+/* An input nobody wired into is showing a value, so it is drawn as one. */
+.pin-literal {
+	padding: 0 5px;
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 3px;
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.95em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.pin.is-editable:hover .pin-literal {
+	border-color: var(--accent);
+}
+
+.pin-input {
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.95em;
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	border: 1px solid var(--accent);
+	border-radius: 3px;
+	padding: 0 4px;
+	min-width: 60px;
+}
+
+.node-code {
+	margin: 0 10px 8px;
+	padding: 5px 7px;
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.95em;
+	color: var(--vscode-editor-foreground);
+	background: var(--vscode-textCodeBlock-background, transparent);
+	border-radius: 3px;
+	white-space: pre;
+	overflow: hidden;
+}
+
+.node-reason {
+	padding: 0 11px 7px;
+	font-size: 0.85em;
+	font-style: italic;
+	color: var(--muted);
+}
+
+.node-insert {
+	position: absolute;
+	left: 10px;
+	right: 10px;
+	bottom: 6px;
+	width: auto;
+}
+
+/* --- menu --------------------------------------------------------------------------------- */
+
+#menu {
+	position: absolute;
+	z-index: 6;
+	display: none;
+	min-width: 190px;
+	padding: 4px;
+	background: var(--vscode-menu-background, var(--card));
+	color: var(--vscode-menu-foreground, var(--vscode-foreground));
+	border: 1px solid var(--vscode-menu-border, var(--card-border));
+	border-radius: 5px;
+	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+#menu button {
+	display: flex;
+	justify-content: space-between;
+	gap: 18px;
+	width: 100%;
+	padding: 4px 8px;
+	color: inherit;
+	background: transparent;
+	border: none;
+	border-radius: 3px;
+	text-align: left;
+}
+
+#menu button:hover {
+	background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground));
+	color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground));
+}
+
+#menu .shortcut {
+	color: var(--muted);
+	font-size: 0.85em;
+}
+
+#menu hr {
+	margin: 4px 6px;
+	border: none;
+	border-top: 1px solid var(--card-border);
+}
+
+/* --- the walkthrough ----------------------------------------------------------------------- */
+
+#tour {
+	position: absolute;
+	inset: 0;
+	z-index: 8;
+	display: none;
+}
+
+body.is-touring #tour {
+	display: block;
+}
+
+#tour-veil {
+	position: absolute;
+	inset: 0;
+	background: rgba(0, 0, 0, 0.35);
+}
+
+#tour-spot {
+	position: absolute;
+	display: none;
+	border: 2px solid var(--accent);
+	border-radius: 6px;
+	box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.42);
+	pointer-events: none;
+	transition: all 140ms ease-out;
+}
+
+#tour-card {
+	position: absolute;
+	width: 330px;
+	padding: 14px 16px 12px;
+	background: var(--card);
+	border: 1px solid var(--card-border);
+	border-radius: 8px;
+	box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+#tour-step {
+	font-size: 0.8em;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--accent);
+}
+
+#tour-title {
+	margin: 4px 0 6px;
+	font-size: 1.12em;
+	font-weight: 600;
+}
+
+#tour-body {
+	margin: 0 0 12px;
+	line-height: 1.55;
+	color: var(--muted);
+}
+
+#tour-body kbd {
+	padding: 1px 5px;
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.9em;
+	color: var(--vscode-foreground);
+	background: var(--vscode-keybindingLabel-background, var(--vscode-input-background));
+	border: 1px solid var(--vscode-keybindingLabel-border, var(--card-border));
+	border-radius: 3px;
+}
+
+#tour-dots {
+	display: flex;
+	gap: 4px;
+	margin-bottom: 10px;
+}
+
+.tour-dot {
+	width: 16px;
+	height: 3px;
+	border-radius: 2px;
+	background: var(--card-border);
+}
+
+.tour-dot.is-done {
+	background: var(--accent);
+}
+
+#tour-buttons {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+#tour-buttons .spacer {
+	flex: 1;
+}
+
+#tour-skip {
+	color: var(--muted);
+	background: transparent;
+	border: none;
+	padding: 4px 6px;
+}
+
+#tour-skip:hover {
+	color: var(--vscode-foreground);
+}
+
+#tour-back,
+#tour-next {
+	padding: 4px 12px;
+	border: none;
+	border-radius: 3px;
+}
+
+#tour-back {
+	color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
+	background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
+}
+
+#tour-next {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+}
+
+#tour-next:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+#empty {
+	position: absolute;
+	inset: 31px 0 0 0;
+	display: none;
+	align-items: center;
+	justify-content: center;
+	padding: 0 24px;
+	text-align: center;
+	color: var(--muted);
+}
+
+body.is-empty #empty {
+	display: flex;
+}
+

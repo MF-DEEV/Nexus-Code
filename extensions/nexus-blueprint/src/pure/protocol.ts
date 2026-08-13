@@ -1,0 +1,121 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// What the canvas and the extension say to each other.
+//
+// The file is the only thing that is true. The canvas holds no state that the file does not already
+// contain: it is sent a drawing, it sends back an intent, and the answer comes as a fresh drawing.
+// That is what keeps the two views from disagreeing about what the code is.
+
+import { BlueprintEdit } from './toEdits';
+import { Layout } from './layout';
+import { Blueprint } from './model';
+
+/** One entry in the function picker. */
+export interface FunctionEntry {
+	readonly name: string;
+	readonly startLine: number;
+	readonly coverage: number;
+}
+
+/** Everything the canvas needs to draw that is not in the blueprint itself. */
+export interface DrawingContext {
+	/** Node kind to the colour family it wears. The colours themselves are in the stylesheet. */
+	readonly families: Record<string, string>;
+	readonly metrics: { readonly headerHeight: number; readonly pinRowHeight: number; readonly pinPadding: number };
+	/** `nodeId:pinId` to the colour family its value belongs to. */
+	readonly types: Record<string, string>;
+	/** `nodeId:pinId` for every pin a wire actually reaches, which is drawn filled. */
+	readonly connected: Record<string, true>;
+	/** Where the reader last put each node, for the nodes they have moved. */
+	readonly places: Record<string, { readonly x: number; readonly y: number }>;
+	/** True the first time anyone opens a canvas, when the walkthrough should introduce itself. */
+	readonly showTour: boolean;
+}
+
+export type ToCanvas =
+	/** Draw this function. Sent on open, on every text change, and after any accepted edit. */
+	| ({ readonly type: 'render'; readonly blueprint: Blueprint; readonly layout: Layout; readonly functions: readonly FunctionEntry[]; readonly active: number } & DrawingContext)
+	/** The file holds nothing this canvas can draw. */
+	| { readonly type: 'empty'; readonly reason: string }
+	/** Mark the node the text cursor is inside, so the two views point at the same statement. */
+	| { readonly type: 'highlight'; readonly node: string | undefined }
+	/** An edit was refused; say so where the user asked for it rather than in a corner. */
+	| { readonly type: 'refused'; readonly reason: string }
+	/** Run the walkthrough, because someone asked for it. */
+	| { readonly type: 'tour' };
+
+export type FromCanvas =
+	/** The canvas is ready to be drawn into. */
+	| { readonly type: 'ready' }
+	/** Show a different function. */
+	| { readonly type: 'pick'; readonly index: number }
+	/** Put the text cursor on this node's statement. */
+	| { readonly type: 'reveal'; readonly node: string }
+	/** Remember where a node was dragged to. This moves nothing in the file. */
+	| { readonly type: 'place'; readonly node: string; readonly x: number; readonly y: number }
+	/** Forget every remembered position and lay the function out again. */
+	| { readonly type: 'rearrange' }
+	/** The walkthrough was finished or skipped, so it should not open itself again. */
+	| { readonly type: 'tourDone' }
+	/** Change the file. */
+	| { readonly type: 'edit'; readonly edit: BlueprintEdit };
+
+/** Reads a message that arrived from the canvas, or nothing when it is not one we know. */
+export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
+	if (typeof raw !== 'object' || raw === null) {
+		return undefined;
+	}
+	const message = raw as Record<string, unknown>;
+	switch (message.type) {
+		case 'ready':
+			return { type: 'ready' };
+		case 'pick':
+			return Number.isInteger(message.index) ? { type: 'pick', index: message.index as number } : undefined;
+		case 'reveal':
+			return typeof message.node === 'string' ? { type: 'reveal', node: message.node } : undefined;
+		case 'place':
+			return typeof message.node === 'string' && Number.isFinite(message.x) && Number.isFinite(message.y)
+				? { type: 'place', node: message.node, x: message.x as number, y: message.y as number }
+				: undefined;
+		case 'rearrange':
+			return { type: 'rearrange' };
+		case 'tourDone':
+			return { type: 'tourDone' };
+		case 'edit': {
+			const edit = parseEdit(message.edit);
+			return edit ? { type: 'edit', edit } : undefined;
+		}
+		default:
+			return undefined;
+	}
+}
+
+function parseEdit(raw: unknown): BlueprintEdit | undefined {
+	if (typeof raw !== 'object' || raw === null) {
+		return undefined;
+	}
+	const edit = raw as Record<string, unknown>;
+	const node = edit.node;
+	if (typeof node !== 'string') {
+		return undefined;
+	}
+	switch (edit.op) {
+		case 'setPin':
+			return typeof edit.pin === 'string' && typeof edit.text === 'string'
+				? { op: 'setPin', node, pin: edit.pin, text: edit.text }
+				: undefined;
+		case 'remove':
+			return { op: 'remove', node };
+		case 'insertAfter':
+			return typeof edit.text === 'string' ? { op: 'insertAfter', node, text: edit.text } : undefined;
+		case 'move':
+			return typeof edit.after === 'string' ? { op: 'move', node, after: edit.after } : undefined;
+		case 'setNote':
+			return typeof edit.text === 'string' ? { op: 'setNote', node, text: edit.text } : undefined;
+		default:
+			return undefined;
+	}
+}
