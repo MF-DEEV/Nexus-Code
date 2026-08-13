@@ -13,6 +13,9 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'ready' }),
 			parseFromCanvas({ type: 'pick', index: 2 }),
 			parseFromCanvas({ type: 'reveal', node: 'n4' }),
+			parseFromCanvas({ type: 'place', node: 'n4', x: 120, y: -40 }),
+			parseFromCanvas({ type: 'rearrange' }),
+			parseFromCanvas({ type: 'tourDone' }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'setPin', node: 'n1', pin: 'a0', text: 'x' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'remove', node: 'n1' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'insertAfter', node: 'n1', text: 'f();' } }),
@@ -21,6 +24,9 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			{ type: 'ready' },
 			{ type: 'pick', index: 2 },
 			{ type: 'reveal', node: 'n4' },
+			{ type: 'place', node: 'n4', x: 120, y: -40 },
+			{ type: 'rearrange' },
+			{ type: 'tourDone' },
 			{ type: 'edit', edit: { op: 'setPin', node: 'n1', pin: 'a0', text: 'x' } },
 			{ type: 'edit', edit: { op: 'remove', node: 'n1' } },
 			{ type: 'edit', edit: { op: 'insertAfter', node: 'n1', text: 'f();' } },
@@ -46,6 +52,8 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'edit', edit: { op: 'remove' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'rename', node: 'n1', text: 'x' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'move', node: 'n1' } }),
-		], new Array(14).fill(undefined));
+			parseFromCanvas({ type: 'place', node: 'n1' }),
+			parseFromCanvas({ type: 'place', node: 'n1', x: 'left', y: 0 }),
+		], new Array(16).fill(undefined));
 	});
 });

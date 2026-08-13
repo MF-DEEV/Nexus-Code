@@ -4,39 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { HEADER_COLORS, PIN_COLORS, pinType } from '../palette';
+import { HEADER_FAMILIES, PIN_FAMILIES, pinType } from '../palette';
 
-suite('Nexus Blueprint - colours', () => {
-
-	// These are the colours a Blueprint reader already knows by sight, so they are pinned here:
-	// a boolean is dark red, an object is that particular blue, a collection is gold.
-	test('a pin type keeps the colour the engine gives it', () => {
-		assert.deepStrictEqual({
-			exec: PIN_COLORS.exec,
-			boolean: PIN_COLORS.boolean,
-			integer: PIN_COLORS.integer,
-			number: PIN_COLORS.number,
-			string: PIN_COLORS.string,
-			object: PIN_COLORS.object,
-			struct: PIN_COLORS.struct,
-			array: PIN_COLORS.array,
-		}, {
-			exec: '#ffffff',
-			boolean: '#940000',
-			integer: '#24d7b7',
-			number: '#a0ff47',
-			string: '#ff00d3',
-			object: '#00a8f4',
-			struct: '#005aca',
-			array: '#ffc927',
-		});
-	});
-
-	test('every node kind has a header colour', () => {
-		const kinds = ['entry', 'call', 'set', 'branch', 'switch', 'loop', 'try', 'jump', 'return', 'throw', 'code'];
-
-		assert.deepStrictEqual(kinds.filter(kind => !/^#[0-9a-f]{6}$/.test(HEADER_COLORS[kind] ?? '')), []);
-	});
+suite('Nexus Blueprint - colour families', () => {
 
 	test('a value is coloured by what it looks like, since nothing here has a type checker', () => {
 		const of = (text: string) => pinType({ kind: 'data', text });
@@ -69,6 +39,34 @@ suite('Nexus Blueprint - colours', () => {
 			call: 'object',
 			nothing: 'unknown',
 			declaredType: 'boolean',
+		});
+	});
+
+	// The stylesheet binds one custom property per family, so a family it has never heard of
+	// resolves to nothing and the pin comes out invisible.
+	test('every family a pin can be given is one the stylesheet paints', () => {
+		const samples = ['', 'true', '42', '1.5', '"x"', '[1]', '{a:1}', 'load(x)', 'a === b'];
+		const produced = new Set(samples.map(text => pinType({ kind: 'data', text })));
+		produced.add(pinType({ kind: 'exec' }));
+
+		assert.deepStrictEqual([...produced].filter(family => !PIN_FAMILIES.includes(family as never)), []);
+	});
+
+	test('every node kind wears a family, and kinds that mean the same thing share one', () => {
+		const kinds = ['entry', 'call', 'set', 'branch', 'switch', 'loop', 'try', 'jump', 'return', 'throw', 'code'];
+
+		assert.deepStrictEqual({
+			missing: kinds.filter(kind => !HEADER_FAMILIES[kind]),
+			choice: HEADER_FAMILIES.branch === HEADER_FAMILIES.switch,
+			failure: HEADER_FAMILIES.try === HEADER_FAMILIES.throw,
+			plain: HEADER_FAMILIES.jump === HEADER_FAMILIES.return,
+			callIsItsOwn: HEADER_FAMILIES.call !== HEADER_FAMILIES.set,
+		}, {
+			missing: [],
+			choice: true,
+			failure: true,
+			plain: true,
+			callIsItsOwn: true,
 		});
 	});
 });

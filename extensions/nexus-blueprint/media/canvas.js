@@ -12,23 +12,65 @@
 	const viewport = document.getElementById('viewport');
 	const nodesLayer = document.getElementById('nodes');
 	const wiresLayer = document.getElementById('wires');
+	const marquee = document.getElementById('marquee');
 	const picker = document.getElementById('functions');
 	const status = document.getElementById('status');
 	const zoomLabel = document.getElementById('zoom');
+	const hint = document.getElementById('hint');
 	const empty = document.getElementById('empty');
-	const rearrange = document.getElementById('rearrange');
+	const menu = document.getElementById('menu');
 
-	const GRID = 16;
-	const MAJOR = 8;
-	const MIN_SCALE = 0.15;
+	const GRID = 20;
+	const MIN_SCALE = 0.2;
 	const MAX_SCALE = 2.5;
+
+	// Surfaces, borders and text come from the editor's own tokens, so the canvas belongs to
+	// whatever theme is on. The type colours do not: they have to stay apart from each other to be
+	// worth anything, and a theme is under no obligation to keep its chart colours distinct. In
+	// this editor's default dark theme --vscode-charts-blue reads #a1a1a1, the same grey as the
+	// muted text, which would leave every object wire looking like nothing at all. So these are
+	// ours, in a dark set and a light one, chosen by how bright the editor background is.
+	const FAMILIES = {
+		dark: {
+			exec: '#d8d8d8', boolean: '#f07178', integer: '#56d4a0', number: '#a5e075',
+			string: '#d2a8ff', object: '#58b0ff', struct: '#ffa657', array: '#e3c04b', unknown: '#8b949e',
+		},
+		light: {
+			exec: '#3a3a3a', boolean: '#cf222e', integer: '#1a7f64', number: '#4a8f1f',
+			string: '#8250df', object: '#0969da', struct: '#bc4c00', array: '#9a6700', unknown: '#6e7781',
+		},
+	};
+
+	/** A node's colour is the colour of what it deals in, so the two sets never drift apart. */
+	const KINDS = { entry: 'string', call: 'object', set: 'number', choice: 'array', repeat: 'struct', guard: 'boolean', plain: 'unknown' };
+
+	function isLight(colour) {
+		const match = /rgba?\(([^)]+)\)/.exec(colour);
+		if (!match) {
+			return false;
+		}
+		const [r, g, b] = match[1].split(',').map(Number);
+		return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 128;
+	}
+
+	function resolveFamilies() {
+		const root = document.documentElement;
+		const set = FAMILIES[isLight(getComputedStyle(document.body).backgroundColor) ? 'light' : 'dark'];
+		for (const [family, colour] of Object.entries(set)) {
+			root.style.setProperty(`--family-${family}`, colour);
+		}
+		for (const [kind, family] of Object.entries(KINDS)) {
+			root.style.setProperty(`--kind-${kind}`, set[family]);
+		}
+	}
 
 	/** Graph coordinates of the viewport's top-left corner, and how magnified it is drawn. */
 	const view = { x: 40, y: 40, scale: 1 };
 	/** Where each node sits, in graph coordinates. The file says what the nodes are; this is only where. */
 	let places = new Map();
+	/** Every node the reader has picked out. Moving is a canvas gesture, so several is fine. */
+	let selection = new Set();
 	let current;
-	let selected;
 	/** Rebuilt on every render so dragging a node can repaint only the wires that touch it. */
 	let geometry = new Map();
 
@@ -37,10 +79,9 @@
 	function applyView() {
 		viewport.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
 		const step = GRID * view.scale;
-		const major = step * MAJOR;
-		surface.style.backgroundSize = `${major}px ${major}px, ${major}px ${major}px, ${step}px ${step}px, ${step}px ${step}px`;
-		surface.style.backgroundPosition = `${view.x}px ${view.y}px, ${view.x}px ${view.y}px, ${view.x}px ${view.y}px, ${view.x}px ${view.y}px`;
-		zoomLabel.textContent = view.scale === 1 ? '1:1' : `${Math.round(view.scale * 100)}%`;
+		surface.style.backgroundSize = `${step}px ${step}px`;
+		surface.style.backgroundPosition = `${view.x}px ${view.y}px`;
+		zoomLabel.textContent = Math.abs(view.scale - 1) < 0.001 ? '1:1' : `${Math.round(view.scale * 100)}%`;
 	}
 
 	/** Capturing a pointer that is no longer down throws; losing the capture is not worth failing over. */
@@ -48,8 +89,13 @@
 		try {
 			element.setPointerCapture(pointerId);
 		} catch {
-			// The drag still works through the listeners below.
+			// The listeners below carry the gesture either way.
 		}
+	}
+
+	function toGraph(clientX, clientY) {
+		const rect = surface.getBoundingClientRect();
+		return { x: (clientX - rect.left - view.x) / view.scale, y: (clientY - rect.top - view.y) / view.scale };
 	}
 
 	function zoomAt(clientX, clientY, factor) {
@@ -72,37 +118,6 @@
 		zoomAt(event.clientX, event.clientY, event.deltaY < 0 ? 1.1 : 1 / 1.1);
 	}, { passive: false });
 
-	// Panning: the middle button, the right button, or a drag on empty canvas - all three are
-	// what a hand reaches for, and none of them mean anything else here.
-	surface.addEventListener('pointerdown', event => {
-		const onNode = event.target.closest && event.target.closest('.node');
-		if (onNode && event.button === 0) {
-			return;
-		}
-		if (event.button === 0 && !onNode) {
-			select(undefined);
-		}
-		event.preventDefault();
-		surface.classList.add('is-panning');
-		capture(surface, event.pointerId);
-		const start = { x: event.clientX, y: event.clientY, viewX: view.x, viewY: view.y };
-
-		const move = moveEvent => {
-			view.x = start.viewX + (moveEvent.clientX - start.x);
-			view.y = start.viewY + (moveEvent.clientY - start.y);
-			applyView();
-		};
-		const up = () => {
-			surface.removeEventListener('pointermove', move);
-			surface.removeEventListener('pointerup', up);
-			surface.classList.remove('is-panning');
-		};
-		surface.addEventListener('pointermove', move);
-		surface.addEventListener('pointerup', up);
-	});
-
-	surface.addEventListener('contextmenu', event => event.preventDefault());
-
 	function frameAll() {
 		if (!current || !current.layout.boxes.length) {
 			return;
@@ -110,18 +125,107 @@
 		const rect = surface.getBoundingClientRect();
 		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
 		for (const box of current.layout.boxes) {
-			const at = places.get(box.id) || box;
+			const at = placeOf(box);
 			minX = Math.min(minX, at.x);
 			minY = Math.min(minY, at.y);
 			maxX = Math.max(maxX, at.x + box.width);
 			maxY = Math.max(maxY, at.y + box.height);
 		}
-		const margin = 48;
-		const scale = Math.min(1, (rect.width - margin * 2) / Math.max(1, maxX - minX), (rect.height - margin * 2) / Math.max(1, maxY - minY));
-		view.scale = Math.max(MIN_SCALE, scale);
-		view.x = margin - minX * view.scale + Math.max(0, (rect.width - margin * 2 - (maxX - minX) * view.scale) / 2);
+		const margin = 40;
+		view.scale = Math.max(MIN_SCALE, Math.min(1, (rect.width - margin * 2) / Math.max(1, maxX - minX), (rect.height - margin * 2) / Math.max(1, maxY - minY)));
+		view.x = margin - minX * view.scale;
 		view.y = margin - minY * view.scale;
 		applyView();
+	}
+
+	// Left button on empty canvas draws a selection box; the other buttons move the view. That is
+	// the split every node editor uses, and it leaves the left button free to mean "choose".
+	surface.addEventListener('pointerdown', event => {
+		closeMenu();
+		if (event.target.closest && event.target.closest('.node')) {
+			return;
+		}
+		event.preventDefault();
+
+		if (event.button === 0) {
+			startMarquee(event);
+			return;
+		}
+
+		let moved = false;
+		surface.classList.add('is-panning');
+		capture(surface, event.pointerId);
+		const start = { x: event.clientX, y: event.clientY, viewX: view.x, viewY: view.y };
+
+		const move = moveEvent => {
+			if (Math.abs(moveEvent.clientX - start.x) > 2 || Math.abs(moveEvent.clientY - start.y) > 2) {
+				moved = true;
+			}
+			view.x = start.viewX + (moveEvent.clientX - start.x);
+			view.y = start.viewY + (moveEvent.clientY - start.y);
+			applyView();
+		};
+		const up = upEvent => {
+			surface.removeEventListener('pointermove', move);
+			surface.removeEventListener('pointerup', up);
+			surface.classList.remove('is-panning');
+			// A right button that never moved was a click, and a click there asks for the menu.
+			if (!moved && event.button === 2) {
+				openMenu(upEvent.clientX, upEvent.clientY, undefined);
+			}
+		};
+		surface.addEventListener('pointermove', move);
+		surface.addEventListener('pointerup', up);
+	});
+
+	surface.addEventListener('contextmenu', event => event.preventDefault());
+
+	function startMarquee(event) {
+		const origin = { x: event.clientX, y: event.clientY };
+		const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+		const before = new Set(selection);
+		let moved = false;
+		capture(surface, event.pointerId);
+
+		const move = moveEvent => {
+			moved = moved || Math.abs(moveEvent.clientX - origin.x) > 3 || Math.abs(moveEvent.clientY - origin.y) > 3;
+			if (!moved) {
+				return;
+			}
+			const rect = surface.getBoundingClientRect();
+			const left = Math.min(origin.x, moveEvent.clientX) - rect.left;
+			const top = Math.min(origin.y, moveEvent.clientY) - rect.top;
+			const width = Math.abs(moveEvent.clientX - origin.x);
+			const height = Math.abs(moveEvent.clientY - origin.y);
+			marquee.style.display = 'block';
+			marquee.style.left = `${left}px`;
+			marquee.style.top = `${top}px`;
+			marquee.style.width = `${width}px`;
+			marquee.style.height = `${height}px`;
+
+			const a = toGraph(Math.min(origin.x, moveEvent.clientX), Math.min(origin.y, moveEvent.clientY));
+			const b = toGraph(Math.max(origin.x, moveEvent.clientX), Math.max(origin.y, moveEvent.clientY));
+			selection = new Set(additive ? before : []);
+			for (const [id, box] of geometry) {
+				if (box.x < b.x && a.x < box.x + box.width && box.y < b.y && a.y < box.y + box.height) {
+					selection.add(id);
+				}
+			}
+			paintSelection();
+		};
+
+		const up = () => {
+			surface.removeEventListener('pointermove', move);
+			surface.removeEventListener('pointerup', up);
+			marquee.style.display = 'none';
+			if (!moved && !additive) {
+				selection = new Set();
+				paintSelection();
+			}
+		};
+
+		surface.addEventListener('pointermove', move);
+		surface.addEventListener('pointerup', up);
 	}
 
 	// --- drawing ------------------------------------------------------------------------------
@@ -143,10 +247,16 @@
 				say('', false);
 				break;
 			case 'highlight':
-				select(message.node, false);
+				if (message.node) {
+					selection = new Set([message.node]);
+					paintSelection();
+				}
 				break;
 			case 'refused':
 				say(message.reason, true);
+				break;
+			case 'tour':
+				startTour();
 				break;
 		}
 	});
@@ -158,6 +268,7 @@
 
 	function draw(message) {
 		const first = !current || current.blueprint.name !== message.blueprint.name || current.blueprint.fileName !== message.blueprint.fileName;
+		const showTour = message.showTour && !current;
 		current = message;
 		places = new Map(Object.entries(message.places || {}));
 
@@ -175,13 +286,15 @@
 
 		render();
 		if (first) {
-			// Opened at its own size and parked on the entry, the way a graph opens. F frames it all.
 			const entry = message.blueprint.nodes.find(node => node.kind === 'entry');
 			const at = entry && geometry.get(entry.id);
 			view.scale = 1;
 			view.x = at ? 48 - at.x : 48;
-			view.y = at ? 64 - at.y : 64;
+			view.y = at ? 56 - at.y : 56;
 			applyView();
+		}
+		if (showTour) {
+			startTour();
 		}
 	}
 
@@ -208,30 +321,31 @@
 		}
 
 		wiresLayer.replaceChildren();
-		for (const wire of blueprint.wires) {
+		blueprint.wires.forEach((wire, index) => {
 			const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
 			path.setAttribute('class', 'wire');
+			path.dataset.wire = String(index);
 			path.dataset.from = wire.from.node;
 			path.dataset.to = wire.to.node;
-			path.setAttribute('stroke', wireColor(wire));
-			path.setAttribute('stroke-width', wire.kind === 'exec' ? '2.4' : '1.8');
+			path.style.color = wireColor(wire);
+			path.setAttribute('stroke', 'currentColor');
+			path.setAttribute('stroke-width', wire.kind === 'exec' ? '2.2' : '1.6');
 			path.setAttribute('d', pathFor(wire, byId));
 			wiresLayer.appendChild(path);
-		}
+		});
 
-		select(selected, false);
+		paintSelection();
 	}
 
 	// A wire is the colour of what it carries, which is what lets a reader tell an object from a
 	// number from across the canvas without reading a single label.
 	function wireColor(wire) {
 		if (wire.kind === 'exec') {
-			return current.colors.pins.exec;
+			return 'var(--family-exec)';
 		}
 		const source = current.types[`${wire.from.node}:${wire.from.pin}`];
 		const target = current.types[`${wire.to.node}:${wire.to.pin}`];
-		const type = source && source !== 'unknown' ? source : (target || 'object');
-		return current.colors.pins[type] || current.colors.pins.object;
+		return `var(--family-${source && source !== 'unknown' ? source : (target || 'object')})`;
 	}
 
 	function anchor(nodeId, pinId, side, byId) {
@@ -242,9 +356,10 @@
 		}
 		const pins = side === 'in' ? node.inputs : node.outputs;
 		const index = Math.max(0, pins.findIndex(pin => pin.id === pinId));
+		const { headerHeight, pinPadding, pinRowHeight } = current.metrics;
 		return {
 			x: side === 'in' ? box.x : box.x + box.width,
-			y: box.y + current.metrics.headerHeight + current.metrics.pinPadding + index * current.metrics.pinRowHeight + current.metrics.pinRowHeight / 2,
+			y: box.y + headerHeight + pinPadding + index * pinRowHeight + pinRowHeight / 2,
 		};
 	}
 
@@ -252,8 +367,8 @@
 		return spline(anchor(wire.from.node, wire.from.pin, 'out', byId), anchor(wire.to.node, wire.to.pin, 'in', byId));
 	}
 
-	// The graph editor's own spline: the tangent grows with the distance the wire has to cover and
-	// pulls harder still when it has to double back, which is what gives a backward wire its loop.
+	// The tangent grows with the distance the wire has to cover and pulls harder still when it has
+	// to double back, which is what gives a backward wire a loop instead of a kink.
 	function spline(from, to) {
 		const dx = to.x - from.x;
 		const dy = to.y - from.y;
@@ -264,15 +379,11 @@
 		return `M${from.x},${from.y} C${from.x + tangent},${from.y} ${to.x - tangent},${to.y} ${to.x},${to.y}`;
 	}
 
-	function repaintWires(nodeId) {
+	function repaintWires(ids) {
 		const byId = new Map(current.blueprint.nodes.map(node => [node.id, node]));
 		for (const path of wiresLayer.querySelectorAll('.wire')) {
-			if (path.dataset.from === nodeId || path.dataset.to === nodeId) {
-				const wire = current.blueprint.wires.find(candidate =>
-					candidate.from.node === path.dataset.from && candidate.to.node === path.dataset.to);
-				if (wire) {
-					path.setAttribute('d', pathFor(wire, byId));
-				}
+			if (ids.has(path.dataset.from) || ids.has(path.dataset.to)) {
+				path.setAttribute('d', pathFor(current.blueprint.wires[Number(path.dataset.wire)], byId));
 			}
 		}
 	}
@@ -285,7 +396,7 @@
 		element.style.left = `${at.x}px`;
 		element.style.top = `${at.y}px`;
 		element.style.width = `${box.width}px`;
-		element.style.setProperty('--header', current.colors.headers[node.kind] || '#3a3a3a');
+		element.style.setProperty('--kind', `var(--kind-${current.families[node.kind] || 'plain'})`);
 
 		const header = document.createElement('div');
 		header.className = 'node-header';
@@ -296,6 +407,13 @@
 		title.textContent = node.title;
 		title.title = node.title;
 		header.appendChild(title);
+
+		if (node.kind !== 'call' && node.kind !== 'entry') {
+			const kind = document.createElement('span');
+			kind.className = 'node-kind';
+			kind.textContent = node.kind;
+			header.appendChild(kind);
+		}
 
 		const add = document.createElement('button');
 		add.className = 'node-add';
@@ -339,33 +457,44 @@
 				vscode.postMessage({ type: 'reveal', node: node.id });
 			}
 		});
+		element.addEventListener('mouseenter', () => lightWires(node.id, true));
+		element.addEventListener('mouseleave', () => lightWires(node.id, false));
 		return element;
 	}
 
-	/** A small glyph per kind, in the spirit of the diamond, the f and the branch arrows. */
+	/** Everything running into or out of a node, picked out while the pointer rests on it. */
+	function lightWires(nodeId, on) {
+		for (const path of wiresLayer.querySelectorAll('.wire')) {
+			if (path.dataset.from === nodeId || path.dataset.to === nodeId) {
+				path.classList.toggle('is-lit', on);
+			}
+		}
+	}
+
 	function icon(kind) {
 		const glyphs = {
-			entry: 'M7,1 L13,7 L7,13 L1,7 Z',
-			call: 'M5,12 L5,6 L3,6 L3,4.5 L5,4.5 L5,3.5 A2,2 0 0,1 8.5,2.2 L8,3.6 A1,1 0 0,0 6.6,4.5 L6.6,4.5 L9,4.5 L9,6 L6.6,6 L6.6,12 Z',
-			set: 'M2,7 L6,11 L12,3 L10,2 L6,8 L4,6 Z',
-			branch: 'M2,2 L7,2 L7,7 L12,7 M7,7 L7,12 L12,12',
+			entry: 'M2,7 L7,2 L12,7 L7,12 Z',
+			call: 'M2,7 L7,7 M7,3 L11,7 L7,11',
+			set: 'M2,7 L5.5,10.5 L12,3.5',
+			branch: 'M2,3 L6,3 L6,11 L11,11 M6,7 L11,7',
 			switch: 'M2,3 L12,3 M2,7 L12,7 M2,11 L12,11',
-			loop: 'M3,7 A4,4 0 1,1 7,11 M7,11 L4,8 M7,11 L10,8',
-			try: 'M7,1 L13,4 L13,8 A6,6 0 0,1 7,13 A6,6 0 0,1 1,8 L1,4 Z',
-			jump: 'M2,7 L9,7 M6,4 L9,7 L6,10',
+			loop: 'M11,7 A4,4 0 1,1 7,3 M7,0.6 L7,5.4 M4.6,3 L9.4,3',
+			try: 'M7,1.5 L12,4 L12,7.5 A5.5,5.5 0 0,1 7,12.5 A5.5,5.5 0 0,1 2,7.5 L2,4 Z',
+			jump: 'M2,7 L10,7 M7,4 L10,7 L7,10',
 			return: 'M12,7 L4,7 M7,4 L4,7 L7,10',
-			throw: 'M7,1 L13,13 L1,13 Z',
-			code: 'M5,3 L2,7 L5,11 M9,3 L12,7 L9,11',
+			throw: 'M7,2 L12,11.5 L2,11.5 Z',
+			code: 'M5,3.5 L2,7 L5,10.5 M9,3.5 L12,7 L9,10.5',
 		};
 		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 		svg.setAttribute('class', 'node-icon');
 		svg.setAttribute('viewBox', '0 0 14 14');
 		const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
 		path.setAttribute('d', glyphs[kind] || glyphs.call);
-		const outlined = kind === 'branch' || kind === 'switch' || kind === 'loop' || kind === 'jump' || kind === 'return' || kind === 'code';
-		path.setAttribute('fill', outlined ? 'none' : 'rgba(255,255,255,0.92)');
-		path.setAttribute('stroke', outlined ? 'rgba(255,255,255,0.92)' : 'none');
-		path.setAttribute('stroke-width', '1.6');
+		path.setAttribute('fill', kind === 'entry' || kind === 'throw' ? 'currentColor' : 'none');
+		path.setAttribute('stroke', 'currentColor');
+		path.setAttribute('stroke-width', '1.5');
+		path.setAttribute('stroke-linecap', 'round');
+		path.setAttribute('stroke-linejoin', 'round');
 		svg.appendChild(path);
 		return svg;
 	}
@@ -381,10 +510,10 @@
 		svg.setAttribute('class', 'pin-arrow');
 		svg.setAttribute('viewBox', '0 0 12 14');
 		const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-		path.setAttribute('d', 'M1.2,1.2 L10.4,7 L1.2,12.8 Z');
-		path.setAttribute('fill', connected ? 'var(--pin)' : 'none');
-		path.setAttribute('stroke', 'var(--pin)');
-		path.setAttribute('stroke-width', '1.8');
+		path.setAttribute('d', 'M1.4,1.6 L10,7 L1.4,12.4 Z');
+		path.setAttribute('fill', connected ? 'currentColor' : 'none');
+		path.setAttribute('stroke', 'currentColor');
+		path.setAttribute('stroke-width', '1.6');
 		path.setAttribute('stroke-linejoin', 'round');
 		svg.appendChild(path);
 		return svg;
@@ -398,19 +527,19 @@
 		const editable = model.kind === 'data' && !!model.span && side === 'input'
 			&& typeof model.text === 'string' && !/[\r\n]/.test(model.text);
 		element.className = `pin is-${side} is-${model.kind}${connected ? ' is-connected' : ''}${editable ? ' is-editable' : ''}`;
-		element.style.setProperty('--pin', current.colors.pins[current.types[`${node.id}:${model.id}`] || 'unknown']);
+		element.style.setProperty('--pin', `var(--family-${current.types[`${node.id}:${model.id}`] || 'unknown'})`);
 
 		element.appendChild(model.kind === 'exec' ? arrow(connected) : dot());
 
 		const text = document.createElement('span');
-		// An input nobody wired into is showing a value, which a Blueprint draws as a literal field.
-		const literal = editable && !connected;
-		text.className = literal ? 'pin-literal' : 'pin-label';
+		// An input nobody wired into is showing a value, which is drawn as one.
+		text.className = editable && !connected ? 'pin-literal' : 'pin-label';
 		text.textContent = model.name || model.id;
 		text.title = model.text || model.name || model.id;
 		element.appendChild(text);
 
 		if (editable) {
+			element.title = 'Double-click to change this value';
 			element.addEventListener('dblclick', event => {
 				event.stopPropagation();
 				editPin(node, model, text);
@@ -425,15 +554,39 @@
 	// --- moving things ------------------------------------------------------------------------
 
 	function startDrag(event, node, element) {
+		if (event.button === 2) {
+			event.preventDefault();
+			event.stopPropagation();
+			if (!selection.has(node.id)) {
+				selection = new Set([node.id]);
+				paintSelection();
+			}
+			openMenu(event.clientX, event.clientY, node.id);
+			return;
+		}
 		if (event.button !== 0 || event.target.classList.contains('node-add')) {
 			return;
 		}
 		event.preventDefault();
 		event.stopPropagation();
-		select(node.id, false);
+		closeMenu();
 
-		const box = geometry.get(node.id);
-		const start = { x: event.clientX, y: event.clientY, nodeX: box.x, nodeY: box.y };
+		const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+		if (additive) {
+			selection.has(node.id) ? selection.delete(node.id) : selection.add(node.id);
+		} else if (!selection.has(node.id)) {
+			selection = new Set([node.id]);
+		}
+		paintSelection();
+
+		const moving = new Map();
+		for (const id of selection) {
+			const box = geometry.get(id);
+			if (box) {
+				moving.set(id, { x: box.x, y: box.y });
+			}
+		}
+		const start = { x: event.clientX, y: event.clientY };
 		let moved = false;
 		let over;
 		capture(element, event.pointerId);
@@ -456,14 +609,20 @@
 			}
 			moved = true;
 			element.classList.add('is-dragging');
-			const x = Math.round((start.nodeX + dx) / 4) * 4;
-			const y = Math.round((start.nodeY + dy) / 4) * 4;
-			element.style.left = `${x}px`;
-			element.style.top = `${y}px`;
-			geometry.set(node.id, { ...box, x, y });
-			repaintWires(node.id);
+			for (const [id, from] of moving) {
+				const x = Math.round((from.x + dx) / 4) * 4;
+				const y = Math.round((from.y + dy) / 4) * 4;
+				const box = geometry.get(id);
+				geometry.set(id, { ...box, x, y });
+				const dragged = nodesLayer.querySelector(`.node[data-node="${id}"]`);
+				if (dragged) {
+					dragged.style.left = `${x}px`;
+					dragged.style.top = `${y}px`;
+				}
+			}
+			repaintWires(new Set(moving.keys()));
 
-			// Holding over another node still means "put this statement after that one".
+			// Holding shift while dropping onto another node asks for the statement to move there.
 			element.style.pointerEvents = 'none';
 			const under = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
 			element.style.pointerEvents = '';
@@ -480,9 +639,11 @@
 			if (!moved) {
 				return;
 			}
-			const at = geometry.get(node.id);
-			places.set(node.id, { x: at.x, y: at.y });
-			vscode.postMessage({ type: 'place', node: node.id, x: at.x, y: at.y });
+			for (const id of moving.keys()) {
+				const at = geometry.get(id);
+				places.set(id, { x: at.x, y: at.y });
+				vscode.postMessage({ type: 'place', node: id, x: at.x, y: at.y });
+			}
 			if (target) {
 				vscode.postMessage({ type: 'edit', edit: { op: 'move', node: node.id, after: target.dataset.node } });
 			}
@@ -553,45 +714,270 @@
 		field.addEventListener('blur', () => finish(false));
 	}
 
-	function select(id, reveal) {
-		selected = id;
+	function paintSelection() {
 		for (const element of nodesLayer.querySelectorAll('.node')) {
-			element.classList.toggle('is-selected', element.dataset.node === id);
+			element.classList.toggle('is-selected', selection.has(element.dataset.node));
 		}
-		if (reveal && id) {
-			const element = nodesLayer.querySelector(`.node[data-node="${id}"]`);
-			if (element) {
-				element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+		hint.textContent = selection.size > 1 ? `${selection.size} selected` : '';
+	}
+
+	function removeSelected() {
+		if (selection.size === 0) {
+			return;
+		}
+		if (selection.size > 1) {
+			// Each removal is planned against the file as it is, so they have to be asked for one
+			// at a time rather than guessed at in a batch.
+			say('Delete removes one node at a time', true);
+			return;
+		}
+		vscode.postMessage({ type: 'edit', edit: { op: 'remove', node: [...selection][0] } });
+	}
+
+	// --- the menu -----------------------------------------------------------------------------
+
+	function openMenu(clientX, clientY, nodeId) {
+		const items = nodeId
+			? [
+				{ label: 'Open in Code', shortcut: 'Double-click', run: () => vscode.postMessage({ type: 'reveal', node: nodeId }) },
+				{ label: 'Add Statement After', shortcut: '+', run: () => {
+					const element = nodesLayer.querySelector(`.node[data-node="${nodeId}"]`);
+					const node = current.blueprint.nodes.find(candidate => candidate.id === nodeId);
+					if (element && node) { insertAfter(node, element); }
+				} },
+				{ separator: true },
+				{ label: 'Delete', shortcut: 'Del', run: removeSelected },
+			]
+			: [
+				{ label: 'Frame All', shortcut: 'F', run: frameAll },
+				{ label: 'Reset Zoom', shortcut: 'Ctrl+0', run: () => { view.scale = 1; applyView(); } },
+				{ separator: true },
+				{ label: 'Rearrange', run: rearrangeAll },
+				{ label: 'Show the Walkthrough', run: startTour },
+			];
+
+		menu.replaceChildren();
+		for (const item of items) {
+			if (item.separator) {
+				menu.appendChild(document.createElement('hr'));
+				continue;
 			}
+			const button = document.createElement('button');
+			const label = document.createElement('span');
+			label.textContent = item.label;
+			button.appendChild(label);
+			if (item.shortcut) {
+				const shortcut = document.createElement('span');
+				shortcut.className = 'shortcut';
+				shortcut.textContent = item.shortcut;
+				button.appendChild(shortcut);
+			}
+			button.addEventListener('click', () => {
+				closeMenu();
+				item.run();
+			});
+			menu.appendChild(button);
+		}
+
+		menu.style.display = 'block';
+		const rect = menu.getBoundingClientRect();
+		menu.style.left = `${Math.min(clientX, window.innerWidth - rect.width - 8)}px`;
+		menu.style.top = `${Math.min(clientY, window.innerHeight - rect.height - 8)}px`;
+	}
+
+	function closeMenu() {
+		menu.style.display = 'none';
+	}
+
+	function rearrangeAll() {
+		places = new Map();
+		vscode.postMessage({ type: 'rearrange' });
+		render();
+		frameAll();
+	}
+
+	// --- the walkthrough ------------------------------------------------------------------------
+
+	const tour = {
+		card: document.getElementById('tour-card'),
+		spot: document.getElementById('tour-spot'),
+		step: document.getElementById('tour-step'),
+		title: document.getElementById('tour-title'),
+		body: document.getElementById('tour-body'),
+		dots: document.getElementById('tour-dots'),
+		back: document.getElementById('tour-back'),
+		next: document.getElementById('tour-next'),
+		skip: document.getElementById('tour-skip'),
+		at: 0,
+	};
+
+	const firstNode = () => nodesLayer.querySelector('.node');
+	const nodeWithPin = () => nodesLayer.querySelector('.node:has(.pin.is-editable)') || firstNode();
+
+	const STEPS = [
+		{
+			title: 'This graph is your code',
+			body: 'Every box here is one statement of the function on the left. There is no second copy: change the graph and the file changes, change the file and the graph follows.',
+		},
+		{
+			title: 'Choosing what to look at',
+			body: 'This picks which function is drawn. Put the cursor in a function in the editor and the canvas follows it there by itself.',
+			target: () => picker,
+		},
+		{
+			title: 'Getting around',
+			body: 'Drag with the <kbd>right</kbd> or <kbd>middle</kbd> button to move the view, and the wheel to zoom towards the pointer. <kbd>F</kbd> frames the whole graph.',
+		},
+		{
+			title: 'Moving nodes',
+			body: 'Drag a node anywhere by its title. Drag on empty canvas to draw a box and pick out several at once. Where you put them is remembered, and it never changes the file.',
+			target: firstNode,
+		},
+		{
+			title: 'Two kinds of wire',
+			body: 'The plain arrows are execution: they say what runs next. The coloured lines are values, and the colour tells you what kind of value without reading a word. Hover a node to pick out its own wires.',
+			target: firstNode,
+		},
+		{
+			title: 'Pins',
+			body: 'A hollow pin has nothing attached; a filled one is wired. An input nobody wired into shows the value it is using, in a box like a field.',
+			target: nodeWithPin,
+		},
+		{
+			title: 'Changing a value',
+			body: 'Double-click a value and type over it, then press <kbd>Enter</kbd>. That rewrites exactly those characters in the file - nothing else moves, and one <kbd>Ctrl+Z</kbd> puts it back.',
+			target: nodeWithPin,
+		},
+		{
+			title: 'Adding and reordering',
+			body: 'The <kbd>+</kbd> on a node adds a statement after it. To move a statement, hold <kbd>Shift</kbd> and drop a node onto the one it should follow.',
+			target: firstNode,
+		},
+		{
+			title: 'When it says no',
+			body: 'An edit that would change what the code does - emptying a branch that has no braces, moving a value above what produces it - is refused, and the reason appears up here. Nothing half-done ever reaches the file.',
+			target: () => status,
+		},
+		{
+			title: 'Back to the text',
+			body: 'Double-click a node to jump to its line in the editor. Right-click anywhere for the rest, including this walkthrough again.',
+			target: firstNode,
+		},
+	];
+
+	function startTour() {
+		tour.at = 0;
+		document.body.classList.add('is-touring');
+		showStep();
+	}
+
+	function endTour() {
+		document.body.classList.remove('is-touring');
+		vscode.postMessage({ type: 'tourDone' });
+	}
+
+	function showStep() {
+		const step = STEPS[tour.at];
+		tour.step.textContent = `Step ${tour.at + 1} of ${STEPS.length}`;
+		tour.title.textContent = step.title;
+		tour.body.innerHTML = step.body;
+		tour.back.disabled = tour.at === 0;
+		tour.back.style.visibility = tour.at === 0 ? 'hidden' : 'visible';
+		tour.next.textContent = tour.at === STEPS.length - 1 ? 'Done' : 'Next';
+
+		tour.dots.replaceChildren();
+		STEPS.forEach((_, index) => {
+			const dot = document.createElement('span');
+			dot.className = `tour-dot${index <= tour.at ? ' is-done' : ''}`;
+			tour.dots.appendChild(dot);
+		});
+
+		const target = step.target && step.target();
+		if (target) {
+			const rect = target.getBoundingClientRect();
+			tour.spot.style.display = 'block';
+			tour.spot.style.left = `${rect.left - 4}px`;
+			tour.spot.style.top = `${rect.top - 4}px`;
+			tour.spot.style.width = `${rect.width + 8}px`;
+			tour.spot.style.height = `${rect.height + 8}px`;
+			place(tour.card, rect);
+		} else {
+			tour.spot.style.display = 'none';
+			tour.card.style.left = `${Math.max(16, (window.innerWidth - 330) / 2)}px`;
+			tour.card.style.top = `${Math.max(16, (window.innerHeight - 220) / 2)}px`;
 		}
 	}
+
+	/** Puts the card beside what it is talking about, and inside the window. */
+	function place(card, rect) {
+		const width = 330;
+		const height = card.offsetHeight || 220;
+		const below = rect.bottom + 14;
+		const top = below + height < window.innerHeight ? below : Math.max(12, rect.top - height - 14);
+		card.style.left = `${Math.min(Math.max(12, rect.left), window.innerWidth - width - 12)}px`;
+		card.style.top = `${top}px`;
+	}
+
+	tour.next.addEventListener('click', () => {
+		if (tour.at === STEPS.length - 1) {
+			endTour();
+			return;
+		}
+		tour.at++;
+		showStep();
+	});
+	tour.back.addEventListener('click', () => {
+		tour.at = Math.max(0, tour.at - 1);
+		showStep();
+	});
+	tour.skip.addEventListener('click', endTour);
+
+	// --- wiring the chrome ----------------------------------------------------------------------
 
 	picker.addEventListener('change', () => {
 		vscode.postMessage({ type: 'pick', index: Number(picker.value) });
 	});
 
-	rearrange.addEventListener('click', () => {
-		places = new Map();
-		vscode.postMessage({ type: 'rearrange' });
-		render();
-		frameAll();
-	});
+	document.getElementById('rearrange').addEventListener('click', rearrangeAll);
+	document.getElementById('help').addEventListener('click', startTour);
+	document.addEventListener('pointerdown', event => {
+		if (!menu.contains(event.target)) {
+			closeMenu();
+		}
+	}, true);
 
 	document.addEventListener('keydown', event => {
+		if (document.body.classList.contains('is-touring')) {
+			if (event.key === 'Escape') { endTour(); }
+			else if (event.key === 'Enter' || event.key === 'ArrowRight') { tour.next.click(); }
+			else if (event.key === 'ArrowLeft') { tour.back.click(); }
+			return;
+		}
 		if (event.target instanceof HTMLInputElement) {
 			return;
 		}
-		if (event.key === 'Delete' && selected) {
-			vscode.postMessage({ type: 'edit', edit: { op: 'remove', node: selected } });
+		if (event.key === 'Delete') {
+			removeSelected();
+		} else if (event.key === 'Escape') {
+			closeMenu();
+			selection = new Set();
+			paintSelection();
 		} else if (event.key === 'f' || event.key === 'F') {
 			frameAll();
 		} else if (event.key === '0' && (event.ctrlKey || event.metaKey)) {
 			view.scale = 1;
 			applyView();
+		} else if (event.key === 'a' && (event.ctrlKey || event.metaKey)) {
+			event.preventDefault();
+			selection = new Set(geometry.keys());
+			paintSelection();
 		}
 	});
+
+	resolveFamilies();
+	// A theme change swaps every editor variable underneath us, so the families are worked out again.
+	new MutationObserver(resolveFamilies).observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
 
 	applyView();
 	vscode.postMessage({ type: 'ready' });
 }());
-

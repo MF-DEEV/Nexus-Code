@@ -22,7 +22,8 @@ export interface FunctionEntry {
 
 /** Everything the canvas needs to draw that is not in the blueprint itself. */
 export interface DrawingContext {
-	readonly colors: { readonly pins: Record<string, string>; readonly headers: Record<string, string> };
+	/** Node kind to the colour family it wears. The colours themselves are in the stylesheet. */
+	readonly families: Record<string, string>;
 	readonly metrics: { readonly headerHeight: number; readonly pinRowHeight: number; readonly pinPadding: number };
 	/** `nodeId:pinId` to the colour family its value belongs to. */
 	readonly types: Record<string, string>;
@@ -30,6 +31,8 @@ export interface DrawingContext {
 	readonly connected: Record<string, true>;
 	/** Where the reader last put each node, for the nodes they have moved. */
 	readonly places: Record<string, { readonly x: number; readonly y: number }>;
+	/** True the first time anyone opens a canvas, when the walkthrough should introduce itself. */
+	readonly showTour: boolean;
 }
 
 export type ToCanvas =
@@ -40,7 +43,9 @@ export type ToCanvas =
 	/** Mark the node the text cursor is inside, so the two views point at the same statement. */
 	| { readonly type: 'highlight'; readonly node: string | undefined }
 	/** An edit was refused; say so where the user asked for it rather than in a corner. */
-	| { readonly type: 'refused'; readonly reason: string };
+	| { readonly type: 'refused'; readonly reason: string }
+	/** Run the walkthrough, because someone asked for it. */
+	| { readonly type: 'tour' };
 
 export type FromCanvas =
 	/** The canvas is ready to be drawn into. */
@@ -53,6 +58,8 @@ export type FromCanvas =
 	| { readonly type: 'place'; readonly node: string; readonly x: number; readonly y: number }
 	/** Forget every remembered position and lay the function out again. */
 	| { readonly type: 'rearrange' }
+	/** The walkthrough was finished or skipped, so it should not open itself again. */
+	| { readonly type: 'tourDone' }
 	/** Change the file. */
 	| { readonly type: 'edit'; readonly edit: BlueprintEdit };
 
@@ -75,6 +82,8 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 				: undefined;
 		case 'rearrange':
 			return { type: 'rearrange' };
+		case 'tourDone':
+			return { type: 'tourDone' };
 		case 'edit': {
 			const edit = parseEdit(message.edit);
 			return edit ? { type: 'edit', edit } : undefined;

@@ -13,7 +13,10 @@ import * as vscode from 'vscode';
 import { blueprintsFromSource } from './pure/fromSource';
 import { HEADER_HEIGHT, layoutBlueprint, PIN_PADDING, PIN_ROW_HEIGHT } from './pure/layout';
 import { Blueprint, BlueprintNode } from './pure/model';
-import { HEADER_COLORS, PIN_COLORS, pinType } from './pure/palette';
+import { HEADER_FAMILIES, pinType } from './pure/palette';
+
+/** Once anyone has been shown the walkthrough, it stops opening itself. */
+const TOUR_SEEN = 'nexusBlueprint.walkthroughSeen';
 import { DrawingContext, FunctionEntry, parseFromCanvas, ToCanvas } from './pure/protocol';
 import { applyEdits, planEdit } from './pure/toEdits';
 
@@ -134,6 +137,8 @@ export class CanvasPanel {
 			// An output pin has no expression of its own to read a colour from, so it takes the
 			// colour of whatever the node hands out: the value a name was given, or the call's
 			// result. Without this every wire on the canvas would leave its node the same grey.
+			// A parameter has no expression at all unless it was annotated, so it takes the colour
+			// of a value that came from somewhere else, which is what a parameter is.
 			const value = node.inputs.find(pin => pin.id === 'value');
 			for (const pin of node.outputs) {
 				if (pin.kind !== 'data') {
@@ -160,11 +165,12 @@ export class CanvasPanel {
 		}
 
 		return {
-			colors: { pins: PIN_COLORS, headers: HEADER_COLORS },
+			families: HEADER_FAMILIES,
 			metrics: { headerHeight: HEADER_HEIGHT, pinRowHeight: PIN_ROW_HEIGHT, pinPadding: PIN_PADDING },
 			types,
 			connected,
 			places,
+			showTour: !this.context.globalState.get(TOUR_SEEN, false),
 		};
 	}
 
@@ -247,6 +253,9 @@ export class CanvasPanel {
 			case 'rearrange':
 				void this.context.workspaceState.update(this.storageKey(), undefined);
 				return;
+			case 'tourDone':
+				void this.context.globalState.update(TOUR_SEEN, true);
+				return;
 			case 'edit':
 				await this.apply(message.edit);
 				return;
@@ -312,13 +321,33 @@ export class CanvasPanel {
 <header id="bar">
 <select id="functions" aria-label="Function"></select>
 <button id="rearrange" class="bar-button" title="Lay the function out again">Rearrange</button>
+<button id="help" class="bar-button" title="Show the walkthrough">?</button>
 <span id="status"></span>
 </header>
 <div id="surface">
 <div id="viewport"><svg id="wires" xmlns="http://www.w3.org/2000/svg"></svg><div id="nodes"></div></div>
+<div id="marquee"></div>
 </div>
 <div id="empty"></div>
 <div id="zoom">1:1</div>
+<div id="hint"></div>
+<nav id="menu"></nav>
+<div id="tour">
+<div id="tour-veil"></div>
+<div id="tour-spot"></div>
+<section id="tour-card">
+<div id="tour-step"></div>
+<h2 id="tour-title"></h2>
+<p id="tour-body"></p>
+<div id="tour-dots"></div>
+<div id="tour-buttons">
+<button id="tour-skip">Skip</button>
+<span class="spacer"></span>
+<button id="tour-back">Back</button>
+<button id="tour-next">Next</button>
+</div>
+</section>
+</div>
 <script nonce="${nonce}" src="${script}"></script>
 </body>
 </html>`;
