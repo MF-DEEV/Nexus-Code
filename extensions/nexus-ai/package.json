@@ -50,6 +50,11 @@
     },
     "commands": [
       {
+        "command": "nexusAi.changeFunction",
+        "title": "Change This Function…",
+        "category": "Nexus AI"
+      },
+      {
         "command": "nexusAi.mapFileIntoNodes",
         "title": "Map This File into Nodes",
         "category": "Nexus AI"

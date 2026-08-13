@@ -45,7 +45,26 @@ export type ToCanvas =
 	/** An edit was refused; say so where the user asked for it rather than in a corner. */
 	| { readonly type: 'refused'; readonly reason: string }
 	/** Run the walkthrough, because someone asked for it. */
-	| { readonly type: 'tour' };
+	| { readonly type: 'tour' }
+	/** Somebody is proposing changes to this function. Nothing has been done to the file yet. */
+	| { readonly type: 'review'; readonly label: string; readonly items: readonly ReviewItem[] }
+	/** How the proposals turned out once they were applied. */
+	| { readonly type: 'reviewed'; readonly items: readonly ReviewItem[] };
+
+/** One proposed change, as the canvas needs to show it. */
+export interface ReviewItem {
+	/** Its place in the set, which is how the canvas asks for it to be applied. */
+	readonly index: number;
+	/** The node it touches, so the canvas can point at it. */
+	readonly node?: string;
+	readonly summary: string;
+	readonly accepted: boolean;
+	readonly reason?: string;
+	readonly before?: string;
+	readonly after?: string;
+	/** Set once it has actually been applied, or refused at the moment of applying. */
+	readonly done?: 'applied' | 'refused';
+}
 
 export type FromCanvas =
 	/** The canvas is ready to be drawn into. */
@@ -60,6 +79,8 @@ export type FromCanvas =
 	| { readonly type: 'rearrange' }
 	/** The walkthrough was finished or skipped, so it should not open itself again. */
 	| { readonly type: 'tourDone' }
+	/** Apply these proposals, named by their place in the set the canvas was shown. */
+	| { readonly type: 'applyChanges'; readonly indexes: readonly number[] }
 	/** Change the file. */
 	| { readonly type: 'edit'; readonly edit: BlueprintEdit };
 
@@ -84,6 +105,10 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 			return { type: 'rearrange' };
 		case 'tourDone':
 			return { type: 'tourDone' };
+		case 'applyChanges':
+			return Array.isArray(message.indexes) && message.indexes.every(Number.isInteger)
+				? { type: 'applyChanges', indexes: message.indexes as number[] }
+				: undefined;
 		case 'edit': {
 			const edit = parseEdit(message.edit);
 			return edit ? { type: 'edit', edit } : undefined;

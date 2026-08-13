@@ -10,28 +10,45 @@
 // canvas go through applyEdit, so they land in the same undo stack as typing does.
 
 import * as vscode from 'vscode';
+import { BlueprintChangeDto, ChangeVerdictDto } from './api/nexusBlueprint';
 import { blueprintsFromSource } from './pure/fromSource';
+import { nodeKey } from './pure/identity';
 import { HEADER_HEIGHT, layoutBlueprint, PIN_PADDING, PIN_ROW_HEIGHT } from './pure/layout';
-import { Blueprint, BlueprintNode } from './pure/model';
+import { Blueprint } from './pure/model';
 import { HEADER_FAMILIES, pinType } from './pure/palette';
+import { DrawingContext, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
+import { applyEdits, planEdit } from './pure/toEdits';
 
 /** Once anyone has been shown the walkthrough, it stops opening itself. */
 const TOUR_SEEN = 'nexusBlueprint.walkthroughSeen';
-import { DrawingContext, FunctionEntry, parseFromCanvas, ToCanvas } from './pure/protocol';
-import { applyEdits, planEdit } from './pure/toEdits';
 
-/**
- * How a remembered position finds its node again after the file has been edited. Node ids are
- * counted out as the function is read, so they shift the moment a statement is added above; what
- * a node is called and what kind it is survives that.
- */
-function placeKey(blueprint: Blueprint, node: BlueprintNode): string {
-	const same = blueprint.nodes.filter(candidate => candidate.kind === node.kind && candidate.title === node.title);
-	return `${node.kind}:${node.title}:${same.indexOf(node)}`;
+/** Carries out whichever of a reviewed set the reader accepted, and says how each one went. */
+export type ApplyChanges = (changes: readonly BlueprintChangeDto[]) => Promise<readonly ChangeVerdictDto[]>;
+
+/** What a change is asking for, in a few words, for the list a person reads before saying yes. */
+function summarise(change: BlueprintChangeDto): string {
+	switch (change.op) {
+		case 'setValue':
+			return `set a value to ${change.text}`;
+		case 'insertAfter':
+			return `add ${change.text}`;
+		case 'remove':
+			return 'remove this statement';
+		case 'move':
+			return 'move this statement';
+		case 'setNote':
+			return change.text.trim() === '' ? 'clear the comment' : `comment: ${change.text}`;
+	}
 }
 
 export class CanvasPanel {
 	private static open = new Map<string, CanvasPanel>();
+
+	/** Puts a set of proposed changes on the canvas for the file, opening it if it is not up. */
+	static review(context: vscode.ExtensionContext, document: vscode.TextDocument, fn: string, verdicts: readonly ChangeVerdictDto[], label: string, apply: ApplyChanges): void {
+		CanvasPanel.show(context, document, document.positionAt(0));
+		CanvasPanel.open.get(document.uri.toString())?.showReview(fn, verdicts, label, apply);
+	}
 
 	static show(context: vscode.ExtensionContext, document: vscode.TextDocument, selection: vscode.Position): void {
 		const key = document.uri.toString();
@@ -58,6 +75,8 @@ export class CanvasPanel {
 	private readonly disposables: vscode.Disposable[] = [];
 	private active = 0;
 	private blueprints: Blueprint[] = [];
+	/** A set of proposals waiting on the reader, and what to do with the ones they accept. */
+	private pending?: { verdicts: readonly ChangeVerdictDto[]; apply: ApplyChanges };
 
 	private constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -158,7 +177,7 @@ export class CanvasPanel {
 		const remembered = this.remembered();
 		const places: Record<string, { x: number; y: number }> = {};
 		for (const node of blueprint.nodes) {
-			const at = remembered[placeKey(blueprint, node)];
+			const at = remembered[nodeKey(blueprint, node)];
 			if (at) {
 				places[node.id] = at;
 			}
@@ -172,6 +191,51 @@ export class CanvasPanel {
 			places,
 			showTour: !this.context.globalState.get(TOUR_SEEN, false),
 		};
+	}
+
+	/**
+	 * Shows a set of proposals against one function. Nothing has touched the file at this point:
+	 * each has already been put to the planner, so the list says up front which ones it would
+	 * refuse and why, and the reader decides what actually happens.
+	 */
+	private showReview(fn: string, verdicts: readonly ChangeVerdictDto[], label: string, apply: ApplyChanges): void {
+		const index = this.blueprints.findIndex(blueprint => blueprint.name === fn);
+		if (index >= 0) {
+			this.active = index;
+			this.render();
+		}
+		this.pending = { verdicts, apply };
+		this.post({ type: 'review', label, items: verdicts.map((verdict, at) => this.toItem(verdict, at)) });
+	}
+
+	private toItem(verdict: ChangeVerdictDto, index: number, done?: 'applied' | 'refused'): ReviewItem {
+		return {
+			index,
+			node: verdict.change.node,
+			summary: summarise(verdict.change),
+			accepted: verdict.accepted,
+			reason: verdict.reason,
+			before: verdict.before,
+			after: verdict.after,
+			done,
+		};
+	}
+
+	private async applyReviewed(indexes: readonly number[]): Promise<void> {
+		const pending = this.pending;
+		if (!pending) {
+			return;
+		}
+		const wanted = indexes.filter(index => pending.verdicts[index]?.accepted);
+		const results = await pending.apply(wanted.map(index => pending.verdicts[index].change));
+		const outcome = new Map(wanted.map((index, at) => [index, results[at]]));
+		this.post({
+			type: 'reviewed',
+			items: pending.verdicts.map((verdict, index) => {
+				const result = outcome.get(index);
+				return this.toItem(result ?? verdict, index, result ? (result.accepted ? 'applied' : 'refused') : undefined);
+			}),
+		});
 	}
 
 	private storageKey(): string {
@@ -188,7 +252,7 @@ export class CanvasPanel {
 		if (!blueprint || !node) {
 			return;
 		}
-		void this.context.workspaceState.update(this.storageKey(), { ...this.remembered(), [placeKey(blueprint, node)]: { x, y } });
+		void this.context.workspaceState.update(this.storageKey(), { ...this.remembered(), [nodeKey(blueprint, node)]: { x, y } });
 	}
 
 	/** Draws whichever function the cursor is inside, preferring the innermost. */
@@ -255,6 +319,9 @@ export class CanvasPanel {
 				return;
 			case 'tourDone':
 				void this.context.globalState.update(TOUR_SEEN, true);
+				return;
+			case 'applyChanges':
+				await this.applyReviewed(message.indexes);
 				return;
 			case 'edit':
 				await this.apply(message.edit);
@@ -332,6 +399,11 @@ export class CanvasPanel {
 <div id="zoom">1:1</div>
 <div id="hint"></div>
 <nav id="menu"></nav>
+<aside id="review">
+<header><span id="review-badge">Proposed</span><span id="review-title"></span></header>
+<div id="review-list"></div>
+<footer><button id="review-dismiss" class="bar-button">Dismiss</button><button id="review-apply" class="primary">Apply</button></footer>
+</aside>
 <div id="tour">
 <div id="tour-veil"></div>
 <div id="tour-spot"></div>
@@ -362,3 +434,5 @@ function nonceOf(uri: string, version: number): string {
 	}
 	return `${hash.toString(36)}${version.toString(36)}`;
 }
+
+

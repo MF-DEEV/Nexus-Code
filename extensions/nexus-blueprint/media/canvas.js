@@ -258,6 +258,12 @@
 			case 'tour':
 				startTour();
 				break;
+			case 'review':
+				showReview(message.label, message.items);
+				break;
+			case 'reviewed':
+				showItems(message.items);
+				break;
 		}
 	});
 
@@ -957,6 +963,111 @@
 		render();
 		frameAll();
 	}
+
+	// --- proposed changes -------------------------------------------------------------------------
+
+	// Somebody - a model, usually - has asked for changes to this function. Each one has already
+	// been put to the planner, so the list says up front which it would refuse and why. Nothing has
+	// touched the file, and nothing does until the reader picks.
+	const review = {
+		panel: document.getElementById('review'),
+		title: document.getElementById('review-title'),
+		list: document.getElementById('review-list'),
+		apply: document.getElementById('review-apply'),
+		dismiss: document.getElementById('review-dismiss'),
+		items: [],
+	};
+
+	function showReview(label, items) {
+		// Somebody asked for something concrete; the introduction can wait for another opening.
+		document.body.classList.remove('is-touring');
+		review.title.textContent = label;
+		showItems(items);
+		document.body.classList.add('is-reviewing');
+	}
+
+	function showItems(items) {
+		review.items = items;
+		review.list.replaceChildren();
+
+		for (const item of items) {
+			const row = document.createElement('label');
+			row.className = `review-item${item.accepted ? '' : ' is-refused'}${item.done ? ` is-${item.done}` : ''}`;
+
+			const tick = document.createElement('input');
+			tick.type = 'checkbox';
+			tick.checked = item.accepted && !item.done;
+			tick.disabled = !item.accepted || !!item.done;
+			tick.dataset.index = String(item.index);
+			row.appendChild(tick);
+
+			const body = document.createElement('span');
+			body.className = 'review-body';
+
+			const summary = document.createElement('span');
+			summary.className = 'review-summary';
+			summary.textContent = item.summary;
+			body.appendChild(summary);
+
+			if (item.accepted && item.before !== undefined) {
+				const before = document.createElement('code');
+				before.className = 'review-before';
+				before.textContent = item.before;
+				const after = document.createElement('code');
+				after.className = 'review-after';
+				after.textContent = item.after;
+				body.appendChild(before);
+				body.appendChild(after);
+			}
+			if (item.reason) {
+				const reason = document.createElement('span');
+				reason.className = 'review-reason';
+				reason.textContent = item.done === 'refused' ? `not applied: ${item.reason}` : `refused: ${item.reason}`;
+				body.appendChild(reason);
+			}
+			if (item.done === 'applied') {
+				const done = document.createElement('span');
+				done.className = 'review-done';
+				done.textContent = 'applied';
+				body.appendChild(done);
+			}
+
+			row.appendChild(body);
+			row.addEventListener('mouseenter', () => markNode(item.node, true));
+			row.addEventListener('mouseleave', () => markNode(item.node, false));
+			review.list.appendChild(row);
+		}
+
+		const usable = items.filter(item => item.accepted && !item.done).length;
+		review.apply.disabled = usable === 0;
+		review.apply.textContent = usable === 0 ? 'Nothing to apply' : `Apply ${usable}`;
+		review.dismiss.textContent = items.some(item => item.done) ? 'Close' : 'Dismiss';
+	}
+
+	/** Points at the node a proposal is about while the pointer is on its row. */
+	function markNode(nodeId, on) {
+		if (!nodeId) {
+			return;
+		}
+		const element = nodesLayer.querySelector(`.node[data-node="${nodeId}"]`);
+		if (element) {
+			element.classList.toggle('is-proposed', on);
+		}
+		lightWires(nodeId, on);
+	}
+
+	review.apply.addEventListener('click', () => {
+		const indexes = [...review.list.querySelectorAll('input:checked')].map(box => Number(box.dataset.index));
+		if (indexes.length) {
+			review.apply.disabled = true;
+			review.apply.textContent = 'Applying...';
+			vscode.postMessage({ type: 'applyChanges', indexes });
+		}
+	});
+
+	review.dismiss.addEventListener('click', () => {
+		document.body.classList.remove('is-reviewing');
+	});
 
 	// --- the walkthrough ------------------------------------------------------------------------
 
