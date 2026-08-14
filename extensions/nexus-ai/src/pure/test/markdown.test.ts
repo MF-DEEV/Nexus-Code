@@ -16,6 +16,7 @@ function shape(blocks: readonly Block[]): string[] {
 			case 'quote': return `quote:${plain(block.spans)}`;
 			case 'rule': return 'rule';
 			case 'code': return `code[${block.language}${block.closed ? '' : ', open'}]:${block.text}`;
+			case 'edit': return `edit[${block.path}]:${block.search} -> ${block.replace}`;
 		}
 	});
 }
@@ -173,6 +174,35 @@ suite('Nexus AI - reading a reply', () => {
 			'paragraph:Steps:',
 			'bullets:do this | then this',
 			'paragraph:And stop.',
+		]);
+	});
+
+	// An edit is a thing to apply, not a thing to read, so it stops being a code block - but only
+	// once it is whole. Half of one is still a fence being typed, and one that never becomes an
+	// edit is still shown as what the model wrote rather than quietly dropped.
+	test('an edit block becomes an edit, and anything short of one stays code', () => {
+		const whole = '```nexus-edit src/a.ts\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n```';
+
+		assert.deepStrictEqual([
+			shape(blocksFrom(whole)),
+			shape(blocksFrom('```nexus-edit src/a.ts\n<<<<<<< SEARCH\nold\n')),
+			shape(blocksFrom('```nexus-edit src/a.ts\nnot an edit at all\n```')),
+			shape(blocksFrom('```nexus-edit\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n```')),
+		], [
+			['edit[src/a.ts]:old -> new'],
+			['code[nexus-edit, open]:<<<<<<< SEARCH\nold\n'],
+			['code[nexus-edit]:not an edit at all'],
+			['code[nexus-edit]:<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE'],
+		]);
+	});
+
+	test('an edit in the middle of an answer keeps its place in the answer', () => {
+		const reply = 'Here:\n\n```nexus-edit src/a.ts\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n```\n\nThat is all.';
+
+		assert.deepStrictEqual(shape(blocksFrom(reply)), [
+			'paragraph:Here:',
+			'edit[src/a.ts]:old -> new',
+			'paragraph:That is all.',
 		]);
 	});
 

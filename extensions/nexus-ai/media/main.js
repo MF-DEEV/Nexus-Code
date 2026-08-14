@@ -29,6 +29,9 @@
 	const sendButton = $('send');
 	const stopButton = $('stop');
 	const modelButton = $('model');
+	const modeButton = $('mode');
+	const modesPanel = $('modes');
+	const modesList = $('modes-list');
 	const picker = $('picker');
 	const pickerSearch = /** @type {HTMLInputElement} */ ($('picker-search'));
 	const pickerList = $('picker-list');
@@ -66,6 +69,12 @@
 		vision: 'M1.6 7S3.6 3.4 7 3.4 12.4 7 12.4 7 10.4 10.6 7 10.6 1.6 7 1.6 7z M7 5.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8z',
 		embedding: 'M7 2.2v9.6M2.6 4.6l8.8 4.8M11.4 4.6l-8.8 4.8',
 		general: 'M7 1.9l4.4 2.55v5.1L7 12.1 2.6 9.55v-5.1L7 1.9z',
+		// One per mode. They have to be told apart at 14px in a monochrome theme, so each is a
+		// different silhouette rather than a variation on one: a bubble, a pencil, a bolt, a list.
+		chat: 'M3.6 2.9h6.8A1.4 1.4 0 0 1 11.8 4.3v3.4a1.4 1.4 0 0 1-1.4 1.4H6.2L3.6 11.4V9.1A1.4 1.4 0 0 1 2.2 7.7V4.3A1.4 1.4 0 0 1 3.6 2.9z',
+		edit: 'M9.3 2.4l2.3 2.3-6.4 6.4-2.9.6.6-2.9zM8.2 3.5l2.3 2.3',
+		auto: 'M7.9 1.9L3.5 7.6h3.1L6.1 12.1l4.4-5.9H7.4z',
+		plan: 'M5.6 3.6h6.2M5.6 7h6.2M5.6 10.4h6.2M2.2 3.4l.9.9 1.4-1.6M2.2 6.8l.9.9 1.4-1.6M2.2 10.2l.9.9 1.4-1.6',
 		// The three things this panel can do that a chat box cannot.
 		blueprint: 'M2.2 3.4h4.2v3H2.2zM7.6 7.6h4.2v3H7.6zM4.3 6.4v2.7h3.3',
 		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
@@ -73,7 +82,7 @@
 	};
 
 	/** Shapes that mean the thing itself are filled, as in the Blueprint's entry and throw glyphs. */
-	const FILLED = new Set(['stop', 'send']);
+	const FILLED = new Set(['stop', 'send', 'auto']);
 
 	function glyph(name, extraClass) {
 		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -136,6 +145,12 @@
 	let atBottom = true;
 	/** False until the first list of models has arrived, so the panel does not say there are none. */
 	let listed = false;
+	/** What the panel may do with an answer, and the modes it could be in. Both come from the
+	 * extension: what a mode allows is decided there, and drawing a mode it does not have would be
+	 * a second answer to the same question. */
+	let mode = 'chat';
+	/** @type {{ id: string, label: string, detail: string, glyph: string }[]} */
+	let modes = [];
 
 	function save() {
 		vscode.setState({ current, draft: prompt.value });
@@ -201,7 +216,9 @@
 		head.className = 'code-head';
 		const lang = document.createElement('span');
 		lang.className = 'code-lang';
-		lang.textContent = block.language || 'code';
+		// The one language that is not one: a fence that said it was an edit and did not turn out to
+		// be one. Saying so is the difference between "here is some code" and "this did not work".
+		lang.textContent = block.language === 'nexus-edit' ? 'unfinished edit' : (block.language || 'code');
 		const actions = document.createElement('div');
 		actions.className = 'code-actions';
 		actions.append(
@@ -234,7 +251,96 @@
 		return wrap;
 	}
 
-	function blockElement(block) {
+	/**
+	 * A change to a file, drawn as something to do rather than something to read. What it will do is
+	 * on it - which file, how many lines out and in, and the lines themselves - because the whole
+	 * point of the mode that proposes rather than applies is that you can see it before it happens.
+	 */
+	function editCard(block, at, status) {
+		const state = (status && status.state) || 'proposed';
+		const card = document.createElement('div');
+		card.className = `block-edit is-${state}`;
+		card.dataset.block = String(at);
+
+		const head = document.createElement('div');
+		head.className = 'edit-head';
+		head.append(glyph('edit'), text('edit-path', block.path));
+		const removed = block.search ? block.search.split('\n').length : 0;
+		const added = block.replace ? block.replace.split('\n').length : 0;
+		const counts = document.createElement('span');
+		counts.className = 'edit-counts';
+		if (removed) {
+			counts.append(text('edit-out', `-${removed}`));
+		}
+		if (added) {
+			counts.append(text('edit-in', `+${added}`));
+		}
+		head.append(counts);
+		card.append(head);
+
+		const diff = document.createElement('pre');
+		diff.className = 'edit-diff';
+		for (const line of block.search ? block.search.split('\n') : []) {
+			diff.append(diffLine('out', line));
+		}
+		for (const line of block.replace ? block.replace.split('\n') : []) {
+			diff.append(diffLine('in', line));
+		}
+		card.append(diff);
+
+		card.append(editFoot(state, status));
+		return card;
+	}
+
+	/** The sign in a gutter of its own, so the code keeps the indentation it has in the file. */
+	function diffLine(kind, line) {
+		const row = document.createElement('span');
+		row.className = `edit-line is-${kind}`;
+		row.append(text('edit-sign', kind === 'out' ? '-' : '+'), document.createTextNode(line));
+		return row;
+	}
+
+	/** What is left to decide about this edit, or what was decided. */
+	function editFoot(state, status) {
+		const foot = document.createElement('div');
+		foot.className = 'edit-foot';
+		const because = (status && status.because) || '';
+
+		if (state === 'proposed' || state === 'held') {
+			const apply = document.createElement('button');
+			apply.className = 'filled';
+			apply.type = 'button';
+			apply.textContent = 'Apply';
+			apply.dataset.edit = 'apply';
+			const discard = document.createElement('button');
+			discard.className = 'ghost';
+			discard.type = 'button';
+			discard.textContent = 'Discard';
+			discard.dataset.edit = 'discard';
+			foot.append(apply, discard);
+			if (because) {
+				foot.append(text('edit-why', state === 'held' ? `Held: ${because}` : because));
+			}
+			return foot;
+		}
+
+		const said = {
+			applied: 'Applied',
+			discarded: 'Discarded',
+			refused: 'Not applied',
+			failed: 'Could not be applied',
+		}[state] || 'Applied';
+		foot.append(glyph(state === 'applied' ? 'check' : 'close', 'edit-mark'), text('edit-said', said));
+		if (because) {
+			foot.append(text('edit-why', because));
+		}
+		if (state === 'applied' && status && status.loose) {
+			foot.append(text('edit-why', 'matched apart from whitespace'));
+		}
+		return foot;
+	}
+
+	function blockElement(block, at, status) {
 		switch (block.kind) {
 			case 'heading': {
 				const heading = document.createElement('div');
@@ -257,6 +363,8 @@
 				return Object.assign(document.createElement('hr'), { className: 'block-rule' });
 			case 'code':
 				return codeBlock(block);
+			case 'edit':
+				return editCard(block, at, status);
 			default:
 				return spans(Object.assign(document.createElement('div'), { className: 'block-paragraph' }), block.spans);
 		}
@@ -267,12 +375,12 @@
 	 * at its end, so this redraws one paragraph rather than the whole answer several times a second
 	 * - which is also what keeps a selection inside an earlier paragraph from being thrown away.
 	 */
-	function drawBlocks(body, from, blocks, animate) {
+	function drawBlocks(body, from, blocks, animate, edits) {
 		while (body.children.length > from) {
 			body.removeChild(body.lastChild);
 		}
 		blocks.forEach((block, at) => {
-			const element = blockElement(block);
+			const element = blockElement(block, from + at, edits && edits[from + at]);
 			// The last block is the one still being written, and it is redrawn several times a
 			// second. Fading it in each time is a strobe, not an arrival, so only the ones behind
 			// it - which are finished - animate.
@@ -325,7 +433,7 @@
 				element.appendChild(contextNote(entry.attached));
 			}
 		} else {
-			drawBlocks(body, 0, entry.blocks || [], false);
+			drawBlocks(body, 0, entry.blocks || [], false, entry.edits);
 			// Why an answer is short, or absent, is part of the answer. Drawn from what is stored
 			// rather than tacked on when it happens, so it is still there after the panel is rebuilt.
 			if (entry.error) {
@@ -568,6 +676,16 @@
 			chip.append(drop);
 			attachmentsEl.append(chip);
 		}
+
+		// A mode that changes files needs a file. Nothing open means the model is asked to edit
+		// something it has never seen, and what comes back is a guess that matches nothing - which
+		// is safe, and is also five wasted seconds nobody could explain.
+		const here = modes.find(one => one.id === mode);
+		const hasFile = attachments.some(part => part.id === 'file' && !part.off);
+		if (here && here.edits && !hasFile) {
+			attachmentsEl.hidden = false;
+			attachmentsEl.append(text('chip-note', 'No file attached - open the one you mean, or this has nothing to change.'));
+		}
 	}
 
 	// --- choosing a model ------------------------------------------------------------------------------------
@@ -646,6 +764,140 @@
 			? 'No models are installed on this machine yet. Install one below.'
 			: `Nothing matches "${pickerSearch.value.trim()}".`;
 	}
+
+	// --- what the panel may do ---------------------------------------------------------------------
+
+	function drawMode() {
+		const here = modes.find(one => one.id === mode) || modes[0];
+		modeButton.replaceChildren();
+		if (!here) {
+			return;
+		}
+		modeButton.append(glyph(here.glyph), text('mode-name', here.label), glyph('chevron', 'chooser-caret'));
+		modeButton.title = `${here.label} — ${here.detail} (Shift+Tab to switch)`;
+		modeButton.setAttribute('aria-label', `Mode: ${here.label}`);
+		// The one thing the panel says about itself that is not about this message: a mode that can
+		// write to your files should be visible without opening anything.
+		document.body.classList.toggle('is-writing', !!here.edits);
+	}
+
+	function drawModes() {
+		modesList.replaceChildren();
+		for (const one of modes) {
+			const item = document.createElement('li');
+			item.setAttribute('role', 'presentation');
+			const button = document.createElement('button');
+			button.className = `mode-row${one.id === mode ? ' is-current' : ''}`;
+			button.type = 'button';
+			button.setAttribute('role', 'option');
+			button.setAttribute('aria-selected', String(one.id === mode));
+			button.append(glyph(one.glyph));
+			const main = document.createElement('div');
+			main.className = 'mode-main';
+			main.append(text('mode-title', one.label), text('mode-detail', one.detail));
+			button.append(main);
+			if (one.id === mode) {
+				button.append(glyph('check', 'mode-tick'));
+			}
+			button.addEventListener('click', () => setMode(one.id));
+			item.append(button);
+			modesList.append(item);
+		}
+	}
+
+	function setMode(id) {
+		mode = id;
+		vscode.postMessage({ type: 'mode', id });
+		drawMode();
+		drawModes();
+		drawAttachments();
+		closeModes();
+		const here = modes.find(one => one.id === id);
+		if (here) {
+			announce(`${here.label}. ${here.detail}`);
+		}
+	}
+
+	function openModes() {
+		closePicker();
+		modesPanel.hidden = false;
+		modeButton.setAttribute('aria-expanded', 'true');
+		drawModes();
+		const current = modesList.querySelector('.is-current');
+		if (current instanceof HTMLElement) {
+			current.focus();
+		}
+	}
+
+	function closeModes() {
+		modesPanel.hidden = true;
+		modeButton.setAttribute('aria-expanded', 'false');
+	}
+
+	modeButton.addEventListener('click', () => modesPanel.hidden ? openModes() : closeModes());
+	modesPanel.addEventListener('keydown', event => {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			closeModes();
+			modeButton.focus();
+		}
+	});
+	document.addEventListener('pointerdown', event => {
+		const target = /** @type {Node} */ (event.target);
+		if (!modesPanel.hidden && !modesPanel.contains(target) && !modeButton.contains(target)) {
+			closeModes();
+		}
+	}, true);
+
+	/**
+	 * What became of the changes an answer proposed. Only the cards named are redrawn: the rest of
+	 * the answer, and where the reader is in it, are none of this message's business.
+	 */
+	function updateEdits(index, edits) {
+		const entry = messages[index];
+		if (!entry) {
+			return;
+		}
+		entry.edits = edits;
+		const host = transcript.querySelector(`.message[data-index="${index}"]`);
+		if (!host) {
+			return;
+		}
+		for (const key of Object.keys(edits)) {
+			const at = Number(key);
+			const card = host.querySelector(`.block-edit[data-block="${at}"]`);
+			const block = entry.blocks && entry.blocks[at];
+			if (card && block) {
+				card.replaceWith(editCard(block, at, edits[key]));
+			}
+		}
+	}
+
+	// Apply and Discard, wherever in the transcript they are. Delegated because a card is redrawn
+	// every time its state changes, and a listener on each one would be a listener on each one.
+	transcript.addEventListener('click', event => {
+		const target = event.target;
+		const button = target instanceof HTMLElement ? target.closest('[data-edit]') : null;
+		if (!(button instanceof HTMLElement)) {
+			return;
+		}
+		const card = button.closest('.block-edit');
+		const host = button.closest('.message');
+		if (!(card instanceof HTMLElement) || !(host instanceof HTMLElement)) {
+			return;
+		}
+		// Off the moment it is clicked. Applying reads the file again, and two clicks in that time
+		// would place the same edit twice.
+		for (const one of card.querySelectorAll('button')) {
+			/** @type {HTMLButtonElement} */ (one).disabled = true;
+		}
+		card.classList.add('is-busy');
+		vscode.postMessage({
+			type: button.dataset.edit === 'apply' ? 'applyEdit' : 'discardEdit',
+			index: Number(host.dataset.index),
+			block: Number(card.dataset.block),
+		});
+	});
 
 	function openPicker() {
 		picker.hidden = false;
@@ -868,6 +1120,12 @@
 		if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing && event.keyCode !== 229) {
 			event.preventDefault();
 			ask(prompt.value);
+		} else if (event.key === 'Tab' && event.shiftKey && modes.length) {
+			// The one shortcut the chooser advertises. Taken from the composer only, so Shift+Tab
+			// still walks backwards out of every other control in the panel.
+			event.preventDefault();
+			const at = modes.findIndex(one => one.id === mode);
+			setMode(modes[(at + 1 + modes.length) % modes.length].id);
 		} else if (event.key === 'Escape' && working) {
 			event.preventDefault();
 			vscode.postMessage({ type: 'stop' });
@@ -923,6 +1181,10 @@
 	window.addEventListener('message', event => {
 		const message = event.data;
 		switch (message.type) {
+			case 'edits':
+				updateEdits(message.index, message.edits || {});
+				break;
+
 			case 'restore': {
 				// This view was just built - which happens every time the sidebar shows it again -
 				// and the extension is telling it what the conversation actually is. That is the
@@ -935,7 +1197,11 @@
 					model: turn.model,
 					stats: turn.stats,
 					error: turn.error,
+					edits: turn.edits,
 				}));
+				modes = message.modes || modes;
+				mode = message.mode || mode;
+				drawMode();
 				setTitle(message.title);
 				render();
 				if (message.working && messages.length) {
@@ -1027,7 +1293,7 @@
 						}
 					} else {
 						entry.blocks = entry.blocks.slice(0, message.from).concat(message.blocks);
-						drawBlocks(live.body, message.from, message.blocks, true);
+						drawBlocks(live.body, message.from, message.blocks, true, messages[live.index] && messages[live.index].edits);
 					}
 					stick();
 				}

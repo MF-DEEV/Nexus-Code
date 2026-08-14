@@ -76,6 +76,7 @@
 			<label for="prompt" class="sr-only">Ask your local model</label>
 			<textarea id="prompt" rows="1" placeholder="Ask about this file" spellcheck="false"></textarea>
 			<div id="composer-row">
+				<button id="mode" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="What Nexus AI may do with an answer (Shift+Tab)"></button>
 				<button id="model" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="Choose the model that answers"></button>
 				<span id="composer-spacer"></span>
 				<button id="stop" class="ghost" hidden title="Stop generating (Escape)" aria-label="Stop generating"></button>
@@ -86,6 +87,16 @@
 		<!-- Always present, never empty for long: a live region that is display:none when it has
 		nothing to say is a live region that is never announced. -->
 		<div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+
+		<!-- What the panel may do with an answer. It rises from the control that opened it, like the
+		model chooser beside it, because they are the same kind of decision: how this message is handled. -->
+		<div id="modes" hidden role="dialog" aria-label="Modes">
+			<div id="modes-head">
+				<span>Modes</span>
+				<span class="hint"><kbd>Shift</kbd><kbd>Tab</kbd> to switch</span>
+			</div>
+			<ul id="modes-list" role="listbox" aria-label="Modes"></ul>
+		</div>
 
 		<!-- Everything about choosing and installing a model, in the place where you notice you need
 		to. It lives inside the composer's own box so it rises from the control that opened it. -->

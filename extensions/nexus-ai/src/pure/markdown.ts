@@ -19,6 +19,7 @@
 // Nothing here produces HTML. A block is data, and the webview builds elements from it with
 // textContent, so a reply that contains markup is text about markup rather than markup.
 
+import { parseEditBody } from './edits';
 import { highlight, Token } from './highlight';
 
 /** A run of inline content inside a block. */
@@ -40,14 +41,22 @@ export type Block =
 	 * `tokens` is what the block is coloured from, and is only worked out once the fence has
 	 * stopped growing: lexing it again on every update would be quadratic over a stream.
 	 */
-	| { readonly kind: 'code'; readonly language: string; readonly text: string; readonly closed: boolean; readonly tokens?: readonly Token[] };
+	| { readonly kind: 'code'; readonly language: string; readonly text: string; readonly closed: boolean; readonly tokens?: readonly Token[] }
+	/**
+	 * A change to a file, which the panel draws as something to apply rather than something to
+	 * read. Only a finished, well-formed block becomes one: a half-written edit is still a fence
+	 * being typed, and is drawn as the code it looks like until it says what it means.
+	 */
+	| { readonly kind: 'edit'; readonly path: string; readonly search: string; readonly replace: string };
 
 const HEADING = /^(#{1,6})\s+(.*)$/;
 const BULLET = /^\s{0,3}[-*+]\s+(.*)$/;
 const NUMBERED = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
-const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([\w.+#-]*)\s*$/;
+/** The rest of the fence line is captured because an edit block carries its path there. */
+const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([\w.+#-]*)[ \t]*(\S*)\s*$/;
+const EDIT_FENCE = 'nexus-edit';
 
 /**
  * Only what a link can safely be. A model writing `[click](javascript:...)` is not necessarily
@@ -160,7 +169,7 @@ export function blocksFrom(markdown: string, options?: { readonly final?: boolea
 			index++;
 			for (; index < lines.length; index++) {
 				const end = FENCE.exec(lines[index]);
-				if (end && end[1][0] === marker && !end[2]) {
+				if (end && end[1][0] === marker && !end[2] && !end[3]) {
 					closed = true;
 					break;
 				}
@@ -168,7 +177,23 @@ export function blocksFrom(markdown: string, options?: { readonly final?: boolea
 			}
 			const text = body.join('\n');
 			const settled = closed || options?.final === true;
-			blocks.push({ kind: 'code', language: fence[2], text, closed, tokens: settled ? highlight(text, fence[2]) : undefined });
+
+			// An edit only becomes one once it is whole. Half of a conflict block is not a change
+			// to anything, and the fallback below means a block that never becomes one is still
+			// read as what the model typed rather than disappearing.
+			if (fence[2] === EDIT_FENCE && settled && fence[3]) {
+				const halves = parseEditBody(text);
+				if (halves) {
+					blocks.push({ kind: 'edit', path: fence[3], search: halves.search, replace: halves.replace });
+					continue;
+				}
+			}
+
+			// A block that says it is an edit and is not one keeps saying so. Drawn as the code it
+			// looks like, but labelled, because silently reading it as ordinary code hides the one
+			// thing worth knowing: the model wrote half of a change.
+			const language = fence[2];
+			blocks.push({ kind: 'code', language, text, closed, tokens: settled ? highlight(text, language === EDIT_FENCE ? '' : language) : undefined });
 			continue;
 		}
 
@@ -290,6 +315,10 @@ function sameBlock(left: Block, right: Block): boolean {
 		case 'code': {
 			const other = right as typeof left;
 			return left.closed === other.closed && left.language === other.language && left.text === other.text;
+		}
+		case 'edit': {
+			const other = right as typeof left;
+			return left.path === other.path && left.search === other.search && left.replace === other.replace;
 		}
 		case 'heading': {
 			const other = right as typeof left;

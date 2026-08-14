@@ -922,9 +922,275 @@ body.is-working #composer {
 	height: 10px;
 }
 
+.chip-note {
+	flex: 1 1 100%;
+	color: var(--muted);
+	font-size: 0.85em;
+}
+
 .chip.is-off {
 	opacity: 0.5;
 	text-decoration: line-through;
+}
+
+/* --- a change to a file --------------------------------------------------------------------------- */
+
+/* Drawn as something to do rather than something to read: what it touches at the top, what it does
+in the middle, what is left to decide at the bottom. It borrows the code block's shape rather than
+inventing one, because it is still a piece of code in a reply. */
+.block-edit {
+	margin: 0 0 var(--s-4);
+	background: var(--vscode-textCodeBlock-background);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	overflow: hidden;
+}
+
+.block-edit.is-applied {
+	border-color: var(--vscode-gitDecoration-addedResourceForeground, var(--accent));
+}
+
+.block-edit.is-refused,
+.block-edit.is-failed {
+	border-color: var(--vscode-inputValidation-errorBorder, var(--hairline));
+}
+
+.block-edit.is-discarded {
+	opacity: 0.6;
+}
+
+.block-edit.is-busy {
+	opacity: 0.7;
+}
+
+.edit-head {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-bottom: 1px solid var(--hairline);
+	color: var(--muted);
+	font-size: 0.85em;
+}
+
+/* The end of a path is the part that identifies it, so it is the end that survives the ellipsis. */
+.edit-path {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	direction: rtl;
+	text-align: left;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-family: var(--vscode-editor-font-family);
+	color: var(--vscode-foreground);
+}
+
+.edit-counts {
+	flex: 0 0 auto;
+	display: flex;
+	gap: var(--s-2);
+	font-family: var(--vscode-editor-font-family);
+}
+
+.edit-out {
+	color: var(--vscode-gitDecoration-deletedResourceForeground, var(--muted));
+}
+
+.edit-in {
+	color: var(--vscode-gitDecoration-addedResourceForeground, var(--muted));
+}
+
+/* The editor's own diff colours, which are colour-registry entries and so reach a webview. */
+.edit-diff {
+	display: flex;
+	flex-direction: column;
+	margin: 0;
+	padding: var(--s-2) 0;
+	max-height: 260px;
+	overflow: auto;
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.92em;
+	line-height: 1.45;
+	tab-size: 4;
+}
+
+.edit-line {
+	display: flex;
+	padding: 0 var(--s-3);
+	white-space: pre;
+}
+
+.edit-sign {
+	flex: 0 0 auto;
+	width: 1.2em;
+	opacity: 0.65;
+	user-select: none;
+}
+
+.edit-line.is-out {
+	background: var(--vscode-diffEditor-removedLineBackground);
+	color: var(--vscode-editor-foreground, var(--vscode-foreground));
+}
+
+.edit-line.is-in {
+	background: var(--vscode-diffEditor-insertedLineBackground);
+	color: var(--vscode-editor-foreground, var(--vscode-foreground));
+}
+
+.edit-foot {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-top: 1px solid var(--hairline);
+	font-size: 0.85em;
+}
+
+.edit-foot .filled,
+.edit-foot .ghost {
+	height: 22px;
+	padding: 0 var(--s-3);
+	font-size: 1em;
+}
+
+.edit-foot .ghost {
+	border-color: var(--hairline);
+}
+
+.edit-why {
+	flex: 1 1 100%;
+	color: var(--muted);
+}
+
+.edit-said {
+	color: var(--muted);
+}
+
+.is-applied .edit-mark {
+	color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-foreground));
+}
+
+.is-refused .edit-mark,
+.is-failed .edit-mark {
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+/* --- what the panel may do ------------------------------------------------------------------------ */
+
+/* Beside the model chooser, because they are the same kind of decision - how this message is
+handled - and because that is where the eye already is before pressing send. */
+#modes {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: calc(100% + var(--s-2));
+	z-index: 8;
+	display: flex;
+	flex-direction: column;
+	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+	overflow: hidden;
+}
+
+#modes-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-bottom: 1px solid var(--hairline);
+	color: var(--muted);
+	font-size: 0.85em;
+}
+
+#modes-head .hint {
+	display: flex;
+	align-items: center;
+	gap: var(--s-1);
+}
+
+#modes-head kbd {
+	padding: 0 4px;
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: 3px;
+	font-family: var(--vscode-font-family);
+	font-size: 0.9em;
+}
+
+#modes-list {
+	margin: 0;
+	padding: var(--s-2);
+	list-style: none;
+	max-height: 320px;
+	overflow-y: auto;
+}
+
+.mode-row {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--s-3);
+	width: 100%;
+	padding: var(--s-2) var(--s-3);
+	background: transparent;
+	border: none;
+	border-radius: var(--r-small);
+	text-align: left;
+}
+
+.mode-row:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.mode-row.is-current {
+	background: var(--vscode-list-activeSelectionBackground, var(--raised-hover));
+	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+}
+
+.mode-row .glyph {
+	margin-top: 2px;
+	color: var(--muted);
+}
+
+.mode-row.is-current .glyph {
+	color: inherit;
+}
+
+.mode-main {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.mode-title {
+	display: block;
+	font-weight: 600;
+}
+
+.mode-detail {
+	display: block;
+	margin-top: 1px;
+	color: var(--muted);
+	font-size: 0.9em;
+}
+
+.mode-row.is-current .mode-detail {
+	color: inherit;
+	opacity: 0.8;
+}
+
+.mode-tick {
+	flex: 0 0 auto;
+	margin-top: 2px;
+}
+
+/* A mode that can write to the workspace should be visible without opening anything. */
+body.is-writing #mode {
+	border-color: var(--accent);
+	color: var(--vscode-foreground);
 }
 
 /* --- choosing a model --------------------------------------------------------------------------- */

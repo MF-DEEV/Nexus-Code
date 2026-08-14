@@ -18,7 +18,10 @@
 import * as vscode from 'vscode';
 import { gatherContext, previewContext } from './contextGatherer';
 import { forget, remember, Remembered, titleOf } from './pure/history';
+import { EditService, EditState } from './editService';
+import { EditBlock } from './pure/edits';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
+import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
 import { ChatMessage, CompletionStats, ModelProvider } from './providers/modelProvider';
 
@@ -30,6 +33,9 @@ const CHOSEN_MODEL = 'nexusAi.model';
  * project, and following someone into a different one would be the wrong kind of memory.
  */
 const CONVERSATIONS = 'nexusAi.conversations';
+
+/** What the panel may do with an answer here. Per workspace: it is a decision about this project. */
+const MODE = 'nexusAi.mode';
 
 /** How many are kept. Beyond this the oldest goes, which is what nobody was going back to. */
 const REMEMBERED = 30;
@@ -52,10 +58,27 @@ interface Turn {
 	asked?: readonly string[];
 	/** Set when the reader stopped this answer, so it still says so after the panel is rebuilt. */
 	stopped?: boolean;
+	/**
+	 * For an answer that proposed changes: what became of each, by the index of its block. Kept on
+	 * the turn so a panel rebuilt after the sidebar hid it does not offer to apply something that
+	 * was applied ten minutes ago.
+	 */
+	edits?: Record<number, { state: EditState | 'proposed'; because: string; loose?: boolean }>;
 	/** For an answer: which model gave it, and what it cost. */
 	model?: string;
 	stats?: CompletionStats;
 	error?: string;
+}
+
+/** The changes an answer proposed, each with the index of the block it was written in. */
+function editsIn(text: string): { readonly at: number; readonly edit: EditBlock }[] {
+	const found: { at: number; edit: EditBlock }[] = [];
+	blocksFrom(text, { final: true }).forEach((block, at) => {
+		if (block.kind === 'edit') {
+			found.push({ at, edit: { path: block.path, search: block.search, replace: block.replace } });
+		}
+	});
+	return found;
 }
 
 /** One conversation, as it is kept between sessions. */
@@ -74,14 +97,10 @@ type FromPanel =
 	| { type: 'pick'; model: string }
 	| { type: 'insert'; text: string }
 	| { type: 'retry'; index: number }
+	| { type: 'mode'; id: string }
+	| { type: 'applyEdit'; index: number; block: number }
+	| { type: 'discardEdit'; index: number; block: number }
 	| { type: 'clear' };
-
-const SYSTEM_PROMPT = [
-	'You are Nexus AI, the local-first coding assistant built into the Nexus Code editor.',
-	'You run entirely on the user\'s machine. Be concise and practical.',
-	'When context is attached it is the editor speaking, not the user: the steps of a function, where a file sits in the workspace, and the source. Ground your answers in it and refer to the real names in it.',
-	'Answer in Markdown. Put code in fenced blocks with a language tag.',
-].join(' ');
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
 
@@ -113,12 +132,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private lastEditor: vscode.TextEditor | undefined;
 	/** Which conversation is on screen. A fresh one is only written down once it has been used. */
 	private conversation = newId();
+	/**
+	 * What the panel is allowed to do with an answer. Per workspace, not per machine: whether a
+	 * model may write to these files is a decision about this project.
+	 */
+	private mode: ModeId = DEFAULT_MODE;
+	private readonly edits = new EditService();
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
 		private readonly provider: ModelProvider,
 	) {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
+		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
 	}
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
@@ -275,6 +301,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					working: !!this.stream,
 					pulling: this.pulling,
 					title: this.turns.find(turn => turn.role === 'user')?.text,
+					mode: this.mode,
+					// The table itself, not just which one is on: what a mode allows is decided in
+					// pure/modes.ts, and a second copy in the webview is a second answer to it.
+					modes: MODES,
 				});
 				this.sendHistory();
 				await this.sendStatusAndModels();
@@ -306,6 +336,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			case 'retry':
 				await this.retry(message.index);
 				return;
+			case 'mode':
+				this.mode = modeOf(message.id).id;
+				void this.context.workspaceState.update(MODE, this.mode);
+				return;
+			case 'applyEdit':
+				await this.settleOne(message.index, message.block);
+				return;
+			case 'discardEdit':
+				this.markEdit(message.index, message.block, { state: 'discarded', because: '' });
+				return;
 			case 'history':
 				this.sendHistory();
 				return;
@@ -319,6 +359,65 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.newChat();
 				return;
 		}
+	}
+
+	/**
+	 * What becomes of the changes an answer proposed, now that it has finished proposing them.
+	 *
+	 * Weighed one at a time and in order, because they are not independent: two edits to the same
+	 * file are placed against the file as the one before them left it, which is the only way a
+	 * second edit can be trusted at all.
+	 */
+	private async settleEdits(index: number): Promise<void> {
+		const turn = this.turns[index];
+		const mode = modeOf(this.mode);
+		if (!turn || turn.role !== 'assistant' || !mode.edits) {
+			return;
+		}
+		const proposed = editsIn(turn.text);
+		if (proposed.length === 0) {
+			return;
+		}
+
+		const settled: NonNullable<Turn['edits']> = { ...turn.edits };
+		for (const one of proposed) {
+			const weighed = await this.edits.weigh(one.edit);
+			if (weighed.verdict === 'refuse') {
+				settled[one.at] = { state: 'refused', because: weighed.because };
+				continue;
+			}
+			if (mode.applies && weighed.verdict === 'apply') {
+				const outcome = await this.edits.apply(one.edit);
+				settled[one.at] = { state: outcome.state, because: outcome.because, loose: outcome.loose };
+				continue;
+			}
+			// Held rather than proposed: in a mode that applies by itself, this one did not, and the
+			// card has to say which of the two it is or the mode means nothing.
+			settled[one.at] = { state: mode.applies ? 'held' : 'proposed', because: weighed.because };
+		}
+		turn.edits = settled;
+		this.post({ type: 'edits', index, edits: settled });
+	}
+
+	/** One edit, applied because somebody asked for it. Placed again against the file as it is now. */
+	private async settleOne(index: number, at: number): Promise<void> {
+		const turn = this.turns[index];
+		const found = turn ? editsIn(turn.text).find(one => one.at === at) : undefined;
+		if (!turn || !found) {
+			return;
+		}
+		const outcome = await this.edits.apply(found.edit);
+		this.markEdit(index, at, { state: outcome.state, because: outcome.because, loose: outcome.loose });
+	}
+
+	private markEdit(index: number, at: number, what: { state: EditState | 'proposed'; because: string; loose?: boolean }): void {
+		const turn = this.turns[index];
+		if (!turn) {
+			return;
+		}
+		turn.edits = { ...turn.edits, [at]: what };
+		this.post({ type: 'edits', index, edits: turn.edits });
+		this.remember();
 	}
 
 	/** The active model, shown next to the view's title where VS Code puts a view's description. */
@@ -423,7 +522,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		question.attached = context?.included ?? [];
 		this.post({ type: 'attached', included: question.attached });
 
-		const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...this.history];
+		const messages: ChatMessage[] = [{ role: 'system', content: promptFor(this.mode) }, ...this.history];
 		const asked = context ? `${context.text}\n\n${text}` : text;
 		messages.push({ role: 'user', content: asked });
 		this.history.push({ role: 'user', content: asked });
@@ -470,6 +569,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			answer.stopped = cancelled;
 		}
 		this.post({ type: 'done', text: reply, stats, error: failure, cancelled });
+		await this.settleEdits(this.turns.length - 1);
 		this.remember();
 		this.sendHistory();
 	}
