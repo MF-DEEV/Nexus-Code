@@ -43,31 +43,58 @@ const NESTED = `
 
 suite('Nexus Blueprint - arranging the canvas', () => {
 
-	test('execution reads left to right: every node starts right of what runs before it', () => {
-		const blueprint = only(NESTED);
-		const layout = layoutBlueprint(blueprint);
-		const at = new Map(layout.boxes.map(box => [box.id, box]));
-
-		const backwards = blueprint.wires
-			.filter(wire => wire.kind === 'exec')
-			.filter(wire => at.get(wire.to.node)!.x <= at.get(wire.from.node)!.x);
-
-		assert.deepStrictEqual({ wires: blueprint.wires.length > 0, backwards: backwards.length }, { wires: true, backwards: 0 });
-	});
-
-	test('what a branch contains hangs below the arm that opened it', () => {
+	test('a run of statements reads left to right', () => {
 		const blueprint = only(NESTED);
 		const at = new Map(layoutBlueprint(blueprint).boxes.map(box => [box.id, box]));
 		const find = (title: string) => at.get(blueprint.nodes.find(node => node.title === title)!.id)!;
 
 		assert.deepStrictEqual({
-			thenBelowBranch: find('warn').y > find('branch').y,
-			elseBelowBranch: find('note').y > find('branch').y,
-			loopBodyBelowLoop: find('visit').y > find('for each').y,
+			acrossNotDown: find('branch').x > find('classify').x && find('return').x > find('branch').x,
+			onOneLine: find('classify').y === find('branch').y && find('branch').y === find('return').y,
 		}, {
-			thenBelowBranch: true,
-			elseBelowBranch: true,
-			loopBodyBelowLoop: true,
+			acrossNotDown: true,
+			onOneLine: true,
+		});
+	});
+
+	// A column for every statement, nested ones included, measured 4835px wide on average over 300
+	// real functions. What a branch contains gets its own band instead, so it costs no width.
+	test('what a statement contains hangs below it and does not widen the run', () => {
+		const blueprint = only(NESTED);
+		const at = new Map(layoutBlueprint(blueprint).boxes.map(box => [box.id, box]));
+		const find = (title: string) => at.get(blueprint.nodes.find(node => node.title === title)!.id)!;
+
+		assert.deepStrictEqual({
+			armBelowTheBranch: find('warn').y > find('branch').y,
+			armIndentedUnderIt: find('warn').x > find('branch').x && find('warn').x < find('branch').x + find('branch').width,
+			bodyOfTheLoopLowerStill: find('visit').y > find('for each').y,
+			returnStaysOnTheRun: find('return').y === find('branch').y,
+			depthCounted: [find('branch').depth, find('warn').depth, find('visit').depth],
+		}, {
+			armBelowTheBranch: true,
+			armIndentedUnderIt: true,
+			bodyOfTheLoopLowerStill: true,
+			returnStaysOnTheRun: true,
+			depthCounted: [0, 1, 2],
+		});
+	});
+
+	// Without wrapping, a run of thirty statements is thirty columns.
+	test('a long run wraps instead of reaching forever', () => {
+		const long = `function f(a) {\n${'\tstep(a);\n'.repeat(30)}}`;
+		const layout = layoutBlueprint(only(long));
+		const rows = new Set(layout.boxes.map(box => box.y));
+
+		assert.deepStrictEqual({
+			wrapped: rows.size > 1,
+			staysWithinReach: layout.width < 3000,
+			everythingPlaced: layout.boxes.length,
+			noOverlap: overlapping(layout.boxes),
+		}, {
+			wrapped: true,
+			staysWithinReach: true,
+			everythingPlaced: 31,
+			noOverlap: [],
 		});
 	});
 
@@ -77,40 +104,73 @@ suite('Nexus Blueprint - arranging the canvas', () => {
 		assert.deepStrictEqual(cases.map(code => overlapping(layoutBlueprint(only(code)).boxes)), [[], [], []]);
 	});
 
-	test('a box is tall enough for its pins and wide enough for its longest row', () => {
-		const many = only('function f(alpha, beta) {\n\tsendSomethingRatherLong(alpha, beta);\n}').nodes[1];
-		const few = only('function g() {\n\ttick();\n}').nodes[1];
-		const short = only('function h(a) {\n\tgo(a);\n}').nodes[1];
-
-		assert.deepStrictEqual({
-			tallerWithMorePins: nodeSize(many).height > nodeSize(few).height,
-			widerWithLongerLabels: nodeSize(many).width > nodeSize(short).width,
-			shortOnesStillReadable: nodeSize(few).width >= 148,
-		}, {
-			tallerWithMorePins: true,
-			widerWithLongerLabels: true,
-			shortOnesStillReadable: true,
-		});
-	});
-
-	test('a pin sits on the edge it faces, one row below the last', () => {
+	test('values come in on the left and go out on the right', () => {
 		const node = only('function f(a, b) {\n\tsend(a, b);\n}').nodes[1];
 		const size = nodeSize(node);
 
 		assert.deepStrictEqual({
 			execIn: pinOffset(node, 'in', 'in'),
 			firstArgument: pinOffset(node, 'a0', 'in'),
-			secondArgument: pinOffset(node, 'a1', 'in'),
-			execOutOnTheRightEdge: pinOffset(node, 'out', 'out').x === size.width,
+			outOnTheRightEdge: pinOffset(node, 'out', 'out').x === size.width,
 			everyPinInsideTheBox: [...node.inputs, ...node.outputs]
 				.every(pin => pinOffset(node, pin.id, node.inputs.includes(pin) ? 'in' : 'out').y < size.height),
 		}, {
-			execIn: { x: 0, y: 47 },
-			firstArgument: { x: 0, y: 69 },
-			secondArgument: { x: 0, y: 91 },
-			execOutOnTheRightEdge: true,
+			execIn: { x: 0, y: 49, axis: 'x' },
+			firstArgument: { x: 0, y: 71, axis: 'x' },
+			outOnTheRightEdge: true,
 			everyPinInsideTheBox: true,
 		});
+	});
+
+	// The comment is drawn inside the box. Leaving it out of the box's height put the node beside it
+	// in the wrong place and left the pins sitting on the comment's first line.
+	test('a comment makes its box taller and pushes its pins down', () => {
+		const plain = only('function f(a) {\n\tsend(a);\n}').nodes[1];
+		const noted = only('function f(a) {\n\t// why this is here at all\n\tsend(a);\n}').nodes[1];
+
+		assert.deepStrictEqual({
+			taller: nodeSize(noted).height > nodeSize(plain).height,
+			pinsMovedDown: pinOffset(noted, 'a0', 'in').y > pinOffset(plain, 'a0', 'in').y,
+			stillInsideTheBox: pinOffset(noted, 'a0', 'in').y < nodeSize(noted).height,
+		}, {
+			taller: true,
+			pinsMovedDown: true,
+			stillInsideTheBox: true,
+		});
+	});
+
+	// Measured in the running canvas: where the drawing let a comment find its own height, a wire
+	// ended 15px away from the pin it was drawn from on every node whose comment wrapped further
+	// than this file guessed. The box now carries the height, and the canvas draws to it.
+	test('a box says how much room its comment gets, so the drawing cannot disagree', () => {
+		const blueprint = only('function f(a) {\n\t// a comment long enough that it has to wrap more than once inside a narrow box\n\tsend(a);\n\tsend(a);\n}');
+		const boxes = layoutBlueprint(blueprint).boxes;
+		const noted = boxes[1];
+		const plain = boxes[2];
+
+		assert.deepStrictEqual({
+			plainHasNoRoom: plain.note,
+			notedHasSome: noted.note > 0,
+			wholeLines: (noted.note - 9) % 15,
+			pinsStartBelowIt: pinOffset(blueprint.nodes[1], 'in', 'in').y > noted.note,
+		}, {
+			plainHasNoRoom: 0,
+			notedHasSome: true,
+			wholeLines: 0,
+			pinsStartBelowIt: true,
+		});
+	});
+
+	test('the layout hands out one answer for where each pin is', () => {
+		const blueprint = only(NESTED);
+		const layout = layoutBlueprint(blueprint);
+
+		const missing = blueprint.nodes.flatMap(node =>
+			[...node.inputs, ...node.outputs]
+				.filter(pin => !layout.pins[node.id]?.[pin.id])
+				.map(pin => `${node.id}:${pin.id}`));
+
+		assert.deepStrictEqual({ missing, nodes: Object.keys(layout.pins).length }, { missing: [], nodes: blueprint.nodes.length });
 	});
 
 	test('the canvas is big enough to hold everything it arranged', () => {

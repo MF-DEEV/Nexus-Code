@@ -253,15 +253,14 @@ glance, it costs the title no contrast, and it works in a light theme. */
 	border-style: dashed;
 }
 
-/* The comment the code was written with, sitting above the node the way it sits above the line. */
+/* The comment the code was written with, under the title, where the line's own comment would be. */
 .node-note {
-	padding: 5px 10px 4px 11px;
+	padding: 4px 10px 5px 11px;
 	font-size: 0.88em;
 	font-style: italic;
-	line-height: 1.4;
+	line-height: 15px;
 	color: var(--muted);
 	border-bottom: 1px solid var(--card-border);
-	border-radius: 6px 6px 0 0;
 	background: var(--vscode-textBlockQuote-background, transparent);
 	white-space: normal;
 	overflow: hidden;
@@ -831,3 +830,176 @@ body.is-empty #empty {
 	display: flex;
 }
 
+/* --- finding something ----------------------------------------------------------------------- */
+
+/* Top left, where nothing else lives: the zoom is bottom left, the minimap bottom right, and a
+result list has to be readable without covering the node it is about to send you to. */
+#find {
+	position: absolute;
+	left: 10px;
+	top: 41px;
+	z-index: 5;
+	display: none;
+	flex-direction: column;
+	width: 320px;
+	max-height: calc(100% - 90px);
+	background: var(--card);
+	border: 1px solid var(--card-border);
+	border-radius: 6px;
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+	overflow: hidden;
+}
+
+body.is-finding #find {
+	display: flex;
+}
+
+#find-bar {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 6px;
+}
+
+#find-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 24px;
+	padding: 0 6px;
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 3px;
+	font-family: inherit;
+	font-size: inherit;
+}
+
+#find-input:focus {
+	outline: none;
+	border-color: var(--accent);
+}
+
+#find-count {
+	flex: 0 0 auto;
+	font-size: 0.85em;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.find-button {
+	flex: 0 0 auto;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	color: var(--vscode-foreground);
+	background: transparent;
+	border: none;
+	border-radius: 3px;
+	line-height: 1;
+}
+
+.find-button:hover {
+	background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+#find-list {
+	flex: 1 1 auto;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	overflow-y: auto;
+	border-top: 1px solid var(--card-border);
+}
+
+#find-list:empty {
+	display: none;
+}
+
+.find-hit {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	padding: 4px 8px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.find-hit:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.find-hit.is-current {
+	background: var(--vscode-list-activeSelectionBackground);
+	color: var(--vscode-list-activeSelectionForeground);
+}
+
+.find-hit-title {
+	flex: 0 0 auto;
+	font-weight: 600;
+}
+
+/* Where on the node the word was, so a match in a comment never looks like a match in the code. */
+.find-hit-part {
+	flex: 0 0 auto;
+	font-size: 0.78em;
+	color: var(--muted);
+	text-transform: lowercase;
+}
+
+.find-hit-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.85em;
+	color: var(--muted);
+}
+
+.find-hit-line {
+	flex: 0 0 auto;
+	font-size: 0.78em;
+	color: var(--muted);
+}
+
+#find-empty {
+	padding: 6px 8px;
+	font-size: 0.9em;
+	color: var(--muted);
+}
+
+/* Every node the search reached is marked, so the answer is on the graph and not only in the list. */
+.node.is-found {
+	border-color: var(--family-array);
+}
+
+.node.is-found-current {
+	border-color: var(--family-array);
+	box-shadow: 0 0 0 2px var(--family-array), 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+/* --- the minimap ----------------------------------------------------------------------------- */
+
+/* At its worst a function here draws 9268px across, which is eight screens. The minimap is how you
+know which eighth you are looking at. */
+#minimap {
+	position: absolute;
+	right: 10px;
+	bottom: 26px;
+	z-index: 3;
+	width: 148px;
+	height: 100px;
+	background: color-mix(in srgb, var(--surface) 86%, transparent);
+	border: 1px solid var(--card-border);
+	border-radius: 4px;
+	cursor: crosshair;
+	opacity: 0.85;
+}
+
+#minimap:hover {
+	opacity: 1;
+}
+
+body.is-mapless #minimap {
+	display: none;
+}

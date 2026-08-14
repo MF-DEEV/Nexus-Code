@@ -20,6 +20,8 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'edit', edit: { op: 'remove', node: 'n1' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'insertAfter', node: 'n1', text: 'f();' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'move', node: 'n1', after: 'n2' } }),
+			parseFromCanvas({ type: 'find', query: 'rows' }),
+			parseFromCanvas({ type: 'arrange', mode: 'straighten', nodes: ['n1', 'n2'] }),
 		], [
 			{ type: 'ready' },
 			{ type: 'pick', index: 2 },
@@ -31,6 +33,8 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			{ type: 'edit', edit: { op: 'remove', node: 'n1' } },
 			{ type: 'edit', edit: { op: 'insertAfter', node: 'n1', text: 'f();' } },
 			{ type: 'edit', edit: { op: 'move', node: 'n1', after: 'n2' } },
+			{ type: 'find', query: 'rows' },
+			{ type: 'arrange', mode: 'straighten', nodes: ['n1', 'n2'] },
 		]);
 	});
 
@@ -54,6 +58,10 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'edit', edit: { op: 'move', node: 'n1' } }),
 			parseFromCanvas({ type: 'place', node: 'n1' }),
 			parseFromCanvas({ type: 'place', node: 'n1', x: 'left', y: 0 }),
-		], new Array(16).fill(undefined));
+			parseFromCanvas({ type: 'find' }),
+			parseFromCanvas({ type: 'arrange', mode: 'sideways', nodes: ['n1'] }),
+			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: 'n1' }),
+			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: [1, 2] }),
+		], new Array(20).fill(undefined));
 	});
 });

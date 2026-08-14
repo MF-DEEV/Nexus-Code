@@ -9,6 +9,8 @@
 // contain: it is sent a drawing, it sends back an intent, and the answer comes as a fresh drawing.
 // That is what keeps the two views from disagreeing about what the code is.
 
+import { ArrangeMode } from './arrange';
+import { Hit } from './find';
 import { BlueprintEdit } from './toEdits';
 import { Layout } from './layout';
 import { Blueprint } from './model';
@@ -49,7 +51,11 @@ export type ToCanvas =
 	/** Somebody is proposing changes to this function. Nothing has been done to the file yet. */
 	| { readonly type: 'review'; readonly label: string; readonly items: readonly ReviewItem[] }
 	/** How the proposals turned out once they were applied. */
-	| { readonly type: 'reviewed'; readonly items: readonly ReviewItem[] };
+	| { readonly type: 'reviewed'; readonly items: readonly ReviewItem[] }
+	/** The statements that mention what was typed in the search box. */
+	| { readonly type: 'found'; readonly query: string; readonly hits: readonly Hit[] }
+	/** Where these nodes now sit, after a tidying gesture. Moves nothing in the file. */
+	| { readonly type: 'placed'; readonly places: Record<string, { readonly x: number; readonly y: number }> };
 
 /** One proposed change, as the canvas needs to show it. */
 export interface ReviewItem {
@@ -83,6 +89,10 @@ export type FromCanvas =
 	| { readonly type: 'applyChanges'; readonly indexes: readonly number[] }
 	/** Ask the model for changes to the function currently drawn. */
 	| { readonly type: 'ask' }
+	/** Look for these words among the statements of the function on screen. */
+	| { readonly type: 'find'; readonly query: string }
+	/** Tidy these nodes up against each other. This moves nothing in the file. */
+	| { readonly type: 'arrange'; readonly mode: ArrangeMode; readonly nodes: readonly string[] }
 	/** Change the file. */
 	| { readonly type: 'edit'; readonly edit: BlueprintEdit };
 
@@ -113,6 +123,12 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 				: undefined;
 		case 'ask':
 			return { type: 'ask' };
+		case 'find':
+			return typeof message.query === 'string' ? { type: 'find', query: message.query } : undefined;
+		case 'arrange':
+			return isArrangeMode(message.mode) && Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
+				? { type: 'arrange', mode: message.mode, nodes: message.nodes as string[] }
+				: undefined;
 		case 'edit': {
 			const edit = parseEdit(message.edit);
 			return edit ? { type: 'edit', edit } : undefined;
@@ -120,6 +136,14 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 		default:
 			return undefined;
 	}
+}
+
+const ARRANGE_MODES: readonly ArrangeMode[] = [
+	'top', 'bottom', 'left', 'right', 'middle', 'centre', 'distributeHorizontally', 'distributeVertically', 'straighten',
+];
+
+function isArrangeMode(raw: unknown): raw is ArrangeMode {
+	return ARRANGE_MODES.includes(raw as ArrangeMode);
 }
 
 function parseEdit(raw: unknown): BlueprintEdit | undefined {

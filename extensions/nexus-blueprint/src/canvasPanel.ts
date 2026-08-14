@@ -11,6 +11,8 @@
 
 import * as vscode from 'vscode';
 import { BlueprintChangeDto, ChangeVerdictDto } from './api/nexusBlueprint';
+import { ArrangeMode, arrangeNodes } from './pure/arrange';
+import { findInBlueprint } from './pure/find';
 import { blueprintsFromSource } from './pure/fromSource';
 import { nodeKey } from './pure/identity';
 import { HEADER_HEIGHT, layoutBlueprint, PIN_PADDING, PIN_ROW_HEIGHT } from './pure/layout';
@@ -367,10 +369,55 @@ export class CanvasPanel {
 			case 'ask':
 				await this.ask();
 				return;
+			case 'find':
+				this.find(message.query);
+				return;
+			case 'arrange':
+				this.arrange(message.mode, message.nodes);
+				return;
 			case 'edit':
 				await this.apply(message.edit);
 				return;
 		}
+	}
+
+	private find(query: string): void {
+		const blueprint = this.blueprints[this.active];
+		this.post({ type: 'found', query, hits: blueprint ? findInBlueprint(blueprint, query) : [] });
+	}
+
+	/**
+	 * Tidying is done here rather than on the canvas because the answer has to be remembered, and
+	 * what is remembered is keyed by the structure of the node rather than by the id it has today.
+	 * The canvas is told where things ended up and moves them; nothing about the file changes.
+	 */
+	private arrange(mode: ArrangeMode, nodes: readonly string[]): void {
+		const blueprint = this.blueprints[this.active];
+		if (!blueprint) {
+			return;
+		}
+		const layout = layoutBlueprint(blueprint);
+		const remembered = this.remembered();
+		const byId = new Map(blueprint.nodes.map(node => [node.id, node]));
+		const boxes = layout.boxes.map(box => {
+			const node = byId.get(box.id);
+			const at = node ? remembered[nodeKey(blueprint, node)] : undefined;
+			return { id: box.id, x: at?.x ?? box.x, y: at?.y ?? box.y, width: box.width, height: box.height };
+		});
+
+		const places = arrangeNodes({ boxes, pins: layout.pins, wires: blueprint.wires, selection: nodes, mode });
+		if (Object.keys(places).length === 0) {
+			return;
+		}
+		const next = { ...remembered };
+		for (const [id, point] of Object.entries(places)) {
+			const node = byId.get(id);
+			if (node) {
+				next[nodeKey(blueprint, node)] = point;
+			}
+		}
+		void this.context.workspaceState.update(this.storageKey(), next);
+		this.post({ type: 'placed', places });
 	}
 
 	private reveal(nodeId: string): void {
@@ -442,7 +489,18 @@ export class CanvasPanel {
 </div>
 <div id="empty"></div>
 <div id="zoom">1:1</div>
+<canvas id="minimap" width="380" height="260" title="The whole function. Click or drag to go there."></canvas>
 <div id="hint"></div>
+<aside id="find">
+<header id="find-bar">
+<input id="find-input" type="text" placeholder="Find in this function" aria-label="Find in this function" spellcheck="false">
+<span id="find-count"></span>
+<button id="find-prev" class="find-button" title="Previous match (Shift+Enter)">&#8593;</button>
+<button id="find-next" class="find-button" title="Next match (Enter)">&#8595;</button>
+<button id="find-close" class="find-button" title="Close (Escape)">&#10005;</button>
+</header>
+<ol id="find-list"></ol>
+</aside>
 <nav id="menu"></nav>
 <aside id="review">
 <header id="review-grip"><span id="review-badge">Proposed</span><span id="review-title"></span><button id="review-fold" title="Collapse">-</button></header>

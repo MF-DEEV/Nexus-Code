@@ -25,10 +25,12 @@ const BACKWARD_VERTICAL_RANGE = 200;
 const BACKWARD_FROM_HORIZONTAL = 2.0;
 const BACKWARD_FROM_VERTICAL = 1.5;
 
-/** How hard the curve pulls out of both pins, always horizontally. */
-export function splineTangent(from: Point, to: Point): number {
-	const deltaX = to.x - from.x;
-	const deltaY = to.y - from.y;
+/** How hard the curve pulls out of both pins, along whichever way the pins face. */
+export function splineTangent(from: Point, to: Point, axis: 'x' | 'y' = 'x'): number {
+	// Along the axis the pins face, "forward" is the way the wire is meant to run; against it the
+	// wire has to double back, and needs the harder pull to loop clear rather than kink.
+	const deltaX = axis === 'x' ? to.x - from.x : to.y - from.y;
+	const deltaY = axis === 'x' ? to.y - from.y : to.x - from.x;
 	const forward = deltaX >= 0;
 	const horizontal = Math.min(Math.abs(deltaX), forward ? FORWARD_HORIZONTAL_RANGE : BACKWARD_HORIZONTAL_RANGE);
 	const vertical = Math.min(Math.abs(deltaY), forward ? FORWARD_VERTICAL_RANGE : BACKWARD_VERTICAL_RANGE);
@@ -39,11 +41,14 @@ export function splineTangent(from: Point, to: Point): number {
 
 /**
  * The wire as an SVG path. The same tangent is used at both ends, which is what makes a wire
- * symmetrical however far apart its pins are.
+ * symmetrical however far apart its pins are. It leaves along the axis its pins face, which on
+ * this canvas is sideways out of the box it came from.
  */
-export function splinePath(from: Point, to: Point): string {
-	const tangent = splineTangent(from, to) / 3;
-	return `M${round(from.x)},${round(from.y)} C${round(from.x + tangent)},${round(from.y)} ${round(to.x - tangent)},${round(to.y)} ${round(to.x)},${round(to.y)}`;
+export function splinePath(from: Point, to: Point, axis: 'x' | 'y' = 'x'): string {
+	const tangent = splineTangent(from, to, axis) / 3;
+	const first = axis === 'x' ? { x: from.x + tangent, y: from.y } : { x: from.x, y: from.y + tangent };
+	const second = axis === 'x' ? { x: to.x - tangent, y: to.y } : { x: to.x, y: to.y - tangent };
+	return `M${round(from.x)},${round(from.y)} C${round(first.x)},${round(first.y)} ${round(second.x)},${round(second.y)} ${round(to.x)},${round(to.y)}`;
 }
 
 function round(value: number): number {
