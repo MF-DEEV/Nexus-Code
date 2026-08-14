@@ -3,26 +3,60 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Nexus Code - chat webview: model picker, one-click model install, streaming chat.
+// The Nexus AI panel, from the extension's side.
+//
+// The webview draws and nothing else. What a model is called, how a reply breaks into blocks, and
+// what the editor is offering to attach are all worked out here, where they can be tested, and the
+// panel is sent the answer. That is the same split the Blueprint canvas uses, and it is what keeps
+// one set of rules from becoming two that drift.
+//
+// A reply is sent as blocks rather than as tokens. Re-reading and re-drawing a whole answer on
+// every token is quadratic and throws away the reader's text selection several times a second;
+// `changedFrom` says which block is the first to differ, and in a stream that is nearly always the
+// last one.
 
 import * as vscode from 'vscode';
-import { gatherContext } from './contextGatherer';
-import { ChatMessage, ModelProvider } from './providers/modelProvider';
+import { gatherContext, previewContext } from './contextGatherer';
+import { Block, blocksFrom, deltaFrom } from './pure/markdown';
+import { defaultModel, facesOf } from './pure/models';
+import { ChatMessage, CompletionStats, ModelProvider } from './providers/modelProvider';
 
-/** Messages sent from the webview to the extension host. */
-type WebviewRequest =
+/** Where the reader's last choice of model is kept, so the panel opens on it next time. */
+const CHOSEN_MODEL = 'nexusAi.model';
+
+/** How often the panel is told about a growing reply. Long enough to coalesce a fast local model
+ * into one repaint a frame, short enough that nobody sees it arrive in steps. */
+const STREAM_INTERVAL_MS = 60;
+
+/** One side of one exchange, in the shape the panel draws. */
+interface Turn {
+	readonly role: 'user' | 'assistant';
+	text: string;
+	/** For a question: what the editor actually handed over with it. */
+	attached?: readonly string[];
+	/** For an answer: which model gave it, and what it cost. */
+	model?: string;
+	stats?: CompletionStats;
+	error?: string;
+}
+
+type FromPanel =
 	| { type: 'ready' }
 	| { type: 'refresh' }
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
-	| { type: 'chat'; model: string; text: string; includeContext: boolean }
-	| { type: 'stopGeneration' }
-	| { type: 'clearHistory' };
+	| { type: 'chat'; model: string; text: string; attachments: readonly string[] }
+	| { type: 'stop' }
+	| { type: 'pick'; model: string }
+	| { type: 'insert'; text: string }
+	| { type: 'retry'; index: number }
+	| { type: 'clear' };
 
 const SYSTEM_PROMPT = [
 	'You are Nexus AI, the local-first coding assistant built into the Nexus Code editor.',
 	'You run entirely on the user\'s machine. Be concise and practical.',
 	'When context is attached it is the editor speaking, not the user: the steps of a function, where a file sits in the workspace, and the source. Ground your answers in it and refer to the real names in it.',
+	'Answer in Markdown. Put code in fenced blocks with a language tag.',
 ].join(' ');
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
@@ -33,66 +67,148 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private chatAbort: AbortController | undefined;
 	private pullAbort: AbortController | undefined;
 	private history: ChatMessage[] = [];
+	private readonly disposables: vscode.Disposable[] = [];
+	private model = '';
+	/** Set while a reply is arriving, so the panel is told about it at a steady rate. */
+	private stream: { reply: string; blocks: readonly Block[]; timer?: NodeJS.Timeout } | undefined;
+	/**
+	 * The conversation as the panel should draw it. Kept here rather than in the webview because a
+	 * view is destroyed the moment the sidebar hides it: without this, hiding the panel while a
+	 * reply was arriving would lose the reply, and coming back would show an empty transcript.
+	 */
+	private turns: Turn[] = [];
+	/**
+	 * Bumped by anything that makes an answer in flight no longer the answer anyone is waiting for.
+	 * A stream that finishes after that writes its result nowhere: without it, stopping a reply and
+	 * asking something else lands the first model's timings on the second question's answer.
+	 */
+	private run = 0;
 
 	constructor(
-		private readonly extensionUri: vscode.Uri,
+		private readonly context: vscode.ExtensionContext,
 		private readonly provider: ModelProvider,
-	) { }
+	) {
+		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
+	}
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
 		this.view = webviewView;
 		webviewView.webview.options = {
 			enableScripts: true,
-			localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media')],
+			localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media')],
 		};
-		webviewView.webview.html = this.renderHtml(webviewView.webview);
-		webviewView.webview.onDidReceiveMessage((message: WebviewRequest) => this.onMessage(message));
+		webviewView.webview.html = this.html(webviewView.webview);
+		this.disposables.push(webviewView.webview.onDidReceiveMessage((message: FromPanel) => this.receive(message)));
+
+		// What the editor is offering to attach changes as the reader moves around in it, and the
+		// panel says so before the message is sent rather than after.
+		this.disposables.push(vscode.window.onDidChangeActiveTextEditor(() => this.sendAttachments()));
+		this.disposables.push(vscode.window.onDidChangeTextEditorSelection(event => {
+			if (event.textEditor === vscode.window.activeTextEditor) {
+				this.sendAttachments();
+			}
+		}));
+		this.disposables.push(webviewView.onDidDispose(() => this.dispose()));
+	}
+
+	dispose(): void {
+		this.chatAbort?.abort();
+		this.pullAbort?.abort();
+		for (const disposable of this.disposables.splice(0)) {
+			disposable.dispose();
+		}
 	}
 
 	async refreshModels(): Promise<void> {
 		await this.sendStatusAndModels();
 	}
 
-	private async onMessage(message: WebviewRequest): Promise<void> {
-		switch (message.type) {
-			case 'ready':
-			case 'refresh':
-				await this.sendStatusAndModels();
-				break;
-			case 'pull':
-				await this.pullModel(message.model);
-				break;
-			case 'cancelPull':
-				this.pullAbort?.abort();
-				break;
-			case 'chat':
-				await this.chat(message.model, message.text, message.includeContext);
-				break;
-			case 'stopGeneration':
-				this.chatAbort?.abort();
-				break;
-			case 'clearHistory':
-				this.chatAbort?.abort();
-				this.history = [];
-				break;
-		}
+	/** Starts a new conversation. Reachable from the view's title bar, where a toolbar would be. */
+	newChat(): void {
+		this.chatAbort?.abort();
+		this.run++;
+		this.history = [];
+		this.turns = [];
+		this.stream = undefined;
+		this.post({ type: 'cleared' });
 	}
 
 	private post(message: unknown): void {
-		this.view?.webview.postMessage(message);
+		void this.view?.webview.postMessage(message);
+	}
+
+	private async receive(message: FromPanel): Promise<void> {
+		switch (message.type) {
+			case 'ready':
+				// The view was just built, which happens every time the sidebar shows it again. It
+				// knows nothing; everything it should be showing is here.
+				this.post({
+					type: 'restore',
+					turns: this.turns.map(turn => ({ ...turn, blocks: turn.role === 'assistant' ? blocksFrom(turn.text) : undefined })),
+					working: !!this.stream,
+				});
+				await this.sendStatusAndModels();
+				await this.sendAttachments();
+				return;
+			case 'refresh':
+				await this.sendStatusAndModels();
+				return;
+			case 'pull':
+				await this.pullModel(message.model);
+				return;
+			case 'cancelPull':
+				this.pullAbort?.abort();
+				return;
+			case 'chat':
+				await this.chat(message.model, message.text, message.attachments);
+				return;
+			case 'stop':
+				this.chatAbort?.abort();
+				return;
+			case 'pick':
+				this.model = message.model;
+				void this.context.globalState.update(CHOSEN_MODEL, message.model);
+				this.describeView();
+				return;
+			case 'insert':
+				await this.insert(message.text);
+				return;
+			case 'retry':
+				await this.retry(message.index);
+				return;
+			case 'clear':
+				this.newChat();
+				return;
+		}
+	}
+
+	/** The active model, shown next to the view's title where VS Code puts a view's description. */
+	private describeView(): void {
+		if (this.view) {
+			this.view.description = this.model || undefined;
+		}
 	}
 
 	private async sendStatusAndModels(): Promise<void> {
 		const status = await this.provider.status();
 		this.post({ type: 'status', providerName: this.provider.displayName, ...status });
-		if (status.available) {
-			try {
-				const models = await this.provider.listModels();
-				this.post({ type: 'models', models });
-			} catch (error) {
-				this.post({ type: 'models', models: [], error: error instanceof Error ? error.message : String(error) });
-			}
+		if (!status.available) {
+			return;
 		}
+		try {
+			const faces = facesOf(await this.provider.listModels());
+			this.model = defaultModel(faces, this.model) ?? '';
+			void this.context.globalState.update(CHOSEN_MODEL, this.model);
+			this.describeView();
+			this.post({ type: 'models', models: faces, current: this.model });
+		} catch (error) {
+			this.post({ type: 'models', models: [], error: error instanceof Error ? error.message : String(error) });
+		}
+	}
+
+	/** What would go with the next message, named before it is sent rather than after. */
+	private async sendAttachments(): Promise<void> {
+		this.post({ type: 'attachments', parts: await previewContext() });
 	}
 
 	private async pullModel(model: string): Promise<void> {
@@ -108,134 +224,156 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 	}
 
-	private async chat(model: string, text: string, includeContext: boolean): Promise<void> {
-		this.chatAbort?.abort();
-		this.chatAbort = new AbortController();
-
-		const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
-		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 12000);
-		const context = includeContext ? await gatherContext(budget) : undefined;
-		// Said out loud rather than left to be guessed at: an assistant that quietly reads more than
-		// you offered it is one you stop trusting.
-		this.post({ type: 'context', included: context?.included ?? [] });
-		this.history.push({ role: 'user', content: context ? `${context.text}\n\n${text}` : text });
-		messages.push(...this.history);
-
-		let reply = '';
-		try {
-			await this.provider.chat(model, messages, token => {
-				reply += token;
-				this.post({ type: 'chatToken', token });
-			}, this.chatAbort.signal);
-			this.history.push({ role: 'assistant', content: reply });
-			this.post({ type: 'chatDone' });
-		} catch (error) {
-			if (reply.length > 0) {
-				this.history.push({ role: 'assistant', content: reply });
-			}
-			const cancelled = this.chatAbort.signal.aborted;
-			this.post({ type: 'chatDone', error: cancelled ? undefined : (error instanceof Error ? error.message : String(error)), cancelled });
+	/**
+	 * Sends whatever of the reply has not been drawn yet, and only that. `answer.text` is kept in
+	 * step with `stream.blocks` here so that a panel rebuilt mid-reply is restored from exactly the
+	 * text those blocks were made from - otherwise the next delta would splice into a drawing that
+	 * had never seen the blocks it is counted against, and the answer would silently come apart.
+	 */
+	private flush(): void {
+		if (!this.stream) {
+			return;
+		}
+		const answer = this.turns[this.turns.length - 1];
+		if (answer?.role === 'assistant') {
+			answer.text = this.stream.reply;
+		}
+		const next = blocksFrom(this.stream.reply);
+		const delta = deltaFrom(this.stream.blocks, next);
+		this.stream.blocks = next;
+		if (delta) {
+			this.post({ type: 'delta', ...delta });
 		}
 	}
 
-	private renderHtml(webview: vscode.Webview): string {
-		const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'main.js'));
-		const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'main.css'));
-		const logoUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'nexus.svg'));
+	private async chat(model: string, text: string, attachments: readonly string[]): Promise<void> {
+		this.chatAbort?.abort();
+		this.chatAbort = new AbortController();
+		const run = ++this.run;
+
+		const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
+		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 12000);
+		const context = attachments.length > 0 ? await gatherContext(budget, attachments) : undefined;
+		// Said out loud rather than left to be guessed at: an assistant that quietly reads more than
+		// you offered it is one you stop trusting.
+		// Gathering the context takes a moment, and in that moment the reader may have asked
+		// something else or started a new chat. This question is no longer the question.
+		if (run !== this.run) {
+			return;
+		}
+		this.history.push({ role: 'user', content: context ? `${context.text}\n\n${text}` : text });
+		messages.push(...this.history);
+
+		// The exchange is created here rather than optimistically in the panel, so there is one
+		// author of what the conversation is. A panel that adds the question itself and an extension
+		// that adds it too are two transcripts that agree right up until a retry or a second
+		// question, and then disagree in a way nobody can see.
+		this.turns.push({ role: 'user', text, attached: context?.included ?? [] });
+		this.turns.push({ role: 'assistant', text: '', model });
+		this.post({ type: 'begin', text, model, attached: context?.included ?? [] });
+		this.stream = { reply: '', blocks: [] };
+		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
+
+		let stats: CompletionStats = {};
+		let failure: string | undefined;
+		let cancelled = false;
+		try {
+			stats = await this.provider.chat(model, messages, token => {
+				if (this.stream) {
+					this.stream.reply += token;
+				}
+			}, this.chatAbort.signal);
+		} catch (error) {
+			cancelled = this.chatAbort.signal.aborted;
+			failure = cancelled ? undefined : (error instanceof Error ? error.message : String(error));
+		}
+
+		const reply = this.stream?.reply ?? '';
+		if (this.stream?.timer) {
+			clearInterval(this.stream.timer);
+		}
+		// Somebody has since started a new chat or asked something else. This answer is nobody's
+		// any more: writing it anywhere now would put it under the wrong question.
+		if (run !== this.run) {
+			return;
+		}
+		this.flush();
+		this.stream = undefined;
+
+		if (reply.length > 0) {
+			this.history.push({ role: 'assistant', content: reply });
+		}
+		const answer = this.turns[this.turns.length - 1];
+		if (answer?.role === 'assistant') {
+			answer.text = reply;
+			answer.stats = stats;
+			answer.error = failure;
+		}
+		this.post({ type: 'done', text: reply, stats, error: failure, cancelled });
+	}
+
+	/**
+	 * Asks the same question again. Everything from that answer onwards is dropped on both sides -
+	 * the drawing, the transcript and what the model is told - because an answer the reader has
+	 * rejected must not still be in the conversation the next one is built on.
+	 */
+	private async retry(index: number): Promise<void> {
+		const answer = this.turns[index];
+		const question = this.turns[index - 1];
+		if (!answer || answer.role !== 'assistant' || question?.role !== 'user') {
+			return;
+		}
+		this.chatAbort?.abort();
+		this.run++;
+		this.turns = this.turns.slice(0, index - 1);
+		// One exchange is two messages of history, and the system prompt is added fresh each time.
+		this.history = this.history.slice(0, Math.max(0, index - 1));
+		this.post({ type: 'restore', turns: this.turns.map(turn => ({ ...turn, blocks: turn.role === 'assistant' ? blocksFrom(turn.text) : undefined })), working: false });
+		await this.chat(answer.model ?? this.model, question.text, question.attached ?? []);
+	}
+
+	/**
+	 * Puts a block of code where the cursor is, which is the thing you wanted it for. A block that
+	 * does not end in a newline is given one when there is something after the cursor on that line,
+	 * because a snippet welded onto the front of the next statement is not what anyone asked for.
+	 */
+	private async insert(text: string): Promise<void> {
+		const editor = vscode.window.visibleTextEditors.find(one => one.viewColumn !== undefined) ?? vscode.window.activeTextEditor;
+		if (!editor) {
+			void vscode.window.showInformationMessage(vscode.l10n.t('Open a file to insert into.'));
+			return;
+		}
+		const at = editor.selection.end;
+		const rest = editor.document.lineAt(at.line).text.slice(at.character);
+		const body = text.endsWith('\n') || rest.trim() === '' ? text : `${text}\n`;
+		await editor.edit(builder => builder.replace(editor.selection, body));
+		await vscode.window.showTextDocument(editor.document, { viewColumn: editor.viewColumn, preserveFocus: false });
+	}
+
+	private html(webview: vscode.Webview): string {
+		const media = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', name));
 		const nonce = generateNonce();
-		const iconRefresh = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.45 2.61 12.02 4.03A5.99 5.99 0 0 0 2 8.5a6 6 0 0 0 11.93.87l-1.24-.33A4.75 4.75 0 1 1 11.13 4.9l-1.55 1.55h3.9V2.61h-.03z"/></svg>';
-		const iconPlus = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8.5 3h-1v4.5H3v1h4.5V13h1V8.5H13v-1H8.5V3z"/></svg>';
-		const iconNewChat = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.23 1h-1.46L3.52 9.25l-.16.22L1 13.59 2.41 15l4.12-2.36.22-.16L15 4.23V2.77L13.23 1zM2.41 13.59l1.51-3 1.45 1.45-2.96 1.55zm3.83-2.06L4.47 9.76l8-8 1.77 1.77-8 8z"/></svg>';
-		const iconSend = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1.72 1.05 15.29 7.4a.66.66 0 0 1 0 1.2L1.72 14.95a.66.66 0 0 1-.92-.77L2.42 8.6 1 8l1.42-.6L.8 1.82a.66.66 0 0 1 .92-.77zM3.6 8.66l-1.05 3.9L13.1 8 2.55 3.44 3.6 7.34 9 8l-5.4.66z"/></svg>';
-		const iconStop = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg>';
-		return `<!DOCTYPE html>
-<html lang="en">
-<head>
-	<meta charset="UTF-8">
-	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource}; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
-	<meta name="viewport" content="width=device-width, initial-scale=1.0">
-	<link href="${styleUri}" rel="stylesheet">
-	<title>Nexus AI</title>
-</head>
-<body>
-	<div id="offline" class="hidden">
-		<div class="offline-card">
-			<img class="offline-logo" src="${logoUri}" alt="" width="36" height="36">
-			<h3>Ollama is not running</h3>
-			<p>Nexus AI runs on local models served by <a href="https://ollama.com">Ollama</a> - nothing leaves your machine.</p>
-			<p>Install it from <a href="https://ollama.com/download">ollama.com/download</a>, start it, then retry.</p>
-			<p class="error-detail" id="offline-detail"></p>
-			<button id="retry" class="primary">Retry</button>
-		</div>
-	</div>
+		const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource}; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">`;
 
-	<div id="online" class="hidden">
-		<div id="toolbar">
-			<select id="model-select" title="Active model"></select>
-			<button id="refresh" class="icon-button" title="Refresh models">${iconRefresh}</button>
-			<button id="toggle-install" class="icon-button" title="Install a model">${iconPlus}</button>
-			<button id="new-chat" class="icon-button" title="New chat">${iconNewChat}</button>
-		</div>
-
-		<div id="install" class="hidden">
-			<div class="install-row">
-				<input id="install-name" placeholder="Model name, e.g. qwen2.5-coder:7b" spellcheck="false">
-				<button id="install-start" class="primary">Install</button>
-				<button id="install-cancel" class="hidden">Cancel</button>
-			</div>
-			<div id="install-suggestions">
-				<button class="suggestion" data-model="qwen2.5-coder:1.5b">qwen2.5-coder:1.5b<span>fast coding ?? ~1 GB</span></button>
-				<button class="suggestion" data-model="qwen2.5-coder:7b">qwen2.5-coder:7b<span>coding ?? ~4.7 GB</span></button>
-				<button class="suggestion" data-model="llama3.2:3b">llama3.2:3b<span>general ?? ~2 GB</span></button>
-				<button class="suggestion" data-model="deepseek-r1:8b">deepseek-r1:8b<span>reasoning ?? ~5 GB</span></button>
-				<button class="suggestion" data-model="gemma3:4b">gemma3:4b<span>general ?? ~3.3 GB</span></button>
-			</div>
-			<div id="install-progress" class="hidden">
-				<div id="install-bar"><div id="install-bar-fill"></div></div>
-				<span id="install-status"></span>
-			</div>
-		</div>
-
-		<div id="messages">
-			<div id="hero">
-				<img class="hero-logo" src="${logoUri}" alt="" width="40" height="40">
-				<div class="hero-title">Nexus AI</div>
-				<div class="hero-subtitle">Local-first assistant. Your code never leaves this machine.</div>
-				<div class="hero-chips">
-					<button class="chip" data-prompt="Explain what the selected code does.">Explain the selected code</button>
-					<button class="chip" data-prompt="Review the current file and point out bugs or risky patterns.">Find bugs in this file</button>
-					<button class="chip" data-prompt="Suggest a refactor for the selected code and explain why.">Suggest a refactor</button>
-				</div>
-			</div>
-		</div>
-
-		<div id="composer-area">
-			<button id="stop" class="hidden">${iconStop}<span>Stop generating</span></button>
-			<div id="composer">
-				<textarea id="prompt" rows="1" placeholder="Ask your local model..."></textarea>
-				<div id="composer-row">
-					<label id="context-label" title="Attach what the editor knows: the steps of the function you are in, where the file sits in the workspace, and the code itself">
-						<input type="checkbox" id="include-context" checked>
-						<span class="context-pill">Editor context</span>
-					</label>
-					<button id="send" title="Send (Enter)">${iconSend}</button>
-				</div>
-			</div>
-		</div>
-	</div>
-
-	<script nonce="${nonce}" src="${scriptUri}"></script>
-</body>
-</html>`;
+		// The markup is a file rather than a string here so the design harness can render exactly
+		// what ships. A preview that has drifted from the panel is worse than no preview.
+		const template = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'panel.html');
+		const bytes = require('fs').readFileSync(template.fsPath, 'utf8') as string;
+		return bytes
+			.replace(/\{\{style\}\}/g, String(media('main.css')))
+			.replace(/\{\{script\}\}/g, String(media('main.js')))
+			.replace(/\{\{mark\}\}/g, String(media('nexus-mark.png')))
+			.replace(/\{\{nonce\}\}/g, nonce)
+			.replace(/\{\{csp\}\}/g, csp);
 	}
 }
 
+/** A per-panel nonce. Not a secret: it only has to differ from anything else the page might load. */
 function generateNonce(): string {
 	const characters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 	let nonce = '';
-	for (let i = 0; i < 32; i++) {
+	for (let index = 0; index < 32; index++) {
 		nonce += characters.charAt(Math.floor(Math.random() * characters.length));
 	}
 	return nonce;
 }
-

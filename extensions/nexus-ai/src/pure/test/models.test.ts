@@ -1,0 +1,115 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as assert from 'assert';
+import { contextLabel, defaultModel, faceOf, facesOf, sizeLabel } from '../models';
+
+/** `title tag | family | purpose | parameters | quantisation`, so a table reads as one. */
+function read(name: string, extras: { sizeBytes?: number; parameterSize?: string; family?: string; quantisation?: string; contextTokens?: number } = {}): string {
+	const face = faceOf({ name, ...extras });
+	return [face.title, face.tag || '-', face.family, face.purpose, face.parameters ?? '-', face.quantisation ?? '-', face.size ?? '-']
+		.join(' | ');
+}
+
+suite('Nexus AI - reading what a local model is', () => {
+
+	test('the names a person actually has installed', () => {
+		assert.deepStrictEqual([
+			read('qwen2.5-coder:1.5b'),
+			read('qwen2.5-coder:7b'),
+			read('llama3.2:3b'),
+			read('deepseek-r1:8b'),
+			read('gemma3:4b'),
+			read('mistral:latest'),
+			read('phi4:14b'),
+			read('codellama:13b-instruct-q4_K_M'),
+			read('llava:7b'),
+			read('nomic-embed-text:latest'),
+		], [
+			'qwen2.5-coder | 1.5b | qwen | code | 1.5B | - | -',
+			'qwen2.5-coder | 7b | qwen | code | 7B | - | -',
+			'llama3.2 | 3b | llama | general | 3B | - | -',
+			'deepseek-r1 | 8b | deepseek | reasoning | 8B | - | -',
+			'gemma3 | 4b | gemma | general | 4B | - | -',
+			'mistral | latest | mistral | general | - | - | -',
+			'phi4 | 14b | phi | general | 14B | - | -',
+			'codellama | 13b-instruct-q4_K_M | llama | code | 13B | Q4_K_M | -',
+			'llava | 7b | llama | vision | 7B | - | -',
+			'nomic-embed-text | latest | nomic | embedding | - | - | -',
+		]);
+	});
+
+	test('a model from a registry path is named by what it is, not where it came from', () => {
+		assert.deepStrictEqual(read('hf.co/bartowski/Qwen2.5-7B-GGUF:Q4_K_M'), 'Qwen2.5-7B-GGUF | Q4_K_M | qwen | general | 7B | Q4_K_M | -');
+	});
+
+	test('what the backend says about a model beats what its name implies', () => {
+		assert.deepStrictEqual(
+			read('mystery:latest', { parameterSize: '32.8B', family: 'Llama', sizeBytes: 19_000_000_000 }),
+			'mystery | latest | llama | general | 32.8B | - | 19 GB');
+	});
+
+	// Ollama reports both on /api/tags, and the picker is the one place a person compares models.
+	test('what the backend says about precision and how much it can hold is carried through', () => {
+		const face = faceOf({ name: 'qwen2.5-coder:1.5b', quantisation: 'Q4_K_M', contextTokens: 32768, sizeBytes: 986_062_089 });
+
+		assert.deepStrictEqual(
+			{ quantisation: face.quantisation, context: face.context, size: face.size },
+			{ quantisation: 'Q4_K_M', context: '32k', size: '986 MB' });
+	});
+
+	test('a context window is written the way a person would say it', () => {
+		assert.deepStrictEqual(
+			[contextLabel(32768), contextLabel(131072), contextLabel(4096), contextLabel(512), contextLabel(0), contextLabel(undefined)],
+			['32k', '128k', '4k', '512', undefined, undefined]);
+	});
+
+	test('a size is written the way a person would say it', () => {
+		assert.deepStrictEqual(
+			[sizeLabel(986_000_000), sizeLabel(4_700_000_000), sizeLabel(19_000_000_000), sizeLabel(0), sizeLabel(undefined)],
+			['986 MB', '4.7 GB', '19 GB', undefined, undefined]);
+	});
+
+	// An embedding model answers every question with an error. It stays in the list, because seeing
+	// that it is installed is worth something, but it sinks and is never chosen for anyone.
+	test('what you can talk to comes first, smallest first within a family', () => {
+		const faces = facesOf([
+			{ name: 'nomic-embed-text:latest' },
+			{ name: 'qwen2.5-coder:7b' },
+			{ name: 'qwen2.5-coder:1.5b' },
+			{ name: 'llama3.2:3b' },
+		]);
+
+		assert.deepStrictEqual({
+			order: faces.map(face => face.name),
+			chats: faces.map(face => face.chats),
+		}, {
+			order: ['llama3.2:3b', 'qwen2.5-coder:1.5b', 'qwen2.5-coder:7b', 'nomic-embed-text:latest'],
+			chats: [true, true, true, false],
+		});
+	});
+
+	test('the model to start on', () => {
+		const faces = facesOf([{ name: 'nomic-embed-text:latest' }, { name: 'llama3.2:3b' }, { name: 'qwen2.5-coder:7b' }]);
+
+		assert.deepStrictEqual({
+			remembered: defaultModel(faces, 'qwen2.5-coder:7b'),
+			rememberedButGone: defaultModel(faces, 'something-uninstalled:7b'),
+			nothingRemembered: defaultModel(faces, undefined),
+			onlyEmbeddings: defaultModel(facesOf([{ name: 'nomic-embed-text:latest' }]), undefined),
+			nothingAtAll: defaultModel([], undefined),
+		}, {
+			remembered: 'qwen2.5-coder:7b',
+			rememberedButGone: 'llama3.2:3b',
+			nothingRemembered: 'llama3.2:3b',
+			onlyEmbeddings: 'nomic-embed-text:latest',
+			nothingAtAll: undefined,
+		});
+	});
+
+	test('a name nobody has seen before still reads as something', () => {
+		assert.deepStrictEqual(read('some-new-thing'), 'some-new-thing | - | some | general | - | - | -');
+	});
+});
