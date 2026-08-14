@@ -519,6 +519,8 @@
 			jump: 'M2,7 L10,7 M7,4 L10,7 L7,10',
 			return: 'M12,7 L4,7 M7,4 L4,7 L7,10',
 			throw: 'M7,2 L12,11.5 L2,11.5 Z',
+			yield: 'M2,7 L9,7 M6,4 L9,7 L6,10 M12,3 L12,11',
+			declare: 'M5,2.5 C3.5,2.5 4.5,6 2.5,7 C4.5,8 3.5,11.5 5,11.5 M9,2.5 C10.5,2.5 9.5,6 11.5,7 C9.5,8 10.5,11.5 9,11.5',
 			code: 'M5,3.5 L2,7 L5,10.5 M9,3.5 L12,7 L9,10.5',
 		};
 		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

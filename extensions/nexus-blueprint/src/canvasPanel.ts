@@ -14,7 +14,7 @@ import { BlueprintChangeDto, ChangeVerdictDto } from './api/nexusBlueprint';
 import { ArrangeMode, arrangeNodes } from './pure/arrange';
 import { findInBlueprint } from './pure/find';
 import { blueprintsFromSource } from './pure/fromSource';
-import { nodeKey } from './pure/identity';
+import { nodeKey, PLACES_VERSION, placesFrom } from './pure/identity';
 import { HEADER_HEIGHT, layoutBlueprint, PIN_PADDING, PIN_ROW_HEIGHT } from './pure/layout';
 import { Blueprint } from './pure/model';
 import { HEADER_FAMILIES, pinType } from './pure/palette';
@@ -286,7 +286,11 @@ export class CanvasPanel {
 	}
 
 	private remembered(): Record<string, { x: number; y: number }> {
-		return this.context.workspaceState.get(this.storageKey(), {});
+		return placesFrom(this.context.workspaceState.get(this.storageKey()));
+	}
+
+	private keepPlaces(places: Record<string, { x: number; y: number }>): void {
+		void this.context.workspaceState.update(this.storageKey(), { version: PLACES_VERSION, places });
 	}
 
 	private remember(nodeId: string, x: number, y: number): void {
@@ -295,7 +299,7 @@ export class CanvasPanel {
 		if (!blueprint || !node) {
 			return;
 		}
-		void this.context.workspaceState.update(this.storageKey(), { ...this.remembered(), [nodeKey(blueprint, node)]: { x, y } });
+		this.keepPlaces({ ...this.remembered(), [nodeKey(blueprint, node)]: { x, y } });
 	}
 
 	/** Draws whichever function the cursor is inside, preferring the innermost. */
@@ -416,7 +420,7 @@ export class CanvasPanel {
 				next[nodeKey(blueprint, node)] = point;
 			}
 		}
-		void this.context.workspaceState.update(this.storageKey(), next);
+		this.keepPlaces(next);
 		this.post({ type: 'placed', places });
 	}
 

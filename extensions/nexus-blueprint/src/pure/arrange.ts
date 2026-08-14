@@ -53,6 +53,9 @@ export interface ArrangeInput {
 /** Two nodes is the least that can be aligned with each other; one is already aligned. */
 const LEAST = 2;
 
+/** The narrowest a spacing gesture will leave between two boxes, matching the layout's own. */
+const LEAST_GAP = 120;
+
 /**
  * Where the selected nodes should go. Only the ones that actually move are named, so a gesture
  * that changes nothing writes nothing.
@@ -124,6 +127,10 @@ function mean(values: readonly number[]): number {
 /**
  * Even gaps between the boxes rather than between their centres: boxes are different sizes here,
  * and it is the space between them that a reader sees as regular.
+ *
+ * Where the boxes together are wider than the ground they stand on, an even share of what is left
+ * is a negative one, and the answer would be a pile. The gap never goes below what the layout puts
+ * between two boxes in the first place, and the last box moves out instead.
  */
 function distribute(chosen: readonly Placed[], axis: 'x' | 'y'): Record<string, Point> {
 	const size = axis === 'x' ? (box: Placed) => box.width : (box: Placed) => box.height;
@@ -131,7 +138,8 @@ function distribute(chosen: readonly Placed[], axis: 'x' | 'y'): Record<string, 
 	const first = order[0];
 	const last = order[order.length - 1];
 	const span = (last[axis] + size(last)) - first[axis];
-	const gap = (span - order.reduce((total, box) => total + size(box), 0)) / (order.length - 1);
+	const even = (span - order.reduce((total, box) => total + size(box), 0)) / (order.length - 1);
+	const gap = Math.max(LEAST_GAP, even);
 
 	const answer: Record<string, Point> = {};
 	let at = first[axis];

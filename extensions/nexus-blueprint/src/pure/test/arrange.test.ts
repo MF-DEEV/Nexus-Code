@@ -59,6 +59,22 @@ suite('Nexus Blueprint - tidying up by hand', () => {
 		assert.deepStrictEqual({ middle: lines(middle, 'y'), centre: lines(centre, 'x') }, { middle: [70], centre: [290] });
 	});
 
+	// An even share of what is left over is a negative one once the boxes are wider than the ground
+	// they stand on, and the drawing would come out a pile with no wire visible between anything.
+	test('spacing out never pushes one box under another', () => {
+		const crowded: Placed[] = [
+			{ id: 'a', x: 0, y: 0, width: 200, height: 40 },
+			{ id: 'b', x: 60, y: 0, width: 200, height: 40 },
+			{ id: 'c', x: 120, y: 0, width: 200, height: 40 },
+		];
+		const moved = arrangeNodes({ boxes: crowded, pins: PINS, wires: WIRES, selection: ['a', 'b', 'c'], mode: 'distributeHorizontally' });
+		const at = crowded.map(box => ({ ...box, ...(moved[box.id] ?? {}) }));
+
+		assert.deepStrictEqual(
+			[at[1].x - (at[0].x + at[0].width), at[2].x - (at[1].x + at[1].width)],
+			[120, 120]);
+	});
+
 	test('distributing leaves the ends alone and evens the gaps between the rest', () => {
 		const moved = run('distributeHorizontally');
 		const at = new Map(BOXES.map(box => [box.id, { ...box, ...(moved[box.id] ?? {}) }]));

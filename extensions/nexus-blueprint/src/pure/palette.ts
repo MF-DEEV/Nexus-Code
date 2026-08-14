@@ -25,6 +25,8 @@ export const HEADER_FAMILIES: Record<string, string> = {
 	throw: 'guard',
 	jump: 'plain',
 	return: 'plain',
+	yield: 'plain',
+	declare: 'set',
 	code: 'plain',
 };
 

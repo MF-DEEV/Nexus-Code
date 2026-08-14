@@ -61,11 +61,18 @@ const NOTE_LINE_HEIGHT = 15;
 const NOTE_PADDING = 9;
 const MIN_WIDTH = 170;
 const MAX_WIDTH = 420;
-const INDENT = 40;
-const COLUMN_GAP = 70;
+const INDENT = 48;
+/**
+ * The channel between one box and the next. A pin hangs 15px outside the box it belongs to at each
+ * end, so this is 30px narrower than it looks, and what is left is where the wires that pass this
+ * point have to run - behind a box a wire cannot be seen at all. Widening it from 70 costs less
+ * than it seems, because a wider run simply wraps sooner: over the same 300 functions the mean
+ * width went 2281 -> 2450 and the mean height 1044 -> 1246.
+ */
+const COLUMN_GAP = 120;
 /** How far a run may reach before it wraps, in the spirit of a comfortable line length. */
 const WRAP_WIDTH = 2400;
-const ROW_GAP = 34;
+const ROW_GAP = 60;
 const MARGIN = 24;
 
 /** Input and output pins face each other, so a box needs one row per facing pair. */

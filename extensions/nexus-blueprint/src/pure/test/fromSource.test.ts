@@ -13,6 +13,11 @@ function only(code: string): Blueprint {
 	return blueprints[0];
 }
 
+/** The outer function, for samples that declare another one inside it. */
+function outer(code: string): Blueprint {
+	return blueprintsFromSource('sample.ts', code)[0];
+}
+
 /** Nodes as `kind:title`, entry first, in emission order. */
 function shape(blueprint: Blueprint): string[] {
 	return blueprint.nodes.map(node => `${node.kind}:${node.title}`);
@@ -257,10 +262,13 @@ suite('Nexus Blueprint - reading a function', () => {
 		});
 	});
 
+	// Measured over 9954 real functions, nothing in them lands here any more. It stays because the
+	// answer to a statement this file cannot read has to be "here it is, and here is why", never a
+	// statement quietly missing from the drawing.
 	test('what still has no pin-and-wire form becomes a code node that says why', () => {
 		const blueprint = only(`
 			function messy(a) {
-				do { step(); } while (a);
+				debugger;
 				use(a);
 			}
 		`);
@@ -271,17 +279,71 @@ suite('Nexus Blueprint - reading a function', () => {
 			coverage: blueprint.coverage,
 		}, {
 			kinds: ['entry', 'code', 'call'],
-			reasons: ['a DoStatement'],
+			reasons: ['a DebuggerStatement'],
 			coverage: 0.5,
 		});
+	});
+
+	// The tail this used to be: every one of these was a verbatim code box before.
+	test('the statements that used to have no form now have one', () => {
+		const cases: [string, string[]][] = [
+			['delete a.b;', ['entry', 'call']],
+			['void ping(a);', ['entry', 'call']],
+			['void a;', ['entry', 'set']],
+			['yield a;', ['entry', 'yield']],
+			['do { step(); } while (a);', ['entry', 'loop', 'call']],
+			['let x, y;', ['entry', 'set']],
+			['const p = 1, q = 2;', ['entry', 'set']],
+			['({ x: a } = read());', ['entry', 'set']],
+			['type T = number;', ['entry', 'declare']],
+			['interface I { a: number }', ['entry', 'declare']],
+			['enum E { a }', ['entry', 'declare']],
+			['function inner() { }', ['entry', 'declare']],
+		];
+
+		assert.deepStrictEqual(
+			cases.map(([statement]) => outer(`function* f(a) {\n\t${statement}\n}`).nodes.map(node => node.kind)),
+			cases.map(([, kinds]) => kinds));
+	});
+
+	// A function declared here is a value, so what it is called comes out of the box and whatever
+	// reads it further down is wired back to it. A type is not a value and hands out nothing.
+	test('a name declared inside a function is wired to whatever reads it', () => {
+		const blueprint = outer('function f() {\n\tfunction inner() { }\n\tregister(inner);\n\ttype T = number;\n}');
+
+		assert.deepStrictEqual({
+			titles: blueprint.nodes.map(node => node.title),
+			handedOut: wires(blueprint, 'data'),
+			typesHandOutNothing: blueprint.nodes.find(node => node.title === 'type T')!.outputs.map(pin => pin.id),
+		}, {
+			titles: ['f', 'function inner', 'register', 'type T'],
+			handedOut: ['function inner.inner -> register.a0'],
+			typesHandOutNothing: ['out'],
+		});
+	});
+
+	test('a loop says what keeps it going round', () => {
+		const conditions = ['while (a) { step(); }', 'do { step(); } while (a);', 'for (let i = 0; i < a; i++) { step(); }', 'for (const x of a) { step(); }'];
+
+		assert.deepStrictEqual(
+			conditions.map(code => {
+				const loop = only(`function f(a) {\n\t${code}\n}`).nodes.find(node => node.kind === 'loop')!;
+				return [loop.title, loop.inputs.filter(pin => pin.kind === 'data').map(pin => `${pin.id}=${pin.text}`)];
+			}),
+			[
+				['while', ['while=a']],
+				['do while', ['while=a']],
+				['for', ['while=i < a']],
+				['for each', ['over=a']],
+			]);
 	});
 
 	test('a code node keeps its source verbatim so the canvas can show exactly what is there', () => {
 		const code = [
 			'function keep(a) {',
-			'\tdo {',
-			'\t\tstep();',
-			'\t} while (a);',
+			'\touter: for (const x of a) {',
+			'\t\tbreak outer;',
+			'\t}',
 			'}',
 		].join('\n');
 
@@ -292,8 +354,8 @@ suite('Nexus Blueprint - reading a function', () => {
 			fromSource: code.slice(node.span.start, node.span.end),
 			lines: [node.span.startLine, node.span.endLine],
 		}, {
-			text: 'do {\n\t\tstep();\n\t} while (a);',
-			fromSource: 'do {\n\t\tstep();\n\t} while (a);',
+			text: 'outer: for (const x of a) {\n\t\tbreak outer;\n\t}',
+			fromSource: 'outer: for (const x of a) {\n\t\tbreak outer;\n\t}',
 			lines: [2, 4],
 		});
 	});
