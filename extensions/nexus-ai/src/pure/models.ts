@@ -68,6 +68,12 @@ const FAMILIES: readonly { readonly family: string; readonly pattern: RegExp }[]
 	{ family: 'smollm', pattern: /^smol/ },
 ];
 
+/**
+ * The makers this file can name. `media/logos.js` is keyed by these, so a maker added here without
+ * a mark added there quietly loses its logo and falls back to the shape that means "a model".
+ */
+export const MAKERS: readonly string[] = FAMILIES.map(known => known.family);
+
 const QUANTISATION = /\b(q\d[_a-z0-9]*|iq\d[_a-z0-9]*|fp16|f16|bf16|fp32)\b/i;
 const PARAMETERS = /\b(\d+(?:\.\d+)?)\s*([bm])\b/i;
 

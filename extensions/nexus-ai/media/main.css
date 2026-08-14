@@ -738,17 +738,14 @@ control that only exists on hover cannot be reached from a keyboard or a touch s
 	overflow: visible;
 }
 
-/* A maker's logo, in the maker's own colours. It is the one thing in this panel that does not take
-its colour from the theme, because a recoloured logo is not the logo. */
+/* A maker's logo: the single-colour mark its owner publishes, painted in the panel's foreground
+rather than in brand colours, which in a monochrome panel read as a row of stickers. Full strength
+rather than the muted tone beside it, because a mark this small has no words to help it. */
 .glyph.is-logo {
 	width: 15px;
 	height: 15px;
 	overflow: hidden;
-}
-
-/* Except where the theme has taken every colour away, and a flat mark is all that will read. */
-body.vscode-high-contrast .glyph.is-logo {
-	filter: grayscale(1) contrast(2);
+	color: var(--vscode-foreground);
 }
 
 .model-row .glyph.is-logo,
@@ -997,7 +994,8 @@ theme the focus token and the field's own border are close enough that a reader 
 	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
 }
 
-.model-row .glyph {
+/* Everything but the maker's mark, which is what the eye lands on to find a row. */
+.model-row .glyph:not(.is-logo) {
 	color: var(--muted);
 }
 
