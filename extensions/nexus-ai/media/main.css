@@ -86,6 +86,14 @@ a:hover {
 	word-break: break-all;
 }
 
+/* What the editor attached to a message, said on the message rather than in a corner. */
+.context-note {
+	margin-top: 5px;
+	font-size: 0.82em;
+	color: var(--vscode-descriptionForeground);
+	opacity: 0.85;
+}
+
 button.primary {
 	background: var(--vscode-button-background);
 	color: var(--vscode-button-foreground);
