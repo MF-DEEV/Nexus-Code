@@ -146,9 +146,10 @@ own foreground colour instead of arriving white on a light background. It sits b
 and never moves: it is the ground this panel is written on, not an illustration of anything. */
 #watermark {
 	position: absolute;
-	/* Centred: the bird is the ground the panel is written on, not a sticker in a corner. */
+	/* Below the middle: the bird is the ground the panel is written on, and sitting level with the
+	empty screen it competed with the mark and the words drawn on top of it. */
 	left: 50%;
-	top: 50%;
+	top: 70%;
 	transform: translate(-50%, -50%);
 	width: min(86cqw, 360px);
 	aspect-ratio: 1;
@@ -344,17 +345,23 @@ body.is-offline #to-bottom {
 
 /* The mark itself, at full strength, above the heading. The one behind the panel is the ground;
 this one is the product signing what it is about to say. */
+/* The product's own mark - the drawing itself, the same file the watermark behind it uses, not a
+simplified redraw of it. Named here rather than in a style attribute because the panel's CSP drops
+those. At full strength: this one is the thing being introduced, not the ground behind it. Inked in
+the foreground so it survives a light theme; on a dark one that is the white it was drawn in. */
 #empty-mark {
-	display: flex;
-	justify-content: center;
-	margin-bottom: var(--s-4);
-	color: var(--vscode-foreground);
-	opacity: 0.85;
-}
-
-#empty-mark .glyph {
-	width: 34px;
-	height: 34px;
+	width: 48px;
+	height: 48px;
+	margin: 0 auto var(--s-4);
+	background: var(--vscode-foreground);
+	-webkit-mask-image: url('nexus-mark.png');
+	mask-image: url('nexus-mark.png');
+	-webkit-mask-size: contain;
+	mask-size: contain;
+	-webkit-mask-repeat: no-repeat;
+	mask-repeat: no-repeat;
+	-webkit-mask-position: center;
+	mask-position: center;
 }
 
 .screen h2 {

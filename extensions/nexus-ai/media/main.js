@@ -75,37 +75,6 @@
 	/** Shapes that mean the thing itself are filled, as in the Blueprint's entry and throw glyphs. */
 	const FILLED = new Set(['stop', 'send']);
 
-	/**
-	 * The product's own mark, the same goose as the view icon: line art with a filled eye, drawn on
-	 * the 24 grid it was designed on rather than squeezed onto the 14 the other glyphs use.
-	 */
-	function nexusMark() {
-		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-		svg.setAttribute('class', 'glyph');
-		svg.setAttribute('viewBox', '0 0 24 24');
-		svg.setAttribute('aria-hidden', 'true');
-		for (const d of [
-			'M13.6 5.2C9.8 3.2 4.9 5 4 9c-.7 3.2 1.3 6.1 4.3 6.8l.9 5.4',
-			'M14 7.2l8.2 3-6.8 2.4c-1 1.8-3.4 3-6 2.8',
-		]) {
-			const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-			path.setAttribute('d', d);
-			path.setAttribute('fill', 'none');
-			path.setAttribute('stroke', 'currentColor');
-			path.setAttribute('stroke-width', '1.6');
-			path.setAttribute('stroke-linecap', 'round');
-			path.setAttribute('stroke-linejoin', 'round');
-			svg.appendChild(path);
-		}
-		const eye = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-		eye.setAttribute('cx', '10.9');
-		eye.setAttribute('cy', '8.3');
-		eye.setAttribute('r', '1.35');
-		eye.setAttribute('fill', 'currentColor');
-		svg.appendChild(eye);
-		return svg;
-	}
-
 	function glyph(name, extraClass) {
 		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 		svg.setAttribute('class', `glyph${extraClass ? ` ${extraClass}` : ''}`);
@@ -902,10 +871,6 @@
 	 */
 	function drawStarters() {
 		const host = $('starters');
-		const mark = $('empty-mark');
-		if (!mark.firstChild) {
-			mark.append(nexusMark());
-		}
 		host.replaceChildren();
 
 		// Before the first list arrives nothing is known, and "no models" would be a lie told to
