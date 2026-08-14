@@ -639,6 +639,36 @@ its own colour rather than inheriting one meant for a different background. */
 	white-space: pre;
 }
 
+/* The editor's own colours for code. A theme's syntax colours are a TextMate grammar and never
+reach a webview, but the debugger paints values with the same palette and those are colour-registry
+entries, so they arrive here and follow the theme - including both high contrast kinds, where they
+are the ones drawn for maximum contrast. Every one falls back to the plain text colour, so a theme
+that defines none of them loses the colouring rather than the code. */
+.block-code .tok-comment {
+	color: var(--vscode-descriptionForeground, var(--muted));
+	font-style: italic;
+}
+
+.block-code .tok-string {
+	color: var(--vscode-debugTokenExpression-string, var(--vscode-editor-foreground));
+}
+
+.block-code .tok-number {
+	color: var(--vscode-debugTokenExpression-number, var(--vscode-editor-foreground));
+}
+
+.block-code .tok-keyword {
+	color: var(--vscode-debugTokenExpression-boolean, var(--vscode-editor-foreground));
+}
+
+.block-code .tok-type {
+	color: var(--vscode-symbolIcon-classForeground, var(--vscode-editor-foreground));
+}
+
+.block-code .tok-function {
+	color: var(--vscode-symbolIcon-functionForeground, var(--vscode-editor-foreground));
+}
+
 /* A fence the model has not closed yet is still code, and says so quietly rather than by changing
 shape when the closing line finally arrives. */
 .block-code.is-open .code-lang::after {

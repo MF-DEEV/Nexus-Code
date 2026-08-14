@@ -212,7 +212,23 @@
 
 		const pre = document.createElement('pre');
 		const code = document.createElement('code');
-		code.textContent = block.text;
+		// Coloured once the fence has stopped growing; until then it is text, and stays text as it
+		// is appended to. Every piece goes in as textContent, so a reply about markup is still text
+		// about markup.
+		if (block.tokens && block.tokens.length) {
+			for (const token of block.tokens) {
+				if (token.kind === 'plain') {
+					code.appendChild(document.createTextNode(token.text));
+					continue;
+				}
+				const piece = document.createElement('span');
+				piece.className = `tok-${token.kind}`;
+				piece.textContent = token.text;
+				code.appendChild(piece);
+			}
+		} else {
+			code.textContent = block.text;
+		}
 		pre.appendChild(code);
 		wrap.append(head, pre);
 		return wrap;

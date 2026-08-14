@@ -19,6 +19,8 @@
 // Nothing here produces HTML. A block is data, and the webview builds elements from it with
 // textContent, so a reply that contains markup is text about markup rather than markup.
 
+import { highlight, Token } from './highlight';
+
 /** A run of inline content inside a block. */
 export type Span =
 	| { readonly kind: 'text'; readonly text: string }
@@ -33,8 +35,12 @@ export type Block =
 	| { readonly kind: 'list'; readonly ordered: boolean; readonly items: readonly (readonly Span[])[] }
 	| { readonly kind: 'quote'; readonly spans: readonly Span[] }
 	| { readonly kind: 'rule' }
-	/** `closed` is false while the fence is still open, which is most of the time in a stream. */
-	| { readonly kind: 'code'; readonly language: string; readonly text: string; readonly closed: boolean };
+	/**
+	 * `closed` is false while the fence is still open, which is most of the time in a stream.
+	 * `tokens` is what the block is coloured from, and is only worked out once the fence has
+	 * stopped growing: lexing it again on every update would be quadratic over a stream.
+	 */
+	| { readonly kind: 'code'; readonly language: string; readonly text: string; readonly closed: boolean; readonly tokens?: readonly Token[] };
 
 const HEADING = /^(#{1,6})\s+(.*)$/;
 const BULLET = /^\s{0,3}[-*+]\s+(.*)$/;
@@ -125,7 +131,12 @@ function paragraph(lines: readonly string[]): Block {
  * block that is not closed yet, so a stream shows code as code from the first line rather than as
  * prose that turns into code when the closing fence finally arrives.
  */
-export function blocksFrom(markdown: string): Block[] {
+/**
+ * `final` says nothing more is coming, so a fence the model never closed is as finished as it will
+ * get and can be coloured like any other. During a stream it is left alone: an open fence is the
+ * one block still growing, and lexing it on every update is the cost this file exists to avoid.
+ */
+export function blocksFrom(markdown: string, options?: { readonly final?: boolean }): Block[] {
 	const lines = markdown.split('\n');
 	const blocks: Block[] = [];
 	let pending: string[] = [];
@@ -155,7 +166,9 @@ export function blocksFrom(markdown: string): Block[] {
 				}
 				body.push(lines[index]);
 			}
-			blocks.push({ kind: 'code', language: fence[2], text: body.join('\n'), closed });
+			const text = body.join('\n');
+			const settled = closed || options?.final === true;
+			blocks.push({ kind: 'code', language: fence[2], text, closed, tokens: settled ? highlight(text, fence[2]) : undefined });
 			continue;
 		}
 

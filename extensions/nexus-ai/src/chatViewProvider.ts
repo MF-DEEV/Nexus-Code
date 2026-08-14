@@ -251,7 +251,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** The conversation in the shape the panel draws it. */
 	private drawable(): unknown[] {
-		return this.turns.map(turn => ({ ...turn, blocks: turn.role === 'assistant' ? blocksFrom(turn.text) : undefined }));
+		return this.turns.map(turn => ({ ...turn, blocks: turn.role === 'assistant' ? blocksFrom(turn.text, { final: true }) : undefined }));
 	}
 
 	private post(message: unknown): void {
@@ -450,6 +450,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return;
 		}
 		this.flush();
+		// A reply that was cut off inside a fence leaves it open forever, and an open fence is the
+		// one block deliberately left uncoloured while it grows. Nothing is growing now.
+		const settled = blocksFrom(reply, { final: true });
+		const last = settled.length - 1;
+		if (last >= 0 && settled[last].kind === 'code' && !(settled[last] as { closed: boolean }).closed) {
+			this.post({ type: 'delta', kind: 'replace', from: last, blocks: [settled[last]] });
+		}
 		this.stopStream();
 
 		if (reply.length > 0) {

@@ -175,4 +175,23 @@ suite('Nexus AI - reading a reply', () => {
 			'paragraph:And stop.',
 		]);
 	});
+
+	// Colour costs a pass over the block, and while a fence is open that pass happens on every
+	// update. The open one waits; a cut-off reply gets its colour when nothing more is coming.
+	test('a fence is coloured once it has stopped growing, and not before', () => {
+		const coloured = (markdown: string, final?: boolean) => {
+			const block = blocksFrom(markdown, final ? { final: true } : undefined).find(one => one.kind === 'code');
+			return block?.kind === 'code' ? (block.tokens ?? []).some(token => token.kind === 'keyword') : 'no code';
+		};
+
+		assert.deepStrictEqual({
+			growing: coloured('```ts\nconst a = 1;'),
+			closed: coloured('```ts\nconst a = 1;\n```'),
+			cutOff: coloured('```ts\nconst a = 1;', true),
+		}, {
+			growing: false,
+			closed: true,
+			cutOff: true,
+		});
+	});
 });
