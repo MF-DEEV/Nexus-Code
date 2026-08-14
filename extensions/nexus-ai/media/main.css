@@ -994,11 +994,9 @@ theme the focus token and the field's own border are close enough that a reader 
 	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
 }
 
-/* Everything but the maker's mark, which is what the eye lands on to find a row. */
-.model-row .glyph:not(.is-logo) {
-	color: var(--muted);
-}
-
+/* Load-bearing, not tidying: the mark is pinned to the panel foreground, and on a selection band
+painted list.activeSelectionBackground that is around 1.7:1. Taking the row's own colour puts it
+back over 6:1. Applies equally to the shape a model whose maker we cannot name falls back to. */
 .model-row.is-current .glyph {
 	color: inherit;
 }

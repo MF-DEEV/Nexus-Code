@@ -132,7 +132,10 @@
 	 */
 	function familyGlyph(family, extraClass) {
 		const logos = window.NEXUS_MODEL_LOGOS || {};
-		const mark = logos[typeof family === 'string' ? family : (family && family.family)];
+		const name = typeof family === 'string' ? family : (family && family.family);
+		// Looked up as an own key, not through the prototype: a model called `constructor:latest`
+		// parses to a family of that name, and plain indexing hands back Object's constructor.
+		const mark = Object.prototype.hasOwnProperty.call(logos, name) ? logos[name] : undefined;
 		if (!mark) {
 			return glyph('general', extraClass);
 		}

@@ -17,8 +17,14 @@
 // says currentColor, so the marks are the panel's own foreground - white against a dark theme -
 // and read the same way as everything else drawn here.
 //
-// Microsoft's mark is the four equal squares, which the package files under a title that reads
-// Azure. The artwork is right and the title is not; do not swap it for whatever is named phi.
+// Where each came from, so the next one is fetched the same way - the monochrome icons of
+// @lobehub/icons-static-svg@1.94.0, keyed family -> file: deepseek -> deepseek, gemma -> gemma,
+// granite -> ibm, llama -> meta, mistral -> mistral, phi -> microsoft, qwen -> qwen, smollm and
+// starcoder -> huggingface (BigCode publishes no mark of its own and lives on Hugging Face; nor
+// does Nomic, whose models are embeddings and never offered as something to talk to).
+//
+// Two traps in that package: it files Microsoft's four squares under a title that reads Azure, and
+// it answers a 404 page for an icon it does not have, which is a valid file that draws nothing.
 //
 // The marks are the property of their owners and appear here only to identify the models they made.
 

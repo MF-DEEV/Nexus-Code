@@ -24,7 +24,7 @@ function marks(): Record<string, string> {
 	return found;
 }
 
-/** Nomic publishes no mark of its own, and its models are embeddings: never something to talk to. */
+/** No published mark was found for Nomic, whose models are embeddings: never something to talk to. */
 const UNMARKED = ['nomic'];
 
 suite('Nexus AI - the makers\' marks', () => {
@@ -71,12 +71,26 @@ suite('Nexus AI - the makers\' marks', () => {
 		assert.deepStrictEqual(wrong.map(([maker]) => maker), []);
 	});
 
+	// The panel gives a mark a 24-unit box and clips what will not fit, so one copied from a bigger
+	// grid draws its top-left corner and nothing else. Judged on the middle number rather than the
+	// largest, because an arc radius is honestly allowed to dwarf the drawing it curves through.
+	test('a mark is drawn on the same grid the panel gives it', () => {
+		const offGrid = Object.entries(marks()).filter(([, mark]) => {
+			const drawn = (mark.match(/-?(?:\d*\.\d+|\d+)/g) ?? []).map(one => Math.abs(Number(one))).sort((a, b) => a - b);
+			return drawn.length > 0 && drawn[Math.floor(drawn.length / 2)] > 24;
+		});
+
+		assert.deepStrictEqual(offGrid.map(([maker]) => maker), []);
+	});
+
 	// The chips name a maker by hand, because the webview cannot read this file. A typo there is
 	// invisible: the mark simply does not appear, which is exactly what shipped once already.
 	test('every model offered for install shows the mark of whoever made it', () => {
 		const source = readFileSync(join(MEDIA, 'main.js'), 'utf8');
 		const block = source.match(/const SUGGESTIONS = \[([\s\S]*?)\];/);
-		const offered = [...(block?.[1] ?? '').matchAll(/model: '([^']+)'[^}]*family: '([^']+)'/g)];
+		assert.ok(block, 'the SUGGESTIONS list moved or changed shape; this test reads it out of media/main.js');
+		const offered = [...block[1].matchAll(/model: '([^']+)'[^}]*family: '([^']+)'/g)];
+		assert.ok(offered.length > 0, 'no suggestion could be read out of the SUGGESTIONS list');
 		const set = marks();
 
 		assert.deepStrictEqual(offered.map(([, model, family]) => ({
