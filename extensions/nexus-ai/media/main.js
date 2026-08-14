@@ -28,6 +28,8 @@
 	const includeContext = /** @type {HTMLInputElement} */ ($('include-context'));
 
 	let generating = false;
+	/** The message the editor's context was attached to, so it can be said on that message. */
+	let lastUserBubble = null;
 	/** @type {{ body: HTMLElement; raw: string } | null} */
 	let currentAssistant = null;
 	/** @type {{ role: string; text: string }[]} */
@@ -122,6 +124,9 @@
 		body.className = 'message-body';
 		el.append(label, body);
 		messagesEl.appendChild(el);
+		if (role === 'user') {
+			lastUserBubble = el;
+		}
 		renderBody(body, text, !!streaming);
 		scrollToBottom();
 		return body;
@@ -257,6 +262,20 @@
 				} else {
 					installStatus.textContent = 'Installed ✓';
 					installBarFill.style.width = '100%';
+				}
+				break;
+			}
+			case 'context': {
+				// What the editor handed over, named on the message it went with, so nobody has to
+				// wonder how much of their code was read.
+				if (lastUserBubble) {
+					const note = document.createElement('div');
+					note.className = 'context-note';
+					note.textContent = msg.included.length
+						? 'sent with ' + msg.included.join(', ')
+						: 'sent on its own';
+					lastUserBubble.appendChild(note);
+					scrollToBottom();
 				}
 				break;
 			}

@@ -3,9 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Nexus Code — chat webview: model picker, one-click model install, streaming chat.
+// Nexus Code - chat webview: model picker, one-click model install, streaming chat.
 
 import * as vscode from 'vscode';
+import { gatherContext } from './contextGatherer';
 import { ChatMessage, ModelProvider } from './providers/modelProvider';
 
 /** Messages sent from the webview to the extension host. */
@@ -21,7 +22,7 @@ type WebviewRequest =
 const SYSTEM_PROMPT = [
 	'You are Nexus AI, the local-first coding assistant built into the Nexus Code editor.',
 	'You run entirely on the user\'s machine. Be concise and practical.',
-	'When the user shares code context, ground your answers in it.',
+	'When context is attached it is the editor speaking, not the user: the steps of a function, where a file sits in the workspace, and the source. Ground your answers in it and refer to the real names in it.',
 ].join(' ');
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
@@ -112,8 +113,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.chatAbort = new AbortController();
 
 		const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
-		const context = includeContext ? this.collectEditorContext() : undefined;
-		this.history.push({ role: 'user', content: context ? `${context}\n\n${text}` : text });
+		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 12000);
+		const context = includeContext ? await gatherContext(budget) : undefined;
+		// Said out loud rather than left to be guessed at: an assistant that quietly reads more than
+		// you offered it is one you stop trusting.
+		this.post({ type: 'context', included: context?.included ?? [] });
+		this.history.push({ role: 'user', content: context ? `${context.text}\n\n${text}` : text });
 		messages.push(...this.history);
 
 		let reply = '';
@@ -131,27 +136,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			const cancelled = this.chatAbort.signal.aborted;
 			this.post({ type: 'chatDone', error: cancelled ? undefined : (error instanceof Error ? error.message : String(error)), cancelled });
 		}
-	}
-
-	/** Builds a code-context block from the current selection or active file. */
-	private collectEditorContext(): string | undefined {
-		const editor = vscode.window.activeTextEditor;
-		if (!editor) {
-			return undefined;
-		}
-		const maxChars = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 12000);
-		const selection = editor.selection;
-		const usingSelection = !selection.isEmpty;
-		let content = usingSelection ? editor.document.getText(selection) : editor.document.getText();
-		let truncated = false;
-		if (content.length > maxChars) {
-			content = content.slice(0, maxChars);
-			truncated = true;
-		}
-		const fileName = vscode.workspace.asRelativePath(editor.document.uri, false);
-		const kind = usingSelection ? `selection from ${fileName}` : `file ${fileName}`;
-		const note = truncated ? ' (truncated)' : '';
-		return `Context — ${kind}${note}:\n\`\`\`${editor.document.languageId}\n${content}\n\`\`\``;
 	}
 
 	private renderHtml(webview: vscode.Webview): string {
@@ -178,7 +162,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		<div class="offline-card">
 			<img class="offline-logo" src="${logoUri}" alt="" width="36" height="36">
 			<h3>Ollama is not running</h3>
-			<p>Nexus AI runs on local models served by <a href="https://ollama.com">Ollama</a> — nothing leaves your machine.</p>
+			<p>Nexus AI runs on local models served by <a href="https://ollama.com">Ollama</a> - nothing leaves your machine.</p>
 			<p>Install it from <a href="https://ollama.com/download">ollama.com/download</a>, start it, then retry.</p>
 			<p class="error-detail" id="offline-detail"></p>
 			<button id="retry" class="primary">Retry</button>
@@ -200,11 +184,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				<button id="install-cancel" class="hidden">Cancel</button>
 			</div>
 			<div id="install-suggestions">
-				<button class="suggestion" data-model="qwen2.5-coder:1.5b">qwen2.5-coder:1.5b<span>fast coding · ~1 GB</span></button>
-				<button class="suggestion" data-model="qwen2.5-coder:7b">qwen2.5-coder:7b<span>coding · ~4.7 GB</span></button>
-				<button class="suggestion" data-model="llama3.2:3b">llama3.2:3b<span>general · ~2 GB</span></button>
-				<button class="suggestion" data-model="deepseek-r1:8b">deepseek-r1:8b<span>reasoning · ~5 GB</span></button>
-				<button class="suggestion" data-model="gemma3:4b">gemma3:4b<span>general · ~3.3 GB</span></button>
+				<button class="suggestion" data-model="qwen2.5-coder:1.5b">qwen2.5-coder:1.5b<span>fast coding ?? ~1 GB</span></button>
+				<button class="suggestion" data-model="qwen2.5-coder:7b">qwen2.5-coder:7b<span>coding ?? ~4.7 GB</span></button>
+				<button class="suggestion" data-model="llama3.2:3b">llama3.2:3b<span>general ?? ~2 GB</span></button>
+				<button class="suggestion" data-model="deepseek-r1:8b">deepseek-r1:8b<span>reasoning ?? ~5 GB</span></button>
+				<button class="suggestion" data-model="gemma3:4b">gemma3:4b<span>general ?? ~3.3 GB</span></button>
 			</div>
 			<div id="install-progress" class="hidden">
 				<div id="install-bar"><div id="install-bar-fill"></div></div>
@@ -228,9 +212,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		<div id="composer-area">
 			<button id="stop" class="hidden">${iconStop}<span>Stop generating</span></button>
 			<div id="composer">
-				<textarea id="prompt" rows="1" placeholder="Ask your local model…"></textarea>
+				<textarea id="prompt" rows="1" placeholder="Ask your local model..."></textarea>
 				<div id="composer-row">
-					<label id="context-label" title="Attach current selection or active file as context">
+					<label id="context-label" title="Attach what the editor knows: the steps of the function you are in, where the file sits in the workspace, and the code itself">
 						<input type="checkbox" id="include-context" checked>
 						<span class="context-pill">Editor context</span>
 					</label>
@@ -254,3 +238,4 @@ function generateNonce(): string {
 	}
 	return nonce;
 }
+
