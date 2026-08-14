@@ -1,0 +1,83 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// The contract nexus-blueprint exposes to other built-in extensions through its activate() return
+// value. Both extensions declare extensionKind "ui", so they share one extension host and this
+// hands over real object references rather than a JSON round trip.
+//
+// This file is duplicated in extensions/nexus-ai/src/api; build/nexus/check-api-copies.ts fails
+// the build if the two drift apart.
+
+/** A value a node reads, and where the caller may put a different expression. */
+export interface BlueprintValueDto {
+	readonly pin: string;
+	readonly name: string;
+	/** The expression exactly as it stands in the file. */
+	readonly text: string;
+}
+
+export interface BlueprintNodeDto {
+	readonly id: string;
+	readonly kind: string;
+	readonly title: string;
+	readonly startLine: number;
+	readonly endLine: number;
+	/** The comment written against this statement, if there is one. */
+	readonly note?: string;
+	readonly values: readonly BlueprintValueDto[];
+	/** The names this node hands out, which anything below it may be wired to read. */
+	readonly produces: readonly string[];
+}
+
+export interface BlueprintDto {
+	readonly name: string;
+	readonly startLine: number;
+	readonly endLine: number;
+	/** How much of the function has a pin-and-wire form, 0..1. */
+	readonly coverage: number;
+	readonly nodes: readonly BlueprintNodeDto[];
+}
+
+/**
+ * A change asked for in terms of the drawing. Nodes are named by the id from the same reading of
+ * the file that produced them; anything holding a change across an edit should re-read first.
+ */
+export type BlueprintChangeDto =
+	| { readonly op: 'setValue'; readonly node: string; readonly pin: string; readonly text: string }
+	| { readonly op: 'insertAfter'; readonly node: string; readonly text: string }
+	| { readonly op: 'remove'; readonly node: string }
+	| { readonly op: 'move'; readonly node: string; readonly after: string }
+	| { readonly op: 'setNote'; readonly node: string; readonly text: string };
+
+/** What one change would do, worked out without doing it. */
+export interface ChangeVerdictDto {
+	readonly change: BlueprintChangeDto;
+	readonly accepted: boolean;
+	/** Why not, in words meant for a person, when it was refused. */
+	readonly reason?: string;
+	/** One line of what stands there now, and what would stand there instead. */
+	readonly before?: string;
+	readonly after?: string;
+}
+
+export interface NexusBlueprintApi {
+	readonly apiVersion: 1;
+	/** The functions in a file as they are right now. */
+	read(uri: string): Promise<readonly BlueprintDto[]>;
+	/** What each change would do to the file, without touching it. */
+	plan(uri: string, fn: string, changes: readonly BlueprintChangeDto[]): Promise<readonly ChangeVerdictDto[]>;
+	/**
+	 * Applies changes one at a time, re-reading between them so each is planned against the file
+	 * as it actually is. Returns a verdict per change, in the order they were given.
+	 */
+	apply(uri: string, fn: string, changes: readonly BlueprintChangeDto[]): Promise<readonly ChangeVerdictDto[]>;
+	/** Puts them on the canvas for a person to look at, opening it beside the code if needed. */
+	review(uri: string, fn: string, changes: readonly BlueprintChangeDto[], label: string): Promise<void>;
+}
+
+export interface NexusBlueprintExports {
+	/** Throws for an unknown version rather than handing back a shape the caller cannot read. */
+	getAPI(version: 1): NexusBlueprintApi;
+}

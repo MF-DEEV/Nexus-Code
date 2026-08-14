@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { NexusBlueprintApi, NexusBlueprintExports } from './api/nexusBlueprint';
+import { createBlueprintApi } from './blueprintApi';
 import { CanvasPanel } from './canvasPanel';
 import { blueprintsFromSource } from './pure/fromSource';
 import { Blueprint } from './pure/model';
 
-export function activate(context: vscode.ExtensionContext): void {
+export function activate(context: vscode.ExtensionContext): NexusBlueprintExports {
 	const output = vscode.window.createOutputChannel('Nexus Blueprint');
 	context.subscriptions.push(output);
 
@@ -40,6 +42,18 @@ export function activate(context: vscode.ExtensionContext): void {
 		output.appendLine(describe(blueprint));
 		output.show(true);
 	}));
+
+	// Handed to other built-in extensions, so anything that wants to change a function can ask in
+	// terms of the drawing and have every request go through the same planner a gesture does.
+	const api = createBlueprintApi(context);
+	return {
+		getAPI(version: 1): NexusBlueprintApi {
+			if (version !== 1) {
+				throw new Error(`Nexus Blueprint API version ${version} is not implemented`);
+			}
+			return api;
+		},
+	};
 }
 
 /** The innermost function containing an offset: the one the cursor is actually in. */

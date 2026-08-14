@@ -1,0 +1,193 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// "Change this function" - the model proposes changes to a function's graph rather than writing
+// code into the file, and the Blueprint puts every one of them through the same planner a human
+// gesture goes through before anything is applied.
+//
+// The model is never asked for a node or a pin. It gets the function with its lines numbered and
+// answers in line numbers and expressions it can see; pure code resolves those against the real
+// drawing. A line it invented resolves to nothing, and an expression that is not there matches
+// nothing, so the worst a confused reply can do is produce a list a person then declines.
+
+import * as vscode from 'vscode';
+import { BlueprintDto } from './api/nexusBlueprint';
+import { describeBlueprintUnavailable, getBlueprintApi } from './blueprintBridge';
+import { CHANGE_SCHEMA, numberedFunction, resolveChanges } from './pure/blueprintChange';
+import { ModelProvider } from './providers/modelProvider';
+
+const FUNCTION_BUDGET_CHARS = 8000;
+const CHANGE_TIMEOUT_MS = 90000;
+
+const SYSTEM_PROMPT = `You are changing one function, shown to you with every line numbered.
+Answer with JSON only: a list of changes, each naming a line of the function.
+
+You are changing this one function only. You cannot add a new function, rename it, or touch
+anything outside it. If what is asked for cannot be done inside this function, answer with an
+empty list.
+
+The operations are:
+- setValue: replace one expression on a line. "find" must be one of the values listed for that line, copied exactly; "text" is what to put there.
+- comment: set the comment on a line. "text" is the comment, without slashes. An empty text clears it.
+- insertAfter: add a statement after a line. "text" is the whole statement, ending in a semicolon.
+- remove: delete the statement on a line.
+- moveAfter: move the statement on "line" to sit after "afterLine".
+
+Rules:
+- Only use line numbers shown in the function. Never invent one.
+- For setValue, "find" must be one of that line's listed values, not the whole statement.
+- Asked to explain, describe, document or comment anything, use "comment" - never setValue.
+- Write comments in the same language the request was written in.
+- Change as little as possible. If nothing needs changing, answer with an empty list.
+- Never rewrite the whole function, and never explain yourself outside the JSON.
+
+Worked examples, for a function whose lines were listed as:
+line 4: call charge, values: \`user\`, \`total\`
+line 5: return, values: \`total\`
+
+"explain each step" ->
+{"changes":[{"op":"comment","line":4,"text":"Takes the money"},{"op":"comment","line":5,"text":"Hands the total back"}]}
+
+"wyjasnij kazdy krok komentarzem" ->
+{"changes":[{"op":"comment","line":4,"text":"Pobiera platnosc"},{"op":"comment","line":5,"text":"Zwraca sume"}]}
+
+"charge the discounted total instead" ->
+{"changes":[{"op":"setValue","line":4,"find":"total","text":"discounted"}]}
+
+"drop the return" ->
+{"changes":[{"op":"remove","line":5}]}`;
+
+/** The function the cursor is in, as the Blueprint sees it. */
+function functionAt(blueprints: readonly BlueprintDto[], line: number): BlueprintDto | undefined {
+	return blueprints
+		.filter(blueprint => blueprint.startLine <= line && line <= blueprint.endLine)
+		.sort((a, b) => (a.endLine - a.startLine) - (b.endLine - b.startLine))[0];
+}
+
+/**
+ * What the model is told about the drawing, beyond the source. The values it may change are the
+ * only things in backticks, because whatever this text calls a value is what comes back as `find`:
+ * a description that reads like prose invites the model to quote the prose.
+ */
+function describeDrawing(blueprint: BlueprintDto): string {
+	return blueprint.nodes
+		.filter(node => node.kind !== 'entry')
+		.map(node => {
+			const what = node.title === node.kind ? node.kind : `${node.kind} ${node.title}`;
+			const values = node.values.map(value => `\`${value.text}\``).join(', ');
+			const gives = node.produces.join(', ');
+			return `line ${node.startLine}: ${what}`
+				+ (values ? `, values: ${values}` : ', no values to change')
+				+ (gives ? `, gives: ${gives}` : '');
+		})
+		.join('\n');
+}
+
+/** Which function to work on, when the asker already knows - the canvas, for one. */
+export interface ChangeTarget {
+	readonly uri: string;
+	readonly fn: string;
+}
+
+export async function changeFunction(provider: ModelProvider, resolveModel: () => Promise<string | undefined>, target?: ChangeTarget): Promise<void> {
+	const api = await getBlueprintApi();
+	if (typeof api === 'string') {
+		void vscode.window.showWarningMessage(describeBlueprintUnavailable(api));
+		return;
+	}
+
+	// Asked from the canvas, the function is already known; asked from the palette, it is whichever
+	// one the cursor is in. The canvas has no cursor, which is why it says so itself.
+	const editor = vscode.window.activeTextEditor;
+	if (!target && !editor) {
+		void vscode.window.showInformationMessage('Open a TypeScript or JavaScript file first.');
+		return;
+	}
+
+	const uri = target?.uri ?? editor!.document.uri.toString();
+	const blueprints = await api.read(uri);
+	const blueprint = target
+		? blueprints.find(candidate => candidate.name === target.fn)
+		: functionAt(blueprints, editor!.selection.active.line + 1);
+	if (!blueprint) {
+		void vscode.window.showInformationMessage(target
+			? `${target.fn} is no longer in that file.`
+			: 'The cursor is not inside a function that can be drawn.');
+		return;
+	}
+
+	const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(uri));
+
+	const instruction = await vscode.window.showInputBox({
+		title: `Change ${blueprint.name}`,
+		prompt: `Changes ${blueprint.name} itself - a value it uses, the order of its statements, one added or removed, or their comments. Nothing is applied until you say so.`,
+		placeHolder: 'e.g. explain each step with a comment, or read the limit from settings instead',
+	});
+	if (!instruction?.trim()) {
+		return;
+	}
+
+	const model = await resolveModel();
+	if (!model) {
+		void vscode.window.showWarningMessage('No local model is available, so nothing can be proposed.');
+		return;
+	}
+
+	const source = document.getText(new vscode.Range(
+		new vscode.Position(blueprint.startLine - 1, 0),
+		new vscode.Position(blueprint.endLine, 0)));
+
+	const controller = new AbortController();
+	let reply: string;
+	try {
+		reply = await vscode.window.withProgress(
+			{ location: vscode.ProgressLocation.Notification, title: `Nexus AI is looking at ${blueprint.name}`, cancellable: true },
+			(_progress, token) => {
+				token.onCancellationRequested(() => controller.abort());
+				return provider.complete(
+					model,
+					[
+						{ role: 'system', content: SYSTEM_PROMPT },
+						{ role: 'user', content: `${instruction.trim()}\n\nThe function:\n${numberedFunction(source, blueprint.startLine, FUNCTION_BUDGET_CHARS)}\n\nWhat each line does:\n${describeDrawing(blueprint)}` },
+					],
+					controller.signal,
+					{ json: CHANGE_SCHEMA as unknown as Record<string, unknown>, temperature: 0, timeoutMs: CHANGE_TIMEOUT_MS },
+				);
+			},
+		);
+	} catch (error) {
+		void vscode.window.showWarningMessage(`Nexus AI could not answer: ${error instanceof Error ? error.message : String(error)}`);
+		return;
+	}
+
+	const { changes, unresolved } = resolveChanges(reply, blueprint);
+	if (changes.length === 0) {
+		// This changes the function on screen; it cannot write a new one, and saying so is more
+		// use than repeating whichever line the model failed to find.
+		const detail = unresolved.length
+			? ` It asked for ${unresolved.length} thing${unresolved.length === 1 ? '' : 's'} that is not there: ${unresolved[0].reason}.`
+			: '';
+		void vscode.window.showInformationMessage(
+			`Nexus AI proposed no change to ${blueprint.name}.${detail}`,
+			{ modal: false, detail: '' },
+			'What can I ask for?',
+		).then(choice => {
+			if (choice === 'What can I ask for?') {
+				void vscode.window.showInformationMessage(
+					`This changes ${blueprint.name} itself: a value it uses, the order of its statements, a statement added or removed, or the comments on them. It cannot write a new function or touch anything outside this one.`);
+			}
+		});
+		return;
+	}
+
+	// Onto the canvas, where each one is shown with what the planner would do about it. Nothing
+	// has touched the file yet, and nothing will until the reader picks.
+	await api.review(uri, blueprint.name, changes, instruction.trim());
+
+	if (unresolved.length) {
+		void vscode.window.showInformationMessage(
+			`${unresolved.length} proposal${unresolved.length === 1 ? '' : 's'} could not be placed in ${blueprint.name}: ${unresolved.map(entry => entry.reason).join('; ')}`);
+	}
+}

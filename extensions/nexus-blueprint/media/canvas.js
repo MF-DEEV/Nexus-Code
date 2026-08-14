@@ -258,6 +258,12 @@
 			case 'tour':
 				startTour();
 				break;
+			case 'review':
+				showReview(message.label, message.items);
+				break;
+			case 'reviewed':
+				showItems(message.items);
+				break;
 		}
 	});
 
@@ -911,6 +917,8 @@
 				{ label: 'Delete', shortcut: 'Del', run: removeSelected },
 			]
 			: [
+				{ label: 'Ask AI to Change This Function...', run: askAi },
+				{ separator: true },
 				{ label: 'Frame All', shortcut: 'F', run: frameAll },
 				{ label: 'Reset Zoom', shortcut: 'Ctrl+0', run: () => { view.scale = 1; applyView(); } },
 				{ separator: true },
@@ -951,12 +959,166 @@
 		menu.style.display = 'none';
 	}
 
+	function askAi() {
+		say('Nexus AI is looking at this function...', false);
+		vscode.postMessage({ type: 'ask' });
+	}
+
 	function rearrangeAll() {
 		places = new Map();
 		vscode.postMessage({ type: 'rearrange' });
 		render();
 		frameAll();
 	}
+
+	// --- proposed changes -------------------------------------------------------------------------
+
+	// Somebody - a model, usually - has asked for changes to this function. Each one has already
+	// been put to the planner, so the list says up front which it would refuse and why. Nothing has
+	// touched the file, and nothing does until the reader picks.
+	const review = {
+		panel: document.getElementById('review'),
+		grip: document.getElementById('review-grip'),
+		fold: document.getElementById('review-fold'),
+		title: document.getElementById('review-title'),
+		list: document.getElementById('review-list'),
+		apply: document.getElementById('review-apply'),
+		dismiss: document.getElementById('review-dismiss'),
+		items: [],
+		/** Where the reader dragged it last, so a new set does not jump back across the canvas. */
+		at: undefined,
+	};
+
+	function showReview(label, items) {
+		// Somebody asked for something concrete; the introduction can wait for another opening.
+		document.body.classList.remove('is-touring');
+		review.panel.classList.remove('is-folded');
+		review.fold.textContent = '-';
+		if (review.at) {
+			review.panel.style.left = `${review.at.left}px`;
+			review.panel.style.top = `${review.at.top}px`;
+			review.panel.style.right = 'auto';
+		}
+		review.title.textContent = label;
+		showItems(items);
+		document.body.classList.add('is-reviewing');
+	}
+
+	function showItems(items) {
+		review.items = items;
+		review.list.replaceChildren();
+
+		for (const item of items) {
+			const row = document.createElement('label');
+			row.className = `review-item${item.accepted ? '' : ' is-refused'}${item.done ? ` is-${item.done}` : ''}`;
+
+			const tick = document.createElement('input');
+			tick.type = 'checkbox';
+			tick.checked = item.accepted && !item.done;
+			tick.disabled = !item.accepted || !!item.done;
+			tick.dataset.index = String(item.index);
+			row.appendChild(tick);
+
+			const body = document.createElement('span');
+			body.className = 'review-body';
+
+			const summary = document.createElement('span');
+			summary.className = 'review-summary';
+			summary.textContent = item.summary;
+			body.appendChild(summary);
+
+			if (item.accepted && item.before !== undefined) {
+				const before = document.createElement('code');
+				before.className = 'review-before';
+				before.textContent = item.before;
+				const after = document.createElement('code');
+				after.className = 'review-after';
+				after.textContent = item.after;
+				body.appendChild(before);
+				body.appendChild(after);
+			}
+			if (item.reason) {
+				const reason = document.createElement('span');
+				reason.className = 'review-reason';
+				reason.textContent = item.done === 'refused' ? `not applied: ${item.reason}` : `refused: ${item.reason}`;
+				body.appendChild(reason);
+			}
+			if (item.done === 'applied') {
+				const done = document.createElement('span');
+				done.className = 'review-done';
+				done.textContent = 'applied';
+				body.appendChild(done);
+			}
+
+			row.appendChild(body);
+			row.addEventListener('mouseenter', () => markNode(item.node, true));
+			row.addEventListener('mouseleave', () => markNode(item.node, false));
+			review.list.appendChild(row);
+		}
+
+		const usable = items.filter(item => item.accepted && !item.done).length;
+		review.apply.disabled = usable === 0;
+		review.apply.textContent = usable === 0 ? 'Nothing to apply' : `Apply ${usable}`;
+		review.dismiss.textContent = items.some(item => item.done) ? 'Close' : 'Dismiss';
+	}
+
+	/** Points at the node a proposal is about while the pointer is on its row. */
+	function markNode(nodeId, on) {
+		if (!nodeId) {
+			return;
+		}
+		const element = nodesLayer.querySelector(`.node[data-node="${nodeId}"]`);
+		if (element) {
+			element.classList.toggle('is-proposed', on);
+		}
+		lightWires(nodeId, on);
+	}
+
+	review.apply.addEventListener('click', () => {
+		const indexes = [...review.list.querySelectorAll('input:checked')].map(box => Number(box.dataset.index));
+		if (indexes.length) {
+			review.apply.disabled = true;
+			review.apply.textContent = 'Applying...';
+			vscode.postMessage({ type: 'applyChanges', indexes });
+		}
+	});
+
+	review.dismiss.addEventListener('click', () => {
+		document.body.classList.remove('is-reviewing');
+	});
+
+	// The list covers the graph it is talking about, so it folds away to its title bar and can be
+	// dragged wherever it is not in the way. Where it was put is kept for the next set.
+	review.fold.addEventListener('click', () => {
+		const folded = review.panel.classList.toggle('is-folded');
+		review.fold.textContent = folded ? '+' : '-';
+		review.fold.title = folded ? 'Expand' : 'Collapse';
+	});
+
+	review.grip.addEventListener('pointerdown', event => {
+		if (event.button !== 0 || event.target === review.fold) {
+			return;
+		}
+		event.preventDefault();
+		capture(review.grip, event.pointerId);
+		const box = review.panel.getBoundingClientRect();
+		const start = { x: event.clientX, y: event.clientY, left: box.left, top: box.top };
+
+		const move = moveEvent => {
+			const left = Math.min(Math.max(6, start.left + moveEvent.clientX - start.x), window.innerWidth - box.width - 6);
+			const top = Math.min(Math.max(36, start.top + moveEvent.clientY - start.y), window.innerHeight - 44);
+			review.panel.style.left = `${left}px`;
+			review.panel.style.top = `${top}px`;
+			review.panel.style.right = 'auto';
+			review.at = { left, top };
+		};
+		const up = () => {
+			review.grip.removeEventListener('pointermove', move);
+			review.grip.removeEventListener('pointerup', up);
+		};
+		review.grip.addEventListener('pointermove', move);
+		review.grip.addEventListener('pointerup', up);
+	});
 
 	// --- the walkthrough ------------------------------------------------------------------------
 
@@ -1019,6 +1181,11 @@
 			title: 'When it says no',
 			body: 'An edit that would change what the code does - emptying a branch that has no braces, moving a value above what produces it - is refused, and the reason appears up here. Nothing half-done ever reaches the file.',
 			target: () => status,
+		},
+		{
+			title: 'Asking for a change',
+			body: '<kbd>Ask AI</kbd> takes a sentence about what should change and answers with a list of changes to this function. Each one is put to the same check your own edits are, so the list tells you which it would refuse before you agree to anything - and nothing reaches the file until you do.',
+			target: () => document.getElementById('ask'),
 		},
 		{
 			title: 'Back to the text',
@@ -1100,6 +1267,7 @@
 		vscode.postMessage({ type: 'pick', index: Number(picker.value) });
 	});
 
+	document.getElementById('ask').addEventListener('click', askAi);
 	document.getElementById('rearrange').addEventListener('click', rearrangeAll);
 	document.getElementById('help').addEventListener('click', startTour);
 	document.addEventListener('pointerdown', event => {
@@ -1143,3 +1311,4 @@
 	applyView();
 	vscode.postMessage({ type: 'ready' });
 }());
+

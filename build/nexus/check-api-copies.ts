@@ -17,6 +17,10 @@ const PAIRS: { readonly source: string; readonly copy: string }[] = [
 		source: 'extensions/nexus-graph/src/api/nexusGraph.d.ts',
 		copy: 'extensions/nexus-ai/src/api/nexusGraph.d.ts',
 	},
+	{
+		source: 'extensions/nexus-blueprint/src/api/nexusBlueprint.d.ts',
+		copy: 'extensions/nexus-ai/src/api/nexusBlueprint.d.ts',
+	},
 ];
 
 const problems: string[] = [];
