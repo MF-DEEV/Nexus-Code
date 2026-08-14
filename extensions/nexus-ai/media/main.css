@@ -738,6 +738,25 @@ control that only exists on hover cannot be reached from a keyboard or a touch s
 	overflow: visible;
 }
 
+/* A maker's logo, in the maker's own colours. It is the one thing in this panel that does not take
+its colour from the theme, because a recoloured logo is not the logo. */
+.glyph.is-logo {
+	width: 15px;
+	height: 15px;
+	overflow: hidden;
+}
+
+/* Except where the theme has taken every colour away, and a flat mark is all that will read. */
+body.vscode-high-contrast .glyph.is-logo {
+	filter: grayscale(1) contrast(2);
+}
+
+.model-row .glyph.is-logo,
+.suggestion .glyph.is-logo {
+	width: 16px;
+	height: 16px;
+}
+
 /* Copy holds its tick for a moment so the click is confirmed without a toast. */
 .is-done .glyph-copy {
 	display: none;
@@ -1054,7 +1073,7 @@ worth something, but it never looks like a choice. */
 
 .suggestion {
 	display: inline-flex;
-	align-items: baseline;
+	align-items: center;
 	gap: var(--s-2);
 	padding: var(--s-1) var(--s-3);
 	background: transparent;

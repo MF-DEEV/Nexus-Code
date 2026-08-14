@@ -72,24 +72,6 @@
 		bug: 'M4.6 5.4a2.4 2.4 0 0 1 4.8 0v2.8a2.4 2.4 0 0 1-4.8 0zM4.6 6.6H2.4M9.4 6.6h2.2M4.6 8.8H2.6M9.4 8.8h2M5.4 4.4L4.4 3.2M8.6 4.4l1-1.2',
 	};
 
-	/**
-	 * A mark per family of model, so the list can be read down the left edge without reading a
-	 * word of it. Drawn in the same hand as everything else rather than borrowed: these stand for
-	 * the makers, they are not their logos.
-	 */
-	const FAMILIES = {
-		llama: 'M4.6 12.4l.5-4.9c0-2 1.5-3 3-3h2.5l1 1.5-1 1.5H8.6M6.5 4.6L6.1 2.6M8.5 4.5l.4-1.9',
-		deepseek: 'M2 8.4c1.6 2.5 6 3 8.5 1l1.6.3-1-1.8c.5-2.5-3-4-5.5-2.5M9.6 4.4c0-1.3 1-1.5 1.3-2.3',
-		qwen: 'M7 2.2l4.4 2.4v4.8L7 11.8 2.6 9.4V4.6zM8.6 9.2l2.9 2.7',
-		gemma: 'M3 5.5L5 3h4l2 2.5-4 6zM3 5.5h8M5 3l2 2.5L9 3',
-		mistral: 'M2 4.9h6.5a1.4 1.4 0 1 0-1.1-1.7M2 8h8.5a1.4 1.4 0 1 1-1.1 2.2M2 11h4',
-		phi: 'M7 2.5v9M7 4.2C4.5 4.2 3.2 5.6 3.2 7.2S4.5 10 7 10s3.8-1.2 3.8-2.8S9.5 4.2 7 4.2z',
-		granite: 'M7 2.2l4.6 2.8v4.4L7 12 2.4 9.4V5zM2.4 5L7 7.6 11.6 5M7 7.6V12',
-		starcoder: 'M7 2.2l1.5 3.6 3.8.3-2.9 2.5.9 3.7L7 10.3l-3.3 2 .9-3.7-2.9-2.5 3.8-.3z',
-		nomic: 'M7 1.9l4.4 10.2L7 9.4l-4.4 2.7z',
-		smollm: 'M7 2.8a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4zM7 5.9a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2z',
-	};
-
 	/** Shapes that mean the thing itself are filled, as in the Blueprint's entry and throw glyphs. */
 	const FILLED = new Set(['stop', 'send']);
 
@@ -140,20 +122,25 @@
 		return svg;
 	}
 
-	/** The mark of whoever made a model, falling back to the shape that means "a model". */
-	function familyGlyph(face, extraClass) {
+	/**
+	 * The mark of whoever made a model: their own logo, as they publish it, from media/logos.js.
+	 * A model is chosen by recognising who made it, and an approximation is not recognisable.
+	 * A family nobody has a mark for falls back to the shape that means "a model".
+	 *
+	 * The markup is a constant in a file of ours, never anything a model wrote, which is why it can
+	 * be set as markup at all - everything that comes from a reply goes through textContent.
+	 */
+	function familyGlyph(family, extraClass) {
+		const logos = window.NEXUS_MODEL_LOGOS || {};
+		const mark = logos[typeof family === 'string' ? family : (family && family.family)];
+		if (!mark) {
+			return glyph('general', extraClass);
+		}
 		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-		svg.setAttribute('class', `glyph${extraClass ? ` ${extraClass}` : ''}`);
-		svg.setAttribute('viewBox', '0 0 14 14');
+		svg.setAttribute('class', `glyph is-logo${extraClass ? ` ${extraClass}` : ''}`);
+		svg.setAttribute('viewBox', '0 0 24 24');
 		svg.setAttribute('aria-hidden', 'true');
-		const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-		path.setAttribute('d', FAMILIES[face && face.family] || GLYPHS.general);
-		path.setAttribute('fill', 'none');
-		path.setAttribute('stroke', 'currentColor');
-		path.setAttribute('stroke-width', '1.5');
-		path.setAttribute('stroke-linecap', 'round');
-		path.setAttribute('stroke-linejoin', 'round');
-		svg.appendChild(path);
+		svg.innerHTML = mark;
 		return svg;
 	}
 
@@ -815,11 +802,13 @@
 
 	// --- installing ---------------------------------------------------------------------------------------
 
+	// A fixed list, so each one names its own family rather than having it worked out: what these
+	// four are is not going to change under us.
 	const SUGGESTIONS = [
-		{ model: 'qwen2.5-coder:1.5b', size: '1 GB' },
-		{ model: 'qwen2.5-coder:7b', size: '4.7 GB' },
-		{ model: 'llama3.2:3b', size: '2 GB' },
-		{ model: 'deepseek-r1:8b', size: '5 GB' },
+		{ model: 'qwen2.5-coder:1.5b', size: '1 GB', family: 'qwen' },
+		{ model: 'qwen2.5-coder:7b', size: '4.7 GB', family: 'qwen' },
+		{ model: 'llama3.2:3b', size: '2 GB', family: 'llama' },
+		{ model: 'deepseek-r1:8b', size: '5 GB', family: 'deepseek' },
 	];
 
 	function drawSuggestions() {
@@ -829,7 +818,7 @@
 			const button = document.createElement('button');
 			button.className = 'suggestion';
 			button.type = 'button';
-			button.append(document.createTextNode(one.model), text('size', one.size));
+			button.append(familyGlyph(one.family), document.createTextNode(one.model), text('size', one.size));
 			button.addEventListener('click', () => {
 				installName.value = one.model;
 				installName.focus();

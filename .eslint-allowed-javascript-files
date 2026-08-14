@@ -37,6 +37,7 @@ extensions/media-preview/media/imagePreview.js
 extensions/media-preview/media/videoPreview.js
 extensions/microsoft-authentication/packageMocks/dpapi/dpapi.js
 extensions/microsoft-authentication/packageMocks/keytar/index.js
+extensions/nexus-ai/media/logos.js
 extensions/nexus-ai/media/main.js
 extensions/nexus-blueprint/media/canvas.js
 extensions/nexus-graph/media/cytoscape.min.js

@@ -519,6 +519,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		return bytes
 			.replace(/\{\{style\}\}/g, String(media('main.css')))
 			.replace(/\{\{script\}\}/g, String(media('main.js')))
+			.replace(/\{\{logos\}\}/g, String(media('logos.js')))
 			.replace(/\{\{mark\}\}/g, String(media('nexus-mark.png')))
 			.replace(/\{\{nonce\}\}/g, nonce)
 			.replace(/\{\{csp\}\}/g, csp);
