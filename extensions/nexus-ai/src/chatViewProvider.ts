@@ -32,8 +32,16 @@ const STREAM_INTERVAL_MS = 60;
 interface Turn {
 	readonly role: 'user' | 'assistant';
 	text: string;
-	/** For a question: what the editor actually handed over with it. */
+	/** For a question: what the editor handed over with it, as the reader reads it. */
 	attached?: readonly string[];
+	/**
+	 * The same thing as the gatherer names it. Asking again has to send the ids: the labels are
+	 * what a person reads (`checkout()`, `src/checkout.ts`) and match nothing, so a retry that
+	 * replayed them would quietly ask the question again with no context at all.
+	 */
+	asked?: readonly string[];
+	/** Set when the reader stopped this answer, so it still says so after the panel is rebuilt. */
+	stopped?: boolean;
 	/** For an answer: which model gave it, and what it cost. */
 	model?: string;
 	stats?: CompletionStats;
@@ -83,6 +91,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * asking something else lands the first model's timings on the second question's answer.
 	 */
 	private run = 0;
+	/** A download in flight, so a rebuilt panel can show that it is still going. */
+	private pulling: string | undefined;
+	/** The file the reader was last in. `visibleTextEditors` is ordered by column, not by use. */
+	private lastEditor: vscode.TextEditor | undefined;
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -102,7 +114,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 		// What the editor is offering to attach changes as the reader moves around in it, and the
 		// panel says so before the message is sent rather than after.
-		this.disposables.push(vscode.window.onDidChangeActiveTextEditor(() => this.sendAttachments()));
+		this.lastEditor = vscode.window.activeTextEditor;
+		this.disposables.push(vscode.window.onDidChangeActiveTextEditor(editor => {
+			if (editor) {
+				this.lastEditor = editor;
+			}
+			void this.sendAttachments();
+		}));
 		this.disposables.push(vscode.window.onDidChangeTextEditorSelection(event => {
 			if (event.textEditor === vscode.window.activeTextEditor) {
 				this.sendAttachments();
@@ -129,8 +147,22 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.run++;
 		this.history = [];
 		this.turns = [];
-		this.stream = undefined;
+		this.stopStream();
 		this.post({ type: 'cleared' });
+	}
+
+	/** Ends the repeating flush. Dropping the stream without this leaves the timer running for the
+	 * life of the window, redrawing a reply nobody is waiting for. */
+	private stopStream(): void {
+		if (this.stream?.timer) {
+			clearInterval(this.stream.timer);
+		}
+		this.stream = undefined;
+	}
+
+	/** The conversation in the shape the panel draws it. */
+	private drawable(): unknown[] {
+		return this.turns.map(turn => ({ ...turn, blocks: turn.role === 'assistant' ? blocksFrom(turn.text) : undefined }));
 	}
 
 	private post(message: unknown): void {
@@ -142,11 +174,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			case 'ready':
 				// The view was just built, which happens every time the sidebar shows it again. It
 				// knows nothing; everything it should be showing is here.
-				this.post({
-					type: 'restore',
-					turns: this.turns.map(turn => ({ ...turn, blocks: turn.role === 'assistant' ? blocksFrom(turn.text) : undefined })),
-					working: !!this.stream,
-				});
+				// A view that is rebuilt mid-reply has never seen the blocks the stream is counted
+				// against, so the count starts again: otherwise the next delta would splice at an
+				// index the drawing does not have and the answer would come apart in silence.
+				if (this.stream) {
+					this.stream.blocks = [];
+				}
+				this.post({ type: 'restore', turns: this.drawable(), working: !!this.stream, pulling: this.pulling });
 				await this.sendStatusAndModels();
 				await this.sendAttachments();
 				return;
@@ -202,7 +236,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			this.describeView();
 			this.post({ type: 'models', models: faces, current: this.model });
 		} catch (error) {
-			this.post({ type: 'models', models: [], error: error instanceof Error ? error.message : String(error) });
+			// One failed call is not news that every model has been uninstalled. Saying so would
+			// empty the picker and leave the composer unable to send anything.
+			this.post({ type: 'modelsFailed', error: error instanceof Error ? error.message : String(error) });
 		}
 	}
 
@@ -213,13 +249,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	private async pullModel(model: string): Promise<void> {
 		this.pullAbort?.abort();
-		this.pullAbort = new AbortController();
+		// Held locally: reading this.pullAbort in the catch would ask a controller that a later
+		// download has already replaced whether this one was cancelled.
+		const abort = new AbortController();
+		this.pullAbort = abort;
+		this.pulling = model;
 		try {
-			await this.provider.pullModel(model, progress => this.post({ type: 'pullProgress', model, ...progress }), this.pullAbort.signal);
+			await this.provider.pullModel(model, progress => this.post({ type: 'pullProgress', model, ...progress }), abort.signal);
+			this.pulling = undefined;
 			this.post({ type: 'pullDone', model });
 			await this.sendStatusAndModels();
 		} catch (error) {
-			const cancelled = this.pullAbort.signal.aborted;
+			const cancelled = abort.signal.aborted;
+			this.pulling = undefined;
 			this.post({ type: 'pullDone', model, error: cancelled ? undefined : (error instanceof Error ? error.message : String(error)), cancelled });
 		}
 	}
@@ -248,30 +290,38 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	private async chat(model: string, text: string, attachments: readonly string[]): Promise<void> {
 		this.chatAbort?.abort();
+		this.stopStream();
 		this.chatAbort = new AbortController();
 		const run = ++this.run;
 
-		const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
+		// The exchange is drawn before the context is gathered, not after. Gathering asks two other
+		// extensions and is allowed up to a second and a half; a panel that drew nothing until it
+		// finished would look, for that second and a half, like it had swallowed the question.
+		// It is created here rather than optimistically in the panel so there is one author of what
+		// the conversation is: two transcripts agree until the first retry, and then disagree in a
+		// way nobody can see.
+		const question: Turn = { role: 'user', text, asked: attachments };
+		this.turns.push(question);
+		this.turns.push({ role: 'assistant', text: '', model });
+		this.post({ type: 'begin', text, model });
+		this.stream = { reply: '', blocks: [] };
+
 		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 12000);
 		const context = attachments.length > 0 ? await gatherContext(budget, attachments) : undefined;
-		// Said out loud rather than left to be guessed at: an assistant that quietly reads more than
-		// you offered it is one you stop trusting.
-		// Gathering the context takes a moment, and in that moment the reader may have asked
-		// something else or started a new chat. This question is no longer the question.
+		// In that moment the reader may have asked something else or started a new chat, and this
+		// question is no longer the question.
 		if (run !== this.run) {
 			return;
 		}
-		this.history.push({ role: 'user', content: context ? `${context.text}\n\n${text}` : text });
-		messages.push(...this.history);
+		// Said out loud rather than left to be guessed at: an assistant that quietly reads more than
+		// you offered it is one you stop trusting.
+		question.attached = context?.included ?? [];
+		this.post({ type: 'attached', included: question.attached });
 
-		// The exchange is created here rather than optimistically in the panel, so there is one
-		// author of what the conversation is. A panel that adds the question itself and an extension
-		// that adds it too are two transcripts that agree right up until a retry or a second
-		// question, and then disagree in a way nobody can see.
-		this.turns.push({ role: 'user', text, attached: context?.included ?? [] });
-		this.turns.push({ role: 'assistant', text: '', model });
-		this.post({ type: 'begin', text, model, attached: context?.included ?? [] });
-		this.stream = { reply: '', blocks: [] };
+		const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...this.history];
+		const asked = context ? `${context.text}\n\n${text}` : text;
+		messages.push({ role: 'user', content: asked });
+		this.history.push({ role: 'user', content: asked });
 		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
 
 		let stats: CompletionStats = {};
@@ -289,16 +339,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 
 		const reply = this.stream?.reply ?? '';
-		if (this.stream?.timer) {
-			clearInterval(this.stream.timer);
-		}
 		// Somebody has since started a new chat or asked something else. This answer is nobody's
 		// any more: writing it anywhere now would put it under the wrong question.
 		if (run !== this.run) {
 			return;
 		}
 		this.flush();
-		this.stream = undefined;
+		this.stopStream();
 
 		if (reply.length > 0) {
 			this.history.push({ role: 'assistant', content: reply });
@@ -308,6 +355,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			answer.text = reply;
 			answer.stats = stats;
 			answer.error = failure;
+			answer.stopped = cancelled;
 		}
 		this.post({ type: 'done', text: reply, stats, error: failure, cancelled });
 	}
@@ -326,10 +374,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.chatAbort?.abort();
 		this.run++;
 		this.turns = this.turns.slice(0, index - 1);
-		// One exchange is two messages of history, and the system prompt is added fresh each time.
-		this.history = this.history.slice(0, Math.max(0, index - 1));
-		this.post({ type: 'restore', turns: this.turns.map(turn => ({ ...turn, blocks: turn.role === 'assistant' ? blocksFrom(turn.text) : undefined })), working: false });
-		await this.chat(answer.model ?? this.model, question.text, question.attached ?? []);
+		this.post({ type: 'restore', turns: this.drawable(), working: false });
+		await this.chat(answer.model ?? this.model, question.text, question.asked ?? []);
 	}
 
 	/**
@@ -338,7 +384,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * because a snippet welded onto the front of the next statement is not what anyone asked for.
 	 */
 	private async insert(text: string): Promise<void> {
-		const editor = vscode.window.visibleTextEditors.find(one => one.viewColumn !== undefined) ?? vscode.window.activeTextEditor;
+		// The file the reader was last in, not whichever happens to be leftmost: clicking a button
+		// in the panel takes the focus, so by the time this runs there is no active editor at all.
+		const editor = vscode.window.activeTextEditor
+			?? (this.lastEditor && !this.lastEditor.document.isClosed ? this.lastEditor : undefined)
+			?? vscode.window.visibleTextEditors.find(one => one.viewColumn !== undefined);
 		if (!editor) {
 			void vscode.window.showInformationMessage(vscode.l10n.t('Open a file to insert into.'));
 			return;

@@ -107,6 +107,8 @@
 	let live = null;
 	/** True while the reader is at the bottom, which is the only time the view follows the text. */
 	let atBottom = true;
+	/** False until the first list of models has arrived, so the panel does not say there are none. */
+	let listed = false;
 
 	function save() {
 		vscode.setState({ current, draft: prompt.value });
@@ -114,7 +116,19 @@
 
 	function say(text, isError) {
 		statusEl.textContent = text || '';
+		statusEl.title = text || '';
 		statusEl.classList.toggle('is-error', !!isError);
+		if (text) {
+			announce(text);
+		}
+	}
+
+	/** Said once, out loud, to whoever is listening. Everything else on screen stays silent. */
+	function announce(text) {
+		const region = $('announcer');
+		region.textContent = '';
+		// A live region that is handed the same string twice says nothing the second time.
+		setTimeout(() => { region.textContent = text; }, 50);
 	}
 
 	// --- drawing a reply ---------------------------------------------------------------------------
@@ -164,7 +178,7 @@
 		const actions = document.createElement('div');
 		actions.className = 'code-actions';
 		actions.append(
-			action('copy', 'Copy this code', () => copyText(block.text)),
+			action('copy', 'Copy this code', button => copyText(block.text).then(() => confirmCopy(button))),
 			action('insert', 'Insert at the cursor', () => vscode.postMessage({ type: 'insert', text: block.text })),
 		);
 		head.append(lang, actions);
@@ -214,14 +228,17 @@
 		while (body.children.length > from) {
 			body.removeChild(body.lastChild);
 		}
-		for (const block of blocks) {
+		blocks.forEach((block, at) => {
 			const element = blockElement(block);
-			if (animate) {
+			// The last block is the one still being written, and it is redrawn several times a
+			// second. Fading it in each time is a strobe, not an arrival, so only the ones behind
+			// it - which are finished - animate.
+			if (animate && at < blocks.length - 1) {
 				element.classList.add('block-new');
 				element.addEventListener('animationend', () => element.classList.remove('block-new'), { once: true });
 			}
 			body.appendChild(element);
-		}
+		});
 	}
 
 	function action(name, title, run) {
@@ -262,21 +279,50 @@
 		if (entry.role === 'user') {
 			body.textContent = entry.text;
 			if (entry.attached && entry.attached.length) {
-				const note = document.createElement('div');
-				note.className = 'context-note';
-				note.append(glyph('insert'), document.createTextNode(`sent with ${entry.attached.join(', ')}`));
-				element.appendChild(note);
+				element.appendChild(contextNote(entry.attached));
 			}
 		} else {
 			drawBlocks(body, 0, entry.blocks || [], false);
+			// Why an answer is short, or absent, is part of the answer. Drawn from what is stored
+			// rather than tacked on when it happens, so it is still there after the panel is rebuilt.
+			if (entry.error) {
+				body.appendChild(errorLine(entry.error));
+			} else if (!entry.text && entry.stopped) {
+				body.appendChild(quietLine('Stopped before it said anything.'));
+			} else if (!entry.text && entry.done) {
+				body.appendChild(quietLine('The model returned nothing.'));
+			}
 			// A reply still arriving has nothing worth copying and nothing to say about itself yet.
-			if (entry.text || entry.error) {
+			if (entry.text || entry.error || entry.done) {
 				element.appendChild(foot(entry, index));
 			}
 		}
 
 		transcript.appendChild(element);
 		return { element, body };
+	}
+
+	function contextNote(attached) {
+		const note = document.createElement('div');
+		note.className = 'context-note';
+		note.append(glyph('insert'), document.createTextNode(`sent with ${attached.join(', ')}`));
+		return note;
+	}
+
+	function errorLine(text) {
+		// Whatever did arrive stays: an answer cut short is still most of an answer, and throwing it
+		// away to show a message is the thing every chat panel gets wrong.
+		const line = document.createElement('div');
+		line.className = 'block-paragraph block-error';
+		line.append(glyph('close'), document.createTextNode(text));
+		return line;
+	}
+
+	function quietLine(text) {
+		const line = document.createElement('div');
+		line.className = 'block-paragraph quiet';
+		line.textContent = text;
+		return line;
 	}
 
 	function foot(entry, index) {
@@ -358,15 +404,25 @@
 		sizePrompt();
 		setWorking(true);
 		say('', false);
+		// Sending is a deliberate act: it means "show me the answer", so the view goes back to where
+		// the answer will appear even if the reader had scrolled up to read something else.
+		atBottom = true;
+		document.body.classList.remove('is-adrift');
 		save();
 		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached });
 	}
 
-	/** The extension has taken the question. Draw the exchange and wait for the first block. */
+	/**
+	 * The extension has taken the question. Only the new exchange is drawn: rebuilding the whole
+	 * transcript would throw away the reader's selection and, inside a log, read the entire
+	 * conversation out again.
+	 */
 	function begin(message) {
-		messages.push({ role: 'user', text: message.text, attached: message.attached || [] });
+		messages.push({ role: 'user', text: message.text, attached: [] });
 		messages.push({ role: 'assistant', text: '', blocks: [], model: message.model });
-		render();
+		document.body.classList.remove('is-empty');
+		addMessage(messages[messages.length - 2], messages.length - 2);
+		addMessage(messages[messages.length - 1], messages.length - 1);
 
 		const element = /** @type {HTMLElement} */ (transcript.querySelector('.message:last-child'));
 		live = {
@@ -388,14 +444,28 @@
 		return dots;
 	}
 
+	/**
+	 * Focus is only moved when the reader put it in the panel themselves. Pulling it into the box
+	 * every time a reply finishes takes it out of whatever they had moved on to - and the panel is
+	 * often not even the window they are looking at.
+	 */
 	function setWorking(value) {
 		working = value;
 		document.body.classList.toggle('is-working', value);
 		sendButton.hidden = value;
 		stopButton.hidden = !value;
-		if (!value) {
+		if (!value && document.activeElement && document.body.contains(document.activeElement)
+			&& document.activeElement !== document.body) {
+			return;
+		}
+		if (!value && ours(document.activeElement)) {
 			prompt.focus();
 		}
+	}
+
+	/** True when the focus is inside this panel, or has been lost to the body by a redraw. */
+	function ours(element) {
+		return !element || element === document.body;
 	}
 
 	function sizePrompt() {
@@ -492,7 +562,9 @@
 		pickerList.replaceChildren();
 
 		for (const model of shown) {
+			// The list carries the roles; the item is only where the button sits, so it says so.
 			const row = document.createElement('li');
+			row.setAttribute('role', 'presentation');
 			const button = document.createElement('button');
 			button.className = `model-row${model.name === current ? ' is-current' : ''}${model.chats ? '' : ' is-mute'}`;
 			button.type = 'button';
@@ -534,7 +606,9 @@
 		modelButton.setAttribute('aria-expanded', 'true');
 		pickerSearch.value = '';
 		drawPicker();
-		pickerSearch.focus();
+		// With nothing installed there is nothing to filter; the field that matters is the one that
+		// installs something.
+		(models.length === 0 ? installName : pickerSearch).focus();
 	}
 
 	function closePicker() {
@@ -605,7 +679,10 @@
 
 	installStart.addEventListener('click', () => {
 		const model = installName.value.trim();
-		if (!model) {
+		// installStart is hidden exactly while a download is running. Starting a second one would
+		// replace the first without saying so, and the first one's completion would then take the
+		// Cancel button away from the one still going.
+		if (!model || installStart.hidden) {
 			installName.focus();
 			return;
 		}
@@ -642,7 +719,9 @@
 	});
 
 	prompt.addEventListener('keydown', event => {
-		if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+		// While an input method is composing, Enter is choosing a candidate, not sending. Sending
+		// there would post half a word in every language that needs one.
+		if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing && event.keyCode !== 229) {
 			event.preventDefault();
 			ask(prompt.value);
 		} else if (event.key === 'Escape' && working) {
@@ -666,6 +745,11 @@
 		const host = $('starters');
 		host.replaceChildren();
 
+		// Before the first list arrives nothing is known, and "no models" would be a lie told to
+		// everyone who opens the panel for a moment.
+		if (!listed) {
+			return;
+		}
 		if (models.length === 0) {
 			$('empty-title').textContent = 'No models on this machine yet';
 			$('empty-body').textContent = 'Nexus AI answers with a model you have downloaded. One of about a gigabyte is enough to start.';
@@ -722,6 +806,15 @@
 					}
 				}
 				setWorking(!!message.working);
+				// A download does not stop because the panel was put away.
+				if (message.pulling) {
+					installStart.hidden = true;
+					installCancel.hidden = false;
+					installProgress.hidden = false;
+					installName.value = message.pulling;
+					installStatus.textContent = 'downloading';
+					say(`Downloading ${message.pulling}`, false);
+				}
 				save();
 				break;
 			}
@@ -736,13 +829,27 @@
 			case 'models':
 				models = message.models || [];
 				current = message.current || '';
+				listed = true;
 				document.body.classList.toggle('has-no-models', models.length === 0);
 				drawChooser();
 				drawStarters();
 				if (!picker.hidden) {
 					drawPicker();
 				}
-				say(message.error ? message.error : '', !!message.error);
+				say('', false);
+				break;
+
+			// One failed call is not news that every model has been uninstalled, so the list stands.
+			case 'modelsFailed':
+				say(message.error, true);
+				break;
+
+			case 'attached':
+				if (live && live.question && (message.included || []).length) {
+					messages[live.index - 1].attached = message.included;
+					live.question.appendChild(contextNote(message.included));
+					stick();
+				}
 				break;
 
 			case 'attachments':
@@ -787,23 +894,16 @@
 					entry.text = message.text || '';
 					entry.stats = message.stats;
 					entry.error = message.error;
+					entry.stopped = message.cancelled;
+					entry.done = true;
 					live.body.querySelector('.thinking')?.remove();
 					if (message.error) {
-						// Whatever did arrive stays: an answer cut short is still most of an answer,
-						// and throwing it away to show a message is the thing every chat panel gets
-						// wrong. The failure goes underneath it, in the one colour this theme has.
-						const line = document.createElement('div');
-						line.className = 'block-paragraph block-error';
-						line.append(glyph('close'), document.createTextNode(message.error));
-						live.body.appendChild(line);
-					}
-					if (!entry.text && !message.error) {
-						const line = document.createElement('div');
-						line.className = 'block-paragraph quiet';
-						line.textContent = message.cancelled ? 'Stopped before it said anything.' : 'The model returned nothing.';
-						live.body.appendChild(line);
+						live.body.appendChild(errorLine(message.error));
+					} else if (!entry.text) {
+						live.body.appendChild(quietLine(message.cancelled ? 'Stopped before it said anything.' : 'The model returned nothing.'));
 					}
 					live.element.appendChild(foot(entry, live.index));
+					announce(message.error ? `Failed: ${message.error}` : message.cancelled ? 'Stopped' : 'Answer ready');
 				}
 				live = null;
 				setWorking(false);
@@ -820,9 +920,14 @@
 					const percent = Math.round((message.completed || 0) / message.total * 100);
 					installBarFill.style.width = `${percent}%`;
 					installStatus.textContent = `${message.status} ${percent}%`;
+					// The picker can be closed while this runs, so the one line that is always
+					// visible carries it too.
+					say(`${message.model} ${percent}%`, false);
 				} else {
 					installStatus.textContent = message.status;
+					say(`${message.model} ${message.status}`, false);
 				}
+				installStatus.title = installStatus.textContent;
 				break;
 			}
 
@@ -832,6 +937,13 @@
 				installBar.classList.remove('is-indeterminate');
 				installBarFill.style.width = message.error || message.cancelled ? '0' : '100%';
 				installStatus.textContent = message.error ? message.error : message.cancelled ? 'Cancelled' : 'Installed';
+				installStatus.title = installStatus.textContent;
+				// The picker is where a download lives, and a download is worth hearing about even
+				// if you have looked away from it.
+				announce(message.error ? `Install failed: ${message.error}` : message.cancelled ? 'Install cancelled' : `${message.model} installed`);
+				if (message.error) {
+					say(`Install failed: ${message.error}`, true);
+				}
 				break;
 
 			case 'cleared':

@@ -39,7 +39,11 @@
 		</div>
 	</div>
 
-	<main id="transcript" role="log" aria-live="polite" aria-atomic="false" aria-label="Conversation">
+	<!-- Deliberately not aria-live. A reply is redrawn many times a second while it streams, and a
+	live region re-reads what changed every time: a screen reader would hear the same paragraph over
+	and over, and the whole conversation again after every send. What is worth saying out loud is
+	said once, in #announcer, when the answer is finished. -->
+	<main id="transcript" role="log" aria-label="Conversation">
 		<div id="empty" class="screen">
 			<div class="screen-inner">
 				<h2 id="empty-title">Ask about the code in front of you</h2>
@@ -65,6 +69,9 @@
 			</div>
 		</div>
 		<div id="status" role="status"></div>
+		<!-- Always present, never empty for long: a live region that is display:none when it has
+		nothing to say is a live region that is never announced. -->
+		<div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
 
 		<!-- Everything about choosing and installing a model, in the place where you notice you need
 		to. It lives inside the composer's own box so it rises from the control that opened it. -->

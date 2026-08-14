@@ -415,7 +415,11 @@ rail on the leading edge is the same device the Blueprint uses to mark a node's 
 	border: none;
 }
 
-.message code {
+/* Inline code only. textPreformat.foreground is paired with textPreformat.background, and letting
+it reach a block - which is painted textCodeBlock.background instead - puts white text on a near
+white ground in High Contrast Light, where the pair is #FFFFFF on #F2F2F2. The block below states
+its own colour rather than inheriting one meant for a different background. */
+.message :not(pre) > code {
 	font-family: var(--vscode-editor-font-family);
 	font-size: 0.92em;
 	background: var(--vscode-textPreformat-background, var(--vscode-textCodeBlock-background));
@@ -473,6 +477,8 @@ rail on the leading edge is the same device the Blueprint uses to mark a node's 
 .block-code code {
 	background: none;
 	padding: 0;
+	font-family: var(--vscode-editor-font-family);
+	color: var(--vscode-editor-foreground, var(--vscode-foreground));
 	font-size: 0.92em;
 	line-height: 1.45;
 	white-space: pre;
@@ -758,10 +764,12 @@ body.is-working #composer {
 	opacity: 0.75;
 }
 
+/* Flush with the composer it rises from. The column is already inside the composer area's gutter,
+so insetting again would leave the popup visibly narrower than the box beneath it. */
 #picker {
 	position: absolute;
-	left: var(--s-5);
-	right: var(--s-5);
+	left: 0;
+	right: 0;
 	bottom: calc(100% - var(--s-4));
 	z-index: 6;
 	display: flex;
@@ -796,9 +804,13 @@ body.is-working #composer {
 	font-size: inherit;
 }
 
-#picker-search:focus,
-#install-name:focus {
+/* A border colour alone is not an indicator: WCAG 2.2 wants two pixels at 3:1, and in a monochrome
+theme the focus token and the field's own border are close enough that a reader can miss it. */
+#picker-search:focus-visible,
+#install-name:focus-visible {
 	border-color: var(--accent);
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
 }
 
 #picker-list {
@@ -1019,20 +1031,24 @@ button pinned to the bottom of the window would end up behind it. */
 	border: 1px solid var(--hairline);
 	border-radius: 999px;
 	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+	/* visibility rather than opacity: an invisible button that is still in the tab order is a stop
+	nobody can see, focus ring included. */
+	visibility: hidden;
 	opacity: 0;
-	pointer-events: none;
 	transition: opacity var(--quick) var(--ease);
 }
 
 body.is-adrift #to-bottom {
+	visibility: visible;
 	opacity: 1;
-	pointer-events: auto;
 }
 
 /* --- what a stream looks like ----------------------------------------------------------------------- */
 
 /* A block appears when it is complete enough to read, and it fades rather than slides: the panel
-is narrow and a block that travels on arrival is a block that shifts the text under the cursor. */
+is narrow and a block that travels on arrival is a block that shifts the text under the cursor.
+Only blocks that are finished animate - the one still being written is redrawn several times a
+second, and restarting a fade that often is a strobe rather than an arrival. */
 .block-new {
 	animation: arrive var(--settle) var(--ease);
 }
@@ -1087,6 +1103,10 @@ so stopping the motion loses nothing. */
 	}
 
 	.thinking i { opacity: 0.7 !important; }
+
+	/* A travelling stripe that cannot travel is a bar stuck at 35%, which reads as a download that
+	has stalled. Without motion it fills the track and the words carry the progress instead. */
+	#install-bar.is-indeterminate #install-bar-fill { width: 100% !important; opacity: 0.4; }
 }
 
 body.vscode-reduce-motion *,
@@ -1099,6 +1119,11 @@ body.vscode-reduce-motion *::after {
 
 body.vscode-reduce-motion .thinking i {
 	opacity: 0.7 !important;
+}
+
+body.vscode-reduce-motion #install-bar.is-indeterminate #install-bar-fill {
+	width: 100% !important;
+	opacity: 0.4;
 }
 
 /* --- high contrast ------------------------------------------------------------------------------------ */
@@ -1141,11 +1166,6 @@ the first thing to go: what it is doing is worth more room than what it is calle
 		padding-right: var(--s-3);
 	}
 
-	#picker {
-		left: var(--s-3);
-		right: var(--s-3);
-	}
-
 	/* The name gives way, never the tag: see the note below on why this chooser is the only place
 	the panel says which model answers. */
 	.chooser .model-name {
@@ -1171,7 +1191,9 @@ never is: between two installed variants of one model the tag is the only part t
 		display: none;
 	}
 
-	.screen-inner p {
+	/* Only the empty screen's prose, never the offline screen's: that one is nothing but the
+	instructions for fixing the thing that is wrong, including the only link that fixes it. */
+	#empty .screen-inner p {
 		display: none;
 	}
 }

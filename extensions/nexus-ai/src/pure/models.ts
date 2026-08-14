@@ -164,13 +164,14 @@ function parametersOf(face: ModelFace): number {
 }
 
 /**
- * Which model to start on. The one the reader used last if it is still installed, otherwise the
- * first thing in the list that can actually answer - never an embedding model, which would reply
- * with an error to every question asked of it.
+ * Which model to start on. The one the reader used last if it is still installed and can answer,
+ * otherwise the first that can. Never an embedding model, even when it is the only one installed:
+ * choosing it for someone means every question they ask comes back as an error, and no answer at
+ * all is a better starting point than one that cannot work.
  */
 export function defaultModel(faces: readonly ModelFace[], remembered: string | undefined): string | undefined {
-	if (remembered && faces.some(face => face.name === remembered)) {
+	if (remembered && faces.some(face => face.name === remembered && face.chats)) {
 		return remembered;
 	}
-	return faces.find(face => face.chats)?.name ?? faces[0]?.name;
+	return faces.find(face => face.chats)?.name;
 }

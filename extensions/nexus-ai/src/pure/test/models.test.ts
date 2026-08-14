@@ -104,7 +104,8 @@ suite('Nexus AI - reading what a local model is', () => {
 			remembered: 'qwen2.5-coder:7b',
 			rememberedButGone: 'llama3.2:3b',
 			nothingRemembered: 'llama3.2:3b',
-			onlyEmbeddings: 'nomic-embed-text:latest',
+			// Rather than choose the one model that answers every question with an error.
+			onlyEmbeddings: undefined,
 			nothingAtAll: undefined,
 		});
 	});
