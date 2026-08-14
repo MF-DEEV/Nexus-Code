@@ -17,12 +17,22 @@
 
 import * as vscode from 'vscode';
 import { gatherContext, previewContext } from './contextGatherer';
+import { forget, remember, Remembered, titleOf } from './pure/history';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
 import { defaultModel, facesOf } from './pure/models';
 import { ChatMessage, CompletionStats, ModelProvider } from './providers/modelProvider';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
 const CHOSEN_MODEL = 'nexusAi.model';
+
+/**
+ * Past conversations, in the workspace they were about. A question about this code belongs to this
+ * project, and following someone into a different one would be the wrong kind of memory.
+ */
+const CONVERSATIONS = 'nexusAi.conversations';
+
+/** How many are kept. Beyond this the oldest goes, which is what nobody was going back to. */
+const REMEMBERED = 30;
 
 /** How often the panel is told about a growing reply. Long enough to coalesce a fast local model
  * into one repaint a frame, short enough that nobody sees it arrive in steps. */
@@ -48,8 +58,14 @@ interface Turn {
 	error?: string;
 }
 
+/** One conversation, as it is kept between sessions. */
+type Conversation = Remembered<Turn>;
+
 type FromPanel =
 	| { type: 'ready' }
+	| { type: 'history' }
+	| { type: 'open'; id: string }
+	| { type: 'forget'; id: string }
 	| { type: 'refresh' }
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
@@ -95,6 +111,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private pulling: string | undefined;
 	/** The file the reader was last in. `visibleTextEditors` is ordered by column, not by use. */
 	private lastEditor: vscode.TextEditor | undefined;
+	/** Which conversation is on screen. A fresh one is only written down once it has been used. */
+	private conversation = newId();
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -145,10 +163,81 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	newChat(): void {
 		this.chatAbort?.abort();
 		this.run++;
+		this.remember();
 		this.history = [];
 		this.turns = [];
+		this.conversation = newId();
 		this.stopStream();
 		this.post({ type: 'cleared' });
+	}
+
+	// --- what was said before ---------------------------------------------------------------------
+
+	private conversations(): Conversation[] {
+		return this.context.workspaceState.get<Conversation[]>(CONVERSATIONS, []);
+	}
+
+	/**
+	 * Writes the conversation on screen into the list, under a title taken from its first question.
+	 * An empty one is not written down: a panel opened and closed is not a conversation.
+	 */
+	private remember(): void {
+		const first = this.turns.find(turn => turn.role === 'user');
+		if (!first) {
+			return;
+		}
+		const kept = remember(this.conversations(), {
+			id: this.conversation,
+			title: titleOf(first.text),
+			updatedAt: Date.now(),
+			turns: this.turns.slice(-40),
+		}, REMEMBERED);
+		void this.context.workspaceState.update(CONVERSATIONS, kept);
+	}
+
+	private sendHistory(): void {
+		this.post({
+			type: 'history',
+			current: this.conversation,
+			items: this.conversations().map(one => ({
+				id: one.id,
+				title: one.title,
+				updatedAt: one.updatedAt,
+				exchanges: one.turns.filter(turn => turn.role === 'user').length,
+			})),
+		});
+	}
+
+	/**
+	 * Puts an earlier conversation back on screen. What the model is told is rebuilt from what is
+	 * on screen rather than from what was sent at the time: the context attached to those questions
+	 * described files that have since been edited, and replaying it would describe a past that is
+	 * no longer true.
+	 */
+	private open(id: string): void {
+		const found = this.conversations().find(one => one.id === id);
+		if (!found) {
+			return;
+		}
+		this.chatAbort?.abort();
+		this.run++;
+		this.stopStream();
+		this.remember();
+		this.conversation = found.id;
+		this.turns = found.turns.map(turn => ({ ...turn }));
+		this.history = this.turns
+			.filter(turn => turn.role === 'user' || turn.text.length > 0)
+			.map(turn => ({ role: turn.role, content: turn.text }));
+		this.post({ type: 'restore', turns: this.drawable(), working: false, title: found.title });
+		this.sendHistory();
+	}
+
+	private forget(id: string): void {
+		void this.context.workspaceState.update(CONVERSATIONS, forget(this.conversations(), id));
+		if (id === this.conversation) {
+			this.newChat();
+		}
+		this.sendHistory();
 	}
 
 	/** Ends the repeating flush. Dropping the stream without this leaves the timer running for the
@@ -180,7 +269,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				if (this.stream) {
 					this.stream.blocks = [];
 				}
-				this.post({ type: 'restore', turns: this.drawable(), working: !!this.stream, pulling: this.pulling });
+				this.post({
+					type: 'restore',
+					turns: this.drawable(),
+					working: !!this.stream,
+					pulling: this.pulling,
+					title: this.turns.find(turn => turn.role === 'user')?.text,
+				});
+				this.sendHistory();
 				await this.sendStatusAndModels();
 				await this.sendAttachments();
 				return;
@@ -209,6 +305,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'retry':
 				await this.retry(message.index);
+				return;
+			case 'history':
+				this.sendHistory();
+				return;
+			case 'open':
+				this.open(message.id);
+				return;
+			case 'forget':
+				this.forget(message.id);
 				return;
 			case 'clear':
 				this.newChat();
@@ -358,6 +463,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			answer.stopped = cancelled;
 		}
 		this.post({ type: 'done', text: reply, stats, error: failure, cancelled });
+		this.remember();
+		this.sendHistory();
 	}
 
 	/**
@@ -416,6 +523,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			.replace(/\{\{nonce\}\}/g, nonce)
 			.replace(/\{\{csp\}\}/g, csp);
 	}
+}
+
+/** Enough to tell one conversation from another within a workspace. */
+function newId(): string {
+	return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
 /** A per-panel nonce. Not a secret: it only has to differ from anything else the page might load. */

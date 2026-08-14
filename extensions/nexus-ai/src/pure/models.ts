@@ -49,7 +49,12 @@ const PURPOSE_MARKERS: readonly { readonly purpose: ModelPurpose; readonly patte
 	{ purpose: 'code', pattern: /(coder|code[-]?llama|codegemma|codestral|starcoder|codeqwen|deepseek-coder|sqlcoder|granite-code)/ },
 ];
 
-/** The makers worth naming. Anything else keeps whatever the name starts with. */
+/**
+ * The makers worth naming, each with a mark of its own on the canvas. Both the model's name and
+ * whatever the backend calls its family go through this: Ollama answers `qwen2` for a Qwen model,
+ * `nomic-bert` for Nomic and `gemma3` for Gemma, so taking that string as-is would give three
+ * families nobody has drawn a mark for and one generic shape for everything.
+ */
 const FAMILIES: readonly { readonly family: string; readonly pattern: RegExp }[] = [
 	{ family: 'qwen', pattern: /^(qwen|codeqwen|qwq)/ },
 	{ family: 'llama', pattern: /^(llama|codellama|tinyllama|bakllava|llava)/ },
@@ -58,9 +63,9 @@ const FAMILIES: readonly { readonly family: string; readonly pattern: RegExp }[]
 	{ family: 'mistral', pattern: /^(mistral|mixtral|codestral|mathstral)/ },
 	{ family: 'phi', pattern: /^phi/ },
 	{ family: 'granite', pattern: /^granite/ },
-	{ family: 'starcoder', pattern: /^starcoder/ },
+	{ family: 'starcoder', pattern: /^(starcoder|bigcode)/ },
 	{ family: 'nomic', pattern: /^nomic/ },
-	{ family: 'smollm', pattern: /^smollm/ },
+	{ family: 'smollm', pattern: /^smol/ },
 ];
 
 const QUANTISATION = /\b(q\d[_a-z0-9]*|iq\d[_a-z0-9]*|fp16|f16|bf16|fp32)\b/i;
@@ -94,13 +99,20 @@ function purposeOf(name: string): ModelPurpose {
 	return 'general';
 }
 
-function familyOf(title: string): string {
-	for (const known of FAMILIES) {
-		if (known.pattern.test(title)) {
-			return known.family;
+function familyOf(...candidates: readonly (string | undefined)[]): string {
+	for (const candidate of candidates) {
+		const lowered = candidate?.trim().toLowerCase();
+		if (!lowered) {
+			continue;
+		}
+		for (const known of FAMILIES) {
+			if (known.pattern.test(lowered)) {
+				return known.family;
+			}
 		}
 	}
-	// Whatever it leads with, up to the first digit or separator: `hermes3` is Hermes.
+	// Whatever the name leads with, up to the first digit or separator: `hermes3` is Hermes.
+	const title = candidates.find(one => one)?.toLowerCase() ?? '';
 	return /^[a-z]+/.exec(title)?.[0] ?? title;
 }
 
@@ -128,7 +140,9 @@ export function faceOf(model: ModelInfo): ModelFace {
 		name: full,
 		title,
 		tag,
-		family: (model.family?.trim().toLowerCase() || familyOf(title.toLowerCase())),
+		// The name first: `codellama` is a Llama whatever the backend files it under, and the name
+		// is what the reader is looking at.
+		family: familyOf(title, model.family),
 		purpose,
 		parameters,
 		quantisation: quantisation ? quantisation.toUpperCase() : undefined,

@@ -39,6 +39,19 @@
 		</div>
 	</div>
 
+	<!-- The one row of chrome in the panel: what this conversation is, and the two things you do to
+	conversations. Everything else lives in the view's own title bar. -->
+	<header id="bar">
+		<span id="chat-title">New chat</span>
+		<button id="history" class="ghost" title="Earlier conversations" aria-label="Earlier conversations" aria-haspopup="true" aria-expanded="false"></button>
+		<button id="new-chat" class="ghost" title="New chat" aria-label="New chat"></button>
+	</header>
+
+	<div id="history-panel" hidden role="dialog" aria-label="Earlier conversations">
+		<ul id="history-list"></ul>
+		<div id="history-empty" class="quiet" hidden>Nothing here yet. A conversation is kept once you have asked something.</div>
+	</div>
+
 	<!-- Deliberately not aria-live. A reply is redrawn many times a second while it streams, and a
 	live region re-reads what changed every time: a screen reader would hear the same paragraph over
 	and over, and the whole conversation again after every send. What is worth saying out loud is
@@ -46,6 +59,7 @@
 	<main id="transcript" role="log" aria-label="Conversation">
 		<div id="empty" class="screen">
 			<div class="screen-inner">
+				<div id="empty-mark" aria-hidden="true"></div>
 				<h2 id="empty-title">Ask about the code in front of you</h2>
 				<p id="empty-body" class="quiet">The editor hands over the function you are in, where the
 					file sits in the workspace, and the code itself. It is named on every message.</p>

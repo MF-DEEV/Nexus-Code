@@ -45,10 +45,24 @@ suite('Nexus AI - reading what a local model is', () => {
 		assert.deepStrictEqual(read('hf.co/bartowski/Qwen2.5-7B-GGUF:Q4_K_M'), 'Qwen2.5-7B-GGUF | Q4_K_M | qwen | general | 7B | Q4_K_M | -');
 	});
 
-	test('what the backend says about a model beats what its name implies', () => {
+	test('what the backend says fills in a family the name does not give away', () => {
 		assert.deepStrictEqual(
 			read('mystery:latest', { parameterSize: '32.8B', family: 'Llama', sizeBytes: 19_000_000_000 }),
 			'mystery | latest | llama | general | 32.8B | - | 19 GB');
+	});
+
+	// Ollama answers `qwen2`, `nomic-bert`, `gemma3`. Taken as-is those are three families nobody
+	// has drawn a mark for, so both sources go through the same table.
+	test('the backend\'s own name for a family is normalised to the one with a mark', () => {
+		assert.deepStrictEqual(
+			[
+				faceOf({ name: 'qwen2.5-coder:7b', family: 'qwen2' }).family,
+				faceOf({ name: 'nomic-embed-text:latest', family: 'nomic-bert' }).family,
+				faceOf({ name: 'gemma3:4b', family: 'gemma3' }).family,
+				faceOf({ name: 'codellama:13b', family: 'llama' }).family,
+				faceOf({ name: 'smollm2:1.7b' }).family,
+			],
+			['qwen', 'nomic', 'gemma', 'llama', 'smollm']);
 	});
 
 	// Ollama reports both on /api/tags, and the picker is the one place a person compares models.

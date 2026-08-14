@@ -56,6 +56,8 @@
 		retry: 'M11.6 4.6A5 5 0 1 0 12 8M11.6 1.6v3.2H8.4',
 		insert: 'M7 2v7M4.4 6.4L7 9l2.6-2.6M2.5 12h9',
 		close: 'M3.5 3.5l7 7M10.5 3.5l-7 7',
+		clock: 'M7 2.2a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 0 0 0-9.6zM7 4.4V7l1.9 1.4',
+		plus: 'M7 3v8M3 7h8',
 		chevron: 'M3.5 5.5L7 9l3.5-3.5',
 		down: 'M7 3v8M3.6 7.6L7 11l3.4-3.4',
 		// One per purpose, because a monochrome theme cannot tell them apart by colour.
@@ -70,8 +72,57 @@
 		bug: 'M4.6 5.4a2.4 2.4 0 0 1 4.8 0v2.8a2.4 2.4 0 0 1-4.8 0zM4.6 6.6H2.4M9.4 6.6h2.2M4.6 8.8H2.6M9.4 8.8h2M5.4 4.4L4.4 3.2M8.6 4.4l1-1.2',
 	};
 
+	/**
+	 * A mark per family of model, so the list can be read down the left edge without reading a
+	 * word of it. Drawn in the same hand as everything else rather than borrowed: these stand for
+	 * the makers, they are not their logos.
+	 */
+	const FAMILIES = {
+		llama: 'M4.6 12.4l.5-4.9c0-2 1.5-3 3-3h2.5l1 1.5-1 1.5H8.6M6.5 4.6L6.1 2.6M8.5 4.5l.4-1.9',
+		deepseek: 'M2 8.4c1.6 2.5 6 3 8.5 1l1.6.3-1-1.8c.5-2.5-3-4-5.5-2.5M9.6 4.4c0-1.3 1-1.5 1.3-2.3',
+		qwen: 'M7 2.2l4.4 2.4v4.8L7 11.8 2.6 9.4V4.6zM8.6 9.2l2.9 2.7',
+		gemma: 'M3 5.5L5 3h4l2 2.5-4 6zM3 5.5h8M5 3l2 2.5L9 3',
+		mistral: 'M2 4.9h6.5a1.4 1.4 0 1 0-1.1-1.7M2 8h8.5a1.4 1.4 0 1 1-1.1 2.2M2 11h4',
+		phi: 'M7 2.5v9M7 4.2C4.5 4.2 3.2 5.6 3.2 7.2S4.5 10 7 10s3.8-1.2 3.8-2.8S9.5 4.2 7 4.2z',
+		granite: 'M7 2.2l4.6 2.8v4.4L7 12 2.4 9.4V5zM2.4 5L7 7.6 11.6 5M7 7.6V12',
+		starcoder: 'M7 2.2l1.5 3.6 3.8.3-2.9 2.5.9 3.7L7 10.3l-3.3 2 .9-3.7-2.9-2.5 3.8-.3z',
+		nomic: 'M7 1.9l4.4 10.2L7 9.4l-4.4 2.7z',
+		smollm: 'M7 2.8a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4zM7 5.9a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2z',
+	};
+
 	/** Shapes that mean the thing itself are filled, as in the Blueprint's entry and throw glyphs. */
 	const FILLED = new Set(['stop', 'send']);
+
+	/**
+	 * The product's own mark, the same goose as the view icon: line art with a filled eye, drawn on
+	 * the 24 grid it was designed on rather than squeezed onto the 14 the other glyphs use.
+	 */
+	function nexusMark() {
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('class', 'glyph');
+		svg.setAttribute('viewBox', '0 0 24 24');
+		svg.setAttribute('aria-hidden', 'true');
+		for (const d of [
+			'M13.6 5.2C9.8 3.2 4.9 5 4 9c-.7 3.2 1.3 6.1 4.3 6.8l.9 5.4',
+			'M14 7.2l8.2 3-6.8 2.4c-1 1.8-3.4 3-6 2.8',
+		]) {
+			const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+			path.setAttribute('d', d);
+			path.setAttribute('fill', 'none');
+			path.setAttribute('stroke', 'currentColor');
+			path.setAttribute('stroke-width', '1.6');
+			path.setAttribute('stroke-linecap', 'round');
+			path.setAttribute('stroke-linejoin', 'round');
+			svg.appendChild(path);
+		}
+		const eye = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+		eye.setAttribute('cx', '10.9');
+		eye.setAttribute('cy', '8.3');
+		eye.setAttribute('r', '1.35');
+		eye.setAttribute('fill', 'currentColor');
+		svg.appendChild(eye);
+		return svg;
+	}
 
 	function glyph(name, extraClass) {
 		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -81,6 +132,23 @@
 		const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
 		path.setAttribute('d', GLYPHS[name] || GLYPHS.general);
 		path.setAttribute('fill', FILLED.has(name) ? 'currentColor' : 'none');
+		path.setAttribute('stroke', 'currentColor');
+		path.setAttribute('stroke-width', '1.5');
+		path.setAttribute('stroke-linecap', 'round');
+		path.setAttribute('stroke-linejoin', 'round');
+		svg.appendChild(path);
+		return svg;
+	}
+
+	/** The mark of whoever made a model, falling back to the shape that means "a model". */
+	function familyGlyph(face, extraClass) {
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('class', `glyph${extraClass ? ` ${extraClass}` : ''}`);
+		svg.setAttribute('viewBox', '0 0 14 14');
+		svg.setAttribute('aria-hidden', 'true');
+		const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+		path.setAttribute('d', FAMILIES[face && face.family] || GLYPHS.general);
+		path.setAttribute('fill', 'none');
 		path.setAttribute('stroke', 'currentColor');
 		path.setAttribute('stroke-width', '1.5');
 		path.setAttribute('stroke-linecap', 'round');
@@ -418,6 +486,9 @@
 	 * conversation out again.
 	 */
 	function begin(message) {
+		if (messages.length === 0) {
+			setTitle(message.text);
+		}
 		messages.push({ role: 'user', text: message.text, attached: [] });
 		messages.push({ role: 'assistant', text: '', blocks: [], model: message.model });
 		document.body.classList.remove('is-empty');
@@ -538,7 +609,7 @@
 		} else {
 			// The name is allowed to be cut; what comes after it never is. Between two installed
 			// variants of one model that is the only part that tells them apart.
-			modelButton.append(glyph(face.purpose), text('model-name', face.title));
+			modelButton.append(familyGlyph(face), text('model-name', face.title));
 			const tag = face.tag && face.tag !== 'latest' ? face.tag : face.parameters;
 			if (tag) {
 				modelButton.append(text('model-tag', tag));
@@ -570,7 +641,7 @@
 			button.type = 'button';
 			button.setAttribute('role', 'option');
 			button.setAttribute('aria-selected', String(model.name === current));
-			button.append(glyph(model.purpose));
+			button.append(familyGlyph(model));
 
 			const main = document.createElement('div');
 			main.className = 'model-main';
@@ -652,6 +723,96 @@
 		}
 	});
 
+	// --- what was said before -------------------------------------------------------------------------------
+
+	const historyPanel = $('history-panel');
+	const historyList = $('history-list');
+	const historyButton = $('history');
+
+	/** How long ago, in the terms a person would use rather than a date nobody reads. */
+	function when(at) {
+		const seconds = Math.max(0, (Date.now() - at) / 1000);
+		if (seconds < 90) { return 'just now'; }
+		const minutes = seconds / 60;
+		if (minutes < 60) { return `${Math.round(minutes)} min ago`; }
+		const hours = minutes / 60;
+		if (hours < 24) { return `${Math.round(hours)} h ago`; }
+		const days = Math.round(hours / 24);
+		return days === 1 ? 'yesterday' : `${days} days ago`;
+	}
+
+	function drawHistory(items, currentId) {
+		historyList.replaceChildren();
+		$('history-empty').hidden = items.length > 0;
+		for (const item of items) {
+			const row = document.createElement('li');
+			row.className = `history-row${item.id === currentId ? ' is-current' : ''}`;
+
+			const open = document.createElement('button');
+			open.className = 'history-open';
+			open.type = 'button';
+			open.title = item.title;
+			open.append(text('history-title', item.title));
+			open.append(text('history-when', `${when(item.updatedAt)} · ${item.exchanges} question${item.exchanges === 1 ? '' : 's'}`));
+			open.addEventListener('click', () => {
+				closeHistory();
+				vscode.postMessage({ type: 'open', id: item.id });
+			});
+
+			const forget = document.createElement('button');
+			forget.className = 'ghost history-forget';
+			forget.type = 'button';
+			forget.title = 'Forget this conversation';
+			forget.setAttribute('aria-label', `Forget ${item.title}`);
+			forget.append(glyph('close'));
+			forget.addEventListener('click', event => {
+				event.stopPropagation();
+				vscode.postMessage({ type: 'forget', id: item.id });
+			});
+
+			row.append(open, forget);
+			historyList.append(row);
+		}
+	}
+
+	function openHistory() {
+		historyPanel.hidden = false;
+		historyButton.setAttribute('aria-expanded', 'true');
+		vscode.postMessage({ type: 'history' });
+		/** @type {HTMLElement} */ (historyList.querySelector('.history-open'))?.focus();
+	}
+
+	function closeHistory() {
+		historyPanel.hidden = true;
+		historyButton.setAttribute('aria-expanded', 'false');
+	}
+
+	historyButton.addEventListener('click', () => historyPanel.hidden ? openHistory() : closeHistory());
+	$('new-chat').addEventListener('click', () => {
+		closeHistory();
+		vscode.postMessage({ type: 'clear' });
+	});
+	historyPanel.addEventListener('keydown', event => {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			closeHistory();
+			historyButton.focus();
+		}
+	});
+	document.addEventListener('pointerdown', event => {
+		const target = /** @type {Node} */ (event.target);
+		if (!historyPanel.hidden && !historyPanel.contains(target) && !historyButton.contains(target)) {
+			closeHistory();
+		}
+	}, true);
+
+	/** What this conversation is called: its first question, or nothing yet. */
+	function setTitle(text) {
+		const title = (text || '').replace(/\s+/g, ' ').trim();
+		$('chat-title').textContent = title || 'New chat';
+		$('chat-title').title = title || 'New chat';
+	}
+
 	// --- installing ---------------------------------------------------------------------------------------
 
 	const SUGGESTIONS = [
@@ -708,6 +869,8 @@
 	sendButton.append(glyph('send'));
 	stopButton.append(glyph('stop'), document.createTextNode('Stop'));
 	toBottom.append(glyph('down'));
+	$('history').append(glyph('clock'));
+	$('new-chat').append(glyph('plus'));
 
 	$('retry').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
 	sendButton.addEventListener('click', () => ask(prompt.value));
@@ -743,6 +906,10 @@
 	 */
 	function drawStarters() {
 		const host = $('starters');
+		const mark = $('empty-mark');
+		if (!mark.firstChild) {
+			mark.append(nexusMark());
+		}
 		host.replaceChildren();
 
 		// Before the first list arrives nothing is known, and "no models" would be a lie told to
@@ -792,6 +959,7 @@
 					stats: turn.stats,
 					error: turn.error,
 				}));
+				setTitle(message.title);
 				render();
 				if (message.working && messages.length) {
 					const element = /** @type {HTMLElement} */ (transcript.querySelector('.message:last-child'));
@@ -946,10 +1114,15 @@
 				}
 				break;
 
+			case 'history':
+				drawHistory(message.items || [], message.current);
+				break;
+
 			case 'cleared':
 				messages = [];
 				live = null;
 				setWorking(false);
+				setTitle('');
 				render();
 				save();
 				say('', false);

@@ -146,11 +146,11 @@ own foreground colour instead of arriving white on a light background. It sits b
 and never moves: it is the ground this panel is written on, not an illustration of anything. */
 #watermark {
 	position: absolute;
-	/* Hung off the edge by a fixed amount, not a share of the width: on a panel dragged out to a
-	full window a percentage puts the whole bird outside the panel. */
-	right: -36px;
-	bottom: 24px;
-	width: min(78cqw, 320px);
+	/* Centred: the bird is the ground the panel is written on, not a sticker in a corner. */
+	left: 50%;
+	top: 50%;
+	transform: translate(-50%, -50%);
+	width: min(86cqw, 360px);
 	aspect-ratio: 1;
 	background: var(--vscode-foreground);
 	opacity: 0.045;
@@ -176,6 +176,127 @@ body.vscode-light #watermark {
 invisible or noise. */
 body.vscode-high-contrast #watermark {
 	display: none;
+}
+
+/* --- the bar ---------------------------------------------------------------------------------- */
+
+/* One row, 26px, and it earns it: which conversation this is, and the way to another one. The
+title takes whatever is left after the two buttons rather than pushing them off the panel. */
+#bar {
+	position: relative;
+	z-index: 2;
+	display: flex;
+	align-items: center;
+	gap: var(--s-1);
+	flex: 0 0 auto;
+	height: 26px;
+	padding: 0 var(--s-3) 0 var(--s-5);
+}
+
+#chat-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: 0.85em;
+	font-weight: 600;
+	color: var(--muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+body.is-empty #chat-title {
+	font-weight: 400;
+}
+
+#history-panel {
+	position: absolute;
+	left: var(--s-5);
+	right: var(--s-5);
+	top: 26px;
+	z-index: 6;
+	display: flex;
+	flex-direction: column;
+	max-height: min(420px, 70%);
+	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+	overflow: hidden;
+}
+
+#history-list {
+	margin: 0;
+	padding: var(--s-2);
+	list-style: none;
+	overflow-y: auto;
+}
+
+.history-row {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	width: 100%;
+	border-radius: var(--r-small);
+}
+
+.history-row:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.history-row.is-current {
+	background: var(--vscode-list-activeSelectionBackground, var(--raised-hover));
+	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+}
+
+.history-open {
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: var(--s-2) var(--s-3);
+	background: transparent;
+	border: none;
+	border-radius: var(--r-small);
+	text-align: left;
+}
+
+.history-title {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.history-when {
+	display: block;
+	font-size: 0.82em;
+	color: var(--muted);
+}
+
+.history-row.is-current .history-when {
+	color: inherit;
+	opacity: 0.75;
+}
+
+/* Only on the row the pointer is on, or the one holding focus: a column of crosses down the side
+of a list of conversations reads as a list of things to delete. */
+.history-forget {
+	flex: 0 0 auto;
+	margin-right: var(--s-2);
+	opacity: 0;
+}
+
+.history-row:hover .history-forget,
+.history-forget:focus-visible {
+	opacity: 0.6;
+}
+
+.history-forget:hover {
+	opacity: 1;
+}
+
+#history-empty {
+	padding: var(--s-4) var(--s-5);
+	font-size: 0.9em;
+	line-height: 1.45;
 }
 
 /* --- the empty and offline screens ----------------------------------------------------------- */
@@ -207,6 +328,21 @@ body.is-offline #to-bottom {
 
 .screen-inner {
 	max-width: 300px;
+}
+
+/* The mark itself, at full strength, above the heading. The one behind the panel is the ground;
+this one is the product signing what it is about to say. */
+#empty-mark {
+	display: flex;
+	justify-content: center;
+	margin-bottom: var(--s-4);
+	color: var(--vscode-foreground);
+	opacity: 0.85;
+}
+
+#empty-mark .glyph {
+	width: 34px;
+	height: 34px;
 }
 
 .screen h2 {
