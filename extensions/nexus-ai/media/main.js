@@ -676,16 +676,6 @@
 			chip.append(drop);
 			attachmentsEl.append(chip);
 		}
-
-		// A mode that changes files needs a file. Nothing open means the model is asked to edit
-		// something it has never seen, and what comes back is a guess that matches nothing - which
-		// is safe, and is also five wasted seconds nobody could explain.
-		const here = modes.find(one => one.id === mode);
-		const hasFile = attachments.some(part => part.id === 'file' && !part.off);
-		if (here && here.edits && !hasFile) {
-			attachmentsEl.hidden = false;
-			attachmentsEl.append(text('chip-note', 'No file attached - open the one you mean, or this has nothing to change.'));
-		}
 	}
 
 	// --- choosing a model ------------------------------------------------------------------------------------
@@ -810,7 +800,6 @@
 		vscode.postMessage({ type: 'mode', id });
 		drawMode();
 		drawModes();
-		drawAttachments();
 		closeModes();
 		const here = modes.find(one => one.id === id);
 		if (here) {

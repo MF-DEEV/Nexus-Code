@@ -511,7 +511,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.stream = { reply: '', blocks: [] };
 
 		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 12000);
-		const context = attachments.length > 0 ? await gatherContext(budget, attachments) : undefined;
+		// Always asked, even with every chip dropped and nothing open: the question itself may name
+		// the file it is about, and that is not something the editor offered - it is something the
+		// reader wrote.
+		const context = await gatherContext(budget, attachments, text);
 		// In that moment the reader may have asked something else or started a new chat, and this
 		// question is no longer the question.
 		if (run !== this.run) {

@@ -14,10 +14,13 @@ import * as vscode from 'vscode';
 import { getBlueprintApi } from './blueprintBridge';
 import { getGraphApi } from './graphBridge';
 import { assembleContext, ContextPart, describeCode, describeFunction, describeNeighbourhood } from './pure/context';
+import { mentionsIn } from './pure/mentions';
 
 /** How the structure is divided up when there is room for all of it. */
 const FUNCTION_SHARE = 0.35;
 const WORKSPACE_SHARE = 0.15;
+/** Each file the question named. Named files are the subject, so they get the largest share. */
+const MENTION_SHARE = 0.5;
 
 /**
  * Long enough for an answer that is already computed, short enough that nobody waits on it. The
@@ -25,6 +28,15 @@ const WORKSPACE_SHARE = 0.15;
  * to block on that, so a slow answer is simply left out of this message and ready for the next.
  */
 const GRAPH_PATIENCE_MS = 1500;
+
+/**
+ * A name that matches this many files is not a reference to one of them. Two is already generous -
+ * `index.ts` in a real workspace is a hundred - and the reader gets told which were read either way.
+ */
+const MOST_MATCHES = 2;
+
+/** Never; not even where a question names one. Reading it wastes the whole message. */
+const NEVER = '{**/node_modules/**,**/.git/**,**/out/**,**/dist/**,**/.build/**}';
 
 export interface GatheredContext {
 	readonly text: string;
@@ -93,6 +105,50 @@ async function workspacePart(editor: vscode.TextEditor, budget: number): Promise
 }
 
 /**
+ * The files the question named, read from the workspace rather than from whatever is open. This is
+ * what makes "in src/checkout.ts, do X" work with nothing open at all: naming a file is the
+ * plainest way to say which one you mean, and it was being ignored.
+ *
+ * A name that matches nothing contributes nothing, which is the same failure everything else here
+ * has. What was read is named on the message afterwards, as always.
+ */
+async function mentionedParts(question: string, budget: number): Promise<ContextPart[]> {
+	const names = mentionsIn(question);
+	if (names.length === 0 || !vscode.workspace.workspaceFolders?.length) {
+		return [];
+	}
+
+	const parts: ContextPart[] = [];
+	const seen = new Set<string>();
+	for (const name of names) {
+		const pattern = name.includes('/') ? `**/${name}` : `**/${name}`;
+		const found = await withinTime(
+			Promise.resolve(vscode.workspace.findFiles(pattern, NEVER, MOST_MATCHES + 1)),
+			GRAPH_PATIENCE_MS) ?? [];
+		if (found.length === 0 || found.length > MOST_MATCHES) {
+			continue;
+		}
+		for (const uri of found) {
+			const relative = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+			if (seen.has(relative)) {
+				continue;
+			}
+			seen.add(relative);
+			try {
+				const document = await vscode.workspace.openTextDocument(uri);
+				parts.push({
+					title: relative,
+					body: describeCode(relative, document.languageId, document.getText(), budget),
+				});
+			} catch {
+				// Unreadable, binary, or gone since the search. Nothing to say about it.
+			}
+		}
+	}
+	return parts;
+}
+
+/**
  * What the editor would hand over if a message were sent right now. Cheap enough to run on every
  * cursor move: it asks the same two extensions, but only for the names of things, so the panel can
  * show what is on offer before anything is sent instead of reporting it afterwards.
@@ -145,12 +201,22 @@ async function functionName(editor: vscode.TextEditor): Promise<string | undefin
  * `wanted` is the set of parts the reader left attached. A part they dropped is not gathered at
  * all, rather than gathered and discarded, so dropping the file is also what makes the message fast.
  */
-export async function gatherContext(budget: number, wanted?: readonly string[]): Promise<GatheredContext | undefined> {
+export async function gatherContext(budget: number, wanted?: readonly string[], question?: string): Promise<GatheredContext | undefined> {
 	const editor = vscode.window.activeTextEditor;
-	if (!editor) {
-		return undefined;
-	}
 	const asked = (id: string) => !wanted || wanted.includes(id);
+
+	// First, because it is the file the question is about. It is not one of the chips: a chip is
+	// something the editor offered, and this is something the reader wrote. Nothing to opt into.
+	const named = question ? await mentionedParts(question, Math.floor(budget * MENTION_SHARE)) : [];
+
+	// Nothing open and nothing named: there is no context, which is different from an empty one.
+	if (!editor) {
+		if (named.length === 0) {
+			return undefined;
+		}
+		const only = assembleContext(named, budget);
+		return only.text === '' ? undefined : { text: `Context:\n${only.text}`, included: only.included };
+	}
 
 	const selection = editor.selection;
 	const usingSelection = !selection.isEmpty && asked('selection');
@@ -159,7 +225,7 @@ export async function gatherContext(budget: number, wanted?: readonly string[]):
 	// has no relative name, and a line of temp directories tells the reader nothing.
 	const shortName = fileName.length > 40 ? fileName.split(/[\\/]/).pop() ?? fileName : fileName;
 
-	const parts: ContextPart[] = [];
+	const parts: ContextPart[] = [...named];
 	// A selection is a deliberate act: the reader is pointing at something, so it goes first and
 	// the structure around it only fills whatever room is left.
 	if (usingSelection) {
