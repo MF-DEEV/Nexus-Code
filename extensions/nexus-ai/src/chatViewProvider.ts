@@ -159,7 +159,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		await this.sendStatusAndModels();
 	}
 
-	/** Starts a new conversation. Reachable from the view's title bar, where a toolbar would be. */
+	/** Starts a new conversation. The panel's own bar calls this; so does the command palette. */
 	newChat(): void {
 		this.chatAbort?.abort();
 		this.run++;

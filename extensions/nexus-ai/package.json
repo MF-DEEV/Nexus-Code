@@ -77,20 +77,6 @@
         "icon": "$(add)"
       }
     ],
-    "menus": {
-      "view/title": [
-        {
-          "command": "nexusAi.newChat",
-          "when": "view == nexusAi.chat",
-          "group": "navigation@1"
-        },
-        {
-          "command": "nexusAi.refreshModels",
-          "when": "view == nexusAi.chat",
-          "group": "navigation@2"
-        }
-      ]
-    },
     "configuration": {
       "title": "Nexus AI",
       "properties": {

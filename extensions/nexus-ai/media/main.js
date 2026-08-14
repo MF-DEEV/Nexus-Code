@@ -667,6 +667,10 @@
 		modelButton.setAttribute('aria-expanded', 'true');
 		pickerSearch.value = '';
 		drawPicker();
+		// Ask again on the way in. A model pulled in a terminal, or Ollama started after the panel
+		// opened, is otherwise invisible until the view is reloaded - which is what a Refresh button
+		// in the title bar was for, and nobody should have to know that.
+		vscode.postMessage({ type: 'refresh' });
 		// With nothing installed there is nothing to filter; the field that matters is the one that
 		// installs something.
 		(models.length === 0 ? installName : pickerSearch).focus();
