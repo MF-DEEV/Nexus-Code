@@ -123,6 +123,27 @@ suite('Nexus AI - Ollama provider', () => {
 		assert.deepStrictEqual(tokens, ['hello', 'zażółć', '!']);
 	});
 
+	// What the reader is shown after a reply lands. Every one of these is measured by the server or
+	// left out - a machine running its own model is the whole point, so these must never be guessed.
+	test('the final chunk carries what the answer cost, in milliseconds', async () => {
+		const { fetch } = recordingFetch([ndjsonResponse([
+			'{"message":{"content":"hi"}}\n',
+			'{"done":true,"total_duration":2500000000,"load_duration":400000000,"prompt_eval_count":812,"eval_count":128,"eval_duration":1600000000}\n',
+		])]);
+
+		const stats = await new OllamaProvider(UNROUTABLE, fetch).chat('m', [], () => { }, new AbortController().signal);
+
+		assert.deepStrictEqual(stats, { promptTokens: 812, replyTokens: 128, replyMs: 1600, totalMs: 2500, loadMs: 400 });
+	});
+
+	test('a server that measured nothing reports nothing rather than zeroes', async () => {
+		const { fetch } = recordingFetch([ndjsonResponse(['{"message":{"content":"hi"}}\n', '{"done":true}\n'])]);
+
+		const stats = await new OllamaProvider(UNROUTABLE, fetch).chat('m', [], () => { }, new AbortController().signal);
+
+		assert.deepStrictEqual(stats, { promptTokens: undefined, replyTokens: undefined, replyMs: undefined, totalMs: undefined, loadMs: undefined });
+	});
+
 	test('a stream cut mid-object ends the answer instead of throwing', async () => {
 		const { fetch } = recordingFetch([ndjsonResponse(['{"message":{"content":"partial"}}\n', '{"message":{"con'])]);
 

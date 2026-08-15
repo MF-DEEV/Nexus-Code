@@ -14,10 +14,13 @@ import * as vscode from 'vscode';
 import { getBlueprintApi } from './blueprintBridge';
 import { getGraphApi } from './graphBridge';
 import { assembleContext, ContextPart, describeCode, describeFunction, describeNeighbourhood } from './pure/context';
+import { mentionsIn } from './pure/mentions';
 
 /** How the structure is divided up when there is room for all of it. */
 const FUNCTION_SHARE = 0.35;
 const WORKSPACE_SHARE = 0.15;
+/** Each file the question named. Named files are the subject, so they get the largest share. */
+const MENTION_SHARE = 0.5;
 
 /**
  * Long enough for an answer that is already computed, short enough that nobody waits on it. The
@@ -26,10 +29,32 @@ const WORKSPACE_SHARE = 0.15;
  */
 const GRAPH_PATIENCE_MS = 1500;
 
+/**
+ * A name that matches this many files is not a reference to one of them. Two is already generous -
+ * `index.ts` in a real workspace is a hundred - and the reader gets told which were read either way.
+ */
+const MOST_MATCHES = 2;
+
+/** Never; not even where a question names one. Reading it wastes the whole message. */
+const NEVER = '{**/node_modules/**,**/.git/**,**/out/**,**/dist/**,**/.build/**}';
+
 export interface GatheredContext {
 	readonly text: string;
 	/** What was attached, for showing the reader rather than leaving them to guess. */
 	readonly included: readonly string[];
+	/**
+	 * What would not fit. Said out loud, because a file left out of an edit request is the whole
+	 * difference between an edit that lands and one that quotes lines from nowhere.
+	 */
+	readonly dropped: readonly string[];
+}
+
+/** One thing the editor is offering to hand over, named before it is handed over. */
+export interface OfferedPart {
+	/** Steady across cursor moves, so a part the reader dropped stays dropped. */
+	readonly id: 'selection' | 'function' | 'workspace' | 'file';
+	readonly label: string;
+	readonly detail: string;
 }
 
 function withinTime<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
@@ -85,21 +110,160 @@ async function workspacePart(editor: vscode.TextEditor, budget: number): Promise
 }
 
 /**
+ * The files the question named, read from the workspace rather than from whatever is open. This is
+ * what makes "in src/checkout.ts, do X" work with nothing open at all: naming a file is the
+ * plainest way to say which one you mean, and it was being ignored.
+ *
+ * A name that matches nothing contributes nothing, which is the same failure everything else here
+ * has. What was read is named on the message afterwards, as always.
+ */
+async function mentionedParts(question: string, budget: number): Promise<ContextPart[]> {
+	const names = mentionsIn(question);
+	if (names.length === 0 || !vscode.workspace.workspaceFolders?.length) {
+		return [];
+	}
+
+	const parts: ContextPart[] = [];
+	const seen = new Set<string>();
+	for (const name of names) {
+		const pattern = name.includes('/') ? `**/${name}` : `**/${name}`;
+		const found = await withinTime(
+			Promise.resolve(vscode.workspace.findFiles(pattern, NEVER, MOST_MATCHES + 1)),
+			GRAPH_PATIENCE_MS) ?? [];
+		if (found.length === 0 || found.length > MOST_MATCHES) {
+			continue;
+		}
+		for (const uri of found) {
+			const relative = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+			if (seen.has(relative)) {
+				continue;
+			}
+			seen.add(relative);
+			try {
+				const document = await vscode.workspace.openTextDocument(uri);
+				parts.push({
+					title: relative,
+					body: describeCode(relative, document.languageId, document.getText(), budget),
+				});
+			} catch {
+				// Unreadable, binary, or gone since the search. Nothing to say about it.
+			}
+		}
+	}
+	return parts;
+}
+
+/**
+ * Files to offer while somebody is typing `@`. The same exclusions the gatherer uses, because a
+ * name that could never be read is not worth offering, and the shortest path first: the one nearest
+ * the root of the workspace is the one people mean when several files share a name.
+ */
+export async function findMentionable(query: string, most = 12): Promise<{ path: string; name: string }[]> {
+	if (!vscode.workspace.workspaceFolders?.length) {
+		return [];
+	}
+	const cleaned = query.trim().replace(/^@/, '');
+	const glob = cleaned ? `**/*${cleaned}*` : '**/*.*';
+	const found = await withinTime(
+		Promise.resolve(vscode.workspace.findFiles(glob, NEVER, most * 4)),
+		GRAPH_PATIENCE_MS) ?? [];
+
+	return found
+		.map(uri => vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/'))
+		.map(path => ({ path, name: path.split('/').pop() ?? path }))
+		.sort((a, b) => startsFirst(a.name, b.name, cleaned) || a.path.length - b.path.length || a.path.localeCompare(b.path))
+		.slice(0, most);
+}
+
+/** A name that begins with what was typed is what was meant, ahead of one that merely contains it. */
+function startsFirst(left: string, right: string, query: string): number {
+	if (!query) {
+		return 0;
+	}
+	const lower = query.toLowerCase();
+	const a = left.toLowerCase().startsWith(lower) ? 0 : 1;
+	const b = right.toLowerCase().startsWith(lower) ? 0 : 1;
+	return a - b;
+}
+
+/**
+ * What the editor would hand over if a message were sent right now. Cheap enough to run on every
+ * cursor move: it asks the same two extensions, but only for the names of things, so the panel can
+ * show what is on offer before anything is sent instead of reporting it afterwards.
+ */
+export async function previewContext(): Promise<OfferedPart[]> {
+	const editor = vscode.window.activeTextEditor;
+	if (!editor) {
+		return [];
+	}
+	const fileName = vscode.workspace.asRelativePath(editor.document.uri, false);
+	// A file opened without a folder around it has no relative name, so asRelativePath hands back
+	// the whole path - which on a chip in a 282px panel is a row of temp directories and no name.
+	const shortName = fileName.length > 40 ? fileName.split(/[\\/]/).pop() ?? fileName : fileName;
+	const parts: OfferedPart[] = [];
+
+	if (!editor.selection.isEmpty) {
+		const lines = editor.selection.end.line - editor.selection.start.line + 1;
+		parts.push({ id: 'selection', label: 'selection', detail: `${lines} selected line${lines === 1 ? '' : 's'} of ${fileName}` });
+	}
+
+	const fn = await functionName(editor);
+	if (fn) {
+		parts.push({ id: 'function', label: `${fn}()`, detail: 'the steps of the function the cursor is in' });
+	}
+	parts.push({ id: 'workspace', label: 'workspace', detail: 'which files this one reaches, and which reach it' });
+	if (editor.selection.isEmpty) {
+		parts.push({ id: 'file', label: shortName, detail: `the source of ${fileName}` });
+	}
+	return parts;
+}
+
+/** The name of the function the cursor is in, or nothing where the drawing is not available. */
+async function functionName(editor: vscode.TextEditor): Promise<string | undefined> {
+	const api = await getBlueprintApi();
+	if (typeof api === 'string') {
+		return undefined;
+	}
+	const blueprints = await withinTime(api.read(editor.document.uri.toString()), GRAPH_PATIENCE_MS);
+	const line = editor.selection.active.line + 1;
+	return blueprints
+		?.filter(blueprint => blueprint.startLine <= line && line <= blueprint.endLine)
+		.sort((a, b) => (a.endLine - a.startLine) - (b.endLine - b.startLine))[0]?.name;
+}
+
+/**
  * Everything worth telling the assistant about what is on screen, in the order it is worth having:
  * the shape of the function first, then where the file sits, then the source itself. The source is
  * last because it is the part the model can least afford and most easily half-reads.
+ *
+ * `wanted` is the set of parts the reader left attached. A part they dropped is not gathered at
+ * all, rather than gathered and discarded, so dropping the file is also what makes the message fast.
  */
-export async function gatherContext(budget: number): Promise<GatheredContext | undefined> {
+export async function gatherContext(budget: number, wanted?: readonly string[], question?: string): Promise<GatheredContext | undefined> {
 	const editor = vscode.window.activeTextEditor;
+	const asked = (id: string) => !wanted || wanted.includes(id);
+
+	// First, because it is the file the question is about. It is not one of the chips: a chip is
+	// something the editor offered, and this is something the reader wrote. Nothing to opt into.
+	const named = question ? await mentionedParts(question, Math.floor(budget * MENTION_SHARE)) : [];
+
+	// Nothing open and nothing named: there is no context, which is different from an empty one.
 	if (!editor) {
-		return undefined;
+		if (named.length === 0) {
+			return undefined;
+		}
+		const only = assembleContext(named, budget);
+		return only.text === '' ? undefined : { text: `Context:\n${only.text}`, included: only.included, dropped: only.dropped };
 	}
 
 	const selection = editor.selection;
-	const usingSelection = !selection.isEmpty;
+	const usingSelection = !selection.isEmpty && asked('selection');
 	const fileName = vscode.workspace.asRelativePath(editor.document.uri, false);
+	// What this part is called on the message afterwards. A file opened with no folder around it
+	// has no relative name, and a line of temp directories tells the reader nothing.
+	const shortName = fileName.length > 40 ? fileName.split(/[\\/]/).pop() ?? fileName : fileName;
 
-	const parts: ContextPart[] = [];
+	const parts: ContextPart[] = [...named];
 	// A selection is a deliberate act: the reader is pointing at something, so it goes first and
 	// the structure around it only fills whatever room is left.
 	if (usingSelection) {
@@ -110,8 +274,8 @@ export async function gatherContext(budget: number): Promise<GatheredContext | u
 	}
 
 	const structural = await Promise.all([
-		functionPart(editor, Math.floor(budget * FUNCTION_SHARE)),
-		workspacePart(editor, Math.floor(budget * WORKSPACE_SHARE)),
+		asked('function') ? functionPart(editor, Math.floor(budget * FUNCTION_SHARE)) : undefined,
+		asked('workspace') ? workspacePart(editor, Math.floor(budget * WORKSPACE_SHARE)) : undefined,
 	]);
 	for (const part of structural) {
 		if (part) {
@@ -119,9 +283,9 @@ export async function gatherContext(budget: number): Promise<GatheredContext | u
 		}
 	}
 
-	if (!usingSelection) {
+	if (!usingSelection && asked('file')) {
 		parts.push({
-			title: fileName,
+			title: shortName,
 			body: describeCode(fileName, editor.document.languageId, editor.document.getText(), budget),
 		});
 	}
@@ -130,5 +294,5 @@ export async function gatherContext(budget: number): Promise<GatheredContext | u
 	if (assembled.text === '') {
 		return undefined;
 	}
-	return { text: `Context:\n${assembled.text}`, included: assembled.included };
+	return { text: `Context:\n${assembled.text}`, included: assembled.included, dropped: assembled.dropped };
 }

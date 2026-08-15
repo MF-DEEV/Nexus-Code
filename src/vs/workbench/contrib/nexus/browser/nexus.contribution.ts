@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/nodeCode.css';
+import './media/inlineEdit.css';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { EditorAction, EditorContributionInstantiation, registerEditorAction, registerEditorContribution, ServicesAccessor } from '../../../../editor/browser/editorExtensions.js';
@@ -11,6 +12,12 @@ import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.j
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { localize2 } from '../../../../nls.js';
 import { NodeCodeController } from './nodeCodeController.js';
+import { NexusInlineEditController, NEXUS_INLINE_EDIT_VISIBLE } from './inlineEditController.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
+import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
+import { URI } from '../../../../base/common/uri.js';
+import { Range } from '../../../../editor/common/core/range.js';
+import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import './nodeCodeCommands.js';
 
 class TurnSelectionIntoNodeAction extends EditorAction {
@@ -37,6 +44,67 @@ class TurnSelectionIntoNodeAction extends EditorAction {
 	}
 }
 
+/**
+ * A change proposed by Nexus AI, shown where it lands. NEXUS PATCH: the panel used to draw the
+ * proposal in a webview and leave the file untouched, which tells you what a model wants to do but
+ * not what it looks like between the lines already there.
+ */
+class AcceptInlineEditAction extends EditorAction {
+
+	constructor() {
+		super({
+			id: 'nexus.inlineEdit.accept',
+			label: localize2('nexus.inlineEdit.accept', "Accept Nexus AI Change"),
+			precondition: ContextKeyExpr.and(NEXUS_INLINE_EDIT_VISIBLE),
+			kbOpts: {
+				kbExpr: EditorContextKeys.editorTextFocus,
+				primary: KeyMod.Alt | KeyCode.Enter,
+				weight: KeybindingWeight.EditorContrib + 10,
+			},
+		});
+	}
+
+	run(_accessor: ServicesAccessor, editor: ICodeEditor): void {
+		NexusInlineEditController.get(editor)?.accept();
+	}
+}
+
+class RejectInlineEditAction extends EditorAction {
+
+	constructor() {
+		super({
+			id: 'nexus.inlineEdit.reject',
+			label: localize2('nexus.inlineEdit.reject', "Reject Nexus AI Change"),
+			precondition: ContextKeyExpr.and(NEXUS_INLINE_EDIT_VISIBLE),
+			kbOpts: {
+				kbExpr: EditorContextKeys.editorTextFocus,
+				primary: KeyMod.Shift | KeyMod.Alt | KeyCode.Backspace,
+				weight: KeybindingWeight.EditorContrib + 10,
+			},
+		});
+	}
+
+	run(_accessor: ServicesAccessor, editor: ICodeEditor): void {
+		NexusInlineEditController.get(editor)?.reject();
+	}
+}
+
+/**
+ * How the extension asks for one. The range is worked out there, against the document as it is at
+ * that moment, so nothing here has to search for anything.
+ */
+CommandsRegistry.registerCommand('nexus.inlineEdit.propose', async (accessor, resource: string, range: [number, number, number, number], replacement: string) => {
+	const editorService = accessor.get(ICodeEditorService);
+	const uri = URI.parse(resource);
+	const editor = editorService.listCodeEditors().find(one => one.getModel()?.uri.toString() === uri.toString());
+	const controller = editor ? NexusInlineEditController.get(editor) : undefined;
+	if (!controller) {
+		return false;
+	}
+	controller.propose(new Range(range[0], range[1], range[2], range[3]), replacement);
+	return true;
+});
+
 class ToggleNodeAction extends EditorAction {
 
 	constructor() {
@@ -61,5 +129,8 @@ class ToggleNodeAction extends EditorAction {
 }
 
 registerEditorContribution(NodeCodeController.ID, NodeCodeController, EditorContributionInstantiation.AfterFirstRender);
+registerEditorContribution(NexusInlineEditController.ID, NexusInlineEditController, EditorContributionInstantiation.Lazy);
 registerEditorAction(TurnSelectionIntoNodeAction);
 registerEditorAction(ToggleNodeAction);
+registerEditorAction(AcceptInlineEditAction);
+registerEditorAction(RejectInlineEditAction);

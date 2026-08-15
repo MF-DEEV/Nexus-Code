@@ -198,6 +198,61 @@ function unwrapAwait(expression: ts.Expression): { expression: ts.Expression; aw
 		: { expression, awaited: false };
 }
 
+/**
+ * What a statement is really doing, with the wrappings that say nothing about it taken off. `void`
+ * is a call whose result is deliberately dropped, and brackets around a destructuring assignment
+ * are only there to stop the line starting with a brace. Measured over 9949 real functions, those
+ * two accounted for 151 of the 245 statements this file could not draw.
+ */
+function peel(expression: ts.Expression): { expression: ts.Expression; awaited: boolean } {
+	let current = expression;
+	let awaited = false;
+	for (; ;) {
+		if (ts.isParenthesizedExpression(current)) {
+			current = current.expression;
+		} else if (ts.isVoidExpression(current)) {
+			current = current.expression;
+		} else if (ts.isAwaitExpression(current)) {
+			current = current.expression;
+			awaited = true;
+		} else {
+			return { expression: current, awaited };
+		}
+	}
+}
+
+/**
+ * What a statement is called. SyntaxKind's reverse lookup hands back whichever name was declared
+ * last against that number, so a `debugger;` would tell the reader it is "a LastStatement".
+ */
+function kindName(kind: ts.SyntaxKind): string {
+	switch (kind) {
+		case ts.SyntaxKind.DebuggerStatement: return 'DebuggerStatement';
+		case ts.SyntaxKind.VariableStatement: return 'VariableStatement';
+		default: return ts.SyntaxKind[kind];
+	}
+}
+
+/** The name a declaration introduces, where it has one written down. */
+function declaredName(statement: ts.Statement): string | undefined {
+	if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) {
+		return statement.name?.text;
+	}
+	if (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isEnumDeclaration(statement)) {
+		return statement.name.text;
+	}
+	return undefined;
+}
+
+/** What a declaration is called on the box, since `declare` alone would say nothing. */
+function declaredWhat(statement: ts.Statement): string {
+	if (ts.isFunctionDeclaration(statement)) { return 'function'; }
+	if (ts.isClassDeclaration(statement)) { return 'class'; }
+	if (ts.isInterfaceDeclaration(statement)) { return 'interface'; }
+	if (ts.isEnumDeclaration(statement)) { return 'enum'; }
+	return 'type';
+}
+
 /** A call becomes one node whose arguments are input pins and whose result is an output pin. */
 function emitCall(builder: Builder, call: ts.CallExpression, statement: ts.Statement, resultName: string | undefined, awaited: boolean): BlueprintNode {
 	const id = builder.nextId('n');
@@ -321,8 +376,17 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 					: emitOpaque(builder, statement, 'a declaration binding no plain names');
 			}
 
+		} else if (ts.isVariableStatement(statement)) {
+			// Several names introduced in one statement: one node handing all of them out. Their
+			// initialisers get no pins of their own - a pin has to name exactly the bytes it would
+			// rewrite, and there is no one place here that means "the value".
+			const names = statement.declarationList.declarations.flatMap(declaration => boundNames(declaration.name));
+			emitted = names.length
+				? emitSet(builder, statement, names.join(', ').slice(0, PIN_LABEL_LENGTH), names, undefined)
+				: emitOpaque(builder, statement, 'a declaration binding no plain names');
+
 		} else if (ts.isExpressionStatement(statement)) {
-			const { expression, awaited } = unwrapAwait(statement.expression);
+			const { expression, awaited } = peel(statement.expression);
 			if (ts.isCallExpression(expression)) {
 				emitted = emitCall(builder, expression, statement, undefined, awaited);
 			} else if (ts.isBinaryExpression(expression) && isAssignment(expression.operatorToken.kind)) {
@@ -341,8 +405,41 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 					outputs: [execPin('out')],
 					span: builder.spanOf(statement),
 				});
+			} else if (ts.isDeleteExpression(expression)) {
+				// Taking a property off an object is a write like any other, and the thing being
+				// taken off is the one part of it worth having as a pin.
+				const id = builder.nextId('n');
+				emitted = builder.add({
+					id,
+					kind: 'call',
+					title: 'delete',
+					inputs: [execPin('in'), builder.valuePin('target', expression.expression)],
+					outputs: [execPin('out')],
+					span: builder.spanOf(statement),
+				});
+				builder.connectData(expression.expression, { node: id, pin: 'target' });
+
+			} else if (ts.isYieldExpression(expression)) {
+				const id = builder.nextId('n');
+				const value = expression.expression;
+				emitted = builder.add({
+					id,
+					kind: 'yield',
+					title: expression.asteriskToken ? 'yield each' : 'yield',
+					inputs: [execPin('in'), ...(value ? [builder.valuePin('value', value)] : [])],
+					outputs: [execPin('out')],
+					span: builder.spanOf(statement),
+				});
+				if (value) {
+					builder.connectData(value, { node: id, pin: 'value' });
+				}
+
 			} else if (awaited) {
 				emitted = emitSet(builder, statement, `await ${builder.textOf(expression).slice(0, TITLE_LENGTH)}`, [], expression);
+			} else if (ts.isVoidExpression(statement.expression)) {
+				// `void x` where x is not a call is the idiom for "this value is deliberately not
+				// used". It reads a value and hands nothing on, which is what a set with no names is.
+				emitted = emitSet(builder, statement, `void ${builder.textOf(expression).slice(0, TITLE_LENGTH)}`, [], expression);
 			} else {
 				emitted = emitOpaque(builder, statement, 'an expression that is neither a call nor a write');
 			}
@@ -464,20 +561,49 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				span: builder.spanOf(statement),
 			});
 
-		} else if (ts.isForOfStatement(statement) || ts.isForInStatement(statement) || ts.isWhileStatement(statement) || ts.isForStatement(statement)) {
+		} else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)
+			|| ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isEnumDeclaration(statement)) {
+			// A name introduced here. A function, a class and an enum are values, so what they are
+			// called becomes an output pin and whatever uses it further down wires back to here; a
+			// type and an interface are not, and hand out nothing. The body is not drawn inside this
+			// box - a nested function is a function, and gets a drawing of its own in the picker.
+			const id = builder.nextId('n');
+			const name = declaredName(statement);
+			const value = !ts.isTypeAliasDeclaration(statement) && !ts.isInterfaceDeclaration(statement);
+			emitted = builder.add({
+				id,
+				kind: 'declare',
+				title: name ? `${declaredWhat(statement)} ${name}` : declaredWhat(statement),
+				inputs: [execPin('in')],
+				outputs: [execPin('out'), ...(name && value ? [dataPin(name, name)] : [])],
+				span: builder.spanOf(statement),
+			});
+			if (name && value) {
+				builder.produce(name, id, name);
+			}
+
+		} else if (ts.isForOfStatement(statement) || ts.isForInStatement(statement) || ts.isWhileStatement(statement)
+			|| ts.isForStatement(statement) || ts.isDoStatement(statement)) {
 			const id = builder.nextId('n');
 			const over = ts.isForOfStatement(statement) || ts.isForInStatement(statement) ? statement.expression : undefined;
+			// What keeps it going round, where the loop says so in one expression. A `for(;;)` with
+			// no condition says nothing, and neither does a for-of, which has `over` instead.
+			const condition = ts.isWhileStatement(statement) || ts.isDoStatement(statement) ? statement.expression
+				: ts.isForStatement(statement) ? statement.condition : undefined;
 			const element = loopElementName(statement);
 			emitted = builder.add({
 				id,
 				kind: 'loop',
 				title: loopTitle(statement),
-				inputs: [execPin('in'), ...(over ? [builder.valuePin('over', over)] : [])],
+				inputs: [execPin('in'), ...(over ? [builder.valuePin('over', over)] : []), ...(condition ? [builder.valuePin('while', condition)] : [])],
 				outputs: [execPin('body', 'body'), execPin('completed', 'completed'), ...(element ? [dataPin('element', element)] : [])],
 				span: builder.spanOf(statement),
 			});
 			if (over) {
 				builder.connectData(over, { node: id, pin: 'over' });
+			}
+			if (condition) {
+				builder.connectData(condition, { node: id, pin: 'while' });
 			}
 			if (element) {
 				builder.produce(element, id, 'element');
@@ -489,7 +615,7 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 			};
 
 		} else {
-			emitted = emitOpaque(builder, statement, `a ${ts.SyntaxKind[statement.kind]}`);
+			emitted = emitOpaque(builder, statement, `a ${kindName(statement.kind)}`);
 		}
 
 		// Whatever the statement turned into, the comment written against it belongs to it.
@@ -527,6 +653,7 @@ function loopTitle(statement: ts.Statement): string {
 	if (ts.isForOfStatement(statement)) { return 'for each'; }
 	if (ts.isForInStatement(statement)) { return 'for in'; }
 	if (ts.isWhileStatement(statement)) { return 'while'; }
+	if (ts.isDoStatement(statement)) { return 'do while'; }
 	return 'for';
 }
 

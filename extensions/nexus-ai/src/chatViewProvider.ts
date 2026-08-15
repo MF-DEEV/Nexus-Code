@@ -3,27 +3,119 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Nexus Code - chat webview: model picker, one-click model install, streaming chat.
+// The Nexus AI panel, from the extension's side.
+//
+// The webview draws and nothing else. What a model is called, how a reply breaks into blocks, and
+// what the editor is offering to attach are all worked out here, where they can be tested, and the
+// panel is sent the answer. That is the same split the Blueprint canvas uses, and it is what keeps
+// one set of rules from becoming two that drift.
+//
+// A reply is sent as blocks rather than as tokens. Re-reading and re-drawing a whole answer on
+// every token is quadratic and throws away the reader's text selection several times a second;
+// `changedFrom` says which block is the first to differ, and in a stream that is nearly always the
+// last one.
 
 import * as vscode from 'vscode';
-import { gatherContext } from './contextGatherer';
-import { ChatMessage, ModelProvider } from './providers/modelProvider';
+import { findMentionable, gatherContext, previewContext } from './contextGatherer';
+import { forget, remember, Remembered, titleOf } from './pure/history';
+import { EditService, EditState } from './editService';
+import { InlineReview } from './inlineReview';
+import { EditBlock } from './pure/edits';
+import { nearestRegion, retryPrompt } from './pure/retry';
+import { Block, blocksFrom, deltaFrom } from './pure/markdown';
+import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor } from './pure/modes';
+import { defaultModel, facesOf } from './pure/models';
+import { ChatMessage, CompletionStats, ModelInfo, ModelProvider } from './providers/modelProvider';
 
-/** Messages sent from the webview to the extension host. */
-type WebviewRequest =
+/** Where the reader's last choice of model is kept, so the panel opens on it next time. */
+const CHOSEN_MODEL = 'nexusAi.model';
+
+/**
+ * Past conversations, in the workspace they were about. A question about this code belongs to this
+ * project, and following someone into a different one would be the wrong kind of memory.
+ */
+const CONVERSATIONS = 'nexusAi.conversations';
+
+/** What the panel may do with an answer here. Per workspace: it is a decision about this project. */
+const MODE = 'nexusAi.mode';
+
+/**
+ * Where a reply stops whatever the model thinks. Long enough for any answer worth reading - a
+ * thousand lines of code - and short enough that a model which has started repeating itself stops
+ * rather than filling the panel until somebody notices and presses Stop.
+ */
+const MOST_REPLY_TOKENS = 4096;
+
+/** How many are kept. Beyond this the oldest goes, which is what nobody was going back to. */
+const REMEMBERED = 30;
+
+/** How often the panel is told about a growing reply. Long enough to coalesce a fast local model
+ * into one repaint a frame, short enough that nobody sees it arrive in steps. */
+const STREAM_INTERVAL_MS = 60;
+
+/** One side of one exchange, in the shape the panel draws. */
+interface Turn {
+	readonly role: 'user' | 'assistant';
+	text: string;
+	/** For a question: what the editor handed over with it, as the reader reads it. */
+	attached?: readonly string[];
+	/**
+	 * The same thing as the gatherer names it. Asking again has to send the ids: the labels are
+	 * what a person reads (`checkout()`, `src/checkout.ts`) and match nothing, so a retry that
+	 * replayed them would quietly ask the question again with no context at all.
+	 */
+	asked?: readonly string[];
+	/**
+	 * What did not fit in the budget. A file left out of an edit request is the whole difference
+	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
+	 */
+	left?: readonly string[];
+	/** Set when the reader stopped this answer, so it still says so after the panel is rebuilt. */
+	stopped?: boolean;
+	/**
+	 * For an answer that proposed changes: what became of each, by the index of its block. Kept on
+	 * the turn so a panel rebuilt after the sidebar hid it does not offer to apply something that
+	 * was applied ten minutes ago.
+	 */
+	edits?: Record<number, { state: EditState | 'proposed'; because: string; loose?: boolean }>;
+	/** For an answer: which model gave it, and what it cost. */
+	model?: string;
+	stats?: CompletionStats;
+	error?: string;
+}
+
+/** The changes an answer proposed, each with the index of the block it was written in. */
+function editsIn(text: string): { readonly at: number; readonly edit: EditBlock }[] {
+	const found: { at: number; edit: EditBlock }[] = [];
+	blocksFrom(text, { final: true }).forEach((block, at) => {
+		if (block.kind === 'edit') {
+			found.push({ at, edit: { path: block.path, search: block.search, replace: block.replace } });
+		}
+	});
+	return found;
+}
+
+/** One conversation, as it is kept between sessions. */
+type Conversation = Remembered<Turn>;
+
+type FromPanel =
 	| { type: 'ready' }
+	| { type: 'history' }
+	| { type: 'open'; id: string }
+	| { type: 'forget'; id: string }
 	| { type: 'refresh' }
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
-	| { type: 'chat'; model: string; text: string; includeContext: boolean }
-	| { type: 'stopGeneration' }
-	| { type: 'clearHistory' };
-
-const SYSTEM_PROMPT = [
-	'You are Nexus AI, the local-first coding assistant built into the Nexus Code editor.',
-	'You run entirely on the user\'s machine. Be concise and practical.',
-	'When context is attached it is the editor speaking, not the user: the steps of a function, where a file sits in the workspace, and the source. Ground your answers in it and refer to the real names in it.',
-].join(' ');
+	| { type: 'chat'; model: string; text: string; attachments: readonly string[] }
+	| { type: 'stop' }
+	| { type: 'pick'; model: string }
+	| { type: 'insert'; text: string }
+	| { type: 'retry'; index: number }
+	| { type: 'mode'; id: string }
+	| { type: 'findFiles'; query: string }
+	| { type: 'applyEdit'; index: number; block: number }
+	| { type: 'discardEdit'; index: number; block: number }
+	| { type: 'clear' };
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
 
@@ -33,209 +125,641 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private chatAbort: AbortController | undefined;
 	private pullAbort: AbortController | undefined;
 	private history: ChatMessage[] = [];
+	private readonly disposables: vscode.Disposable[] = [];
+	private model = '';
+	/** Set while a reply is arriving, so the panel is told about it at a steady rate. */
+	private stream: { reply: string; blocks: readonly Block[]; timer?: NodeJS.Timeout } | undefined;
+	/**
+	 * The conversation as the panel should draw it. Kept here rather than in the webview because a
+	 * view is destroyed the moment the sidebar hides it: without this, hiding the panel while a
+	 * reply was arriving would lose the reply, and coming back would show an empty transcript.
+	 */
+	private turns: Turn[] = [];
+	/**
+	 * Bumped by anything that makes an answer in flight no longer the answer anyone is waiting for.
+	 * A stream that finishes after that writes its result nowhere: without it, stopping a reply and
+	 * asking something else lands the first model's timings on the second question's answer.
+	 */
+	private run = 0;
+	/** A download in flight, so a rebuilt panel can show that it is still going. */
+	private pulling: string | undefined;
+	/** The file the reader was last in. `visibleTextEditors` is ordered by column, not by use. */
+	private lastEditor: vscode.TextEditor | undefined;
+	/** Which conversation is on screen. A fresh one is only written down once it has been used. */
+	private conversation = newId();
+	/**
+	 * What the panel is allowed to do with an answer. Per workspace, not per machine: whether a
+	 * model may write to these files is a decision about this project.
+	 */
+	private mode: ModeId = DEFAULT_MODE;
+	private readonly edits = new EditService();
+	/**
+	 * Proposals shown in the file itself. It reports back here when one is applied or discarded
+	 * from the editor, so the card in the panel says the same thing as the lens in the file.
+	 */
+	readonly inlineReview = new InlineReview((message, block, applied) => this.markEdit(message, block, applied
+		? { state: 'applied', because: '' }
+		: { state: 'discarded', because: '' }));
+	/**
+	 * The last list from the backend, kept for one thing: how much each model can hold at once.
+	 * Ollama defaults to 4096 tokens whatever the model is capable of, and silently throws away
+	 * everything past it - which is a file the model then quotes from memory.
+	 */
+	private installed: readonly ModelInfo[] = [];
 
 	constructor(
-		private readonly extensionUri: vscode.Uri,
+		private readonly context: vscode.ExtensionContext,
 		private readonly provider: ModelProvider,
-	) { }
+	) {
+		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
+		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
+	}
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
 		this.view = webviewView;
 		webviewView.webview.options = {
 			enableScripts: true,
-			localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media')],
+			localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media')],
 		};
-		webviewView.webview.html = this.renderHtml(webviewView.webview);
-		webviewView.webview.onDidReceiveMessage((message: WebviewRequest) => this.onMessage(message));
+		webviewView.webview.html = this.html(webviewView.webview);
+		this.disposables.push(webviewView.webview.onDidReceiveMessage((message: FromPanel) => this.receive(message)));
+
+		// What the editor is offering to attach changes as the reader moves around in it, and the
+		// panel says so before the message is sent rather than after.
+		this.lastEditor = vscode.window.activeTextEditor;
+		this.disposables.push(vscode.window.onDidChangeActiveTextEditor(editor => {
+			if (editor) {
+				this.lastEditor = editor;
+			}
+			void this.sendAttachments();
+		}));
+		this.disposables.push(vscode.window.onDidChangeTextEditorSelection(event => {
+			if (event.textEditor === vscode.window.activeTextEditor) {
+				this.sendAttachments();
+			}
+		}));
+		this.disposables.push(webviewView.onDidDispose(() => this.dispose()));
+	}
+
+	dispose(): void {
+		this.chatAbort?.abort();
+		this.pullAbort?.abort();
+		for (const disposable of this.disposables.splice(0)) {
+			disposable.dispose();
+		}
 	}
 
 	async refreshModels(): Promise<void> {
 		await this.sendStatusAndModels();
 	}
 
-	private async onMessage(message: WebviewRequest): Promise<void> {
-		switch (message.type) {
-			case 'ready':
-			case 'refresh':
-				await this.sendStatusAndModels();
-				break;
-			case 'pull':
-				await this.pullModel(message.model);
-				break;
-			case 'cancelPull':
-				this.pullAbort?.abort();
-				break;
-			case 'chat':
-				await this.chat(message.model, message.text, message.includeContext);
-				break;
-			case 'stopGeneration':
-				this.chatAbort?.abort();
-				break;
-			case 'clearHistory':
-				this.chatAbort?.abort();
-				this.history = [];
-				break;
+	/** Starts a new conversation. The panel's own bar calls this; so does the command palette. */
+	newChat(): void {
+		void this.inlineReview.clear();
+		this.chatAbort?.abort();
+		this.run++;
+		this.remember();
+		this.history = [];
+		this.turns = [];
+		this.conversation = newId();
+		this.stopStream();
+		this.post({ type: 'cleared' });
+	}
+
+	// --- what was said before ---------------------------------------------------------------------
+
+	private conversations(): Conversation[] {
+		return this.context.workspaceState.get<Conversation[]>(CONVERSATIONS, []);
+	}
+
+	/**
+	 * Writes the conversation on screen into the list, under a title taken from its first question.
+	 * An empty one is not written down: a panel opened and closed is not a conversation.
+	 */
+	private remember(): void {
+		const first = this.turns.find(turn => turn.role === 'user');
+		if (!first) {
+			return;
 		}
+		const kept = remember(this.conversations(), {
+			id: this.conversation,
+			title: titleOf(first.text),
+			updatedAt: Date.now(),
+			turns: this.turns.slice(-40),
+		}, REMEMBERED);
+		void this.context.workspaceState.update(CONVERSATIONS, kept);
+	}
+
+	private sendHistory(): void {
+		this.post({
+			type: 'history',
+			current: this.conversation,
+			items: this.conversations().map(one => ({
+				id: one.id,
+				title: one.title,
+				updatedAt: one.updatedAt,
+				exchanges: one.turns.filter(turn => turn.role === 'user').length,
+			})),
+		});
+	}
+
+	/**
+	 * Puts an earlier conversation back on screen. What the model is told is rebuilt from what is
+	 * on screen rather than from what was sent at the time: the context attached to those questions
+	 * described files that have since been edited, and replaying it would describe a past that is
+	 * no longer true.
+	 */
+	private open(id: string): void {
+		const found = this.conversations().find(one => one.id === id);
+		if (!found) {
+			return;
+		}
+		this.chatAbort?.abort();
+		this.run++;
+		this.stopStream();
+		this.remember();
+		this.conversation = found.id;
+		this.turns = found.turns.map(turn => ({ ...turn }));
+		this.history = this.turns
+			.filter(turn => turn.role === 'user' || turn.text.length > 0)
+			.map(turn => ({ role: turn.role, content: turn.text }));
+		this.post({ type: 'restore', turns: this.drawable(), working: false, title: found.title });
+		this.sendHistory();
+	}
+
+	private forget(id: string): void {
+		void this.context.workspaceState.update(CONVERSATIONS, forget(this.conversations(), id));
+		if (id === this.conversation) {
+			this.newChat();
+		}
+		this.sendHistory();
+	}
+
+	/** Ends the repeating flush. Dropping the stream without this leaves the timer running for the
+	 * life of the window, redrawing a reply nobody is waiting for. */
+	private stopStream(): void {
+		if (this.stream?.timer) {
+			clearInterval(this.stream.timer);
+		}
+		this.stream = undefined;
+	}
+
+	/** The conversation in the shape the panel draws it. */
+	private drawable(): unknown[] {
+		return this.turns.map(turn => ({ ...turn, blocks: turn.role === 'assistant' ? blocksFrom(turn.text, { final: true }) : undefined }));
 	}
 
 	private post(message: unknown): void {
-		this.view?.webview.postMessage(message);
+		void this.view?.webview.postMessage(message);
+	}
+
+	private async receive(message: FromPanel): Promise<void> {
+		switch (message.type) {
+			case 'ready':
+				// The view was just built, which happens every time the sidebar shows it again. It
+				// knows nothing; everything it should be showing is here.
+				// A view that is rebuilt mid-reply has never seen the blocks the stream is counted
+				// against, so the count starts again: otherwise the next delta would splice at an
+				// index the drawing does not have and the answer would come apart in silence.
+				if (this.stream) {
+					this.stream.blocks = [];
+				}
+				this.post({
+					type: 'restore',
+					turns: this.drawable(),
+					working: !!this.stream,
+					pulling: this.pulling,
+					title: this.turns.find(turn => turn.role === 'user')?.text,
+					mode: this.mode,
+					// The table itself, not just which one is on: what a mode allows is decided in
+					// pure/modes.ts, and a second copy in the webview is a second answer to it.
+					modes: MODES,
+				});
+				this.sendHistory();
+				await this.sendStatusAndModels();
+				await this.sendAttachments();
+				return;
+			case 'refresh':
+				await this.sendStatusAndModels();
+				return;
+			case 'pull':
+				await this.pullModel(message.model);
+				return;
+			case 'cancelPull':
+				this.pullAbort?.abort();
+				return;
+			case 'chat':
+				await this.chat(message.model, message.text, message.attachments);
+				return;
+			case 'stop':
+				this.chatAbort?.abort();
+				return;
+			case 'pick':
+				this.model = message.model;
+				void this.context.globalState.update(CHOSEN_MODEL, message.model);
+				this.describeView();
+				return;
+			case 'insert':
+				await this.insert(message.text);
+				return;
+			case 'retry':
+				await this.retry(message.index);
+				return;
+			case 'findFiles':
+				this.post({ type: 'files', query: message.query, files: await findMentionable(message.query) });
+				return;
+			case 'mode':
+				this.mode = modeOf(message.id).id;
+				void this.context.workspaceState.update(MODE, this.mode);
+				return;
+			case 'applyEdit':
+				await this.settleOne(message.index, message.block);
+				return;
+			case 'discardEdit':
+				await this.dropOne(message.index, message.block);
+				return;
+			case 'history':
+				this.sendHistory();
+				return;
+			case 'open':
+				this.open(message.id);
+				return;
+			case 'forget':
+				this.forget(message.id);
+				return;
+			case 'clear':
+				this.newChat();
+				return;
+		}
+	}
+
+	/**
+	 * What becomes of the changes an answer proposed, now that it has finished proposing them.
+	 *
+	 * Weighed one at a time and in order, because they are not independent: two edits to the same
+	 * file are placed against the file as the one before them left it, which is the only way a
+	 * second edit can be trusted at all.
+	 */
+	private async settleEdits(index: number): Promise<void> {
+		const turn = this.turns[index];
+		const mode = modeOf(this.mode);
+		if (!turn || turn.role !== 'assistant' || !mode.edits) {
+			return;
+		}
+		const proposed = editsIn(turn.text);
+		if (proposed.length === 0) {
+			return;
+		}
+
+		const settled: NonNullable<Turn['edits']> = { ...turn.edits };
+		for (const proposal of proposed) {
+			// A block that missed gets one more go, with the lines it was aiming at written out in
+			// front of it. Not a second guess at the edit: whatever comes back is held to exactly
+			// the same rules, and if that misses too the answer is still no.
+			const one = await this.oneMoreGo(proposal, turn.model);
+			const weighed = await this.edits.weigh(one.edit);
+			if (weighed.verdict === 'refuse') {
+				settled[one.at] = { state: 'refused', because: weighed.because };
+				continue;
+			}
+			if (mode.applies && weighed.verdict === 'apply') {
+				const outcome = await this.edits.apply(one.edit);
+				settled[one.at] = { state: outcome.state, because: outcome.because, loose: outcome.loose };
+				continue;
+			}
+			// Held rather than proposed: in a mode that applies by itself, this one did not, and the
+			// card has to say which of the two it is or the mode means nothing.
+			// Shown where it would land, because a card says what a model wants to do and the file
+			// says what that looks like between the lines already there. Only the card's word is
+			// changed if that fails: an edit nobody can see in place is still an edit.
+			const uri = this.edits.uriOf(one.edit.path);
+			const inFile = uri ? await this.inlineReview.show(uri, one.edit, index, one.at) : false;
+			settled[one.at] = {
+				state: mode.applies ? 'held' : 'proposed',
+				because: weighed.because || (inFile ? 'waiting in the file' : ''),
+			};
+		}
+		turn.edits = settled;
+		this.post({ type: 'edits', index, edits: settled });
+	}
+
+	/**
+	 * A refused block, asked about once more. The model is shown what it wrote and what the file
+	 * really says there; anything it writes back is parsed by the same parser and placed by the
+	 * same rules, so this can only turn a miss into a hit or leave it a miss.
+	 */
+	private async oneMoreGo(proposal: { at: number; edit: EditBlock }, model: string | undefined): Promise<{ at: number; edit: EditBlock }> {
+		const weighed = await this.edits.weigh(proposal.edit);
+		if (weighed.problem !== 'notFound' || !model) {
+			return proposal;
+		}
+		const text = await this.edits.textOfPath(proposal.edit.path);
+		if (text === undefined) {
+			return proposal;
+		}
+
+		try {
+			const asked = retryPrompt(proposal.edit.path, proposal.edit.search, nearestRegion(text, proposal.edit.search));
+			const reply = await this.provider.complete(
+				model,
+				[{ role: 'system', content: promptFor(this.mode) }, { role: 'user', content: asked }],
+				new AbortController().signal,
+				{ contextWindow: this.windowFor(model), maxTokens: MOST_REPLY_TOKENS });
+			const found = editsIn(reply);
+			const again = found.find(candidate => candidate.edit.path === proposal.edit.path) ?? found[0];
+			if (again && (await this.edits.weigh(again.edit)).verdict !== 'refuse') {
+				return { at: proposal.at, edit: again.edit };
+			}
+		} catch {
+			// The backend went away, or the model said nothing usable. The first answer stands.
+		}
+		return proposal;
+	}
+
+	/**
+	 * One edit, applied because somebody asked for it - from the card, or from the lens in the file.
+	 * Where a review is already open in the file, both halves are sitting in the buffer and the work
+	 * is to drop one of them; applying the edit a second time would put the change in twice.
+	 */
+	private async settleOne(index: number, at: number): Promise<void> {
+		const open = this.inlineReview.idFor(index, at);
+		if (open) {
+			await this.inlineReview.apply(open);
+			return;
+		}
+		const turn = this.turns[index];
+		const found = turn ? editsIn(turn.text).find(one => one.at === at) : undefined;
+		if (!turn || !found) {
+			return;
+		}
+		const outcome = await this.edits.apply(found.edit);
+		this.markEdit(index, at, { state: outcome.state, because: outcome.because, loose: outcome.loose });
+	}
+
+	/** Dropped from the card. A review open in the file has to be taken back out of the buffer. */
+	private async dropOne(index: number, at: number): Promise<void> {
+		const open = this.inlineReview.idFor(index, at);
+		if (open) {
+			await this.inlineReview.discard(open);
+			return;
+		}
+		this.markEdit(index, at, { state: 'discarded', because: '' });
+	}
+
+	private markEdit(index: number, at: number, what: { state: EditState | 'proposed'; because: string; loose?: boolean }): void {
+		const turn = this.turns[index];
+		if (!turn) {
+			return;
+		}
+		turn.edits = { ...turn.edits, [at]: what };
+		this.post({ type: 'edits', index, edits: turn.edits });
+		this.remember();
+	}
+
+	/**
+	 * How much the model is asked to hold at once.
+	 *
+	 * This is not a tuning knob, it is a correctness fix. Ollama's own default is 4096 tokens no
+	 * matter what the model can do, and anything past that is dropped without a word - measured
+	 * here on a 5137-token prompt, the model was handed 2050 of it and answered from what was left,
+	 * which for an edit means quoting a file it was never shown. The model's own limit is the
+	 * ceiling, and the setting is there for machines where memory is the binding constraint.
+	 */
+	private windowFor(model: string): number {
+		const wanted = vscode.workspace.getConfiguration('nexusAi').get<number>('contextWindow', 16384);
+		const capable = this.installed.find(one => one.name === model)?.contextTokens;
+		return capable ? Math.min(capable, wanted) : wanted;
+	}
+
+	/** The active model, shown next to the view's title where VS Code puts a view's description. */
+	private describeView(): void {
+		if (this.view) {
+			this.view.description = this.model || undefined;
+		}
 	}
 
 	private async sendStatusAndModels(): Promise<void> {
 		const status = await this.provider.status();
 		this.post({ type: 'status', providerName: this.provider.displayName, ...status });
-		if (status.available) {
-			try {
-				const models = await this.provider.listModels();
-				this.post({ type: 'models', models });
-			} catch (error) {
-				this.post({ type: 'models', models: [], error: error instanceof Error ? error.message : String(error) });
-			}
+		if (!status.available) {
+			return;
 		}
+		try {
+			this.installed = await this.provider.listModels();
+			const faces = facesOf(this.installed);
+			this.model = defaultModel(faces, this.model) ?? '';
+			void this.context.globalState.update(CHOSEN_MODEL, this.model);
+			this.describeView();
+			this.post({ type: 'models', models: faces, current: this.model });
+		} catch (error) {
+			// One failed call is not news that every model has been uninstalled. Saying so would
+			// empty the picker and leave the composer unable to send anything.
+			this.post({ type: 'modelsFailed', error: error instanceof Error ? error.message : String(error) });
+		}
+	}
+
+	/** What would go with the next message, named before it is sent rather than after. */
+	private async sendAttachments(): Promise<void> {
+		this.post({ type: 'attachments', parts: await previewContext() });
 	}
 
 	private async pullModel(model: string): Promise<void> {
 		this.pullAbort?.abort();
-		this.pullAbort = new AbortController();
+		// Held locally: reading this.pullAbort in the catch would ask a controller that a later
+		// download has already replaced whether this one was cancelled.
+		const abort = new AbortController();
+		this.pullAbort = abort;
+		this.pulling = model;
 		try {
-			await this.provider.pullModel(model, progress => this.post({ type: 'pullProgress', model, ...progress }), this.pullAbort.signal);
+			await this.provider.pullModel(model, progress => this.post({ type: 'pullProgress', model, ...progress }), abort.signal);
+			this.pulling = undefined;
 			this.post({ type: 'pullDone', model });
 			await this.sendStatusAndModels();
 		} catch (error) {
-			const cancelled = this.pullAbort.signal.aborted;
+			const cancelled = abort.signal.aborted;
+			this.pulling = undefined;
 			this.post({ type: 'pullDone', model, error: cancelled ? undefined : (error instanceof Error ? error.message : String(error)), cancelled });
 		}
 	}
 
-	private async chat(model: string, text: string, includeContext: boolean): Promise<void> {
-		this.chatAbort?.abort();
-		this.chatAbort = new AbortController();
-
-		const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
-		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 12000);
-		const context = includeContext ? await gatherContext(budget) : undefined;
-		// Said out loud rather than left to be guessed at: an assistant that quietly reads more than
-		// you offered it is one you stop trusting.
-		this.post({ type: 'context', included: context?.included ?? [] });
-		this.history.push({ role: 'user', content: context ? `${context.text}\n\n${text}` : text });
-		messages.push(...this.history);
-
-		let reply = '';
-		try {
-			await this.provider.chat(model, messages, token => {
-				reply += token;
-				this.post({ type: 'chatToken', token });
-			}, this.chatAbort.signal);
-			this.history.push({ role: 'assistant', content: reply });
-			this.post({ type: 'chatDone' });
-		} catch (error) {
-			if (reply.length > 0) {
-				this.history.push({ role: 'assistant', content: reply });
-			}
-			const cancelled = this.chatAbort.signal.aborted;
-			this.post({ type: 'chatDone', error: cancelled ? undefined : (error instanceof Error ? error.message : String(error)), cancelled });
+	/**
+	 * Sends whatever of the reply has not been drawn yet, and only that. `answer.text` is kept in
+	 * step with `stream.blocks` here so that a panel rebuilt mid-reply is restored from exactly the
+	 * text those blocks were made from - otherwise the next delta would splice into a drawing that
+	 * had never seen the blocks it is counted against, and the answer would silently come apart.
+	 */
+	private flush(): void {
+		if (!this.stream) {
+			return;
+		}
+		const answer = this.turns[this.turns.length - 1];
+		if (answer?.role === 'assistant') {
+			answer.text = this.stream.reply;
+		}
+		const next = blocksFrom(this.stream.reply);
+		const delta = deltaFrom(this.stream.blocks, next);
+		this.stream.blocks = next;
+		if (delta) {
+			this.post({ type: 'delta', ...delta });
 		}
 	}
 
-	private renderHtml(webview: vscode.Webview): string {
-		const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'main.js'));
-		const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'main.css'));
-		const logoUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'nexus.svg'));
+	private async chat(model: string, text: string, attachments: readonly string[]): Promise<void> {
+		this.chatAbort?.abort();
+		this.stopStream();
+		this.chatAbort = new AbortController();
+		const run = ++this.run;
+
+		// The exchange is drawn before the context is gathered, not after. Gathering asks two other
+		// extensions and is allowed up to a second and a half; a panel that drew nothing until it
+		// finished would look, for that second and a half, like it had swallowed the question.
+		// It is created here rather than optimistically in the panel so there is one author of what
+		// the conversation is: two transcripts agree until the first retry, and then disagree in a
+		// way nobody can see.
+		const question: Turn = { role: 'user', text, asked: attachments };
+		this.turns.push(question);
+		this.turns.push({ role: 'assistant', text: '', model });
+		this.post({ type: 'begin', text, model });
+		this.stream = { reply: '', blocks: [] };
+
+		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 12000);
+		// Always asked, even with every chip dropped and nothing open: the question itself may name
+		// the file it is about, and that is not something the editor offered - it is something the
+		// reader wrote.
+		const context = await gatherContext(budget, attachments, text);
+		// In that moment the reader may have asked something else or started a new chat, and this
+		// question is no longer the question.
+		if (run !== this.run) {
+			return;
+		}
+		// Said out loud rather than left to be guessed at: an assistant that quietly reads more than
+		// you offered it is one you stop trusting.
+		question.attached = context?.included ?? [];
+		question.left = context?.dropped ?? [];
+		this.post({ type: 'attached', included: question.attached, dropped: question.left });
+
+		const messages: ChatMessage[] = [{ role: 'system', content: promptFor(this.mode) }, ...this.history];
+		const asked = context ? `${context.text}\n\n${text}` : text;
+		messages.push({ role: 'user', content: asked });
+		this.history.push({ role: 'user', content: asked });
+		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
+
+		let stats: CompletionStats = {};
+		let failure: string | undefined;
+		let cancelled = false;
+		try {
+			stats = await this.provider.chat(model, messages, token => {
+				if (this.stream) {
+					this.stream.reply += token;
+				}
+			}, this.chatAbort.signal, { contextWindow: this.windowFor(model), maxTokens: MOST_REPLY_TOKENS });
+		} catch (error) {
+			cancelled = this.chatAbort.signal.aborted;
+			failure = cancelled ? undefined : (error instanceof Error ? error.message : String(error));
+		}
+
+		const reply = this.stream?.reply ?? '';
+		// Somebody has since started a new chat or asked something else. This answer is nobody's
+		// any more: writing it anywhere now would put it under the wrong question.
+		if (run !== this.run) {
+			return;
+		}
+		this.flush();
+		// A reply that was cut off inside a fence leaves it open forever, and an open fence is the
+		// one block deliberately left uncoloured while it grows. Nothing is growing now.
+		const settled = blocksFrom(reply, { final: true });
+		const last = settled.length - 1;
+		if (last >= 0 && settled[last].kind === 'code' && !(settled[last] as { closed: boolean }).closed) {
+			this.post({ type: 'delta', kind: 'replace', from: last, blocks: [settled[last]] });
+		}
+		this.stopStream();
+
+		if (reply.length > 0) {
+			this.history.push({ role: 'assistant', content: reply });
+		}
+		const answer = this.turns[this.turns.length - 1];
+		if (answer?.role === 'assistant') {
+			answer.text = reply;
+			answer.stats = stats;
+			answer.error = failure;
+			answer.stopped = cancelled;
+		}
+		this.post({ type: 'done', text: reply, stats, error: failure, cancelled });
+		await this.settleEdits(this.turns.length - 1);
+		this.remember();
+		this.sendHistory();
+	}
+
+	/**
+	 * Asks the same question again. Everything from that answer onwards is dropped on both sides -
+	 * the drawing, the transcript and what the model is told - because an answer the reader has
+	 * rejected must not still be in the conversation the next one is built on.
+	 */
+	private async retry(index: number): Promise<void> {
+		const answer = this.turns[index];
+		const question = this.turns[index - 1];
+		if (!answer || answer.role !== 'assistant' || question?.role !== 'user') {
+			return;
+		}
+		this.chatAbort?.abort();
+		this.run++;
+		this.turns = this.turns.slice(0, index - 1);
+		this.post({ type: 'restore', turns: this.drawable(), working: false });
+		await this.chat(answer.model ?? this.model, question.text, question.asked ?? []);
+	}
+
+	/**
+	 * Puts a block of code where the cursor is, which is the thing you wanted it for. A block that
+	 * does not end in a newline is given one when there is something after the cursor on that line,
+	 * because a snippet welded onto the front of the next statement is not what anyone asked for.
+	 */
+	private async insert(text: string): Promise<void> {
+		// The file the reader was last in, not whichever happens to be leftmost: clicking a button
+		// in the panel takes the focus, so by the time this runs there is no active editor at all.
+		const editor = vscode.window.activeTextEditor
+			?? (this.lastEditor && !this.lastEditor.document.isClosed ? this.lastEditor : undefined)
+			?? vscode.window.visibleTextEditors.find(one => one.viewColumn !== undefined);
+		if (!editor) {
+			void vscode.window.showInformationMessage(vscode.l10n.t('Open a file to insert into.'));
+			return;
+		}
+		const at = editor.selection.end;
+		const rest = editor.document.lineAt(at.line).text.slice(at.character);
+		const body = text.endsWith('\n') || rest.trim() === '' ? text : `${text}\n`;
+		await editor.edit(builder => builder.replace(editor.selection, body));
+		await vscode.window.showTextDocument(editor.document, { viewColumn: editor.viewColumn, preserveFocus: false });
+	}
+
+	private html(webview: vscode.Webview): string {
+		const media = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', name));
 		const nonce = generateNonce();
-		const iconRefresh = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.45 2.61 12.02 4.03A5.99 5.99 0 0 0 2 8.5a6 6 0 0 0 11.93.87l-1.24-.33A4.75 4.75 0 1 1 11.13 4.9l-1.55 1.55h3.9V2.61h-.03z"/></svg>';
-		const iconPlus = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8.5 3h-1v4.5H3v1h4.5V13h1V8.5H13v-1H8.5V3z"/></svg>';
-		const iconNewChat = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.23 1h-1.46L3.52 9.25l-.16.22L1 13.59 2.41 15l4.12-2.36.22-.16L15 4.23V2.77L13.23 1zM2.41 13.59l1.51-3 1.45 1.45-2.96 1.55zm3.83-2.06L4.47 9.76l8-8 1.77 1.77-8 8z"/></svg>';
-		const iconSend = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1.72 1.05 15.29 7.4a.66.66 0 0 1 0 1.2L1.72 14.95a.66.66 0 0 1-.92-.77L2.42 8.6 1 8l1.42-.6L.8 1.82a.66.66 0 0 1 .92-.77zM3.6 8.66l-1.05 3.9L13.1 8 2.55 3.44 3.6 7.34 9 8l-5.4.66z"/></svg>';
-		const iconStop = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg>';
-		return `<!DOCTYPE html>
-<html lang="en">
-<head>
-	<meta charset="UTF-8">
-	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource}; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
-	<meta name="viewport" content="width=device-width, initial-scale=1.0">
-	<link href="${styleUri}" rel="stylesheet">
-	<title>Nexus AI</title>
-</head>
-<body>
-	<div id="offline" class="hidden">
-		<div class="offline-card">
-			<img class="offline-logo" src="${logoUri}" alt="" width="36" height="36">
-			<h3>Ollama is not running</h3>
-			<p>Nexus AI runs on local models served by <a href="https://ollama.com">Ollama</a> - nothing leaves your machine.</p>
-			<p>Install it from <a href="https://ollama.com/download">ollama.com/download</a>, start it, then retry.</p>
-			<p class="error-detail" id="offline-detail"></p>
-			<button id="retry" class="primary">Retry</button>
-		</div>
-	</div>
+		const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource}; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">`;
 
-	<div id="online" class="hidden">
-		<div id="toolbar">
-			<select id="model-select" title="Active model"></select>
-			<button id="refresh" class="icon-button" title="Refresh models">${iconRefresh}</button>
-			<button id="toggle-install" class="icon-button" title="Install a model">${iconPlus}</button>
-			<button id="new-chat" class="icon-button" title="New chat">${iconNewChat}</button>
-		</div>
-
-		<div id="install" class="hidden">
-			<div class="install-row">
-				<input id="install-name" placeholder="Model name, e.g. qwen2.5-coder:7b" spellcheck="false">
-				<button id="install-start" class="primary">Install</button>
-				<button id="install-cancel" class="hidden">Cancel</button>
-			</div>
-			<div id="install-suggestions">
-				<button class="suggestion" data-model="qwen2.5-coder:1.5b">qwen2.5-coder:1.5b<span>fast coding ?? ~1 GB</span></button>
-				<button class="suggestion" data-model="qwen2.5-coder:7b">qwen2.5-coder:7b<span>coding ?? ~4.7 GB</span></button>
-				<button class="suggestion" data-model="llama3.2:3b">llama3.2:3b<span>general ?? ~2 GB</span></button>
-				<button class="suggestion" data-model="deepseek-r1:8b">deepseek-r1:8b<span>reasoning ?? ~5 GB</span></button>
-				<button class="suggestion" data-model="gemma3:4b">gemma3:4b<span>general ?? ~3.3 GB</span></button>
-			</div>
-			<div id="install-progress" class="hidden">
-				<div id="install-bar"><div id="install-bar-fill"></div></div>
-				<span id="install-status"></span>
-			</div>
-		</div>
-
-		<div id="messages">
-			<div id="hero">
-				<img class="hero-logo" src="${logoUri}" alt="" width="40" height="40">
-				<div class="hero-title">Nexus AI</div>
-				<div class="hero-subtitle">Local-first assistant. Your code never leaves this machine.</div>
-				<div class="hero-chips">
-					<button class="chip" data-prompt="Explain what the selected code does.">Explain the selected code</button>
-					<button class="chip" data-prompt="Review the current file and point out bugs or risky patterns.">Find bugs in this file</button>
-					<button class="chip" data-prompt="Suggest a refactor for the selected code and explain why.">Suggest a refactor</button>
-				</div>
-			</div>
-		</div>
-
-		<div id="composer-area">
-			<button id="stop" class="hidden">${iconStop}<span>Stop generating</span></button>
-			<div id="composer">
-				<textarea id="prompt" rows="1" placeholder="Ask your local model..."></textarea>
-				<div id="composer-row">
-					<label id="context-label" title="Attach what the editor knows: the steps of the function you are in, where the file sits in the workspace, and the code itself">
-						<input type="checkbox" id="include-context" checked>
-						<span class="context-pill">Editor context</span>
-					</label>
-					<button id="send" title="Send (Enter)">${iconSend}</button>
-				</div>
-			</div>
-		</div>
-	</div>
-
-	<script nonce="${nonce}" src="${scriptUri}"></script>
-</body>
-</html>`;
+		// The markup is a file rather than a string here so the design harness can render exactly
+		// what ships. A preview that has drifted from the panel is worse than no preview.
+		const template = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'panel.html');
+		const bytes = require('fs').readFileSync(template.fsPath, 'utf8') as string;
+		return bytes
+			.replace(/\{\{style\}\}/g, String(media('main.css')))
+			.replace(/\{\{script\}\}/g, String(media('main.js')))
+			.replace(/\{\{logos\}\}/g, String(media('logos.js')))
+			.replace(/\{\{mark\}\}/g, String(media('nexus-mark.png')))
+			.replace(/\{\{nonce\}\}/g, nonce)
+			.replace(/\{\{csp\}\}/g, csp);
 	}
 }
 
+/** Enough to tell one conversation from another within a workspace. */
+function newId(): string {
+	return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** A per-panel nonce. Not a secret: it only has to differ from anything else the page might load. */
 function generateNonce(): string {
 	const characters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 	let nonce = '';
-	for (let i = 0; i < 32; i++) {
+	for (let index = 0; index < 32; index++) {
 		nonce += characters.charAt(Math.floor(Math.random() * characters.length));
 	}
 	return nonce;
 }
-

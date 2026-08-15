@@ -17,12 +17,34 @@ export interface ModelInfo {
 	readonly sizeBytes?: number;
 	readonly parameterSize?: string;
 	readonly family?: string;
+	/** `Q4_K_M`, `F16`. How much precision was traded away for size. */
+	readonly quantisation?: string;
+	/** How many tokens the model can hold at once, where the backend says. */
+	readonly contextTokens?: number;
 }
 
 export interface PullProgress {
 	readonly status: string;
 	readonly completed?: number;
 	readonly total?: number;
+}
+
+/**
+ * What the backend says about the answer it just gave. Every field is optional: a backend that
+ * does not report a number must leave it out rather than invent one, because the point of showing
+ * these is that they are measured. Nothing depends on them - they are for the reader, who is
+ * running this model on their own machine and can feel every one of these numbers.
+ */
+export interface CompletionStats {
+	/** Tokens of prompt the model had to read, context included. */
+	readonly promptTokens?: number;
+	readonly replyTokens?: number;
+	/** Milliseconds spent generating the reply, excluding loading and reading the prompt. */
+	readonly replyMs?: number;
+	/** Milliseconds from asking to done, which is what the person actually waited. */
+	readonly totalMs?: number;
+	/** Milliseconds spent loading the model into memory, which only the first question pays. */
+	readonly loadMs?: number;
 }
 
 export interface ProviderStatus {
@@ -45,6 +67,11 @@ export interface CompletionOptions {
 	readonly temperature?: number;
 	/** Context window in tokens. Backends may need to reload the model to change it. */
 	readonly contextWindow?: number;
+	/**
+	 * The most tokens an answer may run to. Not a length preference: a small model that starts
+	 * repeating itself will do so until somebody notices, and this is where that stops.
+	 */
+	readonly maxTokens?: number;
 	readonly timeoutMs?: number;
 }
 
@@ -62,7 +89,7 @@ export interface ModelProvider {
 	pullModel(model: string, onProgress: (progress: PullProgress) => void, signal: AbortSignal): Promise<void>;
 
 	/** Streams a chat completion token-by-token. Cancels via the signal. */
-	chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<void>;
+	chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats>;
 
 	/** One non-streamed reply. Used when the caller needs the whole answer before acting on it. */
 	complete(model: string, messages: readonly ChatMessage[], signal: AbortSignal, options?: CompletionOptions): Promise<string>;

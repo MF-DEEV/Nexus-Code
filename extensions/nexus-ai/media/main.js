@@ -3,311 +3,1495 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Nexus AI chat webview script.
+// The Nexus AI panel.
+//
+// This file draws and nothing else. What a word matches, what a model is called, how a reply
+// breaks into blocks - all of that is worked out on the other side of the protocol, in src/pure,
+// where it can be tested. The rule is the one the Blueprint canvas already follows: one set of
+// rules, not a second copy in the webview that drifts from the first.
+//
+// A view like this is destroyed the moment the sidebar hides it and rebuilt from cached HTML when
+// it comes back, so everything the reader would miss - the transcript, the draft they were part
+// way through typing, which model they picked - goes through setState.
+
 // @ts-check
 (function () {
-	const vscode = acquireVsCodeApi();
+	'use strict';
 
+	const vscode = acquireVsCodeApi();
 	const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
-	const offlineEl = $('offline');
-	const onlineEl = $('online');
-	const offlineDetail = $('offline-detail');
-	const modelSelect = /** @type {HTMLSelectElement} */ ($('model-select'));
-	const messagesEl = $('messages');
-	const heroEl = $('hero');
-	const promptEl = /** @type {HTMLTextAreaElement} */ ($('prompt'));
-	const sendBtn = $('send');
-	const stopBtn = $('stop');
-	const installSection = $('install');
+
+	const transcript = $('transcript');
+	const prompt = /** @type {HTMLTextAreaElement} */ ($('prompt'));
+	const composer = $('composer');
+	const attachmentsEl = $('attachments');
+	const statusEl = $('status');
+	const sendButton = $('send');
+	const stopButton = $('stop');
+	const modelButton = $('model');
+	const modeButton = $('mode');
+	const modesPanel = $('modes');
+	const modesList = $('modes-list');
+	const filesPanel = $('files');
+	const filesList = $('files-list');
+	const filesEmpty = $('files-empty');
+	const picker = $('picker');
+	const pickerSearch = /** @type {HTMLInputElement} */ ($('picker-search'));
+	const pickerList = $('picker-list');
+	const pickerEmpty = $('picker-empty');
 	const installName = /** @type {HTMLInputElement} */ ($('install-name'));
 	const installStart = $('install-start');
 	const installCancel = $('install-cancel');
 	const installProgress = $('install-progress');
+	const installBar = $('install-bar');
 	const installBarFill = $('install-bar-fill');
 	const installStatus = $('install-status');
-	const includeContext = /** @type {HTMLInputElement} */ ($('include-context'));
+	const toBottom = $('to-bottom');
 
-	let generating = false;
-	/** The message the editor's context was attached to, so it can be said on that message. */
-	let lastUserBubble = null;
-	/** @type {{ body: HTMLElement; raw: string } | null} */
-	let currentAssistant = null;
-	/** @type {{ role: string; text: string }[]} */
-	let transcript = (vscode.getState() && vscode.getState().transcript) || [];
+	/**
+	 * The glyph set, drawn in the hand the rest of the product uses: a 14x14 grid, stroke 1.5,
+	 * round cap and join, no fill except where the shape means the thing itself. The old panel
+	 * borrowed filled 16x16 codicon paths, which is the single clearest reason it read as a
+	 * different product to everything around it.
+	 */
+	const GLYPHS = {
+		send: 'M2 12L12 7L2 2L3.4 7L2 12Z',
+		stop: 'M4 4h6v6H4z',
+		copy: 'M5 5h6.5v6.5H5zM2.5 9V2.5H9',
+		check: 'M2.5 7.5L5.5 10.5L11.5 3.5',
+		retry: 'M11.6 4.6A5 5 0 1 0 12 8M11.6 1.6v3.2H8.4',
+		insert: 'M7 2v7M4.4 6.4L7 9l2.6-2.6M2.5 12h9',
+		close: 'M3.5 3.5l7 7M10.5 3.5l-7 7',
+		clock: 'M7 2.2a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 0 0 0-9.6zM7 4.4V7l1.9 1.4',
+		plus: 'M7 3v8M3 7h8',
+		chevron: 'M3.5 5.5L7 9l3.5-3.5',
+		down: 'M7 3v8M3.6 7.6L7 11l3.4-3.4',
+		// One per purpose, because a monochrome theme cannot tell them apart by colour.
+		code: 'M5 3.5L2 7l3 3.5M9 3.5L12 7l-3 3.5',
+		reasoning: 'M7 1.8a3.4 3.4 0 0 0-3 5v1.6h6V6.8a3.4 3.4 0 0 0-3-5zM5.4 10.6h3.2M6 12.2h2',
+		vision: 'M1.6 7S3.6 3.4 7 3.4 12.4 7 12.4 7 10.4 10.6 7 10.6 1.6 7 1.6 7z M7 5.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8z',
+		embedding: 'M7 2.2v9.6M2.6 4.6l8.8 4.8M11.4 4.6l-8.8 4.8',
+		general: 'M7 1.9l4.4 2.55v5.1L7 12.1 2.6 9.55v-5.1L7 1.9z',
+		// One per mode. They have to be told apart at 14px in a monochrome theme, so each is a
+		// different silhouette rather than a variation on one: a bubble, a pencil, a bolt, a list.
+		chat: 'M3.6 2.9h6.8A1.4 1.4 0 0 1 11.8 4.3v3.4a1.4 1.4 0 0 1-1.4 1.4H6.2L3.6 11.4V9.1A1.4 1.4 0 0 1 2.2 7.7V4.3A1.4 1.4 0 0 1 3.6 2.9z',
+		edit: 'M9.3 2.4l2.3 2.3-6.4 6.4-2.9.6.6-2.9zM8.2 3.5l2.3 2.3',
+		auto: 'M7.9 1.9L3.5 7.6h3.1L6.1 12.1l4.4-5.9H7.4z',
+		plan: 'M5.6 3.6h6.2M5.6 7h6.2M5.6 10.4h6.2M2.2 3.4l.9.9 1.4-1.6M2.2 6.8l.9.9 1.4-1.6M2.2 10.2l.9.9 1.4-1.6',
+		// The three things this panel can do that a chat box cannot.
+		blueprint: 'M2.2 3.4h4.2v3H2.2zM7.6 7.6h4.2v3H7.6zM4.3 6.4v2.7h3.3',
+		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
+		bug: 'M4.6 5.4a2.4 2.4 0 0 1 4.8 0v2.8a2.4 2.4 0 0 1-4.8 0zM4.6 6.6H2.4M9.4 6.6h2.2M4.6 8.8H2.6M9.4 8.8h2M5.4 4.4L4.4 3.2M8.6 4.4l1-1.2',
+	};
 
-	function show(el) { el.classList.remove('hidden'); }
-	function hide(el) { el.classList.add('hidden'); }
+	/** Shapes that mean the thing itself are filled, as in the Blueprint's entry and throw glyphs. */
+	const FILLED = new Set(['stop', 'send', 'auto']);
 
-	function saveState() {
-		vscode.setState({ transcript });
+	function glyph(name, extraClass) {
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('class', `glyph${extraClass ? ` ${extraClass}` : ''}`);
+		svg.setAttribute('viewBox', '0 0 14 14');
+		svg.setAttribute('aria-hidden', 'true');
+		const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+		path.setAttribute('d', GLYPHS[name] || GLYPHS.general);
+		path.setAttribute('fill', FILLED.has(name) ? 'currentColor' : 'none');
+		path.setAttribute('stroke', 'currentColor');
+		path.setAttribute('stroke-width', '1.5');
+		path.setAttribute('stroke-linecap', 'round');
+		path.setAttribute('stroke-linejoin', 'round');
+		svg.appendChild(path);
+		return svg;
 	}
 
-	function scrollToBottom() {
-		messagesEl.scrollTop = messagesEl.scrollHeight;
+	/**
+	 * The mark of whoever made a model: their own logo, as they publish it, from media/logos.js.
+	 * A model is chosen by recognising who made it, and an approximation is not recognisable.
+	 * A family nobody has a mark for falls back to the shape that means "a model".
+	 *
+	 * The markup is a constant in a file of ours, never anything a model wrote, which is why it can
+	 * be set as markup at all - everything that comes from a reply goes through textContent.
+	 */
+	function familyGlyph(family, extraClass) {
+		const logos = window.NEXUS_MODEL_LOGOS || {};
+		const name = typeof family === 'string' ? family : (family && family.family);
+		// Looked up as an own key, not through the prototype: a model called `constructor:latest`
+		// parses to a family of that name, and plain indexing hands back Object's constructor.
+		const mark = Object.prototype.hasOwnProperty.call(logos, name) ? logos[name] : undefined;
+		if (!mark) {
+			return glyph('general', extraClass);
+		}
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('class', `glyph is-logo${extraClass ? ` ${extraClass}` : ''}`);
+		svg.setAttribute('viewBox', '0 0 24 24');
+		svg.setAttribute('aria-hidden', 'true');
+		svg.innerHTML = mark;
+		return svg;
 	}
 
-	function appendInline(target, text) {
-		const parts = text.split('`');
-		for (let i = 0; i < parts.length; i++) {
-			if (i % 2 === 1 && i < parts.length - 1) {
-				const code = document.createElement('code');
-				code.textContent = parts[i];
-				target.appendChild(code);
-			} else {
-				target.appendChild(document.createTextNode(parts[i]));
-			}
+	// --- state -----------------------------------------------------------------------------------
+
+	// The draft is the one thing the extension does not know about, so it is the one thing kept
+	// here. The conversation itself arrives in a `restore` message: a view is destroyed whenever
+	// the sidebar hides it, and the extension is the only side that saw what happened meanwhile.
+	const saved = vscode.getState() || {};
+	/** @type {{ role: string, text: string, blocks?: any[], model?: string, stats?: any, error?: string }[]} */
+	let messages = [];
+	/** @type {any[]} */
+	let models = [];
+	let current = saved.current || '';
+	/** @type {{ id: string, label: string, detail?: string, off?: boolean }[]} */
+	let attachments = [];
+	let working = false;
+	/** The element being streamed into, and the blocks already drawn in it. */
+	let live = null;
+	/** True while the reader is at the bottom, which is the only time the view follows the text. */
+	let atBottom = true;
+	/** False until the first list of models has arrived, so the panel does not say there are none. */
+	let listed = false;
+	/** What the panel may do with an answer, and the modes it could be in. Both come from the
+	 * extension: what a mode allows is decided there, and drawing a mode it does not have would be
+	 * a second answer to the same question. */
+	let mode = 'chat';
+	/** @type {{ id: string, label: string, detail: string, glyph: string }[]} */
+	let modes = [];
+
+	function save() {
+		vscode.setState({ current, draft: prompt.value });
+	}
+
+	function say(text, isError) {
+		statusEl.textContent = text || '';
+		statusEl.title = text || '';
+		statusEl.classList.toggle('is-error', !!isError);
+		if (text) {
+			announce(text);
 		}
 	}
 
-	function buildCodeBlock(lang, code) {
+	/** Said once, out loud, to whoever is listening. Everything else on screen stays silent. */
+	function announce(text) {
+		const region = $('announcer');
+		region.textContent = '';
+		// A live region that is handed the same string twice says nothing the second time.
+		setTimeout(() => { region.textContent = text; }, 50);
+	}
+
+	// --- drawing a reply ---------------------------------------------------------------------------
+
+	/** One inline run. Everything is textContent: a reply that contains markup is text about markup. */
+	function inline(span) {
+		if (span.kind === 'code') {
+			const code = document.createElement('code');
+			code.textContent = span.text;
+			return code;
+		}
+		if (span.kind === 'strong') {
+			const strong = document.createElement('strong');
+			strong.textContent = span.text;
+			return strong;
+		}
+		if (span.kind === 'emphasis') {
+			const em = document.createElement('em');
+			em.textContent = span.text;
+			return em;
+		}
+		if (span.kind === 'link') {
+			const link = document.createElement('a');
+			link.href = span.href;
+			link.textContent = span.text;
+			return link;
+		}
+		return document.createTextNode(span.text);
+	}
+
+	function spans(target, list) {
+		for (const span of list) {
+			target.appendChild(inline(span));
+		}
+		return target;
+	}
+
+	function codeBlock(block) {
 		const wrap = document.createElement('div');
-		wrap.className = 'code-block';
+		wrap.className = `block-code${block.closed ? '' : ' is-open'}`;
+
 		const head = document.createElement('div');
 		head.className = 'code-head';
-		const langEl = document.createElement('span');
-		langEl.className = 'code-lang';
-		langEl.textContent = lang || 'code';
-		const copy = document.createElement('button');
-		copy.className = 'code-copy';
-		copy.type = 'button';
-		copy.textContent = 'Copy';
-		copy.addEventListener('click', () => {
-			navigator.clipboard.writeText(code).then(() => {
-				copy.textContent = 'Copied';
-				setTimeout(() => { copy.textContent = 'Copy'; }, 1200);
-			}).catch(() => {});
-		});
-		head.append(langEl, copy);
+		const lang = document.createElement('span');
+		lang.className = 'code-lang';
+		// The one language that is not one: a fence that said it was an edit and did not turn out to
+		// be one. Saying so is the difference between "here is some code" and "this did not work".
+		lang.textContent = block.language === 'nexus-edit' ? 'unfinished edit' : (block.language || 'code');
+		const actions = document.createElement('div');
+		actions.className = 'code-actions';
+		actions.append(
+			action('copy', 'Copy this code', button => copyText(block.text).then(() => confirmCopy(button))),
+			action('insert', 'Insert at the cursor', () => vscode.postMessage({ type: 'insert', text: block.text })),
+		);
+		head.append(lang, actions);
+
 		const pre = document.createElement('pre');
-		const codeEl = document.createElement('code');
-		codeEl.textContent = code;
-		pre.appendChild(codeEl);
+		const code = document.createElement('code');
+		// Coloured once the fence has stopped growing; until then it is text, and stays text as it
+		// is appended to. Every piece goes in as textContent, so a reply about markup is still text
+		// about markup.
+		if (block.tokens && block.tokens.length) {
+			for (const token of block.tokens) {
+				if (token.kind === 'plain') {
+					code.appendChild(document.createTextNode(token.text));
+					continue;
+				}
+				const piece = document.createElement('span');
+				piece.className = `tok-${token.kind}`;
+				piece.textContent = token.text;
+				code.appendChild(piece);
+			}
+		} else {
+			code.textContent = block.text;
+		}
+		pre.appendChild(code);
 		wrap.append(head, pre);
 		return wrap;
 	}
 
-	function renderBody(body, raw, streaming) {
-		body.textContent = '';
-		const segments = raw.split('```');
-		for (let i = 0; i < segments.length; i++) {
-			if (i % 2 === 1) {
-				let segment = segments[i];
-				let lang = '';
-				const newline = segment.indexOf('\n');
-				if (newline !== -1 && /^[\w.+-]*$/.test(segment.slice(0, newline).trim())) {
-					lang = segment.slice(0, newline).trim();
-					segment = segment.slice(newline + 1);
+	/**
+	 * A change to a file, drawn as something to do rather than something to read. What it will do is
+	 * on it - which file, how many lines out and in, and the lines themselves - because the whole
+	 * point of the mode that proposes rather than applies is that you can see it before it happens.
+	 */
+	function editCard(block, at, status) {
+		const state = (status && status.state) || 'proposed';
+		const card = document.createElement('div');
+		card.className = `block-edit is-${state}`;
+		card.dataset.block = String(at);
+
+		const head = document.createElement('div');
+		head.className = 'edit-head';
+		head.append(glyph('edit'), text('edit-path', block.path));
+		const removed = block.search ? block.search.split('\n').length : 0;
+		const added = block.replace ? block.replace.split('\n').length : 0;
+		const counts = document.createElement('span');
+		counts.className = 'edit-counts';
+		if (removed) {
+			counts.append(text('edit-out', `-${removed}`));
+		}
+		if (added) {
+			counts.append(text('edit-in', `+${added}`));
+		}
+		head.append(counts);
+		card.append(head);
+
+		const diff = document.createElement('pre');
+		diff.className = 'edit-diff';
+		for (const line of block.search ? block.search.split('\n') : []) {
+			diff.append(diffLine('out', line));
+		}
+		for (const line of block.replace ? block.replace.split('\n') : []) {
+			diff.append(diffLine('in', line));
+		}
+		card.append(diff);
+
+		card.append(editFoot(state, status));
+		return card;
+	}
+
+	/** The sign in a gutter of its own, so the code keeps the indentation it has in the file. */
+	function diffLine(kind, line) {
+		const row = document.createElement('span');
+		row.className = `edit-line is-${kind}`;
+		row.append(text('edit-sign', kind === 'out' ? '-' : '+'), document.createTextNode(line));
+		return row;
+	}
+
+	/** What is left to decide about this edit, or what was decided. */
+	function editFoot(state, status) {
+		const foot = document.createElement('div');
+		foot.className = 'edit-foot';
+		const because = (status && status.because) || '';
+
+		if (state === 'proposed' || state === 'held') {
+			const apply = document.createElement('button');
+			apply.className = 'filled';
+			apply.type = 'button';
+			apply.textContent = 'Apply';
+			apply.dataset.edit = 'apply';
+			const discard = document.createElement('button');
+			discard.className = 'ghost';
+			discard.type = 'button';
+			discard.textContent = 'Discard';
+			discard.dataset.edit = 'discard';
+			foot.append(apply, discard);
+			if (because) {
+				foot.append(text('edit-why', state === 'held' ? `Held: ${because}` : because));
+			}
+			return foot;
+		}
+
+		const said = {
+			applied: 'Applied',
+			discarded: 'Discarded',
+			refused: 'Not applied',
+			failed: 'Could not be applied',
+		}[state] || 'Applied';
+		foot.append(glyph(state === 'applied' ? 'check' : 'close', 'edit-mark'), text('edit-said', said));
+		if (because) {
+			foot.append(text('edit-why', because));
+		}
+		if (state === 'applied' && status && status.loose) {
+			foot.append(text('edit-why', 'matched apart from whitespace'));
+		}
+		return foot;
+	}
+
+	function blockElement(block, at, status) {
+		switch (block.kind) {
+			case 'heading': {
+				const heading = document.createElement('div');
+				heading.className = `block-heading level-${block.level}`;
+				heading.setAttribute('role', 'heading');
+				heading.setAttribute('aria-level', String(Math.min(6, block.level + 2)));
+				return spans(heading, block.spans);
+			}
+			case 'list': {
+				const list = document.createElement(block.ordered ? 'ol' : 'ul');
+				list.className = 'block-list';
+				for (const item of block.items) {
+					list.appendChild(spans(document.createElement('li'), item));
 				}
-				body.appendChild(buildCodeBlock(lang, segment.replace(/\n$/, '')));
-			} else if (segments[i].length > 0) {
-				const prose = document.createElement('div');
-				prose.className = 'prose';
-				appendInline(prose, segments[i]);
-				body.appendChild(prose);
+				return list;
+			}
+			case 'quote':
+				return spans(Object.assign(document.createElement('div'), { className: 'block-quote' }), block.spans);
+			case 'rule':
+				return Object.assign(document.createElement('hr'), { className: 'block-rule' });
+			case 'code':
+				return codeBlock(block);
+			case 'edit':
+				return editCard(block, at, status);
+			default:
+				return spans(Object.assign(document.createElement('div'), { className: 'block-paragraph' }), block.spans);
+		}
+	}
+
+	/**
+	 * Replaces the blocks from `from` onwards and leaves everything before it alone. A reply grows
+	 * at its end, so this redraws one paragraph rather than the whole answer several times a second
+	 * - which is also what keeps a selection inside an earlier paragraph from being thrown away.
+	 */
+	function drawBlocks(body, from, blocks, animate, edits) {
+		while (body.children.length > from) {
+			body.removeChild(body.lastChild);
+		}
+		blocks.forEach((block, at) => {
+			const element = blockElement(block, from + at, edits && edits[from + at]);
+			// The last block is the one still being written, and it is redrawn several times a
+			// second. Fading it in each time is a strobe, not an arrival, so only the ones behind
+			// it - which are finished - animate.
+			if (animate && at < blocks.length - 1) {
+				element.classList.add('block-new');
+				element.addEventListener('animationend', () => element.classList.remove('block-new'), { once: true });
+			}
+			body.appendChild(element);
+		});
+	}
+
+	function action(name, title, run) {
+		const button = document.createElement('button');
+		button.className = 'ghost';
+		button.type = 'button';
+		button.title = title;
+		button.setAttribute('aria-label', title);
+		button.append(glyph(name, `glyph-${name}`));
+		if (name === 'copy') {
+			button.append(glyph('check', 'glyph-check'));
+		}
+		button.addEventListener('click', () => run(button));
+		return button;
+	}
+
+	function copyText(text) {
+		return navigator.clipboard.writeText(text).catch(() => say('The clipboard would not take it', true));
+	}
+
+	/** A tick held for a moment, because a copy with no answer is a copy you do twice. */
+	function confirmCopy(button) {
+		button.classList.add('is-done');
+		setTimeout(() => button.classList.remove('is-done'), 1200);
+	}
+
+	// --- messages ------------------------------------------------------------------------------------
+
+	function addMessage(entry, index) {
+		const element = document.createElement('article');
+		element.className = `message ${entry.role}`;
+		element.dataset.index = String(index);
+
+		const body = document.createElement('div');
+		body.className = 'body';
+		element.appendChild(body);
+
+		if (entry.role === 'user') {
+			body.textContent = entry.text;
+			if ((entry.attached && entry.attached.length) || (entry.left && entry.left.length)) {
+				element.appendChild(contextNote(entry.attached || [], entry.left));
+			}
+		} else {
+			drawBlocks(body, 0, entry.blocks || [], false, entry.edits);
+			// Why an answer is short, or absent, is part of the answer. Drawn from what is stored
+			// rather than tacked on when it happens, so it is still there after the panel is rebuilt.
+			if (entry.error) {
+				body.appendChild(errorLine(entry.error));
+			} else if (!entry.text && entry.stopped) {
+				body.appendChild(quietLine('Stopped before it said anything.'));
+			} else if (!entry.text && entry.done) {
+				body.appendChild(quietLine('The model returned nothing.'));
+			}
+			// A reply still arriving has nothing worth copying and nothing to say about itself yet.
+			if (entry.text || entry.error || entry.done) {
+				element.appendChild(foot(entry, index));
 			}
 		}
-		if (streaming) {
-			const caret = document.createElement('span');
-			caret.className = 'caret';
-			body.appendChild(caret);
+
+		transcript.appendChild(element);
+		return { element, body };
+	}
+
+	function contextNote(attached, left) {
+		const note = document.createElement('div');
+		note.className = 'context-note';
+		note.append(glyph('insert'), document.createTextNode(attached.length ? `sent with ${attached.join(', ')}` : 'sent with nothing attached'));
+		// What did not fit is the difference between an edit that lands and one that quotes lines
+		// from nowhere, so it is said rather than left for the reader to work out from the answer.
+		if (left && left.length) {
+			note.append(text('context-left', `${left.join(', ')} did not fit`));
 		}
+		return note;
 	}
 
-	function addMessage(role, text, streaming) {
-		hide(heroEl);
-		const el = document.createElement('div');
-		el.className = 'message ' + role;
-		const label = document.createElement('div');
-		label.className = 'message-role';
-		label.textContent = role === 'user' ? 'You' : 'Nexus AI';
-		const body = document.createElement('div');
-		body.className = 'message-body';
-		el.append(label, body);
-		messagesEl.appendChild(el);
-		if (role === 'user') {
-			lastUserBubble = el;
+	function errorLine(text) {
+		// Whatever did arrive stays: an answer cut short is still most of an answer, and throwing it
+		// away to show a message is the thing every chat panel gets wrong.
+		const line = document.createElement('div');
+		line.className = 'block-paragraph block-error';
+		line.append(glyph('close'), document.createTextNode(text));
+		return line;
+	}
+
+	function quietLine(text) {
+		const line = document.createElement('div');
+		line.className = 'block-paragraph quiet';
+		line.textContent = text;
+		return line;
+	}
+
+	function foot(entry, index) {
+		const row = document.createElement('div');
+		row.className = 'message-foot';
+
+		const copy = action('copy', 'Copy this reply', button => {
+			copyText(entry.text).then(() => confirmCopy(button));
+		});
+		row.append(copy);
+		row.append(action('retry', 'Ask again', () => retry(index)));
+
+		if (entry.stats || entry.model) {
+			const stats = document.createElement('span');
+			stats.className = 'message-stats';
+			stats.textContent = describeStats(entry.model, entry.stats);
+			stats.title = stats.textContent;
+			row.append(stats);
 		}
-		renderBody(body, text, !!streaming);
-		scrollToBottom();
-		return body;
+		return row;
 	}
 
-	function setGenerating(value) {
-		generating = value;
-		sendBtn.classList.toggle('hidden', value);
-		stopBtn.classList.toggle('hidden', !value);
-		promptEl.disabled = value;
-		if (!value) {
-			promptEl.focus();
+	/**
+	 * What the answer cost, in the terms that matter when the machine doing the work is yours. Only
+	 * what the server measured is shown; nothing here is estimated.
+	 */
+	function describeStats(model, stats) {
+		const parts = [];
+		// Speed first, because this line is cut from the right on a narrow panel and the model's
+		// name is already on the chooser two lines below.
+		if (stats && stats.replyTokens && stats.replyMs) {
+			parts.push(`${Math.round(stats.replyTokens / (stats.replyMs / 1000))} tok/s`);
 		}
+		if (stats && stats.totalMs) {
+			parts.push(stats.totalMs >= 1000 ? `${(stats.totalMs / 1000).toFixed(1)}s` : `${stats.totalMs}ms`);
+		}
+		if (model) {
+			parts.push(model);
+		}
+		return parts.join(' · ');
 	}
 
-	function autosize() {
-		promptEl.style.height = 'auto';
-		promptEl.style.height = Math.min(promptEl.scrollHeight, 120) + 'px';
+	function render() {
+		transcript.querySelectorAll('.message').forEach(element => element.remove());
+		messages.forEach((entry, index) => addMessage(entry, index));
+		document.body.classList.toggle('is-empty', messages.length === 0);
+		stick();
 	}
 
-	function send(textOverride) {
-		const text = (textOverride ?? promptEl.value).trim();
-		const model = modelSelect.value;
-		if (!text || !model || generating) {
+	/**
+	 * Ask that question again. The extension owns the conversation, so it does the dropping: doing
+	 * it here would leave the drawing shorter than the transcript the model is still being told
+	 * about, and the next `restore` would put the rejected answer back.
+	 */
+	function retry(index) {
+		if (working) {
+			say('Wait for this answer, or stop it first', true);
 			return;
 		}
-		addMessage('user', text);
-		transcript.push({ role: 'user', text });
-		const body = addMessage('assistant', '', true);
-		currentAssistant = { body, raw: '' };
-		promptEl.value = '';
-		autosize();
-		setGenerating(true);
-		saveState();
-		vscode.postMessage({ type: 'chat', model, text, includeContext: includeContext.checked });
+		vscode.postMessage({ type: 'retry', index });
 	}
 
-	sendBtn.addEventListener('click', () => send());
-	promptEl.addEventListener('input', autosize);
-	promptEl.addEventListener('keydown', (e) => {
-		if (e.key === 'Enter' && !e.shiftKey) {
-			e.preventDefault();
-			send();
+	// --- asking ----------------------------------------------------------------------------------------
+
+	/**
+	 * Sends the question. The exchange itself is not drawn here: the extension owns the transcript
+	 * and answers with `begin`, so there is only ever one account of what was asked.
+	 */
+	function ask(text, attachedOverride) {
+		const trimmed = text.trim();
+		if (!trimmed || working || !current) {
+			if (!current) {
+				say(models.length ? 'Choose a model first' : 'Install a model first', true);
+			}
+			return;
+		}
+		const attached = attachedOverride || attachments.filter(one => !one.off).map(one => one.id);
+		prompt.value = '';
+		sizePrompt();
+		setWorking(true);
+		say('', false);
+		// Sending is a deliberate act: it means "show me the answer", so the view goes back to where
+		// the answer will appear even if the reader had scrolled up to read something else.
+		atBottom = true;
+		document.body.classList.remove('is-adrift');
+		save();
+		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached });
+	}
+
+	/**
+	 * The extension has taken the question. Only the new exchange is drawn: rebuilding the whole
+	 * transcript would throw away the reader's selection and, inside a log, read the entire
+	 * conversation out again.
+	 */
+	function begin(message) {
+		if (messages.length === 0) {
+			setTitle(message.text);
+		}
+		messages.push({ role: 'user', text: message.text, attached: [] });
+		messages.push({ role: 'assistant', text: '', blocks: [], model: message.model });
+		document.body.classList.remove('is-empty');
+		addMessage(messages[messages.length - 2], messages.length - 2);
+		addMessage(messages[messages.length - 1], messages.length - 1);
+
+		const element = /** @type {HTMLElement} */ (transcript.querySelector('.message:last-child'));
+		live = {
+			element,
+			body: /** @type {HTMLElement} */ (element.querySelector('.body')),
+			question: /** @type {HTMLElement} */ (element.previousElementSibling),
+			index: messages.length - 1,
+		};
+		live.body.replaceChildren(thinking());
+		setWorking(true);
+		stick();
+	}
+
+	function thinking() {
+		const dots = document.createElement('span');
+		dots.className = 'thinking';
+		dots.setAttribute('aria-label', 'Working');
+		dots.append(document.createElement('i'), document.createElement('i'), document.createElement('i'));
+		return dots;
+	}
+
+	/**
+	 * Focus is only moved when the reader put it in the panel themselves. Pulling it into the box
+	 * every time a reply finishes takes it out of whatever they had moved on to - and the panel is
+	 * often not even the window they are looking at.
+	 */
+	function setWorking(value) {
+		working = value;
+		document.body.classList.toggle('is-working', value);
+		sendButton.hidden = value;
+		stopButton.hidden = !value;
+		if (!value && document.activeElement && document.body.contains(document.activeElement)
+			&& document.activeElement !== document.body) {
+			return;
+		}
+		if (!value && ours(document.activeElement)) {
+			prompt.focus();
+		}
+	}
+
+	/** True when the focus is inside this panel, or has been lost to the body by a redraw. */
+	function ours(element) {
+		return !element || element === document.body;
+	}
+
+	function sizePrompt() {
+		// field-sizing does the work where it is supported; this is the floor for where it is not.
+		prompt.style.height = 'auto';
+		prompt.style.height = `${Math.min(prompt.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
+	}
+
+	// --- staying at the bottom ---------------------------------------------------------------------------
+
+	function stick() {
+		if (atBottom) {
+			transcript.scrollTop = transcript.scrollHeight;
+		}
+	}
+
+	transcript.addEventListener('scroll', () => {
+		const distance = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight;
+		atBottom = distance < 24;
+		document.body.classList.toggle('is-adrift', !atBottom && messages.length > 0);
+	});
+
+	toBottom.addEventListener('click', () => {
+		atBottom = true;
+		document.body.classList.remove('is-adrift');
+		transcript.scrollTo({ top: transcript.scrollHeight, behavior: 'smooth' });
+	});
+
+	// --- attachments -------------------------------------------------------------------------------------
+
+	function drawAttachments() {
+		attachmentsEl.replaceChildren();
+		attachmentsEl.hidden = attachments.length === 0;
+		for (const part of attachments) {
+			const chip = document.createElement('span');
+			chip.className = `chip${part.off ? ' is-off' : ''}`;
+			chip.title = part.detail || part.label;
+
+			const label = document.createElement('span');
+			label.className = 'chip-label';
+			label.textContent = part.label;
+			chip.append(label);
+
+			const drop = document.createElement('button');
+			drop.className = 'ghost';
+			drop.type = 'button';
+			drop.title = part.off ? `Attach ${part.label} again` : `Do not attach ${part.label}`;
+			drop.setAttribute('aria-label', drop.title);
+			drop.append(glyph(part.off ? 'retry' : 'close'));
+			drop.addEventListener('click', () => {
+				part.off = !part.off;
+				drawAttachments();
+			});
+			chip.append(drop);
+			attachmentsEl.append(chip);
+		}
+	}
+
+	// --- choosing a model ------------------------------------------------------------------------------------
+
+	function faceOf(name) {
+		return models.find(model => model.name === name);
+	}
+
+	function drawChooser() {
+		const face = faceOf(current);
+		modelButton.replaceChildren();
+		if (!face) {
+			modelButton.append(glyph('general'), text('model-name', models.length ? 'Choose a model' : 'No models'));
+		} else {
+			// The name is allowed to be cut; what comes after it never is. Between two installed
+			// variants of one model that is the only part that tells them apart.
+			modelButton.append(familyGlyph(face), text('model-name', face.title));
+			const tag = face.tag && face.tag !== 'latest' ? face.tag : face.parameters;
+			if (tag) {
+				modelButton.append(text('model-tag', tag));
+			}
+			modelButton.title = [face.name, face.purpose, face.parameters, face.quantisation, face.size, face.context && `${face.context} context`]
+				.filter(Boolean).join(' · ');
+		}
+		modelButton.append(glyph('chevron'));
+	}
+
+	function text(className, value) {
+		const span = document.createElement('span');
+		span.className = className;
+		span.textContent = value;
+		return span;
+	}
+
+	function drawPicker() {
+		const query = pickerSearch.value.trim().toLowerCase();
+		const shown = models.filter(model => !query || model.name.toLowerCase().includes(query));
+		pickerList.replaceChildren();
+
+		for (const model of shown) {
+			// The list carries the roles; the item is only where the button sits, so it says so.
+			const row = document.createElement('li');
+			row.setAttribute('role', 'presentation');
+			const button = document.createElement('button');
+			button.className = `model-row${model.name === current ? ' is-current' : ''}${model.chats ? '' : ' is-mute'}`;
+			button.type = 'button';
+			button.setAttribute('role', 'option');
+			button.setAttribute('aria-selected', String(model.name === current));
+			button.append(familyGlyph(model));
+
+			const main = document.createElement('div');
+			main.className = 'model-main';
+			main.append(text('model-title', model.title + (model.tag && model.tag !== 'latest' ? `:${model.tag}` : '')));
+			const meta = [model.chats ? model.purpose : 'embeddings only', model.parameters, model.quantisation, model.size, model.context && `${model.context} context`].filter(Boolean);
+			main.append(text('model-meta', meta.join(' · ')));
+			button.append(main);
+
+			button.addEventListener('click', () => {
+				if (!model.chats) {
+					say(`${model.title} makes embeddings; it cannot answer a question`, true);
+					return;
+				}
+				current = model.name;
+				closePicker();
+				drawChooser();
+				save();
+				vscode.postMessage({ type: 'pick', model: current });
+				prompt.focus();
+			});
+			row.append(button);
+			pickerList.append(row);
+		}
+
+		pickerEmpty.hidden = shown.length > 0;
+		pickerEmpty.textContent = models.length === 0
+			? 'No models are installed on this machine yet. Install one below.'
+			: `Nothing matches "${pickerSearch.value.trim()}".`;
+	}
+
+	// --- naming a file with @ ------------------------------------------------------------------------
+
+	// What is typed after the @ the caret is inside, or nothing where the caret is not in one. The
+	// run stops at a space because a path has none, and at another @ so two mentions stay separate.
+	let fileQuery = null;
+	let fileChoice = 0;
+	/** @type {{ path: string, name: string }[]} */
+	let fileMatches = [];
+	let fileAsk = 0;
+
+	function mentionUnderCaret() {
+		const upto = prompt.value.slice(0, prompt.selectionStart ?? 0);
+		const found = /@([^\s@]*)$/.exec(upto);
+		return found ? { query: found[1], from: upto.length - found[0].length } : null;
+	}
+
+	function updateFiles() {
+		const here = mentionUnderCaret();
+		if (!here) {
+			closeFiles();
+			return;
+		}
+		fileQuery = here;
+		// A workspace search on every keystroke is a workspace search on every keystroke. The reply
+		// carries the query it answered, so a slow one for an older prefix is ignored rather than
+		// drawn over a newer one.
+		clearTimeout(fileAsk);
+		fileAsk = setTimeout(() => vscode.postMessage({ type: 'findFiles', query: here.query }), 90);
+	}
+
+	function drawFiles() {
+		filesList.replaceChildren();
+		fileChoice = Math.max(0, Math.min(fileChoice, fileMatches.length - 1));
+		fileMatches.forEach((one, at) => {
+			const item = document.createElement('li');
+			item.setAttribute('role', 'presentation');
+			const button = document.createElement('button');
+			button.className = `file-row${at === fileChoice ? ' is-current' : ''}`;
+			button.type = 'button';
+			button.setAttribute('role', 'option');
+			button.setAttribute('aria-selected', String(at === fileChoice));
+			button.append(text('file-name', one.name), text('file-path', one.path));
+			button.addEventListener('click', () => chooseFile(at));
+			item.append(button);
+			filesList.append(item);
+		});
+		filesEmpty.hidden = fileMatches.length > 0;
+		filesPanel.hidden = false;
+	}
+
+	/** Writes the path where the @ was. The path is what carries it; the @ has done its job. */
+	function chooseFile(at) {
+		const one = fileMatches[at];
+		if (!one || !fileQuery) {
+			return;
+		}
+		const before = prompt.value.slice(0, fileQuery.from);
+		const after = prompt.value.slice((prompt.selectionStart ?? 0));
+		prompt.value = `${before}${one.path} ${after}`;
+		const caret = before.length + one.path.length + 1;
+		prompt.setSelectionRange(caret, caret);
+		closeFiles();
+		prompt.focus();
+		prompt.dispatchEvent(new Event('input', { bubbles: true }));
+	}
+
+	function closeFiles() {
+		filesPanel.hidden = true;
+		fileQuery = null;
+		fileMatches = [];
+		fileChoice = 0;
+		clearTimeout(fileAsk);
+	}
+
+	document.addEventListener('pointerdown', event => {
+		const target = /** @type {Node} */ (event.target);
+		if (!filesPanel.hidden && !filesPanel.contains(target) && target !== prompt) {
+			closeFiles();
+		}
+	}, true);
+
+	// --- what the panel may do ---------------------------------------------------------------------
+
+	function drawMode() {
+		const here = modes.find(one => one.id === mode) || modes[0];
+		modeButton.replaceChildren();
+		if (!here) {
+			return;
+		}
+		modeButton.append(glyph(here.glyph), text('mode-name', here.label), glyph('chevron', 'chooser-caret'));
+		modeButton.title = `${here.label} — ${here.detail} (Shift+Tab to switch)`;
+		modeButton.setAttribute('aria-label', `Mode: ${here.label}`);
+		// The one thing the panel says about itself that is not about this message: a mode that can
+		// write to your files should be visible without opening anything.
+		document.body.classList.toggle('is-writing', !!here.edits);
+	}
+
+	function drawModes() {
+		modesList.replaceChildren();
+		for (const one of modes) {
+			const item = document.createElement('li');
+			item.setAttribute('role', 'presentation');
+			const button = document.createElement('button');
+			button.className = `mode-row${one.id === mode ? ' is-current' : ''}`;
+			button.type = 'button';
+			button.setAttribute('role', 'option');
+			button.setAttribute('aria-selected', String(one.id === mode));
+			button.append(glyph(one.glyph));
+			const main = document.createElement('div');
+			main.className = 'mode-main';
+			main.append(text('mode-title', one.label), text('mode-detail', one.detail));
+			button.append(main);
+			if (one.id === mode) {
+				button.append(glyph('check', 'mode-tick'));
+			}
+			button.addEventListener('click', () => setMode(one.id));
+			item.append(button);
+			modesList.append(item);
+		}
+	}
+
+	function setMode(id) {
+		mode = id;
+		vscode.postMessage({ type: 'mode', id });
+		drawMode();
+		drawModes();
+		closeModes();
+		const here = modes.find(one => one.id === id);
+		if (here) {
+			announce(`${here.label}. ${here.detail}`);
+		}
+	}
+
+	function openModes() {
+		closePicker();
+		modesPanel.hidden = false;
+		modeButton.setAttribute('aria-expanded', 'true');
+		drawModes();
+		const current = modesList.querySelector('.is-current');
+		if (current instanceof HTMLElement) {
+			current.focus();
+		}
+	}
+
+	function closeModes() {
+		modesPanel.hidden = true;
+		modeButton.setAttribute('aria-expanded', 'false');
+	}
+
+	modeButton.addEventListener('click', () => modesPanel.hidden ? openModes() : closeModes());
+	modesPanel.addEventListener('keydown', event => {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			closeModes();
+			modeButton.focus();
 		}
 	});
-	stopBtn.addEventListener('click', () => vscode.postMessage({ type: 'stopGeneration' }));
-	$('retry').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
-	$('refresh').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
-	$('toggle-install').addEventListener('click', () => installSection.classList.toggle('hidden'));
-	$('new-chat').addEventListener('click', () => {
-		vscode.postMessage({ type: 'clearHistory' });
-		transcript = [];
-		saveState();
-		messagesEl.querySelectorAll('.message').forEach(el => el.remove());
-		show(heroEl);
-		setGenerating(false);
-		currentAssistant = null;
+	document.addEventListener('pointerdown', event => {
+		const target = /** @type {Node} */ (event.target);
+		if (!modesPanel.hidden && !modesPanel.contains(target) && !modeButton.contains(target)) {
+			closeModes();
+		}
+	}, true);
+
+	/**
+	 * What became of the changes an answer proposed. Only the cards named are redrawn: the rest of
+	 * the answer, and where the reader is in it, are none of this message's business.
+	 */
+	function updateEdits(index, edits) {
+		const entry = messages[index];
+		if (!entry) {
+			return;
+		}
+		entry.edits = edits;
+		const host = transcript.querySelector(`.message[data-index="${index}"]`);
+		if (!host) {
+			return;
+		}
+		for (const key of Object.keys(edits)) {
+			const at = Number(key);
+			const card = host.querySelector(`.block-edit[data-block="${at}"]`);
+			const block = entry.blocks && entry.blocks[at];
+			if (card && block) {
+				card.replaceWith(editCard(block, at, edits[key]));
+			}
+		}
+	}
+
+	// Apply and Discard, wherever in the transcript they are. Delegated because a card is redrawn
+	// every time its state changes, and a listener on each one would be a listener on each one.
+	transcript.addEventListener('click', event => {
+		const target = event.target;
+		const button = target instanceof HTMLElement ? target.closest('[data-edit]') : null;
+		if (!(button instanceof HTMLElement)) {
+			return;
+		}
+		const card = button.closest('.block-edit');
+		const host = button.closest('.message');
+		if (!(card instanceof HTMLElement) || !(host instanceof HTMLElement)) {
+			return;
+		}
+		// Off the moment it is clicked. Applying reads the file again, and two clicks in that time
+		// would place the same edit twice.
+		for (const one of card.querySelectorAll('button')) {
+			/** @type {HTMLButtonElement} */ (one).disabled = true;
+		}
+		card.classList.add('is-busy');
+		vscode.postMessage({
+			type: button.dataset.edit === 'apply' ? 'applyEdit' : 'discardEdit',
+			index: Number(host.dataset.index),
+			block: Number(card.dataset.block),
+		});
 	});
 
-	for (const chip of document.querySelectorAll('.chip')) {
-		chip.addEventListener('click', () => send(chip.getAttribute('data-prompt') || undefined));
+	function openPicker() {
+		picker.hidden = false;
+		modelButton.setAttribute('aria-expanded', 'true');
+		pickerSearch.value = '';
+		drawPicker();
+		// Ask again on the way in. A model pulled in a terminal, or Ollama started after the panel
+		// opened, is otherwise invisible until the view is reloaded - which is what a Refresh button
+		// in the title bar was for, and nobody should have to know that.
+		vscode.postMessage({ type: 'refresh' });
+		// With nothing installed there is nothing to filter; the field that matters is the one that
+		// installs something.
+		(models.length === 0 ? installName : pickerSearch).focus();
 	}
-	for (const suggestion of document.querySelectorAll('.suggestion')) {
-		suggestion.addEventListener('click', () => {
-			installName.value = suggestion.getAttribute('data-model') || '';
-			installName.focus();
-		});
+
+	function closePicker() {
+		picker.hidden = true;
+		modelButton.setAttribute('aria-expanded', 'false');
+	}
+
+	modelButton.addEventListener('click', () => picker.hidden ? openPicker() : closePicker());
+	pickerSearch.addEventListener('input', drawPicker);
+	document.addEventListener('pointerdown', event => {
+		if (!picker.hidden && !picker.contains(/** @type {Node} */(event.target)) && event.target !== modelButton && !modelButton.contains(/** @type {Node} */(event.target))) {
+			closePicker();
+		}
+	}, true);
+
+	/** Down from the field walks into the list, so the whole picker is reachable without a pointer. */
+	pickerSearch.addEventListener('keydown', event => {
+		if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			/** @type {HTMLElement} */ (pickerList.querySelector('.model-row'))?.focus();
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			closePicker();
+			modelButton.focus();
+		}
+	});
+
+	pickerList.addEventListener('keydown', event => {
+		const rows = [...pickerList.querySelectorAll('.model-row')];
+		const at = rows.indexOf(/** @type {Element} */(document.activeElement));
+		if (event.key === 'ArrowDown' && at < rows.length - 1) {
+			event.preventDefault();
+			/** @type {HTMLElement} */ (rows[at + 1]).focus();
+		} else if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			if (at <= 0) { pickerSearch.focus(); } else { /** @type {HTMLElement} */ (rows[at - 1]).focus(); }
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			closePicker();
+			modelButton.focus();
+		}
+	});
+
+	// --- what was said before -------------------------------------------------------------------------------
+
+	const historyPanel = $('history-panel');
+	const historyList = $('history-list');
+	const historyButton = $('history');
+
+	/** How long ago, in the terms a person would use rather than a date nobody reads. */
+	function when(at) {
+		const seconds = Math.max(0, (Date.now() - at) / 1000);
+		if (seconds < 90) { return 'just now'; }
+		const minutes = seconds / 60;
+		if (minutes < 60) { return `${Math.round(minutes)} min ago`; }
+		const hours = minutes / 60;
+		if (hours < 24) { return `${Math.round(hours)} h ago`; }
+		const days = Math.round(hours / 24);
+		return days === 1 ? 'yesterday' : `${days} days ago`;
+	}
+
+	function drawHistory(items, currentId) {
+		historyList.replaceChildren();
+		$('history-empty').hidden = items.length > 0;
+		for (const item of items) {
+			const row = document.createElement('li');
+			row.className = `history-row${item.id === currentId ? ' is-current' : ''}`;
+
+			const open = document.createElement('button');
+			open.className = 'history-open';
+			open.type = 'button';
+			open.title = item.title;
+			open.append(text('history-title', item.title));
+			open.append(text('history-when', `${when(item.updatedAt)} · ${item.exchanges} question${item.exchanges === 1 ? '' : 's'}`));
+			open.addEventListener('click', () => {
+				closeHistory();
+				vscode.postMessage({ type: 'open', id: item.id });
+			});
+
+			const forget = document.createElement('button');
+			forget.className = 'ghost history-forget';
+			forget.type = 'button';
+			forget.title = 'Forget this conversation';
+			forget.setAttribute('aria-label', `Forget ${item.title}`);
+			forget.append(glyph('close'));
+			forget.addEventListener('click', event => {
+				event.stopPropagation();
+				vscode.postMessage({ type: 'forget', id: item.id });
+			});
+
+			row.append(open, forget);
+			historyList.append(row);
+		}
+	}
+
+	function openHistory() {
+		historyPanel.hidden = false;
+		historyButton.setAttribute('aria-expanded', 'true');
+		vscode.postMessage({ type: 'history' });
+		/** @type {HTMLElement} */ (historyList.querySelector('.history-open'))?.focus();
+	}
+
+	function closeHistory() {
+		historyPanel.hidden = true;
+		historyButton.setAttribute('aria-expanded', 'false');
+	}
+
+	historyButton.addEventListener('click', () => historyPanel.hidden ? openHistory() : closeHistory());
+	$('new-chat').addEventListener('click', () => {
+		closeHistory();
+		vscode.postMessage({ type: 'clear' });
+	});
+	historyPanel.addEventListener('keydown', event => {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			closeHistory();
+			historyButton.focus();
+		}
+	});
+	document.addEventListener('pointerdown', event => {
+		const target = /** @type {Node} */ (event.target);
+		if (!historyPanel.hidden && !historyPanel.contains(target) && !historyButton.contains(target)) {
+			closeHistory();
+		}
+	}, true);
+
+	/** What this conversation is called: its first question, or nothing yet. */
+	function setTitle(text) {
+		const title = (text || '').replace(/\s+/g, ' ').trim();
+		$('chat-title').textContent = title || 'New chat';
+		$('chat-title').title = title || 'New chat';
+	}
+
+	// --- installing ---------------------------------------------------------------------------------------
+
+	// A fixed list, so each one names its own family rather than having it worked out: what these
+	// four are is not going to change under us.
+	const SUGGESTIONS = [
+		{ model: 'qwen2.5-coder:1.5b', size: '1 GB', family: 'qwen' },
+		{ model: 'qwen2.5-coder:7b', size: '4.7 GB', family: 'qwen' },
+		{ model: 'llama3.2:3b', size: '2 GB', family: 'llama' },
+		{ model: 'deepseek-r1:8b', size: '5 GB', family: 'deepseek' },
+	];
+
+	function drawSuggestions() {
+		const host = $('install-suggestions');
+		host.replaceChildren();
+		for (const one of SUGGESTIONS) {
+			const button = document.createElement('button');
+			button.className = 'suggestion';
+			button.type = 'button';
+			button.append(familyGlyph(one.family), document.createTextNode(one.model), text('size', one.size));
+			button.addEventListener('click', () => {
+				installName.value = one.model;
+				installName.focus();
+			});
+			host.append(button);
+		}
 	}
 
 	installStart.addEventListener('click', () => {
 		const model = installName.value.trim();
-		if (!model) {
+		// installStart is hidden exactly while a download is running. Starting a second one would
+		// replace the first without saying so, and the first one's completion would then take the
+		// Cancel button away from the one still going.
+		if (!model || installStart.hidden) {
+			installName.focus();
 			return;
 		}
-		show(installProgress);
-		show(installCancel);
-		hide(installStart);
-		installStatus.textContent = 'starting…';
-		installBarFill.style.width = '0%';
+		installProgress.hidden = false;
+		installCancel.hidden = false;
+		installStart.hidden = true;
+		installBar.classList.add('is-indeterminate');
+		installBarFill.style.width = '';
+		installStatus.textContent = 'starting';
 		vscode.postMessage({ type: 'pull', model });
 	});
-	installCancel.addEventListener('click', () => vscode.postMessage({ type: 'cancelPull' }));
 
-	window.addEventListener('message', (event) => {
-		const msg = event.data;
-		switch (msg.type) {
-			case 'status': {
-				if (msg.available) {
-					hide(offlineEl);
-					show(onlineEl);
-					autosize();
-				} else {
-					show(offlineEl);
-					hide(onlineEl);
-					offlineDetail.textContent = (msg.baseUrl || '') + (msg.error ? ' — ' + msg.error : '');
-				}
-				break;
-			}
-			case 'models': {
-				const previous = modelSelect.value;
-				modelSelect.innerHTML = '';
-				for (const model of msg.models || []) {
-					const option = document.createElement('option');
-					option.value = model.name;
-					const size = model.sizeBytes ? ' · ' + (model.sizeBytes / 1e9).toFixed(1) + ' GB' : '';
-					option.textContent = model.name + size;
-					modelSelect.appendChild(option);
-				}
-				if (previous && [...modelSelect.options].some(o => o.value === previous)) {
-					modelSelect.value = previous;
-				}
-				if (!modelSelect.options.length) {
-					const option = document.createElement('option');
-					option.value = '';
-					option.textContent = 'No local models — install one (+)';
-					modelSelect.appendChild(option);
-				}
-				break;
-			}
-			case 'pullProgress': {
-				const percent = msg.total ? Math.round((msg.completed || 0) / msg.total * 100) : undefined;
-				installBarFill.style.width = (percent ?? 0) + '%';
-				installStatus.textContent = msg.status + (percent !== undefined ? ' ' + percent + '%' : '');
-				break;
-			}
-			case 'pullDone': {
-				hide(installCancel);
-				show(installStart);
-				if (msg.error) {
-					installStatus.textContent = 'Error: ' + msg.error;
-				} else if (msg.cancelled) {
-					installStatus.textContent = 'Cancelled';
-				} else {
-					installStatus.textContent = 'Installed ✓';
-					installBarFill.style.width = '100%';
-				}
-				break;
-			}
-			case 'context': {
-				// What the editor handed over, named on the message it went with, so nobody has to
-				// wonder how much of their code was read.
-				if (lastUserBubble) {
-					const note = document.createElement('div');
-					note.className = 'context-note';
-					note.textContent = msg.included.length
-						? 'sent with ' + msg.included.join(', ')
-						: 'sent on its own';
-					lastUserBubble.appendChild(note);
-					scrollToBottom();
-				}
-				break;
-			}
-			case 'chatToken': {
-				if (currentAssistant) {
-					currentAssistant.raw += msg.token;
-					renderBody(currentAssistant.body, currentAssistant.raw, true);
-					scrollToBottom();
-				}
-				break;
-			}
-			case 'chatDone': {
-				if (currentAssistant) {
-					if (msg.error) {
-						currentAssistant.raw += '\n[error: ' + msg.error + ']';
-					}
-					renderBody(currentAssistant.body, currentAssistant.raw, false);
-					transcript.push({ role: 'assistant', text: currentAssistant.raw });
-					saveState();
-				}
-				setGenerating(false);
-				currentAssistant = null;
-				scrollToBottom();
-				break;
-			}
+	installCancel.addEventListener('click', () => vscode.postMessage({ type: 'cancelPull' }));
+	installName.addEventListener('keydown', event => {
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			installStart.click();
 		}
 	});
 
-	for (const entry of transcript) {
-		addMessage(entry.role, entry.text);
+	// --- the chrome ---------------------------------------------------------------------------------------
+
+	sendButton.append(glyph('send'));
+	stopButton.append(glyph('stop'), document.createTextNode('Stop'));
+	toBottom.append(glyph('down'));
+	$('history').append(glyph('clock'));
+	$('new-chat').append(glyph('plus'));
+
+	$('retry').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
+	sendButton.addEventListener('click', () => ask(prompt.value));
+	stopButton.addEventListener('click', () => vscode.postMessage({ type: 'stop' }));
+
+	prompt.addEventListener('input', () => {
+		sizePrompt();
+		save();
+		updateFiles();
+	});
+	prompt.addEventListener('blur', () => setTimeout(closeFiles, 120));
+
+	prompt.addEventListener('keydown', event => {
+		// The file list owns these keys while it is open: Enter there is choosing a file, not
+		// sending a half-typed message, which is the one thing that would make it worse than useless.
+		if (!filesPanel.hidden && fileMatches.length) {
+			if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+				event.preventDefault();
+				fileChoice = (fileChoice + (event.key === 'ArrowDown' ? 1 : -1) + fileMatches.length) % fileMatches.length;
+				drawFiles();
+				return;
+			}
+			if (event.key === 'Enter' || event.key === 'Tab') {
+				event.preventDefault();
+				chooseFile(fileChoice);
+				return;
+			}
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				closeFiles();
+				return;
+			}
+		}
+		// While an input method is composing, Enter is choosing a candidate, not sending. Sending
+		// there would post half a word in every language that needs one.
+		if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing && event.keyCode !== 229) {
+			event.preventDefault();
+			ask(prompt.value);
+		} else if (event.key === 'Tab' && event.shiftKey && modes.length) {
+			// The one shortcut the chooser advertises. Taken from the composer only, so Shift+Tab
+			// still walks backwards out of every other control in the panel.
+			event.preventDefault();
+			const at = modes.findIndex(one => one.id === mode);
+			setMode(modes[(at + 1 + modes.length) % modes.length].id);
+		} else if (event.key === 'Escape' && working) {
+			event.preventDefault();
+			vscode.postMessage({ type: 'stop' });
+		}
+	});
+
+	const STARTERS = [
+		{ glyph: 'blueprint', label: 'Explain the function I am in', prompt: 'Explain what this function does, step by step.' },
+		{ glyph: 'bug', label: 'Find what is wrong here', prompt: 'Review this code and point out bugs or risky patterns. Be specific about lines.' },
+		{ glyph: 'graph', label: 'How does this file fit in?', prompt: 'Using the workspace context, explain how this file relates to the ones around it.' },
+	];
+
+	/**
+	 * The first thing anyone sees. With models installed it offers the three things this panel can
+	 * do that a chat box cannot; with none it says so and points at the one thing that would help,
+	 * because three starter prompts nobody can run is a worse first impression than no panel.
+	 */
+	function drawStarters() {
+		const host = $('starters');
+		host.replaceChildren();
+
+		// Before the first list arrives nothing is known, and "no models" would be a lie told to
+		// everyone who opens the panel for a moment.
+		if (!listed) {
+			return;
+		}
+		if (models.length === 0) {
+			$('empty-title').textContent = 'No models on this machine yet';
+			$('empty-body').textContent = 'Nexus AI answers with a model you have downloaded. One of about a gigabyte is enough to start.';
+			const install = document.createElement('button');
+			install.className = 'starter';
+			install.type = 'button';
+			install.append(glyph('down'), document.createTextNode('Install a model'));
+			install.addEventListener('click', () => openPicker());
+			host.append(install);
+			return;
+		}
+
+		$('empty-title').textContent = 'Ask about the code in front of you';
+		$('empty-body').textContent = 'The editor hands over the function you are in, where the file sits in the workspace, and the code itself. It is named on every message.';
+		for (const starter of STARTERS) {
+			const button = document.createElement('button');
+			button.className = 'starter';
+			button.type = 'button';
+			button.append(glyph(starter.glyph), document.createTextNode(starter.label));
+			button.addEventListener('click', () => ask(starter.prompt));
+			host.append(button);
+		}
 	}
 
-	autosize();
+	// --- what the extension says ------------------------------------------------------------------------------
+
+	window.addEventListener('message', event => {
+		const message = event.data;
+		switch (message.type) {
+			case 'files':
+				// The query is carried back so a slow answer for an older prefix cannot draw itself
+				// over a newer one, and so a list that arrived after the @ was deleted is dropped.
+				if (fileQuery && message.query === fileQuery.query) {
+					fileMatches = message.files || [];
+					drawFiles();
+				}
+				break;
+
+			case 'edits':
+				updateEdits(message.index, message.edits || {});
+				break;
+
+			case 'restore': {
+				// This view was just built - which happens every time the sidebar shows it again -
+				// and the extension is telling it what the conversation actually is. That is the
+				// only copy that survived, so it wins over anything left in getState.
+				messages = (message.turns || []).map(turn => ({
+					role: turn.role,
+					text: turn.text,
+					blocks: turn.blocks,
+					attached: turn.attached,
+					left: turn.left,
+					model: turn.model,
+					stats: turn.stats,
+					error: turn.error,
+					edits: turn.edits,
+				}));
+				modes = message.modes || modes;
+				mode = message.mode || mode;
+				drawMode();
+				setTitle(message.title);
+				render();
+				if (message.working && messages.length) {
+					const element = /** @type {HTMLElement} */ (transcript.querySelector('.message:last-child'));
+					live = {
+						element,
+						body: /** @type {HTMLElement} */ (element.querySelector('.body')),
+						question: /** @type {HTMLElement} */ (element.previousElementSibling),
+						index: messages.length - 1,
+					};
+					if (!messages[live.index].text) {
+						live.body.replaceChildren(thinking());
+					}
+				}
+				setWorking(!!message.working);
+				// A download does not stop because the panel was put away.
+				if (message.pulling) {
+					installStart.hidden = true;
+					installCancel.hidden = false;
+					installProgress.hidden = false;
+					installName.value = message.pulling;
+					installStatus.textContent = 'downloading';
+					say(`Downloading ${message.pulling}`, false);
+				}
+				save();
+				break;
+			}
+
+			case 'status':
+				document.body.classList.toggle('is-offline', !message.available);
+				if (!message.available) {
+					$('offline-detail').textContent = [message.baseUrl, message.error].filter(Boolean).join(' - ');
+				}
+				break;
+
+			case 'models':
+				models = message.models || [];
+				current = message.current || '';
+				listed = true;
+				document.body.classList.toggle('has-no-models', models.length === 0);
+				drawChooser();
+				drawStarters();
+				if (!picker.hidden) {
+					drawPicker();
+				}
+				say('', false);
+				break;
+
+			// One failed call is not news that every model has been uninstalled, so the list stands.
+			case 'modelsFailed':
+				say(message.error, true);
+				break;
+
+			case 'attached':
+				if (live && live.question && ((message.included || []).length || (message.dropped || []).length)) {
+					messages[live.index - 1].attached = message.included || [];
+					messages[live.index - 1].left = message.dropped || [];
+					live.question.appendChild(contextNote(message.included || [], message.dropped));
+					stick();
+				}
+				break;
+
+			case 'attachments':
+				attachments = (message.parts || []).map(part => ({ ...part, off: attachments.find(one => one.id === part.id)?.off }));
+				drawAttachments();
+				break;
+
+			case 'begin':
+				begin(message);
+				break;
+
+			case 'delta':
+				if (live) {
+					if (live.body.querySelector('.thinking')) {
+						live.body.replaceChildren();
+					}
+					const entry = messages[live.index];
+					entry.blocks = entry.blocks || [];
+					if (message.kind === 'append') {
+						// A fence that is only growing. Appending to the text node it is already in
+						// keeps the reader's selection and the code block's own scroll position,
+						// which redrawing the block would throw away several times a second.
+						const block = entry.blocks[message.index];
+						if (block && block.kind === 'code') {
+							block.text += message.text;
+							const code = live.body.children[message.index]?.querySelector('pre code');
+							if (code) {
+								code.appendChild(document.createTextNode(message.text));
+							}
+						}
+					} else {
+						entry.blocks = entry.blocks.slice(0, message.from).concat(message.blocks);
+						drawBlocks(live.body, message.from, message.blocks, true, messages[live.index] && messages[live.index].edits);
+					}
+					stick();
+				}
+				break;
+
+			case 'done': {
+				if (live) {
+					const entry = messages[live.index];
+					entry.text = message.text || '';
+					entry.stats = message.stats;
+					entry.error = message.error;
+					entry.stopped = message.cancelled;
+					entry.done = true;
+					live.body.querySelector('.thinking')?.remove();
+					if (message.error) {
+						live.body.appendChild(errorLine(message.error));
+					} else if (!entry.text) {
+						live.body.appendChild(quietLine(message.cancelled ? 'Stopped before it said anything.' : 'The model returned nothing.'));
+					}
+					live.element.appendChild(foot(entry, live.index));
+					announce(message.error ? `Failed: ${message.error}` : message.cancelled ? 'Stopped' : 'Answer ready');
+				}
+				live = null;
+				setWorking(false);
+				say(message.cancelled ? 'Stopped' : '', false);
+				save();
+				stick();
+				break;
+			}
+
+			case 'pullProgress': {
+				const known = message.total > 0;
+				installBar.classList.toggle('is-indeterminate', !known);
+				if (known) {
+					const percent = Math.round((message.completed || 0) / message.total * 100);
+					installBarFill.style.width = `${percent}%`;
+					installStatus.textContent = `${message.status} ${percent}%`;
+					// The picker can be closed while this runs, so the one line that is always
+					// visible carries it too.
+					say(`${message.model} ${percent}%`, false);
+				} else {
+					installStatus.textContent = message.status;
+					say(`${message.model} ${message.status}`, false);
+				}
+				installStatus.title = installStatus.textContent;
+				break;
+			}
+
+			case 'pullDone':
+				installCancel.hidden = true;
+				installStart.hidden = false;
+				installBar.classList.remove('is-indeterminate');
+				installBarFill.style.width = message.error || message.cancelled ? '0' : '100%';
+				installStatus.textContent = message.error ? message.error : message.cancelled ? 'Cancelled' : 'Installed';
+				installStatus.title = installStatus.textContent;
+				// The picker is where a download lives, and a download is worth hearing about even
+				// if you have looked away from it.
+				announce(message.error ? `Install failed: ${message.error}` : message.cancelled ? 'Install cancelled' : `${message.model} installed`);
+				if (message.error) {
+					say(`Install failed: ${message.error}`, true);
+				}
+				break;
+
+			case 'history':
+				drawHistory(message.items || [], message.current);
+				break;
+
+			case 'cleared':
+				messages = [];
+				live = null;
+				setWorking(false);
+				setTitle('');
+				render();
+				save();
+				say('', false);
+				break;
+		}
+	});
+
+	// --- start ----------------------------------------------------------------------------------------------
+
+	drawStarters();
+	drawSuggestions();
+	drawChooser();
+	drawAttachments();
+	prompt.value = saved.draft || '';
+	render();
+	sizePrompt();
 	vscode.postMessage({ type: 'ready' });
-})();
+}());

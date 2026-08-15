@@ -3,492 +3,872 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+/* The Nexus AI panel.
+
+Built to the same rules as the Blueprint canvas, because it is the same product: flat surfaces, a
+hairline border, one weight of emphasis, monospace only where the text is code, and almost no
+motion. Every colour is a --vscode-* token; the only literals are shadows, which are black at low
+alpha in every theme, and that is the one exception this codebase already makes.
+
+Two measurements shape the layout. The secondary sidebar can be dragged to 170px - that is
+AuxiliaryBarPart.minimumWidth, not a guess - so nothing may assume 300. And this product's default
+themes are monochrome: button.background is #e5e5e5 on dark and #171717 on light, textLink is grey,
+and the only hue in the whole palette is the error red. So nothing here carries meaning by hue.
+Meaning is carried by shape, weight and position, and a raised surface is a percentage of the
+foreground mixed into the ground rather than a colour picked from a token that may not exist.
+
+The host's own stylesheet sits in @layer vscode-default, so every rule here wins without
+!important - including the reset of its body padding, which is 0 20px and would put a 20px gutter
+down both sides of a 170px panel. */
+
+:root {
+	/* Surfaces, in the house's six-alias style. Raised surfaces are mixed rather than taken from a
+	token, because no token is both semantically right and visible against the sidebar in both of
+	this product's themes. */
+	--raised: color-mix(in srgb, var(--vscode-foreground) 5%, transparent);
+	--raised-hover: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
+	--hairline: var(--vscode-widget-border, var(--vscode-panel-border, color-mix(in srgb, var(--vscode-foreground) 14%, transparent)));
+	--accent: var(--vscode-focusBorder);
+	--muted: var(--vscode-descriptionForeground);
+	--edge: var(--vscode-contrastBorder, transparent);
+
+	/* The workbench's own scale, which reaches a webview as custom properties. The fallbacks are
+	the same numbers, so the panel keeps its rhythm even if a build stops sending them. */
+	--r-small: var(--vscode-cornerRadius-small, 4px);
+	--r-medium: var(--vscode-cornerRadius-medium, 6px);
+	--r-large: var(--vscode-cornerRadius-large, 8px);
+	--s-1: var(--vscode-spacing-size20, 2px);
+	--s-2: var(--vscode-spacing-size40, 4px);
+	--s-3: var(--vscode-spacing-size60, 6px);
+	--s-4: var(--vscode-spacing-size80, 8px);
+	--s-5: var(--vscode-spacing-size100, 10px);
+	--s-6: var(--vscode-spacing-size120, 12px);
+	--s-8: var(--vscode-spacing-size160, 16px);
+	--s-10: var(--vscode-spacing-size200, 20px);
+
+	/* Utility motion, at the productive end of the band every design system agrees on. */
+	--ease: cubic-bezier(0.2, 0, 0, 1);
+	--quick: 120ms;
+	--settle: 220ms;
+}
+
 * {
 	box-sizing: border-box;
 }
 
+/* Every display rule below would otherwise beat the attribute, and a Stop button that is always
+there is the first thing anyone would notice. */
+[hidden] {
+	display: none !important;
+}
+
+html,
 body {
+	height: 100%;
+	margin: 0;
+	/* The host sets 0 20px, which is a fifth of a narrow panel. */
+	padding: 0;
+	overflow: hidden;
 	font-family: var(--vscode-font-family);
 	font-size: var(--vscode-font-size);
 	color: var(--vscode-foreground);
-	padding: 0;
-	margin: 0;
-	height: 100vh;
-	overflow: hidden;
 }
 
-.hidden {
-	display: none !important;
+body {
+	display: flex;
+	flex-direction: column;
+	/* Every size below is written against the panel's own width rather than the window's. */
+	container-type: inline-size;
+	container-name: panel;
 }
 
 button {
 	font-family: inherit;
 	font-size: inherit;
+	color: inherit;
 	cursor: pointer;
 }
 
 a {
 	color: var(--vscode-textLink-foreground);
-	text-decoration: none;
+	text-decoration: var(--text-link-decoration, none);
 }
 
 a:hover {
+	color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground));
 	text-decoration: underline;
 }
 
+/* WCAG 2.2 asks for a 2px indicator at 3:1 against its surroundings. A ring rather than a border
+change, so nothing moves when focus lands. */
+:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+	border-radius: var(--r-small);
+}
+
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
 ::-webkit-scrollbar {
-	width: 6px;
+	width: 10px;
+	height: 10px;
 }
 
 ::-webkit-scrollbar-thumb {
 	background: var(--vscode-scrollbarSlider-background);
-	border-radius: 3px;
+	border: 3px solid transparent;
+	background-clip: content-box;
+	border-radius: 6px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
 	background: var(--vscode-scrollbarSlider-hoverBackground);
+	background-clip: content-box;
 }
 
-
-#offline {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	height: 100vh;
-	padding: 16px;
-}
-
-.offline-card {
-	max-width: 300px;
-	text-align: center;
-}
-
-.offline-logo {
-	opacity: 0.85;
-	margin-bottom: 6px;
-}
-
-.offline-card h3 {
-	margin: 0 0 8px;
-	font-size: 1.05em;
-}
-
-.offline-card p {
-	margin: 0 0 8px;
-	opacity: 0.85;
-	line-height: 1.5;
-}
-
-.offline-card .error-detail {
-	opacity: 0.6;
-	font-size: 0.85em;
-	font-family: var(--vscode-editor-font-family);
-	word-break: break-all;
-}
-
-/* What the editor attached to a message, said on the message rather than in a corner. */
-.context-note {
-	margin-top: 5px;
-	font-size: 0.82em;
-	color: var(--vscode-descriptionForeground);
-	opacity: 0.85;
-}
-
-button.primary {
-	background: var(--vscode-button-background);
-	color: var(--vscode-button-foreground);
-	border: none;
-	border-radius: 4px;
-	padding: 5px 14px;
-}
-
-button.primary:hover {
-	background: var(--vscode-button-hoverBackground);
-}
-
-
-#online {
-	display: flex;
-	flex-direction: column;
-	height: 100vh;
-}
-
-
-#toolbar {
-	display: flex;
-	align-items: center;
-	gap: 3px;
-	padding: 6px 8px;
-	border-bottom: 1px solid var(--vscode-panel-border);
-}
-
-#model-select {
-	flex: 1;
-	min-width: 0;
-	height: 24px;
-	background: var(--vscode-dropdown-background);
-	color: var(--vscode-dropdown-foreground);
-	border: 1px solid var(--vscode-dropdown-border, transparent);
-	border-radius: 4px;
-	padding: 0 18px 0 6px;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	outline: none;
-}
-
-#model-select:focus {
-	border-color: var(--vscode-focusBorder);
-}
-
-.icon-button {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 24px;
-	height: 24px;
-	flex: none;
+::-webkit-scrollbar-corner {
 	background: transparent;
-	color: var(--vscode-icon-foreground, var(--vscode-foreground));
-	border: none;
-	border-radius: 4px;
-	padding: 0;
 }
 
-.icon-button:hover {
-	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
-}
+/* --- the mark ------------------------------------------------------------------------------- */
 
-
-#install {
-	padding: 8px;
-	border-bottom: 1px solid var(--vscode-panel-border);
-}
-
-.install-row {
-	display: flex;
-	gap: 4px;
-}
-
-#install-name {
-	flex: 1;
-	min-width: 0;
-	height: 24px;
-	background: var(--vscode-input-background);
-	color: var(--vscode-input-foreground);
-	border: 1px solid var(--vscode-input-border, transparent);
-	border-radius: 4px;
-	padding: 0 8px;
-	outline: none;
-}
-
-#install-name:focus {
-	border-color: var(--vscode-focusBorder);
-}
-
-#install-name::placeholder {
-	color: var(--vscode-input-placeholderForeground);
-}
-
-.install-row button {
-	border: none;
-	border-radius: 4px;
-	padding: 0 10px;
-	height: 24px;
-}
-
-#install-cancel {
-	background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.25));
-	color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
-}
-
-#install-cancel:hover {
-	background: var(--vscode-button-secondaryHoverBackground, rgba(128, 128, 128, 0.35));
-}
-
-#install-suggestions {
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-	margin-top: 6px;
-}
-
-.suggestion {
-	display: flex;
-	justify-content: space-between;
-	align-items: baseline;
-	gap: 8px;
-	background: transparent;
-	color: var(--vscode-foreground);
-	border: none;
-	border-radius: 4px;
-	padding: 3px 6px;
-	text-align: left;
-	font-family: var(--vscode-editor-font-family);
-	font-size: 0.9em;
-}
-
-.suggestion span {
-	font-family: var(--vscode-font-family);
-	opacity: 0.55;
-	font-size: 0.9em;
-	white-space: nowrap;
-}
-
-.suggestion:hover {
-	background: var(--vscode-list-hoverBackground);
-}
-
-#install-progress {
-	margin-top: 8px;
-	display: flex;
-	align-items: center;
-	gap: 8px;
-}
-
-#install-bar {
-	flex: 1;
-	height: 4px;
-	background: var(--vscode-input-background, #333);
-	border-radius: 4px;
-	overflow: hidden;
-	position: relative;
-}
-
-#install-bar-fill {
+/* The goose from the product icon, as a mask rather than a picture, so it is drawn in the theme's
+own foreground colour instead of arriving white on a light background. It sits behind everything
+and never moves: it is the ground this panel is written on, not an illustration of anything. */
+#watermark {
 	position: absolute;
-	inset: 0 auto 0 0;
-	width: 0%;
-	background: var(--vscode-progressBar-background, #0e70c0);
-	transition: width 0.2s;
+	/* Below the middle: the bird is the ground the panel is written on, and sitting level with the
+	empty screen it competed with the mark and the words drawn on top of it. */
+	left: 50%;
+	top: 70%;
+	transform: translate(-50%, -50%);
+	width: min(86cqw, 360px);
+	aspect-ratio: 1;
+	background: var(--vscode-foreground);
+	opacity: 0.045;
+	/* Relative to this stylesheet, so it needs no inline style and no substitution: the panel's CSP
+	allows the image but not a style attribute to name it in. */
+	-webkit-mask-image: url('nexus-mark.png');
+	mask-image: url('nexus-mark.png');
+	-webkit-mask-size: contain;
+	mask-size: contain;
+	-webkit-mask-repeat: no-repeat;
+	mask-repeat: no-repeat;
+	pointer-events: none;
+	z-index: 0;
 }
 
-#install-status {
-	font-size: 0.85em;
-	opacity: 0.8;
-	white-space: nowrap;
+/* A dark mark on a light ground reads stronger at the same alpha than a light one on a dark ground,
+so the light theme gets a little less of it. */
+body.vscode-light #watermark {
+	opacity: 0.035;
 }
 
-
-#hero {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	text-align: center;
-	padding: 48px 20px 24px;
-}
-
-.hero-logo {
-	opacity: 0.9;
-	margin-bottom: 10px;
-}
-
-.hero-title {
-	font-size: 1.15em;
-	font-weight: 600;
-	margin-bottom: 4px;
-}
-
-.hero-subtitle {
-	opacity: 0.65;
-	line-height: 1.5;
-	margin-bottom: 18px;
-	max-width: 260px;
-}
-
-.hero-chips {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-	width: 100%;
-	max-width: 240px;
-}
-
-.chip {
-	background: transparent;
-	color: var(--vscode-foreground);
-	border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
-	border-radius: 8px;
-	padding: 5px 12px;
-}
-
-.chip:hover {
-	background: var(--vscode-list-hoverBackground);
-	border-color: var(--vscode-focusBorder);
-}
-
-
-#messages {
-	flex: 1;
-	overflow-y: auto;
-	padding: 10px 12px;
-}
-
-.message {
-	margin-bottom: 14px;
-}
-
-.message-role {
-	font-weight: 600;
-	font-size: 0.8em;
-	opacity: 0.65;
-	margin-bottom: 3px;
-	letter-spacing: 0.02em;
-}
-
-.message.user .message-role {
+/* Nothing is behind the goose in high contrast, where a wash of foreground at 4% is either
+invisible or noise. */
+body.vscode-high-contrast #watermark {
 	display: none;
 }
 
-.message.user .message-body {
-	background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.2));
-	border: 1px solid var(--vscode-panel-border, transparent);
-	border-radius: 12px 12px 4px 12px;
-	padding: 7px 10px;
-	margin-left: 32px;
+/* --- the bar ---------------------------------------------------------------------------------- */
+
+/* One row, 26px, and it earns it: which conversation this is, and the way to another one. The
+title takes whatever is left after the two buttons rather than pushing them off the panel. */
+#bar {
+	position: relative;
+	z-index: 2;
+	display: flex;
+	align-items: center;
+	gap: var(--s-1);
+	flex: 0 0 auto;
+	height: 30px;
+	padding: 0 var(--s-3) 0 var(--s-5);
 }
 
-.message.assistant .message-role {
-	color: var(--vscode-textLink-foreground);
+/* Sized like the view's own title bar directly above, because this row sits under it and two rows
+of differently-sized icons read as one of them being broken. */
+#bar .ghost {
+	height: 26px;
+	min-width: 26px;
 }
 
-.message-body {
+#bar .glyph {
+	width: 16px;
+	height: 16px;
+}
+
+#chat-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: 0.85em;
+	font-weight: 600;
+	color: var(--muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+body.is-empty #chat-title {
+	font-weight: 400;
+}
+
+#history-panel {
+	position: absolute;
+	left: var(--s-5);
+	right: var(--s-5);
+	top: 30px;
+	z-index: 6;
+	display: flex;
+	flex-direction: column;
+	max-height: min(420px, 70%);
+	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+	overflow: hidden;
+}
+
+#history-list {
+	margin: 0;
+	padding: var(--s-2);
+	list-style: none;
+	overflow-y: auto;
+}
+
+.history-row {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	width: 100%;
+	border-radius: var(--r-small);
+}
+
+.history-row:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.history-row.is-current {
+	background: var(--vscode-list-activeSelectionBackground, var(--raised-hover));
+	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+}
+
+.history-open {
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: var(--s-2) var(--s-3);
+	background: transparent;
+	border: none;
+	border-radius: var(--r-small);
+	text-align: left;
+}
+
+.history-title {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.history-when {
+	display: block;
+	font-size: 0.82em;
+	color: var(--muted);
+}
+
+.history-row.is-current .history-when {
+	color: inherit;
+	opacity: 0.75;
+}
+
+/* Only on the row the pointer is on, or the one holding focus: a column of crosses down the side
+of a list of conversations reads as a list of things to delete. */
+.history-forget {
+	flex: 0 0 auto;
+	margin-right: var(--s-2);
+	opacity: 0;
+}
+
+.history-row:hover .history-forget,
+.history-forget:focus-visible {
+	opacity: 0.6;
+}
+
+.history-forget:hover {
+	opacity: 1;
+}
+
+#history-empty {
+	padding: var(--s-4) var(--s-5);
+	font-size: 0.9em;
+	line-height: 1.45;
+}
+
+/* --- the empty and offline screens ----------------------------------------------------------- */
+
+.screen {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--s-6) var(--s-5);
+	text-align: center;
+}
+
+#offline {
+	position: absolute;
+	inset: 0;
+	z-index: 3;
+	background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+
+body:not(.is-offline) #offline {
+	display: none;
+}
+
+body.is-offline #transcript,
+body.is-offline #composer-area,
+body.is-offline #to-bottom {
+	display: none;
+}
+
+.screen-inner {
+	max-width: 300px;
+}
+
+/* The mark itself, at full strength, above the heading. The one behind the panel is the ground;
+this one is the product signing what it is about to say. */
+/* The product's own mark - the drawing itself, the same file the watermark behind it uses, not a
+simplified redraw of it. Named here rather than in a style attribute because the panel's CSP drops
+those. At full strength: this one is the thing being introduced, not the ground behind it. Inked in
+the foreground so it survives a light theme; on a dark one that is the white it was drawn in. */
+#empty-mark {
+	width: 48px;
+	height: 48px;
+	margin: 0 auto var(--s-4);
+	background: var(--vscode-foreground);
+	-webkit-mask-image: url('nexus-mark.png');
+	mask-image: url('nexus-mark.png');
+	-webkit-mask-size: contain;
+	mask-size: contain;
+	-webkit-mask-repeat: no-repeat;
+	mask-repeat: no-repeat;
+	-webkit-mask-position: center;
+	mask-position: center;
+}
+
+.screen h2 {
+	margin: 0 0 var(--s-3);
+	font-size: 1.05em;
+	font-weight: 600;
+}
+
+.screen p {
+	margin: 0 0 var(--s-3);
+	line-height: 1.5;
+	color: var(--muted);
+}
+
+.screen .detail {
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.85em;
+	color: var(--muted);
+	opacity: 0.75;
+	word-break: break-all;
+}
+
+.screen .detail:empty {
+	display: none;
+}
+
+/* The three things this panel can do that a chat box cannot, offered as the first thing you see. */
+#starters {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s-2);
+	width: 100%;
+	max-width: 300px;
+	margin: var(--s-5) auto 0;
+	text-align: left;
+}
+
+.starter {
+	display: flex;
+	align-items: center;
+	gap: var(--s-3);
+	width: 100%;
+	padding: var(--s-3) var(--s-4);
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	text-align: left;
+	line-height: 1.35;
+}
+
+.starter:hover {
+	background: var(--raised-hover);
+	border-color: var(--accent);
+}
+
+.starter .glyph {
+	flex: 0 0 auto;
+	color: var(--muted);
+}
+
+.starter:hover .glyph {
+	color: var(--vscode-foreground);
+}
+
+/* --- the transcript --------------------------------------------------------------------------- */
+
+#transcript {
+	position: relative;
+	z-index: 1;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	overflow-x: hidden;
+	padding: var(--s-4) var(--s-5) var(--s-2);
+	scrollbar-gutter: stable;
+}
+
+body.is-empty #transcript {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+body:not(.is-empty) #empty {
+	display: none;
+}
+
+.message {
+	margin-bottom: var(--s-5);
+}
+
+/* Past about 520px the panel is wider than prose wants to be. Reading slows down past roughly 75
+characters a line, so the column stops growing and centres instead of running to the edges. */
+@container panel (min-width: 520px) {
+	.message,
+	.screen-inner {
+		max-width: 42em;
+		margin-left: auto;
+		margin-right: auto;
+	}
+
+	#composer-column {
+		max-width: 42em;
+		margin: 0 auto;
+	}
+}
+
+.message:last-child {
+	margin-bottom: var(--s-2);
+}
+
+/* What you asked, kept as a card so the eye can find the question again in a long transcript. The
+rail on the leading edge is the same device the Blueprint uses to mark a node's kind. */
+.message.user .body {
+	position: relative;
+	padding: var(--s-3) var(--s-4) var(--s-3) var(--s-5);
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	white-space: pre-wrap;
 	word-break: break-word;
 	line-height: 1.5;
 }
 
-.message-body .prose {
+.message.user .body::before {
+	content: '';
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	width: 3px;
+	border-radius: var(--r-medium) 0 0 var(--r-medium);
+	background: var(--accent);
+}
+
+/* The answer is the thing this panel exists to show, so it gets the full width and no box. */
+.message.assistant .body {
+	line-height: 1.55;
+	word-break: break-word;
+}
+
+.message .body > *:first-child {
+	margin-top: 0;
+}
+
+.message .body > *:last-child {
+	margin-bottom: 0;
+}
+
+.block-paragraph {
+	margin: 0 0 var(--s-4);
 	white-space: pre-wrap;
 }
 
-.message-body code {
-	font-family: var(--vscode-editor-font-family);
-	font-size: 0.92em;
-	background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.15));
-	border-radius: 4px;
-	padding: 0 4px;
+.block-heading {
+	margin: var(--s-5) 0 var(--s-3);
+	font-size: 1em;
+	font-weight: 600;
+	line-height: 1.35;
 }
 
+.block-heading.level-1 {
+	font-size: 1.08em;
+}
 
-.code-block {
-	background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.12));
-	border: 1px solid var(--vscode-panel-border, transparent);
-	border-radius: 6px;
-	margin: 6px 0;
+.block-list {
+	margin: 0 0 var(--s-4);
+	padding-left: var(--s-8);
+}
+
+.block-list li {
+	margin-bottom: var(--s-1);
+}
+
+.block-list li::marker {
+	color: var(--muted);
+}
+
+.block-quote {
+	margin: 0 0 var(--s-4);
+	padding: var(--s-1) 0 var(--s-1) var(--s-4);
+	border-left: 2px solid var(--hairline);
+	color: var(--muted);
+	white-space: pre-wrap;
+}
+
+/* The only hue this product's themes have, spent on the only thing that needs one. */
+.block-error {
+	display: flex;
+	align-items: baseline;
+	gap: var(--s-2);
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+.block-error .glyph {
+	flex: 0 0 auto;
+	width: 11px;
+	height: 11px;
+	transform: translateY(1px);
+}
+
+.block-rule {
+	height: 1px;
+	margin: var(--s-5) 0;
+	background: var(--hairline);
+	border: none;
+}
+
+/* Inline code only. textPreformat.foreground is paired with textPreformat.background, and letting
+it reach a block - which is painted textCodeBlock.background instead - puts white text on a near
+white ground in High Contrast Light, where the pair is #FFFFFF on #F2F2F2. The block below states
+its own colour rather than inheriting one meant for a different background. */
+.message :not(pre) > code {
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.92em;
+	background: var(--vscode-textPreformat-background, var(--vscode-textCodeBlock-background));
+	color: var(--vscode-textPreformat-foreground, inherit);
+	border-radius: var(--r-small);
+	padding: 0 3px;
+}
+
+.message strong {
+	font-weight: 600;
+}
+
+.message em {
+	font-style: italic;
+}
+
+/* --- a block of code -------------------------------------------------------------------------- */
+
+.block-code {
+	margin: 0 0 var(--s-4);
+	background: var(--vscode-textCodeBlock-background);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
 	overflow: hidden;
 }
 
 .code-head {
 	display: flex;
-	justify-content: space-between;
 	align-items: center;
-	padding: 2px 8px;
-	border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+	justify-content: space-between;
+	gap: var(--s-2);
+	height: 24px;
+	padding: 0 var(--s-2) 0 var(--s-4);
+	border-bottom: 1px solid var(--hairline);
 }
 
 .code-lang {
-	font-size: 0.75em;
-	text-transform: lowercase;
-	opacity: 0.6;
+	font-size: 0.78em;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--muted);
 }
 
-.code-copy {
-	background: transparent;
-	color: var(--vscode-foreground);
-	border: none;
-	border-radius: 3px;
-	font-size: 0.75em;
-	opacity: 0.6;
-	padding: 2px 6px;
+.code-actions {
+	display: flex;
+	gap: var(--s-1);
 }
 
-.code-copy:hover {
-	opacity: 1;
-	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
-}
-
-.code-block pre {
+.block-code pre {
 	margin: 0;
-	padding: 8px 10px;
+	padding: var(--s-3) var(--s-4);
 	overflow-x: auto;
 }
 
-.code-block pre code {
+.block-code code {
 	background: none;
 	padding: 0;
+	font-family: var(--vscode-editor-font-family);
+	color: var(--vscode-editor-foreground, var(--vscode-foreground));
 	font-size: 0.92em;
 	line-height: 1.45;
+	white-space: pre;
 }
 
-
-.caret {
-	display: inline-block;
-	width: 7px;
-	height: 1em;
-	margin-left: 2px;
-	vertical-align: text-bottom;
-	background: var(--vscode-editorCursor-foreground, var(--vscode-foreground));
-	animation: caret-blink 1s steps(2) infinite;
+/* The editor's own colours for code. A theme's syntax colours are a TextMate grammar and never
+reach a webview, but the debugger paints values with the same palette and those are colour-registry
+entries, so they arrive here and follow the theme - including both high contrast kinds, where they
+are the ones drawn for maximum contrast. Every one falls back to the plain text colour, so a theme
+that defines none of them loses the colouring rather than the code. */
+.block-code .tok-comment {
+	color: var(--vscode-descriptionForeground, var(--muted));
+	font-style: italic;
 }
 
-@keyframes caret-blink {
-	50% {
-		opacity: 0;
-	}
+.block-code .tok-string {
+	color: var(--vscode-debugTokenExpression-string, var(--vscode-editor-foreground));
 }
 
+.block-code .tok-number {
+	color: var(--vscode-debugTokenExpression-number, var(--vscode-editor-foreground));
+}
+
+.block-code .tok-keyword {
+	color: var(--vscode-debugTokenExpression-boolean, var(--vscode-editor-foreground));
+}
+
+.block-code .tok-type {
+	color: var(--vscode-symbolIcon-classForeground, var(--vscode-editor-foreground));
+}
+
+.block-code .tok-function {
+	color: var(--vscode-symbolIcon-functionForeground, var(--vscode-editor-foreground));
+}
+
+/* A fence the model has not closed yet is still code, and says so quietly rather than by changing
+shape when the closing line finally arrives. */
+.block-code.is-open .code-lang::after {
+	content: ' · writing';
+	text-transform: none;
+	letter-spacing: 0;
+	opacity: 0.7;
+}
+
+/* --- what sits on a message ------------------------------------------------------------------- */
+
+/* Named on the message rather than in a corner: an assistant that quietly reads more than you
+offered it is one you stop trusting. */
+.context-note {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: var(--s-2);
+	margin-top: var(--s-2);
+	font-size: 0.85em;
+	color: var(--muted);
+}
+
+.context-left {
+	flex: 1 1 100%;
+	padding-left: 20px;
+	color: var(--vscode-inputValidation-warningForeground, var(--muted));
+}
+
+.context-note .glyph {
+	transform: translateY(2px);
+}
+
+.message-foot {
+	display: flex;
+	align-items: center;
+	gap: var(--s-1);
+	margin-top: var(--s-2);
+	min-height: 22px;
+}
+
+.message-stats {
+	margin-left: auto;
+	font-size: 0.85em;
+	color: var(--muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* The actions are there when wanted and quiet when not - but never hidden outright, because a
+control that only exists on hover cannot be reached from a keyboard or a touch screen. */
+.message-foot .ghost {
+	opacity: 0.55;
+	transition: opacity var(--quick) var(--ease);
+}
+
+.message:hover .message-foot .ghost,
+.message-foot .ghost:focus-visible {
+	opacity: 1;
+}
+
+/* --- buttons ---------------------------------------------------------------------------------- */
+
+.ghost {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--s-2);
+	height: 22px;
+	min-width: 22px;
+	padding: 0 var(--s-2);
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: var(--r-small);
+	color: var(--vscode-icon-foreground, var(--vscode-foreground));
+}
+
+.ghost:hover {
+	background: var(--vscode-toolbar-hoverBackground, var(--raised-hover));
+	/* In high contrast every hover background is null, so the outline is the only feedback. */
+	outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+}
+
+.ghost[disabled] {
+	opacity: 0.4;
+	cursor: default;
+}
+
+.filled {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--s-2);
+	height: 24px;
+	padding: 0 var(--s-4);
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	border: 1px solid var(--edge);
+	border-radius: var(--r-small);
+}
+
+.filled:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.filled[disabled] {
+	opacity: 0.45;
+	cursor: default;
+}
+
+#send {
+	width: 24px;
+	padding: 0;
+	flex: 0 0 auto;
+}
+
+.glyph {
+	display: block;
+	flex: 0 0 auto;
+	width: 14px;
+	height: 14px;
+	overflow: visible;
+}
+
+/* A maker's logo: the single-colour mark its owner publishes, painted in the panel's foreground
+rather than in brand colours, which in a monochrome panel read as a row of stickers. Full strength
+rather than the muted tone beside it, because a mark this small has no words to help it. */
+.glyph.is-logo {
+	width: 15px;
+	height: 15px;
+	overflow: hidden;
+	color: var(--vscode-foreground);
+}
+
+.model-row .glyph.is-logo,
+.suggestion .glyph.is-logo {
+	width: 16px;
+	height: 16px;
+}
+
+/* Copy holds its tick for a moment so the click is confirmed without a toast. */
+.is-done .glyph-copy {
+	display: none;
+}
+
+.glyph-check {
+	display: none;
+}
+
+.is-done .glyph-check {
+	display: block;
+	color: var(--vscode-foreground);
+}
+
+/* --- the composer ------------------------------------------------------------------------------ */
 
 #composer-area {
 	position: relative;
-	padding: 8px 10px 10px;
+	z-index: 2;
+	flex: 0 0 auto;
+	padding: var(--s-2) var(--s-5) var(--s-4);
 }
 
-#stop {
-	position: absolute;
-	top: -34px;
-	left: 50%;
-	transform: translateX(-50%);
-	display: inline-flex;
-	align-items: center;
-	gap: 5px;
-	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
-	color: var(--vscode-foreground);
-	border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
-	border-radius: 12px;
-	padding: 3px 10px;
-	font-size: 0.85em;
-	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
-}
-
-#stop:hover {
-	border-color: var(--vscode-focusBorder);
+/* The picker rises from the control that opened it, so it is positioned against the same column
+the composer is, and matches its width at every panel width. */
+#composer-column {
+	position: relative;
 }
 
 #composer {
 	background: var(--vscode-input-background);
-	border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, transparent));
-	border-radius: 8px;
-	padding: 6px 8px;
+	border: 1px solid var(--vscode-input-border, var(--hairline));
+	border-radius: var(--r-large);
+	padding: var(--s-3) var(--s-3) var(--s-2);
 }
 
 #composer:focus-within {
-	border-color: var(--vscode-focusBorder);
+	border-color: var(--accent);
+	outline: 1px solid var(--accent);
+}
+
+body.is-working #composer {
+	border-color: var(--accent);
 }
 
 #prompt {
 	display: block;
 	width: 100%;
+	max-height: 40vh;
 	resize: none;
-	min-height: 20px;
-	max-height: 120px;
 	background: transparent;
 	color: var(--vscode-input-foreground);
 	border: none;
 	outline: none;
-	padding: 2px 0;
+	padding: 0 var(--s-1) var(--s-1);
 	font-family: inherit;
 	font-size: inherit;
-	line-height: 1.4;
+	line-height: 1.45;
+	field-sizing: content;
 }
 
 #prompt::placeholder {
@@ -498,49 +878,862 @@ button.primary:hover {
 #composer-row {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	margin-top: 4px;
+	gap: var(--s-2);
+	margin-top: var(--s-1);
 }
 
-#context-label {
-	display: inline-flex;
-	align-items: center;
-	cursor: pointer;
+#composer-spacer {
+	flex: 1 1 auto;
 }
 
-#context-label input {
+/* What the editor will hand over, before it is handed over, and removable one at a time. */
+#attachments {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--s-2);
+	margin-bottom: var(--s-2);
+}
+
+#attachments[hidden] {
 	display: none;
 }
 
-.context-pill {
-	font-size: 0.8em;
-	opacity: 0.55;
-	border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
-	border-radius: 9px;
-	padding: 1px 8px;
-	transition: opacity 0.1s, border-color 0.1s;
-}
-
-#context-label input:checked + .context-pill {
-	opacity: 1;
-	color: var(--vscode-textLink-foreground);
-	border-color: var(--vscode-textLink-foreground);
-}
-
-#send {
+.chip {
 	display: inline-flex;
 	align-items: center;
-	justify-content: center;
-	width: 26px;
-	height: 26px;
-	flex: none;
-	background: var(--vscode-button-background);
-	color: var(--vscode-button-foreground);
-	border: none;
-	border-radius: 6px;
+	gap: var(--s-2);
+	max-width: 100%;
+	height: 20px;
+	padding: 0 var(--s-1) 0 var(--s-3);
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-small);
+	font-size: 0.85em;
+	color: var(--muted);
+}
+
+.chip-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.chip .ghost {
+	height: 16px;
+	min-width: 16px;
 	padding: 0;
 }
 
-#send:hover {
-	background: var(--vscode-button-hoverBackground);
+.chip .glyph {
+	width: 10px;
+	height: 10px;
+}
+
+.chip.is-off {
+	opacity: 0.5;
+	text-decoration: line-through;
+}
+
+/* --- a change to a file --------------------------------------------------------------------------- */
+
+/* Drawn as something to do rather than something to read: what it touches at the top, what it does
+in the middle, what is left to decide at the bottom. It borrows the code block's shape rather than
+inventing one, because it is still a piece of code in a reply. */
+.block-edit {
+	margin: 0 0 var(--s-4);
+	background: var(--vscode-textCodeBlock-background);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	overflow: hidden;
+}
+
+.block-edit.is-applied {
+	border-color: var(--vscode-gitDecoration-addedResourceForeground, var(--accent));
+}
+
+.block-edit.is-refused,
+.block-edit.is-failed {
+	border-color: var(--vscode-inputValidation-errorBorder, var(--hairline));
+}
+
+.block-edit.is-discarded {
+	opacity: 0.6;
+}
+
+.block-edit.is-busy {
+	opacity: 0.7;
+}
+
+.edit-head {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-bottom: 1px solid var(--hairline);
+	color: var(--muted);
+	font-size: 0.85em;
+}
+
+/* The end of a path is the part that identifies it, so it is the end that survives the ellipsis. */
+.edit-path {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	direction: rtl;
+	text-align: left;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-family: var(--vscode-editor-font-family);
+	color: var(--vscode-foreground);
+}
+
+.edit-counts {
+	flex: 0 0 auto;
+	display: flex;
+	gap: var(--s-2);
+	font-family: var(--vscode-editor-font-family);
+}
+
+.edit-out {
+	color: var(--vscode-gitDecoration-deletedResourceForeground, var(--muted));
+}
+
+.edit-in {
+	color: var(--vscode-gitDecoration-addedResourceForeground, var(--muted));
+}
+
+/* The editor's own diff colours, which are colour-registry entries and so reach a webview. */
+.edit-diff {
+	display: flex;
+	flex-direction: column;
+	margin: 0;
+	padding: var(--s-2) 0;
+	max-height: 260px;
+	overflow: auto;
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.92em;
+	line-height: 1.45;
+	tab-size: 4;
+}
+
+.edit-line {
+	display: flex;
+	padding: 0 var(--s-3);
+	white-space: pre;
+}
+
+.edit-sign {
+	flex: 0 0 auto;
+	width: 1.2em;
+	opacity: 0.65;
+	user-select: none;
+}
+
+.edit-line.is-out {
+	background: var(--vscode-diffEditor-removedLineBackground);
+	color: var(--vscode-editor-foreground, var(--vscode-foreground));
+}
+
+.edit-line.is-in {
+	background: var(--vscode-diffEditor-insertedLineBackground);
+	color: var(--vscode-editor-foreground, var(--vscode-foreground));
+}
+
+.edit-foot {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-top: 1px solid var(--hairline);
+	font-size: 0.85em;
+}
+
+.edit-foot .filled,
+.edit-foot .ghost {
+	height: 22px;
+	padding: 0 var(--s-3);
+	font-size: 1em;
+}
+
+.edit-foot .ghost {
+	border-color: var(--hairline);
+}
+
+.edit-why {
+	flex: 1 1 100%;
+	color: var(--muted);
+}
+
+.edit-said {
+	color: var(--muted);
+}
+
+.is-applied .edit-mark {
+	color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-foreground));
+}
+
+.is-refused .edit-mark,
+.is-failed .edit-mark {
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+/* --- naming a file with @ --------------------------------------------------------------------- */
+
+/* Above the composer, like everything else that rises from it. Held to a height that leaves the
+message visible: a list that covers what you are typing is a list you cannot type against. */
+#files {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: calc(100% + var(--s-2));
+	z-index: 9;
+	display: flex;
+	flex-direction: column;
+	max-height: 260px;
+	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+	overflow: hidden;
+}
+
+#files-list {
+	margin: 0;
+	padding: var(--s-2);
+	list-style: none;
+	overflow-y: auto;
+}
+
+#files-empty {
+	padding: var(--s-3) var(--s-4);
+	font-size: 0.9em;
+}
+
+.file-row {
+	display: flex;
+	align-items: baseline;
+	gap: var(--s-3);
+	width: 100%;
+	padding: var(--s-2) var(--s-3);
+	background: transparent;
+	border: none;
+	border-radius: var(--r-small);
+	text-align: left;
+}
+
+.file-row:hover,
+.file-row.is-current {
+	background: var(--vscode-list-activeSelectionBackground, var(--raised-hover));
+	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+}
+
+.file-name {
+	flex: 0 0 auto;
+	font-family: var(--vscode-editor-font-family);
+}
+
+/* The end of the path is what tells two files with the same name apart, so it is the end that stays. */
+.file-path {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	direction: rtl;
+	text-align: left;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-size: 0.85em;
+	color: var(--muted);
+}
+
+.file-row.is-current .file-path {
+	color: inherit;
+	opacity: 0.8;
+}
+
+/* --- what the panel may do ------------------------------------------------------------------------ */
+
+/* Beside the model chooser, because they are the same kind of decision - how this message is
+handled - and because that is where the eye already is before pressing send. */
+#modes {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: calc(100% + var(--s-2));
+	z-index: 8;
+	display: flex;
+	flex-direction: column;
+	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+	overflow: hidden;
+}
+
+#modes-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-bottom: 1px solid var(--hairline);
+	color: var(--muted);
+	font-size: 0.85em;
+}
+
+#modes-head .hint {
+	display: flex;
+	align-items: center;
+	gap: var(--s-1);
+}
+
+#modes-head kbd {
+	padding: 0 4px;
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: 3px;
+	font-family: var(--vscode-font-family);
+	font-size: 0.9em;
+}
+
+#modes-list {
+	margin: 0;
+	padding: var(--s-2);
+	list-style: none;
+	max-height: 320px;
+	overflow-y: auto;
+}
+
+.mode-row {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--s-3);
+	width: 100%;
+	padding: var(--s-2) var(--s-3);
+	background: transparent;
+	border: none;
+	border-radius: var(--r-small);
+	text-align: left;
+}
+
+.mode-row:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.mode-row.is-current {
+	background: var(--vscode-list-activeSelectionBackground, var(--raised-hover));
+	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+}
+
+.mode-row .glyph {
+	margin-top: 2px;
+	color: var(--muted);
+}
+
+.mode-row.is-current .glyph {
+	color: inherit;
+}
+
+.mode-main {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.mode-title {
+	display: block;
+	font-weight: 600;
+}
+
+.mode-detail {
+	display: block;
+	margin-top: 1px;
+	color: var(--muted);
+	font-size: 0.9em;
+}
+
+.mode-row.is-current .mode-detail {
+	color: inherit;
+	opacity: 0.8;
+}
+
+.mode-tick {
+	flex: 0 0 auto;
+	margin-top: 2px;
+}
+
+/* A mode that can write to the workspace should be visible without opening anything. */
+body.is-writing #mode {
+	border-color: var(--accent);
+	color: var(--vscode-foreground);
+}
+
+/* --- choosing a model --------------------------------------------------------------------------- */
+
+.chooser {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s-2);
+	min-width: 0;
+	max-width: 100%;
+	height: 22px;
+	padding: 0 var(--s-2);
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: var(--r-small);
+	color: var(--muted);
+	font-size: 0.9em;
+}
+
+.chooser:hover {
+	background: var(--vscode-toolbar-hoverBackground, var(--raised-hover));
+	color: var(--vscode-foreground);
+}
+
+.chooser[aria-expanded='true'] {
+	background: var(--raised-hover);
+	color: var(--vscode-foreground);
+}
+
+.chooser .model-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.chooser .model-tag {
+	flex: 0 0 auto;
+	opacity: 0.75;
+}
+
+/* Flush with the composer it rises from. The column is already inside the composer area's gutter,
+so insetting again would leave the popup visibly narrower than the box beneath it. */
+#picker {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: calc(100% - var(--s-4));
+	z-index: 6;
+	display: flex;
+	flex-direction: column;
+	max-height: 320px;
+	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+	overflow: hidden;
+}
+
+#picker[hidden] {
+	display: none;
+}
+
+#picker-search-row {
+	padding: var(--s-3) var(--s-3) var(--s-2);
+}
+
+#picker-search,
+#install-name {
+	width: 100%;
+	height: 24px;
+	padding: 0 var(--s-3);
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	border: 1px solid var(--vscode-input-border, var(--hairline));
+	border-radius: var(--r-small);
+	outline: none;
+	font-family: inherit;
+	font-size: inherit;
+}
+
+/* A border colour alone is not an indicator: WCAG 2.2 wants two pixels at 3:1, and in a monochrome
+theme the focus token and the field's own border are close enough that a reader can miss it. */
+#picker-search:focus-visible,
+#install-name:focus-visible {
+	border-color: var(--accent);
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+
+#picker-list {
+	flex: 1 1 auto;
+	margin: 0;
+	padding: 0 var(--s-2) var(--s-2);
+	list-style: none;
+	overflow-y: auto;
+}
+
+.model-row {
+	display: flex;
+	align-items: center;
+	gap: var(--s-3);
+	width: 100%;
+	padding: var(--s-2) var(--s-3);
+	background: transparent;
+	border: none;
+	border-radius: var(--r-small);
+	text-align: left;
+}
+
+.model-row:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.model-row.is-current {
+	background: var(--vscode-list-activeSelectionBackground, var(--raised-hover));
+	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+}
+
+/* Load-bearing, not tidying: the mark is pinned to the panel foreground, and on a selection band
+painted list.activeSelectionBackground that is around 1.7:1. Taking the row's own colour puts it
+back over 6:1. Applies equally to the shape a model whose maker we cannot name falls back to. */
+.model-row.is-current .glyph {
+	color: inherit;
+}
+
+.model-main {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.model-title {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.model-meta {
+	display: block;
+	font-size: 0.82em;
+	color: var(--muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.model-row.is-current .model-meta {
+	color: inherit;
+	opacity: 0.75;
+}
+
+/* A model that cannot answer a question stays in the list, because knowing it is installed is
+worth something, but it never looks like a choice. */
+.model-row.is-mute {
+	opacity: 0.5;
+	cursor: default;
+}
+
+#picker-empty {
+	padding: var(--s-2) var(--s-5) var(--s-5);
+	font-size: 0.9em;
+}
+
+#picker-empty[hidden] {
+	display: none;
+}
+
+.quiet {
+	color: var(--muted);
+}
+
+/* --- installing a model -------------------------------------------------------------------------- */
+
+#install {
+	flex: 0 0 auto;
+	padding: var(--s-3);
+	border-top: 1px solid var(--hairline);
+}
+
+#install-row {
+	display: flex;
+	gap: var(--s-2);
+}
+
+#install-suggestions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--s-2);
+	margin-top: var(--s-3);
+}
+
+.suggestion {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s-2);
+	padding: var(--s-1) var(--s-3);
+	background: transparent;
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-small);
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.85em;
+	color: var(--muted);
+}
+
+.suggestion:hover {
+	background: var(--vscode-list-hoverBackground);
+	border-color: var(--accent);
+	color: var(--vscode-foreground);
+}
+
+.suggestion .size {
+	font-family: var(--vscode-font-family);
+	opacity: 0.7;
+}
+
+#install-progress {
+	display: flex;
+	align-items: center;
+	gap: var(--s-3);
+	margin-top: var(--s-3);
+}
+
+#install-progress[hidden] {
+	display: none;
+}
+
+#install-bar {
+	position: relative;
+	flex: 1 1 auto;
+	height: 3px;
+	background: var(--raised-hover);
+	border-radius: 2px;
+	overflow: hidden;
+}
+
+#install-bar-fill {
+	position: absolute;
+	inset: 0 auto 0 0;
+	width: 0;
+	background: var(--vscode-progressBar-background);
+	transition: width var(--settle) var(--ease);
+}
+
+/* A download whose total nobody knows yet: a stripe that travels, rather than a bar pretending to
+know how far along it is. */
+#install-bar.is-indeterminate #install-bar-fill {
+	width: 35%;
+	animation: travel 1.4s ease-in-out infinite;
+}
+
+@keyframes travel {
+	0% { transform: translateX(-100%); }
+	100% { transform: translateX(320%); }
+}
+
+#install-status {
+	font-size: 0.85em;
+	color: var(--muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 45%;
+}
+
+/* --- the status line ------------------------------------------------------------------------------ */
+
+/* The product's answer to a toast: one quiet line that stays until it is no longer true. */
+#status {
+	min-height: 16px;
+	margin-top: var(--s-2);
+	padding: 0 var(--s-1);
+	font-size: 0.85em;
+	color: var(--muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+#status.is-error {
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+#status:empty {
+	display: none;
+}
+
+/* --- getting back to the bottom -------------------------------------------------------------------- */
+
+/* Auto-scrolling a reader who has scrolled up to read something is the most complained-about
+behaviour in every chat panel, so this one stops the moment they leave the bottom and offers the
+way back instead. */
+/* Anchored to the composer, not to the panel: the composer grows with what is being typed, and a
+button pinned to the bottom of the window would end up behind it. */
+#to-bottom {
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+	bottom: calc(100% - var(--s-2));
+	z-index: 4;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+	border: 1px solid var(--hairline);
+	border-radius: 999px;
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+	/* visibility rather than opacity: an invisible button that is still in the tab order is a stop
+	nobody can see, focus ring included. */
+	visibility: hidden;
+	opacity: 0;
+	transition: opacity var(--quick) var(--ease);
+}
+
+body.is-adrift #to-bottom {
+	visibility: visible;
+	opacity: 1;
+}
+
+/* --- what a stream looks like ----------------------------------------------------------------------- */
+
+/* A block appears when it is complete enough to read, and it fades rather than slides: the panel
+is narrow and a block that travels on arrival is a block that shifts the text under the cursor.
+Only blocks that are finished animate - the one still being written is redrawn several times a
+second, and restarting a fade that often is a strobe rather than an arrival. */
+.block-new {
+	animation: arrive var(--settle) var(--ease);
+}
+
+@keyframes arrive {
+	from { opacity: 0; }
+	to { opacity: 1; }
+}
+
+/* The model is working but has not said anything yet. Three dots that breathe, not a spinner: a
+spinner suggests a wait of unknown length, and a local model is either about to answer or has
+failed. */
+.thinking {
+	display: inline-flex;
+	gap: 4px;
+	align-items: center;
+	height: 1.55em;
+}
+
+.thinking i {
+	width: 4px;
+	height: 4px;
+	border-radius: 50%;
+	background: var(--muted);
+	animation: breathe 1.1s ease-in-out infinite;
+}
+
+.thinking i:nth-child(2) {
+	animation-delay: 0.16s;
+}
+
+.thinking i:nth-child(3) {
+	animation-delay: 0.32s;
+}
+
+@keyframes breathe {
+	0%, 60%, 100% { opacity: 0.35; }
+	30% { opacity: 1; }
+}
+
+/* --- less motion ------------------------------------------------------------------------------------- */
+
+/* Two switches, not one. The iframe's own media query cannot see the workbench's reduceMotion
+setting, so the host sends it as a class, and both have to be honoured. Nothing here carries
+meaning by moving - the working dots become three steady dots, the arriving block is simply there -
+so stopping the motion loses nothing. */
+@media (prefers-reduced-motion: reduce) {
+	*, *::before, *::after {
+		animation-duration: 0.001ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.001ms !important;
+	}
+
+	.thinking i { opacity: 0.7 !important; }
+
+	/* A travelling stripe that cannot travel is a bar stuck at 35%, which reads as a download that
+	has stalled. Without motion it fills the track and the words carry the progress instead. */
+	#install-bar.is-indeterminate #install-bar-fill { width: 100% !important; opacity: 0.4; }
+}
+
+body.vscode-reduce-motion *,
+body.vscode-reduce-motion *::before,
+body.vscode-reduce-motion *::after {
+	animation-duration: 0.001ms !important;
+	animation-iteration-count: 1 !important;
+	transition-duration: 0.001ms !important;
+}
+
+body.vscode-reduce-motion .thinking i {
+	opacity: 0.7 !important;
+}
+
+body.vscode-reduce-motion #install-bar.is-indeterminate #install-bar-fill {
+	width: 100% !important;
+	opacity: 0.4;
+}
+
+/* --- high contrast ------------------------------------------------------------------------------------ */
+
+/* Backgrounds are the first thing a high-contrast theme takes away - toolbar hover, secondary
+button, widget shadow are all undefined there - so everything that carried meaning by fill carries
+it by border instead. */
+body.vscode-high-contrast .starter,
+body.vscode-high-contrast .chip,
+body.vscode-high-contrast .block-code,
+body.vscode-high-contrast .message.user .body,
+body.vscode-high-contrast #picker,
+body.vscode-high-contrast #to-bottom {
+	border-color: var(--vscode-contrastBorder, var(--hairline));
+}
+
+body.vscode-high-contrast .ghost:hover,
+body.vscode-high-contrast .model-row:hover,
+body.vscode-high-contrast .suggestion:hover {
+	outline: 1px dotted var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+	outline-offset: -1px;
+}
+
+body.vscode-high-contrast #to-bottom {
+	box-shadow: none;
+}
+
+/* --- narrow -------------------------------------------------------------------------------------------- */
+
+/* The floor is 170px, which is AuxiliaryBarPart.minimumWidth. At that width the model's name is
+the first thing to go: what it is doing is worth more room than what it is called. */
+@container panel (max-width: 260px) {
+	#transcript {
+		padding-left: var(--s-3);
+		padding-right: var(--s-3);
+	}
+
+	#composer-area {
+		padding-left: var(--s-3);
+		padding-right: var(--s-3);
+	}
+
+	/* The name gives way, never the tag: see the note below on why this chooser is the only place
+	the panel says which model answers. */
+	.chooser .model-name {
+		max-width: 110px;
+	}
+
+	/* What it cost stays; which model it was is already on the chooser two lines below. */
+	.message-stats {
+		font-size: 0.8em;
+	}
+}
+
+/* Not the model's name. A view whose container holds one view has its pane header merged away, so
+`webviewView.description` - where the name would otherwise be - is never drawn, and this chooser is
+the only place the panel says which model is about to answer. The name is cut instead, and the tag
+never is: between two installed variants of one model the tag is the only part that differs. */
+@container panel (max-width: 210px) {
+	.chooser .model-name {
+		max-width: 84px;
+	}
+
+	#watermark {
+		display: none;
+	}
+
+	/* Only the empty screen's prose, never the offline screen's: that one is nothing but the
+	instructions for fixing the thing that is wrong, including the only link that fixes it. */
+	#empty .screen-inner p {
+		display: none;
+	}
 }

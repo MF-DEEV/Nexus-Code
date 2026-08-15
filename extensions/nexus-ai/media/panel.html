@@ -1,0 +1,137 @@
+<!--
+	The Nexus AI panel.
+
+	The markup lives here rather than in a template string so that the design harness and the
+	extension render the same thing: a preview that has drifted from the panel is worse than no
+	preview. The extension fills in {{style}}, {{script}}, {{mark}}, {{nonce}} and {{csp}}.
+
+	Nothing in this panel is a toolbar. The view already has a title bar, and on a sidebar that can
+	be dragged down to 170px a second row of buttons is a row of transcript nobody gets to read, so
+	New Chat, Install a Model and the rest are contributed as view/title menu items instead.
+-->
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+	<meta charset="UTF-8">
+	{{csp}}
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<link href="{{style}}" rel="stylesheet">
+	<title>Nexus AI</title>
+</head>
+
+<body>
+	<!-- The goose of the product mark, drawn as a mask so it takes a colour from the theme. The
+	image is named in the stylesheet, relative to it, and not in a style attribute here: the panel's
+	CSP is `style-src ${cspSource}` with no 'unsafe-inline', so an inline style is dropped and the
+	mark would simply never appear. -->
+	<div id="watermark" aria-hidden="true"></div>
+
+	<div id="offline" class="screen">
+		<div class="screen-inner">
+			<h2>Nothing is listening on localhost</h2>
+			<p>Nexus AI runs on models served by <a href="https://ollama.com">Ollama</a>, on this
+				machine. Nothing you type here goes anywhere else.</p>
+			<p class="quiet">Install it from <a href="https://ollama.com/download">ollama.com/download</a>,
+				start it, then look again.</p>
+			<p id="offline-detail" class="detail"></p>
+			<button id="retry" class="filled">Look again</button>
+		</div>
+	</div>
+
+	<!-- The one row of chrome in the panel: what this conversation is, and the two things you do to
+	conversations. Everything else lives in the view's own title bar. -->
+	<header id="bar">
+		<span id="chat-title">New chat</span>
+		<button id="history" class="ghost" title="Earlier conversations" aria-label="Earlier conversations" aria-haspopup="true" aria-expanded="false"></button>
+		<button id="new-chat" class="ghost" title="New chat" aria-label="New chat"></button>
+	</header>
+
+	<div id="history-panel" hidden role="dialog" aria-label="Earlier conversations">
+		<ul id="history-list"></ul>
+		<div id="history-empty" class="quiet" hidden>Nothing here yet. A conversation is kept once you have asked something.</div>
+	</div>
+
+	<!-- Deliberately not aria-live. A reply is redrawn many times a second while it streams, and a
+	live region re-reads what changed every time: a screen reader would hear the same paragraph over
+	and over, and the whole conversation again after every send. What is worth saying out loud is
+	said once, in #announcer, when the answer is finished. -->
+	<main id="transcript" role="log" aria-label="Conversation">
+		<div id="empty" class="screen">
+			<div class="screen-inner">
+				<div id="empty-mark" aria-hidden="true"></div>
+				<h2 id="empty-title">Ask about the code in front of you</h2>
+				<p id="empty-body" class="quiet">The editor hands over the function you are in, where the
+					file sits in the workspace, and the code itself. It is named on every message.</p>
+				<div id="starters"></div>
+			</div>
+		</div>
+	</main>
+
+	<footer id="composer-area">
+		<button id="to-bottom" class="ghost" title="Jump to the newest message" aria-label="Jump to the newest message"></button>
+		<div id="composer-column">
+		<div id="composer">
+			<div id="attachments" hidden></div>
+			<label for="prompt" class="sr-only">Ask your local model</label>
+			<textarea id="prompt" rows="1" placeholder="Ask about this file" spellcheck="false"></textarea>
+			<div id="composer-row">
+				<button id="mode" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="What Nexus AI may do with an answer (Shift+Tab)"></button>
+				<button id="model" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="Choose the model that answers"></button>
+				<span id="composer-spacer"></span>
+				<button id="stop" class="ghost" hidden title="Stop generating (Escape)" aria-label="Stop generating"></button>
+				<button id="send" class="filled" title="Send (Enter)" aria-label="Send"></button>
+			</div>
+		</div>
+		<div id="status" role="status"></div>
+		<!-- Always present, never empty for long: a live region that is display:none when it has
+		nothing to say is a live region that is never announced. -->
+		<div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+
+		<!-- The files in this workspace, offered while somebody is typing @. Choosing one writes its
+		path into the message, and the path is what carries it: the same words that make "in src/a.ts,
+		do X" work when typed by hand. -->
+		<div id="files" hidden role="dialog" aria-label="Files">
+			<ul id="files-list" role="listbox" aria-label="Files in this workspace"></ul>
+			<div id="files-empty" class="quiet" hidden>No file here matches that.</div>
+		</div>
+
+		<!-- What the panel may do with an answer. It rises from the control that opened it, like the
+		model chooser beside it, because they are the same kind of decision: how this message is handled. -->
+		<div id="modes" hidden role="dialog" aria-label="Modes">
+			<div id="modes-head">
+				<span>Modes</span>
+				<span class="hint"><kbd>Shift</kbd><kbd>Tab</kbd> to switch</span>
+			</div>
+			<ul id="modes-list" role="listbox" aria-label="Modes"></ul>
+		</div>
+
+		<!-- Everything about choosing and installing a model, in the place where you notice you need
+		to. It lives inside the composer's own box so it rises from the control that opened it. -->
+		<div id="picker" hidden role="dialog" aria-label="Models">
+		<div id="picker-search-row">
+			<input id="picker-search" type="text" placeholder="Filter models" aria-label="Filter models" spellcheck="false">
+		</div>
+		<ul id="picker-list" role="listbox" aria-label="Installed models"></ul>
+		<div id="picker-empty" class="quiet" hidden></div>
+		<div id="install">
+			<div id="install-row">
+				<input id="install-name" placeholder="Install a model, e.g. qwen2.5-coder:7b" aria-label="Model to install" spellcheck="false">
+				<button id="install-start" class="filled">Install</button>
+				<button id="install-cancel" class="ghost" hidden>Cancel</button>
+			</div>
+			<div id="install-suggestions"></div>
+			<div id="install-progress" hidden>
+				<div id="install-bar"><div id="install-bar-fill"></div></div>
+				<span id="install-status"></span>
+			</div>
+		</div>
+		</div>
+		</div>
+	</footer>
+
+	<script nonce="{{nonce}}" src="{{logos}}"></script>
+	<script nonce="{{nonce}}" src="{{script}}"></script>
+</body>
+
+</html>

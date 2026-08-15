@@ -6,13 +6,18 @@
 // Nexus Code — Ollama implementation of ModelProvider.
 // This is the ONLY file that knows about Ollama's HTTP API and its base URL.
 
-import { ChatMessage, CompletionOptions, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
+import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
 
 interface IOllamaTagsResponse {
 	readonly models?: ReadonlyArray<{
 		readonly name: string;
 		readonly size?: number;
-		readonly details?: { readonly parameter_size?: string; readonly family?: string };
+		readonly details?: {
+			readonly parameter_size?: string;
+			readonly family?: string;
+			readonly quantization_level?: string;
+			readonly context_length?: number;
+		};
 	}>;
 }
 
@@ -20,6 +25,12 @@ interface IOllamaChatChunk {
 	readonly message?: { readonly content?: string };
 	readonly done?: boolean;
 	readonly error?: string;
+	/** Durations arrive in nanoseconds on the final chunk only. */
+	readonly total_duration?: number;
+	readonly load_duration?: number;
+	readonly prompt_eval_count?: number;
+	readonly eval_count?: number;
+	readonly eval_duration?: number;
 }
 
 interface IOllamaPullChunk {
@@ -77,6 +88,8 @@ export class OllamaProvider implements ModelProvider {
 			sizeBytes: model.size,
 			parameterSize: model.details?.parameter_size,
 			family: model.details?.family,
+			quantisation: model.details?.quantization_level,
+			contextTokens: model.details?.context_length,
 		}));
 	}
 
@@ -98,7 +111,7 @@ export class OllamaProvider implements ModelProvider {
 		}
 	}
 
-	async chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<void> {
+	async chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
 		const response = await this.fetchImpl(`${this.baseUrl}/api/chat`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
@@ -117,9 +130,12 @@ export class OllamaProvider implements ModelProvider {
 				onToken(token);
 			}
 			if (chunk.done) {
-				return;
+				return statsFrom(chunk);
 			}
 		}
+		// A stream that stopped without saying it was done answered as much as it answered; there is
+		// nothing measured to report, and inventing a number would be worse than showing none.
+		return {};
 	}
 
 	async complete(model: string, messages: readonly ChatMessage[], signal: AbortSignal, options?: CompletionOptions): Promise<string> {
@@ -168,6 +184,22 @@ export class OllamaProvider implements ModelProvider {
 	}
 }
 
+/** Nanoseconds to milliseconds, and only where a number was actually reported. */
+function millis(nanoseconds: number | undefined): number | undefined {
+	return typeof nanoseconds === 'number' && nanoseconds > 0 ? Math.round(nanoseconds / 1e6) : undefined;
+}
+
+/** What the final chunk measured, in the neutral shape. Nothing here is filled in by guessing. */
+function statsFrom(chunk: IOllamaChatChunk): CompletionStats {
+	return {
+		promptTokens: chunk.prompt_eval_count,
+		replyTokens: chunk.eval_count,
+		replyMs: millis(chunk.eval_duration),
+		totalMs: millis(chunk.total_duration),
+		loadMs: millis(chunk.load_duration),
+	};
+}
+
 /**
  * Maps the backend-neutral options onto Ollama's request body. `json: true` becomes the string
  * "json" — the boolean is rejected with HTTP 500 by the server.
@@ -185,6 +217,9 @@ function toOllamaOptions(options: CompletionOptions | undefined): Record<string,
 	const modelOptions: Record<string, unknown> = {};
 	if (options.temperature !== undefined) {
 		modelOptions.temperature = options.temperature;
+	}
+	if (options.maxTokens !== undefined) {
+		modelOptions.num_predict = options.maxTokens;
 	}
 	if (options.contextWindow !== undefined) {
 		modelOptions.num_ctx = options.contextWindow;

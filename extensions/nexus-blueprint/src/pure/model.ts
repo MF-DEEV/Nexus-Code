@@ -36,6 +36,10 @@ export type NodeKind =
 	| 'jump'
 	/** Throwing out of the function. */
 	| 'throw'
+	/** Handing a value to whoever is iterating this generator, and carrying on. */
+	| 'yield'
+	/** Introducing a name here: a nested function, a type, an interface, an enum, a class. */
+	| 'declare'
 	/** Code with no pin-and-wire form. Shown verbatim and edited as text, like a comment node. */
 	| 'code'
 	/** Where execution starts, one per function, carrying the parameters as output pins. */

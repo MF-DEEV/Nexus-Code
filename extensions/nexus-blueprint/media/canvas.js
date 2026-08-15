@@ -82,6 +82,7 @@
 		surface.style.backgroundSize = `${step}px ${step}px`;
 		surface.style.backgroundPosition = `${view.x}px ${view.y}px`;
 		zoomLabel.textContent = Math.abs(view.scale - 1) < 0.001 ? '1:1' : `${Math.round(view.scale * 100)}%`;
+		drawMinimap();
 	}
 
 	/** Capturing a pointer that is no longer down throws; losing the capture is not worth failing over. */
@@ -264,6 +265,12 @@
 			case 'reviewed':
 				showItems(message.items);
 				break;
+			case 'found':
+				showHits(message.query, message.hits);
+				break;
+			case 'placed':
+				moveTo(message.places);
+				break;
 		}
 	});
 
@@ -302,6 +309,11 @@
 		if (showTour) {
 			startTour();
 		}
+		// The file may have moved under the results, and a hit that points at a node the drawing no
+		// longer has would send the reader nowhere. Asking again is cheap and always right.
+		if (document.body.classList.contains('is-finding')) {
+			askFind();
+		}
 	}
 
 	function placeOf(box) {
@@ -336,11 +348,12 @@
 			path.style.color = wireColor(wire);
 			path.setAttribute('stroke', 'currentColor');
 			path.setAttribute('stroke-width', wire.kind === 'exec' ? '2.2' : '1.6');
-			path.setAttribute('d', pathFor(wire, byId));
+			path.setAttribute('d', pathFor(wire));
 			wiresLayer.appendChild(path);
 		});
 
 		paintSelection();
+		paintFound();
 	}
 
 	// A wire is the colour of what it carries, which is what lets a reader tell an object from a
@@ -354,42 +367,40 @@
 		return `var(--family-${source && source !== 'unknown' ? source : (target || 'object')})`;
 	}
 
-	function anchor(nodeId, pinId, side, byId) {
-		const node = byId.get(nodeId);
+	/** Where a pin is, taken from the layout so both sides of the canvas agree on one answer. */
+	function anchor(nodeId, pinId) {
 		const box = geometry.get(nodeId);
-		if (!node || !box) {
-			return { x: 0, y: 0 };
+		const place = current.layout.pins[nodeId] && current.layout.pins[nodeId][pinId];
+		if (!box || !place) {
+			return { x: 0, y: 0, axis: 'x' };
 		}
-		const pins = side === 'in' ? node.inputs : node.outputs;
-		const index = Math.max(0, pins.findIndex(pin => pin.id === pinId));
-		const { headerHeight, pinPadding, pinRowHeight } = current.metrics;
-		return {
-			x: side === 'in' ? box.x : box.x + box.width,
-			y: box.y + headerHeight + pinPadding + index * pinRowHeight + pinRowHeight / 2,
-		};
+		return { x: box.x + place.x, y: box.y + place.y, axis: place.axis };
 	}
 
-	function pathFor(wire, byId) {
-		return spline(anchor(wire.from.node, wire.from.pin, 'out', byId), anchor(wire.to.node, wire.to.pin, 'in', byId));
+	function pathFor(wire) {
+		const from = anchor(wire.from.node, wire.from.pin);
+		return spline(from, anchor(wire.to.node, wire.to.pin), from.axis);
 	}
 
 	// The tangent grows with the distance the wire has to cover and pulls harder still when it has
-	// to double back, which is what gives a backward wire a loop instead of a kink.
-	function spline(from, to) {
-		const dx = to.x - from.x;
-		const dy = to.y - from.y;
-		const forward = dx >= 0;
-		const h = Math.min(Math.abs(dx), forward ? 1000 : 200);
-		const v = Math.min(Math.abs(dy), forward ? 1000 : 200);
-		const tangent = (forward ? h + v : h * 2 + v * 1.5) / 3;
-		return `M${from.x},${from.y} C${from.x + tangent},${from.y} ${to.x - tangent},${to.y} ${to.x},${to.y}`;
+	// to double back, which is what gives a backward wire a loop instead of a kink. It leaves along
+	// the axis its pin faces, which on this canvas is sideways out of the box it came from.
+	function spline(from, to, axis) {
+		const along = axis === 'y' ? to.y - from.y : to.x - from.x;
+		const across = axis === 'y' ? to.x - from.x : to.y - from.y;
+		const forward = along >= 0;
+		const a = Math.min(Math.abs(along), forward ? 1000 : 200);
+		const b = Math.min(Math.abs(across), forward ? 1000 : 200);
+		const t = (forward ? a + b : a * 2 + b * 1.5) / 3;
+		const c1 = axis === 'y' ? `${from.x},${from.y + t}` : `${from.x + t},${from.y}`;
+		const c2 = axis === 'y' ? `${to.x},${to.y - t}` : `${to.x - t},${to.y}`;
+		return `M${from.x},${from.y} C${c1} ${c2} ${to.x},${to.y}`;
 	}
 
 	function repaintWires(ids) {
-		const byId = new Map(current.blueprint.nodes.map(node => [node.id, node]));
 		for (const path of wiresLayer.querySelectorAll('.wire')) {
 			if (ids.has(path.dataset.from) || ids.has(path.dataset.to)) {
-				path.setAttribute('d', pathFor(current.blueprint.wires[Number(path.dataset.wire)], byId));
+				path.setAttribute('d', pathFor(current.blueprint.wires[Number(path.dataset.wire)]));
 			}
 		}
 	}
@@ -403,21 +414,6 @@
 		element.style.top = `${at.y}px`;
 		element.style.width = `${box.width}px`;
 		element.style.setProperty('--kind', `var(--kind-${current.families[node.kind] || 'plain'})`);
-
-		if (node.note) {
-			// The comment the code was written with, shown where the code is. Editing it here
-			// edits the comment in the file, because that is the only place it exists.
-			const note = document.createElement('div');
-			note.className = 'node-note';
-			note.textContent = node.note.text;
-			note.title = 'Double-click to change this comment';
-			note.addEventListener('pointerdown', event => event.stopPropagation());
-			note.addEventListener('dblclick', event => {
-				event.stopPropagation();
-				editNote(node, note);
-			});
-			element.appendChild(note);
-		}
 
 		const header = document.createElement('div');
 		header.className = 'node-header';
@@ -447,6 +443,25 @@
 		});
 		header.appendChild(add);
 		element.appendChild(header);
+
+		if (node.note) {
+			// The comment the code was written with, shown where the code is, under the title. Drawn
+			// to exactly the height the layout set aside for it: how many lines a sentence wraps to
+			// is a guess over there, and a line of difference would put every pin below it 15px away
+			// from the wire meant to reach it. Anything past that height is cut off rather than
+			// allowed to push the pins around.
+			const note = document.createElement('div');
+			note.className = 'node-note';
+			note.style.height = `${box.note}px`;
+			note.textContent = node.note.text;
+			note.title = 'Double-click to change this comment';
+			note.addEventListener('pointerdown', event => event.stopPropagation());
+			note.addEventListener('dblclick', event => {
+				event.stopPropagation();
+				editNote(node, note);
+			});
+			element.appendChild(note);
+		}
 
 		const body = document.createElement('div');
 		body.className = 'node-body';
@@ -504,6 +519,8 @@
 			jump: 'M2,7 L10,7 M7,4 L10,7 L7,10',
 			return: 'M12,7 L4,7 M7,4 L4,7 L7,10',
 			throw: 'M7,2 L12,11.5 L2,11.5 Z',
+			yield: 'M2,7 L9,7 M6,4 L9,7 L6,10 M12,3 L12,11',
+			declare: 'M5,2.5 C3.5,2.5 4.5,6 2.5,7 C4.5,8 3.5,11.5 5,11.5 M9,2.5 C10.5,2.5 9.5,6 11.5,7 C9.5,8 10.5,11.5 9,11.5',
 			code: 'M5,3.5 L2,7 L5,10.5 M9,3.5 L12,7 L9,10.5',
 		};
 		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -875,6 +892,7 @@
 			element.classList.toggle('is-selected', selection.has(element.dataset.node));
 		}
 		hint.textContent = selection.size > 1 ? `${selection.size} selected` : '';
+		drawMinimap();
 	}
 
 	function removeSelected() {
@@ -897,6 +915,25 @@
 		return !!(node && node[field]);
 	}
 
+	/** The tidying gestures, which only mean anything once there are two nodes to tidy against. */
+	function alignmentItems() {
+		if (selection.size < 2) {
+			return [];
+		}
+		return [
+			{ separator: true },
+			{ label: 'Straighten Connections', shortcut: 'Q', run: () => tidy('straighten') },
+			{ label: 'Align Left', shortcut: 'Shift+A', run: () => tidy('left') },
+			{ label: 'Align Right', shortcut: 'Shift+D', run: () => tidy('right') },
+			{ label: 'Align Top', shortcut: 'Shift+W', run: () => tidy('top') },
+			{ label: 'Align Bottom', shortcut: 'Shift+S', run: () => tidy('bottom') },
+			{ label: 'Align on One Line', shortcut: 'Alt+Shift+W', run: () => tidy('middle') },
+			{ label: 'Align in One Column', shortcut: 'Alt+Shift+S', run: () => tidy('centre') },
+			{ label: 'Space Out Across', shortcut: 'Alt+Shift+D', run: () => tidy('distributeHorizontally') },
+			{ label: 'Space Out Down', shortcut: 'Alt+Shift+E', run: () => tidy('distributeVertically') },
+		];
+	}
+
 	function openMenu(clientX, clientY, nodeId) {
 		const items = nodeId
 			? [
@@ -913,14 +950,21 @@
 					const existing = element.querySelector('.node-note');
 					existing ? editNote(node, existing) : addNote(node, element);
 				} },
+				...alignmentItems(),
 				{ separator: true },
 				{ label: 'Delete', shortcut: 'Del', run: removeSelected },
 			]
 			: [
 				{ label: 'Ask AI to Change This Function...', run: askAi },
 				{ separator: true },
+				{ label: 'Find...', shortcut: 'Ctrl+F', run: openFind },
 				{ label: 'Frame All', shortcut: 'F', run: frameAll },
 				{ label: 'Reset Zoom', shortcut: 'Ctrl+0', run: () => { view.scale = 1; applyView(); } },
+				{
+					label: document.body.classList.contains('is-mapless') ? 'Show the Minimap' : 'Hide the Minimap',
+					shortcut: 'M',
+					run: () => { document.body.classList.toggle('is-mapless'); drawMinimap(); },
+				},
 				{ separator: true },
 				{ label: 'Rearrange', run: rearrangeAll },
 				{ label: 'Show the Walkthrough', run: startTour },
@@ -970,6 +1014,256 @@
 		render();
 		frameAll();
 	}
+
+	// --- finding something ----------------------------------------------------------------------
+
+	// The search itself is done where the drawing is made, so there is one set of rules for what a
+	// word matches rather than a second copy here that drifts.
+	const find = {
+		panel: document.getElementById('find'),
+		input: document.getElementById('find-input'),
+		count: document.getElementById('find-count'),
+		list: document.getElementById('find-list'),
+	};
+	let hits = [];
+	let atHit = -1;
+
+	function openFind() {
+		document.body.classList.add('is-finding');
+		find.input.focus();
+		find.input.select();
+		askFind();
+	}
+
+	function closeFind() {
+		document.body.classList.remove('is-finding');
+		hits = [];
+		atHit = -1;
+		renderHits();
+		paintFound();
+	}
+
+	function askFind() {
+		vscode.postMessage({ type: 'find', query: find.input.value });
+	}
+
+	/** An answer to a query nobody is typing any more is stale, and would fight what is on screen. */
+	function showHits(query, found) {
+		if (query !== find.input.value) {
+			return;
+		}
+		hits = found;
+		atHit = found.length ? 0 : -1;
+		renderHits();
+		paintFound();
+		if (atHit >= 0) {
+			bringIntoView(hits[atHit].node);
+		}
+	}
+
+	function step(delta) {
+		if (hits.length === 0) {
+			return;
+		}
+		atHit = (atHit + delta + hits.length) % hits.length;
+		renderHits();
+		paintFound();
+		bringIntoView(hits[atHit].node);
+	}
+
+	function goTo(index) {
+		atHit = index;
+		renderHits();
+		paintFound();
+		bringIntoView(hits[index].node);
+	}
+
+	function renderHits() {
+		find.count.textContent = hits.length ? `${atHit + 1}/${hits.length}` : (find.input.value.trim() ? 'none' : '');
+		find.list.replaceChildren();
+		hits.forEach((hit, index) => {
+			const row = document.createElement('li');
+			row.className = `find-hit${index === atHit ? ' is-current' : ''}`;
+			for (const [className, text] of [
+				['find-hit-title', hit.title],
+				['find-hit-part', hit.part],
+				['find-hit-text', hit.text],
+				['find-hit-line', String(hit.line)],
+			]) {
+				const part = document.createElement('span');
+				part.className = className;
+				part.textContent = text;
+				row.appendChild(part);
+			}
+			row.title = `${hit.kind} on line ${hit.line}`;
+			row.addEventListener('click', () => goTo(index));
+			find.list.appendChild(row);
+		});
+	}
+
+	function paintFound() {
+		const found = new Set(hits.map(hit => hit.node));
+		const here = atHit >= 0 ? hits[atHit].node : undefined;
+		for (const element of nodesLayer.querySelectorAll('.node')) {
+			element.classList.toggle('is-found', found.has(element.dataset.node));
+			element.classList.toggle('is-found-current', element.dataset.node === here);
+		}
+		drawMinimap();
+	}
+
+	/**
+	 * Puts a node on screen, and only if it is not already there: refining a query that keeps
+	 * matching the same statement should leave the view exactly where the reader put it.
+	 */
+	function bringIntoView(nodeId) {
+		const box = geometry.get(nodeId);
+		if (!box) {
+			return;
+		}
+		const rect = surface.getBoundingClientRect();
+		const margin = 24;
+		const left = view.x + box.x * view.scale;
+		const top = view.y + box.y * view.scale;
+		if (left >= margin && top >= margin
+			&& left + box.width * view.scale <= rect.width - margin
+			&& top + box.height * view.scale <= rect.height - margin) {
+			return;
+		}
+		view.x = rect.width / 2 - (box.x + box.width / 2) * view.scale;
+		view.y = rect.height / 2 - (box.y + box.height / 2) * view.scale;
+		applyView();
+	}
+
+	find.input.addEventListener('input', askFind);
+	find.input.addEventListener('keydown', event => {
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			step(event.shiftKey ? -1 : 1);
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			closeFind();
+		}
+	});
+	document.getElementById('find-next').addEventListener('click', () => step(1));
+	document.getElementById('find-prev').addEventListener('click', () => step(-1));
+	document.getElementById('find-close').addEventListener('click', closeFind);
+
+	// --- tidying up -----------------------------------------------------------------------------
+
+	// Where the tidied nodes end up is worked out and remembered on the other side, because what is
+	// remembered outlives the ids these nodes have today.
+	function tidy(mode) {
+		if (selection.size < 2) {
+			say('Pick out two or more nodes first', true);
+			return;
+		}
+		vscode.postMessage({ type: 'arrange', mode, nodes: [...selection] });
+	}
+
+	function moveTo(next) {
+		const ids = Object.keys(next);
+		for (const id of ids) {
+			const point = next[id];
+			places.set(id, point);
+			const box = geometry.get(id);
+			if (box) {
+				geometry.set(id, { ...box, x: point.x, y: point.y });
+			}
+			const element = nodesLayer.querySelector(`.node[data-node="${id}"]`);
+			if (element) {
+				element.style.left = `${point.x}px`;
+				element.style.top = `${point.y}px`;
+			}
+		}
+		repaintWires(new Set(ids));
+		drawMinimap();
+	}
+
+	// --- the minimap ----------------------------------------------------------------------------
+
+	// At its widest a function here draws eight screens across. This is how a reader knows which of
+	// the eight they are on, and it is the fastest way to get to another one.
+	const minimap = /** @type {HTMLCanvasElement} */ (document.getElementById('minimap'));
+	const paper = minimap.getContext('2d');
+	/** How graph coordinates map onto the minimap's own pixels, kept for turning a click back. */
+	let mapFit = { scale: 1, x: 0, y: 0 };
+
+	function graphBounds() {
+		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+		for (const box of geometry.values()) {
+			minX = Math.min(minX, box.x);
+			minY = Math.min(minY, box.y);
+			maxX = Math.max(maxX, box.x + box.width);
+			maxY = Math.max(maxY, box.y + box.height);
+		}
+		return minX === Infinity ? undefined : { minX, minY, maxX, maxY };
+	}
+
+	function readColour(name, fallback) {
+		return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+	}
+
+	function drawMinimap() {
+		paper.clearRect(0, 0, minimap.width, minimap.height);
+		const bounds = graphBounds();
+		if (!bounds || document.body.classList.contains('is-mapless')) {
+			return;
+		}
+
+		const pad = 8;
+		const scale = Math.min(
+			(minimap.width - pad * 2) / Math.max(1, bounds.maxX - bounds.minX),
+			(minimap.height - pad * 2) / Math.max(1, bounds.maxY - bounds.minY));
+		mapFit = {
+			scale,
+			x: pad + ((minimap.width - pad * 2) - (bounds.maxX - bounds.minX) * scale) / 2 - bounds.minX * scale,
+			y: pad + ((minimap.height - pad * 2) - (bounds.maxY - bounds.minY) * scale) / 2 - bounds.minY * scale,
+		};
+
+		const found = new Set(hits.map(hit => hit.node));
+		const quiet = readColour('--vscode-descriptionForeground', '#888');
+		const picked = readColour('--vscode-focusBorder', '#4488ff');
+		const marked = readColour('--family-array', '#e3c04b');
+		for (const [id, box] of geometry) {
+			paper.fillStyle = found.has(id) ? marked : selection.has(id) ? picked : quiet;
+			paper.fillRect(
+				mapFit.x + box.x * scale, mapFit.y + box.y * scale,
+				Math.max(2, box.width * scale), Math.max(2, box.height * scale));
+		}
+
+		// The part of the graph on screen, which is the whole reason to look down here.
+		const rect = surface.getBoundingClientRect();
+		paper.strokeStyle = readColour('--vscode-foreground', '#ddd');
+		paper.lineWidth = 2;
+		paper.strokeRect(
+			mapFit.x + (-view.x / view.scale) * scale, mapFit.y + (-view.y / view.scale) * scale,
+			(rect.width / view.scale) * scale, (rect.height / view.scale) * scale);
+	}
+
+	minimap.addEventListener('pointerdown', event => {
+		event.preventDefault();
+		event.stopPropagation();
+		capture(minimap, event.pointerId);
+
+		const go = moveEvent => {
+			const rect = minimap.getBoundingClientRect();
+			const onMap = {
+				x: (moveEvent.clientX - rect.left) / rect.width * minimap.width,
+				y: (moveEvent.clientY - rect.top) / rect.height * minimap.height,
+			};
+			const surfaceRect = surface.getBoundingClientRect();
+			view.x = surfaceRect.width / 2 - ((onMap.x - mapFit.x) / mapFit.scale) * view.scale;
+			view.y = surfaceRect.height / 2 - ((onMap.y - mapFit.y) / mapFit.scale) * view.scale;
+			applyView();
+		};
+		const up = () => {
+			minimap.removeEventListener('pointermove', go);
+			minimap.removeEventListener('pointerup', up);
+		};
+		go(event);
+		minimap.addEventListener('pointermove', go);
+		minimap.addEventListener('pointerup', up);
+	});
 
 	// --- proposed changes -------------------------------------------------------------------------
 
@@ -1150,11 +1444,21 @@
 		},
 		{
 			title: 'Getting around',
-			body: 'Drag with the <kbd>right</kbd> or <kbd>middle</kbd> button to move the view, and the wheel to zoom towards the pointer. <kbd>F</kbd> frames the whole graph.',
+			body: 'Drag with the <kbd>right</kbd> or <kbd>middle</kbd> button to move the view, and the wheel to zoom towards the pointer. <kbd>F</kbd> frames the whole graph. The map in the corner is the whole function - click or drag on it to go there, and <kbd>M</kbd> puts it away.',
+			target: () => minimap,
+		},
+		{
+			title: 'Finding a statement',
+			body: '<kbd>Ctrl+F</kbd> looks through everything written on these nodes - titles, values, and the comments the code was written with. <kbd>Enter</kbd> walks the results, and the graph marks every one of them.',
 		},
 		{
 			title: 'Moving nodes',
 			body: 'Drag a node anywhere by its title. Drag on empty canvas to draw a box and pick out several at once. Where you put them is remembered, and it never changes the file.',
+			target: firstNode,
+		},
+		{
+			title: 'Tidying up',
+			body: 'With several nodes picked out, <kbd>Q</kbd> straightens the wires between them and <kbd>Shift</kbd> + <kbd>W A S D</kbd> lines their edges up. Right-click for the rest. This only moves boxes; the code is untouched.',
 			target: firstNode,
 		},
 		{
@@ -1283,21 +1587,48 @@
 			else if (event.key === 'ArrowLeft') { tour.back.click(); }
 			return;
 		}
+		// Ctrl+F belongs to the search box even while the search box has the focus, which is the one
+		// key that has to be read before the field is allowed to swallow it.
+		if ((event.ctrlKey || event.metaKey) && event.code === 'KeyF' && !event.altKey) {
+			event.preventDefault();
+			openFind();
+			return;
+		}
 		if (event.target instanceof HTMLInputElement) {
 			return;
+		}
+		// Alignment is read from the physical key rather than the character, because shift and alt
+		// both change what character a key produces and neither changes which key was pressed.
+		const held = event.ctrlKey || event.metaKey;
+		if (event.shiftKey && !held) {
+			const aligns = event.altKey
+				? { KeyW: 'middle', KeyS: 'centre', KeyD: 'distributeHorizontally', KeyE: 'distributeVertically' }
+				: { KeyW: 'top', KeyS: 'bottom', KeyA: 'left', KeyD: 'right' };
+			const mode = aligns[event.code];
+			if (mode) {
+				event.preventDefault();
+				tidy(mode);
+				return;
+			}
 		}
 		if (event.key === 'Delete') {
 			removeSelected();
 		} else if (event.key === 'Escape') {
 			closeMenu();
+			closeFind();
 			selection = new Set();
 			paintSelection();
-		} else if (event.key === 'f' || event.key === 'F') {
+		} else if (event.code === 'KeyQ' && !held && !event.altKey) {
+			tidy('straighten');
+		} else if (event.code === 'KeyM' && !held && !event.altKey) {
+			document.body.classList.toggle('is-mapless');
+			drawMinimap();
+		} else if ((event.key === 'f' || event.key === 'F') && !held && !event.altKey) {
 			frameAll();
-		} else if (event.key === '0' && (event.ctrlKey || event.metaKey)) {
+		} else if (event.key === '0' && held) {
 			view.scale = 1;
 			applyView();
-		} else if (event.key === 'a' && (event.ctrlKey || event.metaKey)) {
+		} else if (event.key === 'a' && held) {
 			event.preventDefault();
 			selection = new Set(geometry.keys());
 			paintSelection();
@@ -1311,4 +1642,3 @@
 	applyView();
 	vscode.postMessage({ type: 'ready' });
 }());
-

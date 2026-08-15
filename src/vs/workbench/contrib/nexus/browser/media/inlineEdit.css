@@ -1,0 +1,77 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* NEXUS PATCH */
+
+.monaco-editor .nexus-inline-added {
+	background: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.2));
+}
+
+.monaco-editor .nexus-inline-added-margin {
+	background: var(--vscode-diffEditorGutter-insertedLineBackground, transparent);
+}
+
+.monaco-editor .nexus-inline-removed-host {
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.monaco-editor .nexus-inline-removed {
+	height: 100%;
+	background: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, 0.2));
+}
+
+.monaco-editor .nexus-inline-removed-line {
+	white-space: pre;
+	font-family: var(--monaco-monospace-font);
+	color: var(--vscode-editor-foreground);
+	opacity: 0.85;
+	padding-left: 0;
+}
+
+.monaco-editor .nexus-inline-actions {
+	z-index: 40;
+	display: flex;
+	gap: 4px;
+	padding: 2px;
+	border-radius: 4px;
+	background: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-widget-border, transparent);
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+	font-size: 12px;
+}
+
+.monaco-editor .nexus-inline-actions button {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 8px;
+	border: none;
+	border-radius: 3px;
+	cursor: pointer;
+}
+
+.monaco-editor .nexus-inline-accept {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+
+.monaco-editor .nexus-inline-accept:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.monaco-editor .nexus-inline-reject {
+	background: transparent;
+	color: var(--vscode-foreground);
+}
+
+.monaco-editor .nexus-inline-reject:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.monaco-editor .nexus-inline-key {
+	opacity: 0.7;
+	font-size: 11px;
+}

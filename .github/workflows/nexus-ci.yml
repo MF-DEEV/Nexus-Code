@@ -86,6 +86,8 @@ jobs:
           npx eslint --no-error-on-unmatched-pattern \
             src/vs/workbench/contrib/nexus \
             extensions/nexus-ai/src \
+            extensions/nexus-ai/media/main.js \
+            extensions/nexus-ai/media/logos.js \
             extensions/nexus-blueprint/src \
             extensions/nexus-blueprint/media/canvas.js \
             extensions/nexus-graph/src \

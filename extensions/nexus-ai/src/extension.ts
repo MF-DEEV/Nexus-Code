@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Nexus Code ??? Nexus AI extension entry point.
+// Nexus Code - Nexus AI extension entry point.
 
 import * as vscode from 'vscode';
 import { ChatViewProvider } from './chatViewProvider';
@@ -17,13 +17,19 @@ export function activate(context: vscode.ExtensionContext): void {
 		() => vscode.workspace.getConfiguration('nexusAi').get<string>('ollama.baseUrl', 'http://localhost:11434'),
 		fetch,
 	);
-	const chatView = new ChatViewProvider(context.extensionUri, provider);
+	const chatView = new ChatViewProvider(context, provider);
+	const inline = chatView.inlineReview;
 
 	context.subscriptions.push(
-		vscode.window.registerWebviewViewProvider(ChatViewProvider.viewType, chatView, {
-			webviewOptions: { retainContextWhenHidden: true },
-		}),
+		// How the editor says a change was accepted or rejected in the file, so the card in the
+		// panel stops offering something that has already been decided.
+		vscode.commands.registerCommand('nexusAi.inlineEditSettled', (uri: string, applied: boolean) => inline.settledInEditor(uri, applied)),
+		// Deliberately not retainContextWhenHidden: the panel is rebuilt from the extension's own
+		// transcript when it comes back, which costs no memory while it is away and, unlike a
+		// retained view, does not lose an answer that arrived while it was hidden.
+		vscode.window.registerWebviewViewProvider(ChatViewProvider.viewType, chatView),
 		vscode.commands.registerCommand('nexusAi.refreshModels', () => chatView.refreshModels()),
+		vscode.commands.registerCommand('nexusAi.newChat', () => chatView.newChat()),
 		vscode.commands.registerCommand('nexusAi.filterGraph', () => filterGraphFromDescription(provider)),
 		vscode.commands.registerCommand('nexusAi.mapFileIntoNodes', () => mapFileIntoNodes(provider, () => resolveModel(provider))),
 		vscode.commands.registerCommand('nexusAi.changeFunction', (target?: ChangeTarget) => changeFunction(provider, () => resolveModel(provider), target)),
