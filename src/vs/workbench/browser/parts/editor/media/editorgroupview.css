@@ -126,27 +126,28 @@
 	height: calc(100% - 70px);
 }
 
+/* NEXUS PATCH */
 .monaco-workbench .part.editor > .content .editor-group-container > .editor-group-watermark-wrapper .editor-group-watermark .letterpress {
 	width: 100%;
 	max-height: 100%;
 	aspect-ratio: 1/1;
-	background-image: url('./letterpress-light.svg');
-	background-size: contain;
-	background-position-x: center;
-	background-repeat: no-repeat;
 	max-width: 256px;
+	background-color: var(--vscode-editor-foreground);
+	opacity: 0.18;
+	-webkit-mask-image: url('./nexus-letterpress.svg');
+	mask-image: url('./nexus-letterpress.svg');
+	-webkit-mask-size: contain;
+	mask-size: contain;
+	-webkit-mask-position: center;
+	mask-position: center;
+	-webkit-mask-repeat: no-repeat;
+	mask-repeat: no-repeat;
 }
 
-.monaco-workbench.vs-dark .part.editor > .content .editor-group-container .editor-group-watermark .letterpress {
-	background-image: url('./letterpress-dark.svg');
-}
-
-.monaco-workbench.hc-light .part.editor > .content .editor-group-container .editor-group-watermark .letterpress {
-	background-image: url('./letterpress-hcLight.svg');
-}
-
+/* NEXUS PATCH */
+.monaco-workbench.hc-light .part.editor > .content .editor-group-container .editor-group-watermark .letterpress,
 .monaco-workbench.hc-black .part.editor > .content .editor-group-container .editor-group-watermark .letterpress {
-	background-image: url('./letterpress-hcDark.svg');
+	opacity: 0.5;
 }
 
 .monaco-workbench .part.editor > .content .editor-group-container > .editor-group-watermark-wrapper .editor-group-watermark .shortcuts {

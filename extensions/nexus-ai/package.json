@@ -83,6 +83,13 @@
         "icon": "$(history)"
       }
     ],
+    "keybindings": [
+      {
+        "command": "nexusAi.chat.focus",
+        "key": "ctrl+alt+i",
+        "mac": "cmd+alt+i"
+      }
+    ],
     "menus": {
       "commandPalette": [
         {
