@@ -18,8 +18,20 @@ export function activate(context: vscode.ExtensionContext): void {
 		fetch,
 	);
 	const chatView = new ChatViewProvider(context, provider);
+	const inline = chatView.inlineReview;
 
 	context.subscriptions.push(
+		// A proposal is shown in the file it would change, with Apply and Discard above it: a card
+		// in a side panel says what a model wants to do, not what it looks like where it lands.
+		vscode.languages.registerCodeLensProvider({ scheme: 'file' }, inline),
+		vscode.commands.registerCommand('nexusAi.applyInline', (id: string) => inline.apply(id)),
+		vscode.commands.registerCommand('nexusAi.discardInline', (id: string) => inline.discard(id)),
+		vscode.window.onDidChangeVisibleTextEditors(() => inline.paint()),
+		vscode.workspace.onDidChangeTextDocument(event => {
+			if (vscode.window.visibleTextEditors.some(editor => editor.document === event.document)) {
+				inline.paint();
+			}
+		}),
 		// Deliberately not retainContextWhenHidden: the panel is rebuilt from the extension's own
 		// transcript when it comes back, which costs no memory while it is away and, unlike a
 		// retained view, does not lose an answer that arrived while it was hidden.

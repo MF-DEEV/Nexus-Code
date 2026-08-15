@@ -30,6 +30,11 @@ export interface EditOutcome {
 
 export class EditService {
 
+	/** The file an edit names, for anything that needs it before deciding what to do with it. */
+	uriOf(path: string): vscode.Uri | undefined {
+		return insideWorkspace(path) ? this.uriFor(path) : undefined;
+	}
+
 	/** The file an edit names, or nothing where there is no workspace to name it in. */
 	private uriFor(path: string): vscode.Uri | undefined {
 		const root = vscode.workspace.workspaceFolders?.[0];

@@ -19,6 +19,7 @@ import * as vscode from 'vscode';
 import { findMentionable, gatherContext, previewContext } from './contextGatherer';
 import { forget, remember, Remembered, titleOf } from './pure/history';
 import { EditService, EditState } from './editService';
+import { InlineReview } from './inlineReview';
 import { EditBlock } from './pure/edits';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor } from './pure/modes';
@@ -152,6 +153,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private mode: ModeId = DEFAULT_MODE;
 	private readonly edits = new EditService();
 	/**
+	 * Proposals shown in the file itself. It reports back here when one is applied or discarded
+	 * from the editor, so the card in the panel says the same thing as the lens in the file.
+	 */
+	readonly inlineReview = new InlineReview((review, applied) => this.markEdit(review.message, review.block, applied
+		? { state: 'applied', because: '' }
+		: { state: 'discarded', because: '' }));
+	/**
 	 * The last list from the backend, kept for one thing: how much each model can hold at once.
 	 * Ollama defaults to 4096 tokens whatever the model is capable of, and silently throws away
 	 * everything past it - which is a file the model then quotes from memory.
@@ -206,6 +214,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** Starts a new conversation. The panel's own bar calls this; so does the command palette. */
 	newChat(): void {
+		void this.inlineReview.clear();
 		this.chatAbort?.abort();
 		this.run++;
 		this.remember();
@@ -366,7 +375,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				await this.settleOne(message.index, message.block);
 				return;
 			case 'discardEdit':
-				this.markEdit(message.index, message.block, { state: 'discarded', because: '' });
+				await this.dropOne(message.index, message.block);
 				return;
 			case 'history':
 				this.sendHistory();
@@ -415,14 +424,31 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			}
 			// Held rather than proposed: in a mode that applies by itself, this one did not, and the
 			// card has to say which of the two it is or the mode means nothing.
-			settled[one.at] = { state: mode.applies ? 'held' : 'proposed', because: weighed.because };
+			// Shown where it would land, because a card says what a model wants to do and the file
+			// says what that looks like between the lines already there. Only the card's word is
+			// changed if that fails: an edit nobody can see in place is still an edit.
+			const uri = this.edits.uriOf(one.edit.path);
+			const inFile = uri ? await this.inlineReview.show(uri, one.edit, index, one.at) : false;
+			settled[one.at] = {
+				state: mode.applies ? 'held' : 'proposed',
+				because: weighed.because || (inFile ? 'waiting in the file' : ''),
+			};
 		}
 		turn.edits = settled;
 		this.post({ type: 'edits', index, edits: settled });
 	}
 
-	/** One edit, applied because somebody asked for it. Placed again against the file as it is now. */
+	/**
+	 * One edit, applied because somebody asked for it - from the card, or from the lens in the file.
+	 * Where a review is already open in the file, both halves are sitting in the buffer and the work
+	 * is to drop one of them; applying the edit a second time would put the change in twice.
+	 */
 	private async settleOne(index: number, at: number): Promise<void> {
+		const open = this.inlineReview.idFor(index, at);
+		if (open) {
+			await this.inlineReview.apply(open);
+			return;
+		}
 		const turn = this.turns[index];
 		const found = turn ? editsIn(turn.text).find(one => one.at === at) : undefined;
 		if (!turn || !found) {
@@ -430,6 +456,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		const outcome = await this.edits.apply(found.edit);
 		this.markEdit(index, at, { state: outcome.state, because: outcome.because, loose: outcome.loose });
+	}
+
+	/** Dropped from the card. A review open in the file has to be taken back out of the buffer. */
+	private async dropOne(index: number, at: number): Promise<void> {
+		const open = this.inlineReview.idFor(index, at);
+		if (open) {
+			await this.inlineReview.discard(open);
+			return;
+		}
+		this.markEdit(index, at, { state: 'discarded', because: '' });
 	}
 
 	private markEdit(index: number, at: number, what: { state: EditState | 'proposed'; because: string; loose?: boolean }): void {
