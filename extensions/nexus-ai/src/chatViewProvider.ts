@@ -21,6 +21,7 @@ import { forget, remember, Remembered, titleOf } from './pure/history';
 import { EditService, EditState } from './editService';
 import { InlineReview } from './inlineReview';
 import { EditBlock } from './pure/edits';
+import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
@@ -411,7 +412,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 
 		const settled: NonNullable<Turn['edits']> = { ...turn.edits };
-		for (const one of proposed) {
+		for (const proposal of proposed) {
+			// A block that missed gets one more go, with the lines it was aiming at written out in
+			// front of it. Not a second guess at the edit: whatever comes back is held to exactly
+			// the same rules, and if that misses too the answer is still no.
+			const one = await this.oneMoreGo(proposal, turn.model);
 			const weighed = await this.edits.weigh(one.edit);
 			if (weighed.verdict === 'refuse') {
 				settled[one.at] = { state: 'refused', because: weighed.because };
@@ -436,6 +441,39 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		turn.edits = settled;
 		this.post({ type: 'edits', index, edits: settled });
+	}
+
+	/**
+	 * A refused block, asked about once more. The model is shown what it wrote and what the file
+	 * really says there; anything it writes back is parsed by the same parser and placed by the
+	 * same rules, so this can only turn a miss into a hit or leave it a miss.
+	 */
+	private async oneMoreGo(proposal: { at: number; edit: EditBlock }, model: string | undefined): Promise<{ at: number; edit: EditBlock }> {
+		const weighed = await this.edits.weigh(proposal.edit);
+		if (weighed.problem !== 'notFound' || !model) {
+			return proposal;
+		}
+		const text = await this.edits.textOfPath(proposal.edit.path);
+		if (text === undefined) {
+			return proposal;
+		}
+
+		try {
+			const asked = retryPrompt(proposal.edit.path, proposal.edit.search, nearestRegion(text, proposal.edit.search));
+			const reply = await this.provider.complete(
+				model,
+				[{ role: 'system', content: promptFor(this.mode) }, { role: 'user', content: asked }],
+				new AbortController().signal,
+				{ contextWindow: this.windowFor(model), maxTokens: MOST_REPLY_TOKENS });
+			const found = editsIn(reply);
+			const again = found.find(candidate => candidate.edit.path === proposal.edit.path) ?? found[0];
+			if (again && (await this.edits.weigh(again.edit)).verdict !== 'refuse') {
+				return { at: proposal.at, edit: again.edit };
+			}
+		} catch {
+			// The backend went away, or the model said nothing usable. The first answer stands.
+		}
+		return proposal;
 	}
 
 	/**

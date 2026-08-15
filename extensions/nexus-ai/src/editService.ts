@@ -44,6 +44,12 @@ export class EditService {
 		return vscode.Uri.joinPath(root.uri, ...path.replace(/\\/g, '/').split('/').filter(part => part && part !== '.'));
 	}
 
+	/** The text as it is right now, for anything that needs to reason about what is really there. */
+	async textOfPath(path: string): Promise<string | undefined> {
+		const uri = this.uriOf(path);
+		return uri ? this.textOf(uri) : undefined;
+	}
+
 	/** The text as it is right now, unsaved changes included, or undefined for a file that is not there. */
 	private async textOf(uri: vscode.Uri): Promise<string | undefined> {
 		try {
