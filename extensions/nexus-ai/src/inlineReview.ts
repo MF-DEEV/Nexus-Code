@@ -10,113 +10,73 @@ import { EditBlock, placeEdit } from './pure/edits';
 //
 // A card in a side panel tells you what a model wants to do. It does not tell you what that looks
 // like where it lands - which line it sits between, what it lines up with, whether it is even the
-// function you were thinking of. So the proposal is put into the document: the lines that would go
-// and the lines that would arrive, one above the other, coloured the way a diff is coloured, with
-// Apply and Discard on a lens directly above them.
+// function you were thinking of. So the change goes into the document and the editor draws it: the
+// new lines coloured as an insertion, the lines they replaced in a zone above coloured as a
+// deletion, and Accept and Reject on the change itself with the keys this editor uses everywhere
+// else. That is `nexus.inlineEdit.propose`, a core command in contrib/nexus.
 //
-// Both halves are real text in the buffer while the review is open. That is deliberate. Ghost text
-// cannot be selected, copied, scrolled to or read by a screen reader, and a change you cannot put
-// your cursor in is one you cannot really check. Nothing is written to disk - the file is dirty,
-// exactly as it would be if you had typed both versions yourself, and one Ctrl+Z takes it back.
+// It is drawn there rather than from here because from out here it can only be an imitation: an
+// extension may decorate lines and hang a lens over them, but a lens is not a toolbar and text
+// inserted beside text is not a diff. This editor already knows how to show a change. The panel's
+// job is to ask for one.
 //
-// Neither half is remembered as a range. Ranges drift the moment anybody types above them; the
-// text does not. Applying and discarding both find the pair again in the document as it is at that
-// moment, which is the same rule the rest of the edit path follows.
+// Nothing is written to disk. The file is left dirty exactly as it would be if the change had been
+// typed, and one Ctrl+Z takes it back.
 
-export interface PendingReview {
+interface PendingReview {
 	readonly id: string;
 	readonly uri: vscode.Uri;
-	readonly edit: EditBlock;
 	/** Which answer and which block this came from, so the panel can be kept in step. */
 	readonly message: number;
 	readonly block: number;
 }
 
-const GONE = vscode.window.createTextEditorDecorationType({
-	backgroundColor: new vscode.ThemeColor('diffEditor.removedLineBackground'),
-	isWholeLine: true,
-	overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.deletedForeground'),
-	overviewRulerLane: vscode.OverviewRulerLane.Left,
-});
-
-const ARRIVING = vscode.window.createTextEditorDecorationType({
-	backgroundColor: new vscode.ThemeColor('diffEditor.insertedLineBackground'),
-	isWholeLine: true,
-	overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.addedForeground'),
-	overviewRulerLane: vscode.OverviewRulerLane.Left,
-});
-
-export class InlineReview implements vscode.CodeLensProvider {
+export class InlineReview {
 
 	private readonly pending = new Map<string, PendingReview>();
-	private readonly changed = new vscode.EventEmitter<void>();
-	readonly onDidChangeCodeLenses = this.changed.event;
 	private next = 0;
 
-	constructor(private readonly settled: (review: PendingReview, applied: boolean) => void) { }
+	constructor(private readonly settled: (message: number, block: number, applied: boolean) => void) { }
 
 	/**
-	 * Puts the proposal into the file, under the lines it would replace. Returns false where the
-	 * lines are no longer there to replace, which is the caller's cue to say so rather than to
-	 * leave a card offering something that cannot happen.
+	 * Asks the editor to show the change where it lands. Returns false where the lines are no longer
+	 * there to replace, or where no editor could show it - the caller's cue to say so rather than
+	 * leave a card offering something that will not happen.
 	 */
 	async show(uri: vscode.Uri, edit: EditBlock, message: number, block: number): Promise<boolean> {
 		const document = await vscode.workspace.openTextDocument(uri);
-		const before = document.getText();
-		const placed = placeEdit(before, edit);
+		const placed = placeEdit(document.getText(), edit);
 		if (!placed.ok) {
 			return false;
 		}
-		// One review at a time over the same lines. A second proposal placed against a file that
-		// already holds an unresolved one lands inside it, and neither can be told apart afterwards.
-		if (this.overlaps(uri, before.slice(placed.start, placed.end))) {
+
+		const from = document.positionAt(placed.start);
+		const to = document.positionAt(placed.end);
+		// Opened, because the editor can only draw a change in an editor that exists. Focus stays
+		// where it is: the reader asked in the panel and is still reading the answer.
+		await vscode.window.showTextDocument(document, { preview: false, preserveFocus: true });
+		const drawn = await vscode.commands.executeCommand<boolean>(
+			'nexus.inlineEdit.propose',
+			uri.toString(),
+			[from.line + 1, from.character + 1, to.line + 1, to.character + 1],
+			placed.replacement);
+		if (!drawn) {
 			return false;
 		}
 
-		const change = new vscode.WorkspaceEdit();
-		const at = document.positionAt(placed.end);
-		// A line of its own, so the two halves read as two blocks rather than as one run-on line.
-		change.insert(uri, at, `\n${placed.replacement}`);
-		if (!await vscode.workspace.applyEdit(change)) {
-			return false;
-		}
-
-		// The file's own words for the half that would go, not the model's. Where the match was a
-		// loose one - the model was a tab out, which is the common case - those two differ, and a
-		// review remembered as what the model wrote can never be found again in the file: no lens,
-		// no colouring, and both halves left in the buffer with no way to resolve them.
 		const id = `review-${this.next++}`;
-		this.pending.set(id, {
-			id, uri, message, block,
-			edit: { ...edit, search: before.slice(placed.start, placed.end), replace: placed.replacement },
-		});
-		this.changed.fire();
-		await this.reveal(uri, placed.start);
-		this.paint();
+		this.pending.set(id, { id, uri, message, block });
 		return true;
 	}
 
-	/** Keeps the change of a review, dropping the lines it replaces. */
+	/** Keeps the change. The same call the editor's own Accept makes. */
 	async apply(id: string): Promise<void> {
-		await this.resolve(id, true);
+		await this.resolve(id, 'nexus.inlineEdit.accept', true);
 	}
 
-	/** Drops the change, leaving the file as it was. */
+	/** Puts the file back. The same call the editor's own Reject makes. */
 	async discard(id: string): Promise<void> {
-		await this.resolve(id, false);
-	}
-
-	/** Whether these lines are already part of a review nobody has resolved yet. */
-	private overlaps(uri: vscode.Uri, lines: string): boolean {
-		for (const review of this.pending.values()) {
-			if (review.uri.toString() !== uri.toString()) {
-				continue;
-			}
-			if (review.edit.search.includes(lines) || lines.includes(review.edit.search)) {
-				return true;
-			}
-		}
-		return false;
+		await this.resolve(id, 'nexus.inlineEdit.reject', false);
 	}
 
 	/** The review for one block of one answer, where there is one still open. */
@@ -129,107 +89,32 @@ export class InlineReview implements vscode.CodeLensProvider {
 		return undefined;
 	}
 
-	/** Everything still waiting, for the panel to draw and for a new conversation to clear. */
+	/** What the editor reports when somebody accepts or rejects in the file rather than on the card. */
+	settledInEditor(uri: string, applied: boolean): void {
+		for (const review of this.pending.values()) {
+			if (review.uri.toString() === uri) {
+				this.pending.delete(review.id);
+				this.settled(review.message, review.block, applied);
+				return;
+			}
+		}
+	}
+
+	/** Everything still waiting, for a new conversation to take with it. */
 	async clear(): Promise<void> {
 		for (const id of [...this.pending.keys()]) {
 			await this.discard(id);
 		}
 	}
 
-	provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
-		const lenses: vscode.CodeLens[] = [];
-		for (const review of this.pending.values()) {
-			if (review.uri.toString() !== document.uri.toString()) {
-				continue;
-			}
-			const found = this.find(document, review);
-			if (!found) {
-				continue;
-			}
-			const line = new vscode.Range(found.gone.start, found.gone.start);
-			lenses.push(
-				new vscode.CodeLens(line, { title: '$(check) Apply', command: 'nexusAi.applyInline', arguments: [review.id] }),
-				new vscode.CodeLens(line, { title: '$(close) Discard', command: 'nexusAi.discardInline', arguments: [review.id] }),
-				new vscode.CodeLens(line, { title: 'Nexus AI', command: '' }),
-			);
-		}
-		return lenses;
-	}
-
-	/** Redraws the colouring wherever a reviewed file is on screen. */
-	paint(): void {
-		for (const editor of vscode.window.visibleTextEditors) {
-			const gone: vscode.Range[] = [];
-			const arriving: vscode.Range[] = [];
-			for (const review of this.pending.values()) {
-				if (review.uri.toString() !== editor.document.uri.toString()) {
-					continue;
-				}
-				const found = this.find(editor.document, review);
-				if (found) {
-					gone.push(found.gone);
-					arriving.push(found.arriving);
-				}
-			}
-			editor.setDecorations(GONE, gone);
-			editor.setDecorations(ARRIVING, arriving);
-		}
-	}
-
-	/**
-	 * Where the two halves are now. Found by their text rather than remembered as ranges, because a
-	 * range is wrong the moment anybody types a line above it, and this is a review somebody is
-	 * expected to read - which takes as long as it takes.
-	 */
-	private find(document: vscode.TextDocument, review: PendingReview): { gone: vscode.Range; arriving: vscode.Range } | undefined {
-		const text = document.getText();
-		const pair = `${review.edit.search}\n${review.edit.replace}`;
-		const at = text.indexOf(pair);
-		if (at < 0 || text.indexOf(pair, at + 1) >= 0) {
-			return undefined;
-		}
-		const middle = at + review.edit.search.length;
-		return {
-			gone: new vscode.Range(document.positionAt(at), document.positionAt(middle)),
-			arriving: new vscode.Range(document.positionAt(middle + 1), document.positionAt(at + pair.length)),
-		};
-	}
-
-	private async resolve(id: string, keepTheChange: boolean): Promise<void> {
+	private async resolve(id: string, command: string, applied: boolean): Promise<void> {
 		const review = this.pending.get(id);
 		if (!review) {
 			return;
 		}
 		this.pending.delete(id);
-
-		const document = await vscode.workspace.openTextDocument(review.uri);
-		const found = this.find(document, review);
-		if (found) {
-			const change = new vscode.WorkspaceEdit();
-			// One half goes, and the newline that separated them goes with it, or the file keeps a
-			// blank line nobody asked for at every place a change was reviewed.
-			change.delete(review.uri, keepTheChange
-				? new vscode.Range(found.gone.start, found.arriving.start)
-				: new vscode.Range(found.gone.end, found.arriving.end));
-			await vscode.workspace.applyEdit(change);
-		}
-
-		this.changed.fire();
-		this.paint();
-		this.settled(review, keepTheChange);
-	}
-
-	private async reveal(uri: vscode.Uri, offset: number): Promise<void> {
-		try {
-			const document = await vscode.workspace.openTextDocument(uri);
-			const at = document.positionAt(Math.min(offset, document.getText().length));
-			await vscode.window.showTextDocument(document, {
-				preview: false,
-				preserveFocus: true,
-				selection: new vscode.Range(at, at),
-			});
-		} catch {
-			// Showing it is a courtesy. Failing to show it is not a reason to call the review failed.
-		}
+		await vscode.window.showTextDocument(review.uri, { preview: false, preserveFocus: true });
+		await vscode.commands.executeCommand(command);
+		this.settled(review.message, review.block, applied);
 	}
 }

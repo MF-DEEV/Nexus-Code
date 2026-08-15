@@ -156,7 +156,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * Proposals shown in the file itself. It reports back here when one is applied or discarded
 	 * from the editor, so the card in the panel says the same thing as the lens in the file.
 	 */
-	readonly inlineReview = new InlineReview((review, applied) => this.markEdit(review.message, review.block, applied
+	readonly inlineReview = new InlineReview((message, block, applied) => this.markEdit(message, block, applied
 		? { state: 'applied', because: '' }
 		: { state: 'discarded', because: '' }));
 	/**
