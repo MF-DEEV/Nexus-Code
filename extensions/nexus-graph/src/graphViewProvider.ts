@@ -9,6 +9,7 @@ import { ErrorPath } from './debugErrorTracker';
 import { DependencyGraph } from './pure/graph';
 import { GraphFilter, ResolvedFilter, resolveFilter } from './pure/graphQuery';
 import { buildViewModel, clampFocusDepth, clampGroupDepth, clearPlaces, describeNode, MAX_FOCUS_DEPTH, PlacedNodes, placesKey, readPlaces, suggestGroupDepth, ViewMode, ViewRequest, writePlace } from './pure/view';
+import { PullEdge, pullWeights } from './pure/physics';
 
 type WebviewRequest =
 	| { type: 'ready' }
@@ -18,6 +19,8 @@ type WebviewRequest =
 	| { type: 'clearErrors' }
 	| { type: 'clearFilter' }
 	| { type: 'moveNode'; id: string; x: number; y: number }
+	| { type: 'moveNodes'; moved: { id: string; x: number; y: number }[] }
+	| { type: 'pull'; id: string }
 	| { type: 'rearrange' }
 	| {
 		type: 'view';
@@ -74,6 +77,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 	private knownNodeIds = new Set<string>();
 	private lastGraph: DependencyGraph | undefined;
+	private lastEdges: readonly PullEdge[] = [];
 	private activeFilter: GraphFilter | undefined;
 	private visibilitySub: vscode.Disposable | undefined;
 	private lastErrorPath: { message: string; frames: ErrorPathFrame[] } | undefined;
@@ -134,7 +138,6 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			vscode.ViewColumn.Active,
 			{ enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media')] },
 		);
-		panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'media', 'graph.svg');
 		panel.onDidDispose(() => { this.panel = undefined; });
 		this.panel = panel;
 		this.attach(panel.webview);
@@ -231,7 +234,10 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			surfaceWidth: this.state.surfaceWidth,
 		};
 		const places = readPlaces(this.memento.get<Record<string, PlacedNodes>>(PLACES_KEY), placesKey(request));
-		this.post({ type: 'model', model: buildViewModel(graph, request), state: { ...this.state }, places });
+		const model = buildViewModel(graph, request);
+		// Kept so a drag can be answered without laying the whole view out again for it.
+		this.lastEdges = model.edges;
+		this.post({ type: 'model', model, state: { ...this.state }, places });
 	}
 
 	private async onMessage(message: WebviewRequest): Promise<void> {
@@ -284,6 +290,19 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 				break;
 			case 'moveNode':
 				await this.memento.update(PLACES_KEY, writePlace(this.memento.get<Record<string, PlacedNodes>>(PLACES_KEY), this.placesKey(), message.id, { x: message.x, y: message.y }));
+				break;
+			case 'moveNodes': {
+				// One write, not one per node: a drag that pulls its neighbours settles a dozen of
+				// them at once, and a write each would be a dozen round trips through storage.
+				let stored = this.memento.get<Record<string, PlacedNodes>>(PLACES_KEY);
+				for (const one of message.moved) {
+					stored = writePlace(stored, this.placesKey(), one.id, { x: one.x, y: one.y });
+				}
+				await this.memento.update(PLACES_KEY, stored);
+				break;
+			}
+			case 'pull':
+				this.post({ type: 'pull', id: message.id, weights: pullWeights(this.lastEdges, message.id) });
 				break;
 			case 'rearrange':
 				await this.memento.update(PLACES_KEY, clearPlaces(this.memento.get<Record<string, PlacedNodes>>(PLACES_KEY), this.placesKey()));
