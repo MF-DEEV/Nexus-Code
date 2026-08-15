@@ -179,53 +179,14 @@ body.vscode-high-contrast #watermark {
 	display: none;
 }
 
-/* --- the bar ---------------------------------------------------------------------------------- */
+/* --- what was said before ---------------------------------------------------------------------- */
 
-/* One row, 26px, and it earns it: which conversation this is, and the way to another one. The
-title takes whatever is left after the two buttons rather than pushing them off the panel. */
-#bar {
-	position: relative;
-	z-index: 2;
-	display: flex;
-	align-items: center;
-	gap: var(--s-1);
-	flex: 0 0 auto;
-	height: 30px;
-	padding: 0 var(--s-3) 0 var(--s-5);
-}
-
-/* Sized like the view's own title bar directly above, because this row sits under it and two rows
-of differently-sized icons read as one of them being broken. */
-#bar .ghost {
-	height: 26px;
-	min-width: 26px;
-}
-
-#bar .glyph {
-	width: 16px;
-	height: 16px;
-}
-
-#chat-title {
-	flex: 1 1 auto;
-	min-width: 0;
-	font-size: 0.85em;
-	font-weight: 600;
-	color: var(--muted);
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-body.is-empty #chat-title {
-	font-weight: 400;
-}
-
+/* Hangs from the top edge, under the button in the view's title bar that opens it. */
 #history-panel {
 	position: absolute;
 	left: var(--s-5);
 	right: var(--s-5);
-	top: 30px;
+	top: var(--s-2);
 	z-index: 6;
 	display: flex;
 	flex-direction: column;

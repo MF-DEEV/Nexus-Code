@@ -345,6 +345,11 @@ export abstract class ViewPane extends Pane implements IView {
 		return this._singleViewPaneContainerTitle;
 	}
 
+	// NEXUS PATCH
+	public get containerTitleOverride(): string | undefined {
+		return undefined;
+	}
+
 	readonly menuActions: ViewMenuActions;
 
 	/**

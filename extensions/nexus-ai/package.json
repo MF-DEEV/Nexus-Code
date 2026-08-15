@@ -43,7 +43,7 @@
         {
           "type": "webview",
           "id": "nexusAi.chat",
-          "name": "Chat",
+          "name": "Nexus AI",
           "icon": "media/nexus.svg"
         }
       ]
@@ -75,8 +75,34 @@
         "title": "New Chat",
         "category": "Nexus AI",
         "icon": "$(add)"
+      },
+      {
+        "command": "nexusAi.showHistory",
+        "title": "Earlier Conversations",
+        "category": "Nexus AI",
+        "icon": "$(history)"
       }
     ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "nexusAi.showHistory",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "nexusAi.newChat",
+          "when": "view == nexusAi.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "nexusAi.showHistory",
+          "when": "view == nexusAi.chat",
+          "group": "navigation@2"
+        }
+      ]
+    },
     "configuration": {
       "title": "Nexus AI",
       "properties": {

@@ -545,6 +545,12 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		const containerTitle = this.viewContainerModel.title;
 
 		if (this.isViewMergedWithContainer()) {
+			// NEXUS PATCH
+			const containerTitleOverride = this.paneItems[0].pane.containerTitleOverride;
+			if (containerTitleOverride) {
+				return containerTitleOverride;
+			}
+
 			const singleViewPaneContainerTitle = this.paneItems[0].pane.singleViewPaneContainerTitle;
 			if (singleViewPaneContainerTitle) {
 				return singleViewPaneContainerTitle;

@@ -62,8 +62,6 @@
 		retry: 'M11.6 4.6A5 5 0 1 0 12 8M11.6 1.6v3.2H8.4',
 		insert: 'M7 2v7M4.4 6.4L7 9l2.6-2.6M2.5 12h9',
 		close: 'M3.5 3.5l7 7M10.5 3.5l-7 7',
-		clock: 'M7 2.2a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 0 0 0-9.6zM7 4.4V7l1.9 1.4',
-		plus: 'M7 3v8M3 7h8',
 		chevron: 'M3.5 5.5L7 9l3.5-3.5',
 		down: 'M7 3v8M3.6 7.6L7 11l3.4-3.4',
 		// One per purpose, because a monochrome theme cannot tell them apart by colour.
@@ -577,9 +575,6 @@
 	 * conversation out again.
 	 */
 	function begin(message) {
-		if (messages.length === 0) {
-			setTitle(message.text);
-		}
 		messages.push({ role: 'user', text: message.text, attached: [] });
 		messages.push({ role: 'assistant', text: '', blocks: [], model: message.model });
 		document.body.classList.remove('is-empty');
@@ -1036,7 +1031,6 @@
 
 	const historyPanel = $('history-panel');
 	const historyList = $('history-list');
-	const historyButton = $('history');
 
 	/** How long ago, in the terms a person would use rather than a date nobody reads. */
 	function when(at) {
@@ -1086,41 +1080,29 @@
 
 	function openHistory() {
 		historyPanel.hidden = false;
-		historyButton.setAttribute('aria-expanded', 'true');
 		vscode.postMessage({ type: 'history' });
 		/** @type {HTMLElement} */ (historyList.querySelector('.history-open'))?.focus();
 	}
 
 	function closeHistory() {
 		historyPanel.hidden = true;
-		historyButton.setAttribute('aria-expanded', 'false');
 	}
 
-	historyButton.addEventListener('click', () => historyPanel.hidden ? openHistory() : closeHistory());
-	$('new-chat').addEventListener('click', () => {
-		closeHistory();
-		vscode.postMessage({ type: 'clear' });
-	});
 	historyPanel.addEventListener('keydown', event => {
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			closeHistory();
-			historyButton.focus();
+			prompt.focus();
 		}
 	});
+	// The button that opens this lives in the view's title bar, outside the webview, so a click on
+	// it is never seen here: closing on the way out is only about clicks inside the panel.
 	document.addEventListener('pointerdown', event => {
 		const target = /** @type {Node} */ (event.target);
-		if (!historyPanel.hidden && !historyPanel.contains(target) && !historyButton.contains(target)) {
+		if (!historyPanel.hidden && !historyPanel.contains(target)) {
 			closeHistory();
 		}
 	}, true);
-
-	/** What this conversation is called: its first question, or nothing yet. */
-	function setTitle(text) {
-		const title = (text || '').replace(/\s+/g, ' ').trim();
-		$('chat-title').textContent = title || 'New chat';
-		$('chat-title').title = title || 'New chat';
-	}
 
 	// --- installing ---------------------------------------------------------------------------------------
 
@@ -1180,8 +1162,6 @@
 	sendButton.append(glyph('send'));
 	stopButton.append(glyph('stop'), document.createTextNode('Stop'));
 	toBottom.append(glyph('down'));
-	$('history').append(glyph('clock'));
-	$('new-chat').append(glyph('plus'));
 
 	$('retry').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
 	sendButton.addEventListener('click', () => ask(prompt.value));
@@ -1312,7 +1292,6 @@
 				modes = message.modes || modes;
 				mode = message.mode || mode;
 				drawMode();
-				setTitle(message.title);
 				render();
 				if (message.working && messages.length) {
 					const element = /** @type {HTMLElement} */ (transcript.querySelector('.message:last-child'));
@@ -1472,11 +1451,19 @@
 				drawHistory(message.items || [], message.current);
 				break;
 
+			case 'toggleHistory':
+				if (historyPanel.hidden) {
+					openHistory();
+				} else {
+					closeHistory();
+				}
+				break;
+
 			case 'cleared':
 				messages = [];
 				live = null;
 				setWorking(false);
-				setTitle('');
+				closeHistory();
 				render();
 				save();
 				say('', false);
