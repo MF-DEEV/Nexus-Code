@@ -20,6 +20,7 @@ import { findMentionable, gatherContext, previewContext } from './contextGathere
 import { forget, remember, Remembered, titleOf } from './pure/history';
 import { EditService, EditState } from './editService';
 import { InlineReview } from './inlineReview';
+import { ModelInstaller } from './modelInstaller';
 import { EditBlock } from './pure/edits';
 import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
@@ -106,6 +107,7 @@ type FromPanel =
 	| { type: 'refresh' }
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
+	| { type: 'browse' }
 	| { type: 'chat'; model: string; text: string; attachments: readonly string[] }
 	| { type: 'stop' }
 	| { type: 'pick'; model: string }
@@ -123,7 +125,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	private view: vscode.WebviewView | undefined;
 	private chatAbort: AbortController | undefined;
-	private pullAbort: AbortController | undefined;
 	private history: ChatMessage[] = [];
 	private readonly disposables: vscode.Disposable[] = [];
 	private model = '';
@@ -170,6 +171,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	constructor(
 		private readonly context: vscode.ExtensionContext,
 		private readonly provider: ModelProvider,
+		private readonly installer: ModelInstaller,
+		private readonly popular: () => readonly { model: string; family: string; size?: string }[],
 	) {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
@@ -198,6 +201,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.sendAttachments();
 			}
 		}));
+		this.disposables.push(...this.watchInstalls());
 		this.disposables.push(webviewView.onDidDispose(() => this.dispose()));
 	}
 
@@ -207,7 +211,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// is exactly that write.
 		this.view = undefined;
 		this.chatAbort?.abort();
-		this.pullAbort?.abort();
 		for (const disposable of this.disposables.splice(0)) {
 			disposable.dispose();
 		}
@@ -370,7 +373,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				await this.pullModel(message.model);
 				return;
 			case 'cancelPull':
-				this.pullAbort?.abort();
+				this.installer.cancel();
+				return;
+			case 'browse':
+				await vscode.commands.executeCommand('nexusAi.browseModels');
 				return;
 			case 'chat':
 				await this.chat(message.model, message.text, message.attachments);
@@ -574,7 +580,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			this.model = defaultModel(faces, this.model) ?? '';
 			void this.context.globalState.update(CHOSEN_MODEL, this.model);
 			this.describeView();
-			this.post({ type: 'models', models: faces, current: this.model });
+			this.post({ type: 'models', models: faces, current: this.model, popular: this.popular() });
 		} catch (error) {
 			// One failed call is not news that every model has been uninstalled. Saying so would
 			// empty the picker and leave the composer unable to send anything.
@@ -588,22 +594,32 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	private async pullModel(model: string): Promise<void> {
-		this.pullAbort?.abort();
-		// Held locally: reading this.pullAbort in the catch would ask a controller that a later
-		// download has already replaced whether this one was cancelled.
-		const abort = new AbortController();
-		this.pullAbort = abort;
-		this.pulling = model;
-		try {
-			await this.provider.pullModel(model, progress => this.post({ type: 'pullProgress', model, ...progress }), abort.signal);
-			this.pulling = undefined;
-			this.post({ type: 'pullDone', model });
-			await this.sendStatusAndModels();
-		} catch (error) {
-			const cancelled = abort.signal.aborted;
-			this.pulling = undefined;
-			this.post({ type: 'pullDone', model, error: cancelled ? undefined : (error instanceof Error ? error.message : String(error)), cancelled });
-		}
+		await this.installer.install(model);
+	}
+
+	private watchInstalls(): vscode.Disposable[] {
+		return [
+			this.installer.onProgress(progress => {
+				this.pulling = progress.model;
+				this.post({ type: 'pullProgress', ...progress });
+			}),
+			this.installer.onSettled(async settled => {
+				this.pulling = undefined;
+				this.post({ type: 'pullDone', ...settled });
+				await this.sendStatusAndModels();
+			}),
+		];
+	}
+
+	chooseModel(model: string): void {
+		this.model = model;
+		void this.context.globalState.update(CHOSEN_MODEL, model);
+		this.describeView();
+		this.post({ type: 'picked', model });
+	}
+
+	get chosenModel(): string {
+		return this.model;
 	}
 
 	/**

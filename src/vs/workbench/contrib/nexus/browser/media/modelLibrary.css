@@ -1,0 +1,381 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* NEXUS PATCH */
+
+.nexus-library-block {
+	position: fixed;
+	height: 100%;
+	width: 100%;
+	left: 0;
+	top: 0;
+	z-index: 2575;
+	display: flex;
+	justify-content: center;
+	align-items: center;
+	background: rgba(0, 0, 0, 0.5);
+}
+
+.nexus-library {
+	display: flex;
+	flex-direction: column;
+	width: min(1180px, 88vw);
+	height: min(820px, 86vh);
+	background-color: var(--vscode-editorWidget-background);
+	color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+	border: 1px solid var(--vscode-editorWidget-border, transparent);
+	border-radius: 10px;
+	box-shadow: 0 8px 32px var(--vscode-widget-shadow);
+	overflow: hidden;
+	outline: none;
+}
+
+.nexus-library-head {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 16px 18px 12px;
+}
+
+.nexus-library-title {
+	margin: 0;
+	font-size: 18px;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.nexus-library-search {
+	flex: 1;
+	min-width: 0;
+	height: 30px;
+	padding: 0 10px;
+	color: var(--vscode-input-foreground);
+	background-color: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 4px;
+	font-family: inherit;
+	font-size: 13px;
+}
+
+.nexus-library-search::placeholder {
+	color: var(--vscode-input-placeholderForeground);
+}
+
+.nexus-library-search:focus {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.nexus-library-close {
+	flex: 0 0 auto;
+	width: 26px;
+	height: 26px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	color: inherit;
+	background: transparent;
+	border: none;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+.nexus-library-close:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.nexus-library-filters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 0 18px 12px;
+}
+
+.nexus-library-filter {
+	padding: 3px 10px;
+	color: inherit;
+	background: transparent;
+	border: 1px solid var(--vscode-contrastBorder, var(--vscode-editorWidget-border, transparent));
+	border-radius: 999px;
+	font-family: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.nexus-library-filter:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.nexus-library-filter.checked {
+	color: var(--vscode-button-foreground);
+	background-color: var(--vscode-button-background);
+	border-color: var(--vscode-button-background);
+}
+
+.nexus-library-filter:focus-visible,
+.nexus-library-size:focus-visible,
+.nexus-library-primary:focus-visible,
+.nexus-library-secondary:focus-visible,
+.nexus-library-reload:focus-visible,
+.nexus-library-close:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.nexus-library-list {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 0 18px 8px;
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+	gap: 10px;
+	align-content: start;
+	align-items: start;
+}
+
+.nexus-library-card {
+	display: flex;
+	gap: 12px;
+	padding: 12px 14px;
+	background-color: var(--vscode-editor-background);
+	border: 1px solid var(--vscode-editorWidget-border, transparent);
+	border-radius: 8px;
+}
+
+.nexus-library-card:hover {
+	border-color: var(--vscode-focusBorder);
+}
+
+.nexus-library-mark-box {
+	flex: 0 0 auto;
+	padding-top: 2px;
+	opacity: 0.9;
+}
+
+.nexus-library-mark {
+	width: 22px;
+	height: 22px;
+	display: block;
+}
+
+.nexus-library-main {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.nexus-library-name-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+.nexus-library-name {
+	font-weight: 600;
+	font-size: 13px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-library-badge,
+.nexus-library-held {
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 10px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	border: 1px solid var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+	background-color: var(--vscode-badge-background);
+}
+
+.nexus-library-held {
+	color: var(--vscode-charts-green);
+	background: transparent;
+	border-color: var(--vscode-charts-green);
+}
+
+.nexus-library-description {
+	margin: 0;
+	font-size: 12px;
+	line-height: 1.45;
+	opacity: 0.85;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+
+.nexus-library-sizes {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.nexus-library-size {
+	padding: 2px 7px;
+	color: inherit;
+	background: transparent;
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	border-radius: 4px;
+	font-family: var(--monaco-monospace-font);
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.nexus-library-size:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+	border-color: var(--vscode-focusBorder);
+}
+
+.nexus-library-size.held {
+	color: var(--vscode-charts-green);
+	border-color: var(--vscode-charts-green);
+}
+
+.nexus-library-meta {
+	font-size: 11px;
+	opacity: 0.6;
+}
+
+.nexus-library-side {
+	flex: 0 0 auto;
+	width: 108px;
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	justify-content: center;
+	gap: 6px;
+}
+
+.nexus-library-primary {
+	padding: 5px 8px;
+	color: var(--vscode-button-foreground);
+	background-color: var(--vscode-button-background);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 4px;
+	font-family: inherit;
+	font-size: 12px;
+	cursor: pointer;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.nexus-library-primary:hover:not(:disabled) {
+	background-color: var(--vscode-button-hoverBackground);
+}
+
+.nexus-library-primary:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.nexus-library-secondary,
+.nexus-library-reload {
+	padding: 4px 8px;
+	color: var(--vscode-button-secondaryForeground);
+	background-color: var(--vscode-button-secondaryBackground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 4px;
+	font-family: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.nexus-library-secondary:hover,
+.nexus-library-reload:hover {
+	background-color: var(--vscode-button-secondaryHoverBackground);
+}
+
+.nexus-library-inuse {
+	text-align: center;
+	font-size: 12px;
+	color: var(--vscode-charts-green);
+}
+
+.nexus-library-bar {
+	height: 4px;
+	border-radius: 2px;
+	overflow: hidden;
+	background-color: var(--vscode-progressBar-background);
+	opacity: 0.35;
+}
+
+.nexus-library-bar-fill {
+	height: 100%;
+	width: 0;
+	background-color: var(--vscode-progressBar-background);
+	opacity: 1;
+}
+
+.nexus-library-bar.indeterminate .nexus-library-bar-fill {
+	width: 40%;
+	animation: nexus-library-sliding 1.4s infinite ease-in-out;
+}
+
+@keyframes nexus-library-sliding {
+	0% { transform: translateX(-100%); }
+	100% { transform: translateX(250%); }
+}
+
+.nexus-library-status {
+	font-size: 11px;
+	text-align: center;
+	opacity: 0.75;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-library-empty {
+	grid-column: 1 / -1;
+	padding: 40px 0;
+	text-align: center;
+	opacity: 0.7;
+	font-size: 13px;
+}
+
+.nexus-library-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 10px 18px 14px;
+	border-top: 1px solid var(--vscode-editorWidget-border, transparent);
+}
+
+.nexus-library-note {
+	font-size: 11px;
+	opacity: 0.7;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-library-note.failed {
+	color: var(--vscode-errorForeground);
+	opacity: 1;
+}
+
+.hc-black .nexus-library,
+.hc-light .nexus-library,
+.hc-black .nexus-library-card,
+.hc-light .nexus-library-card {
+	border-color: var(--vscode-contrastBorder);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.nexus-library-bar.indeterminate .nexus-library-bar-fill {
+		animation: none;
+		width: 100%;
+	}
+}

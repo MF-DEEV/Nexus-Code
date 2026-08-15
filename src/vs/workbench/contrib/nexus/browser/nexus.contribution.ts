@@ -5,6 +5,7 @@
 
 import './media/nodeCode.css';
 import './media/inlineEdit.css';
+import './media/modelLibrary.css';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { EditorAction, EditorContributionInstantiation, registerEditorAction, registerEditorContribution, ServicesAccessor } from '../../../../editor/browser/editorExtensions.js';
@@ -18,6 +19,8 @@ import { ICodeEditorService } from '../../../../editor/browser/services/codeEdit
 import { URI } from '../../../../base/common/uri.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { INexusLibraryProgress, INexusLibraryState, NexusModelLibrary } from './modelLibrary.js';
 import './nodeCodeCommands.js';
 
 class TurnSelectionIntoNodeAction extends EditorAction {
@@ -127,6 +130,29 @@ class ToggleNodeAction extends EditorAction {
 		}
 	}
 }
+
+let modelLibrary: NexusModelLibrary | undefined;
+
+function libraryFor(accessor: ServicesAccessor): NexusModelLibrary {
+	modelLibrary ??= accessor.get(IInstantiationService).createInstance(NexusModelLibrary);
+	return modelLibrary;
+}
+
+CommandsRegistry.registerCommand('nexus.modelLibrary.open', async accessor => {
+	await libraryFor(accessor).show();
+});
+
+CommandsRegistry.registerCommand('nexus.modelLibrary.update', (accessor, state: INexusLibraryState) => {
+	if (modelLibrary?.isOpen) {
+		modelLibrary.update(state);
+	}
+});
+
+CommandsRegistry.registerCommand('nexus.modelLibrary.progress', (accessor, progress: INexusLibraryProgress) => {
+	if (modelLibrary?.isOpen) {
+		modelLibrary.progress(progress);
+	}
+});
 
 registerEditorContribution(NodeCodeController.ID, NodeCodeController, EditorContributionInstantiation.AfterFirstRender);
 registerEditorContribution(NexusInlineEditController.ID, NexusInlineEditController, EditorContributionInstantiation.Lazy);

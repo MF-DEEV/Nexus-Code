@@ -71,6 +71,12 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "nexusAi.browseModels",
+        "title": "Browse Models…",
+        "category": "Nexus AI",
+        "icon": "$(library)"
+      },
+      {
         "command": "nexusAi.newChat",
         "title": "New Chat",
         "category": "Nexus AI",
@@ -122,6 +128,11 @@
           "type": "number",
           "default": 24000,
           "description": "Maximum number of characters of editor context (selection, named files or active file) sent to the model."
+        },
+        "nexusAi.models.browseOnline": {
+          "type": "boolean",
+          "default": true,
+          "description": "Let the model library read the catalogue published at ollama.com, so it lists what is actually available. Nothing about you or your code is sent: it is an HTTP GET of the same public pages a browser would fetch, and the models themselves are downloaded by Ollama on this machine either way. Turn it off to browse only the models Nexus Code ships knowing about."
         },
         "nexusAi.contextWindow": {
           "type": "number",
