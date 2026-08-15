@@ -218,6 +218,9 @@ function toOllamaOptions(options: CompletionOptions | undefined): Record<string,
 	if (options.temperature !== undefined) {
 		modelOptions.temperature = options.temperature;
 	}
+	if (options.maxTokens !== undefined) {
+		modelOptions.num_predict = options.maxTokens;
+	}
 	if (options.contextWindow !== undefined) {
 		modelOptions.num_ctx = options.contextWindow;
 	}

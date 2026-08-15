@@ -87,8 +87,13 @@
         },
         "nexusAi.context.maxChars": {
           "type": "number",
-          "default": 12000,
-          "description": "Maximum number of characters of editor context (selection or active file) sent to the model."
+          "default": 24000,
+          "description": "Maximum number of characters of editor context (selection, named files or active file) sent to the model."
+        },
+        "nexusAi.contextWindow": {
+          "type": "number",
+          "default": 16384,
+          "description": "How many tokens the model is asked to hold at once. Ollama defaults to 4096 whatever the model can do, and silently discards anything past it - which for an edit means quoting a file it was never shown. Capped by what the model itself supports. Lower it on a machine short of memory."
         }
       }
     }

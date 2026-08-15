@@ -42,6 +42,11 @@ export interface GatheredContext {
 	readonly text: string;
 	/** What was attached, for showing the reader rather than leaving them to guess. */
 	readonly included: readonly string[];
+	/**
+	 * What would not fit. Said out loud, because a file left out of an edit request is the whole
+	 * difference between an edit that lands and one that quotes lines from nowhere.
+	 */
+	readonly dropped: readonly string[];
 }
 
 /** One thing the editor is offering to hand over, named before it is handed over. */
@@ -149,6 +154,39 @@ async function mentionedParts(question: string, budget: number): Promise<Context
 }
 
 /**
+ * Files to offer while somebody is typing `@`. The same exclusions the gatherer uses, because a
+ * name that could never be read is not worth offering, and the shortest path first: the one nearest
+ * the root of the workspace is the one people mean when several files share a name.
+ */
+export async function findMentionable(query: string, most = 12): Promise<{ path: string; name: string }[]> {
+	if (!vscode.workspace.workspaceFolders?.length) {
+		return [];
+	}
+	const cleaned = query.trim().replace(/^@/, '');
+	const glob = cleaned ? `**/*${cleaned}*` : '**/*.*';
+	const found = await withinTime(
+		Promise.resolve(vscode.workspace.findFiles(glob, NEVER, most * 4)),
+		GRAPH_PATIENCE_MS) ?? [];
+
+	return found
+		.map(uri => vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/'))
+		.map(path => ({ path, name: path.split('/').pop() ?? path }))
+		.sort((a, b) => startsFirst(a.name, b.name, cleaned) || a.path.length - b.path.length || a.path.localeCompare(b.path))
+		.slice(0, most);
+}
+
+/** A name that begins with what was typed is what was meant, ahead of one that merely contains it. */
+function startsFirst(left: string, right: string, query: string): number {
+	if (!query) {
+		return 0;
+	}
+	const lower = query.toLowerCase();
+	const a = left.toLowerCase().startsWith(lower) ? 0 : 1;
+	const b = right.toLowerCase().startsWith(lower) ? 0 : 1;
+	return a - b;
+}
+
+/**
  * What the editor would hand over if a message were sent right now. Cheap enough to run on every
  * cursor move: it asks the same two extensions, but only for the names of things, so the panel can
  * show what is on offer before anything is sent instead of reporting it afterwards.
@@ -215,7 +253,7 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 			return undefined;
 		}
 		const only = assembleContext(named, budget);
-		return only.text === '' ? undefined : { text: `Context:\n${only.text}`, included: only.included };
+		return only.text === '' ? undefined : { text: `Context:\n${only.text}`, included: only.included, dropped: only.dropped };
 	}
 
 	const selection = editor.selection;
@@ -256,5 +294,5 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	if (assembled.text === '') {
 		return undefined;
 	}
-	return { text: `Context:\n${assembled.text}`, included: assembled.included };
+	return { text: `Context:\n${assembled.text}`, included: assembled.included, dropped: assembled.dropped };
 }

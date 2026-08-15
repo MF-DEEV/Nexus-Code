@@ -32,6 +32,9 @@
 	const modeButton = $('mode');
 	const modesPanel = $('modes');
 	const modesList = $('modes-list');
+	const filesPanel = $('files');
+	const filesList = $('files-list');
+	const filesEmpty = $('files-empty');
 	const picker = $('picker');
 	const pickerSearch = /** @type {HTMLInputElement} */ ($('picker-search'));
 	const pickerList = $('picker-list');
@@ -429,8 +432,8 @@
 
 		if (entry.role === 'user') {
 			body.textContent = entry.text;
-			if (entry.attached && entry.attached.length) {
-				element.appendChild(contextNote(entry.attached));
+			if ((entry.attached && entry.attached.length) || (entry.left && entry.left.length)) {
+				element.appendChild(contextNote(entry.attached || [], entry.left));
 			}
 		} else {
 			drawBlocks(body, 0, entry.blocks || [], false, entry.edits);
@@ -453,10 +456,15 @@
 		return { element, body };
 	}
 
-	function contextNote(attached) {
+	function contextNote(attached, left) {
 		const note = document.createElement('div');
 		note.className = 'context-note';
-		note.append(glyph('insert'), document.createTextNode(`sent with ${attached.join(', ')}`));
+		note.append(glyph('insert'), document.createTextNode(attached.length ? `sent with ${attached.join(', ')}` : 'sent with nothing attached'));
+		// What did not fit is the difference between an edit that lands and one that quotes lines
+		// from nowhere, so it is said rather than left for the reader to work out from the answer.
+		if (left && left.length) {
+			note.append(text('context-left', `${left.join(', ')} did not fit`));
+		}
 		return note;
 	}
 
@@ -754,6 +762,87 @@
 			? 'No models are installed on this machine yet. Install one below.'
 			: `Nothing matches "${pickerSearch.value.trim()}".`;
 	}
+
+	// --- naming a file with @ ------------------------------------------------------------------------
+
+	// What is typed after the @ the caret is inside, or nothing where the caret is not in one. The
+	// run stops at a space because a path has none, and at another @ so two mentions stay separate.
+	let fileQuery = null;
+	let fileChoice = 0;
+	/** @type {{ path: string, name: string }[]} */
+	let fileMatches = [];
+	let fileAsk = 0;
+
+	function mentionUnderCaret() {
+		const upto = prompt.value.slice(0, prompt.selectionStart ?? 0);
+		const found = /@([^\s@]*)$/.exec(upto);
+		return found ? { query: found[1], from: upto.length - found[0].length } : null;
+	}
+
+	function updateFiles() {
+		const here = mentionUnderCaret();
+		if (!here) {
+			closeFiles();
+			return;
+		}
+		fileQuery = here;
+		// A workspace search on every keystroke is a workspace search on every keystroke. The reply
+		// carries the query it answered, so a slow one for an older prefix is ignored rather than
+		// drawn over a newer one.
+		clearTimeout(fileAsk);
+		fileAsk = setTimeout(() => vscode.postMessage({ type: 'findFiles', query: here.query }), 90);
+	}
+
+	function drawFiles() {
+		filesList.replaceChildren();
+		fileChoice = Math.max(0, Math.min(fileChoice, fileMatches.length - 1));
+		fileMatches.forEach((one, at) => {
+			const item = document.createElement('li');
+			item.setAttribute('role', 'presentation');
+			const button = document.createElement('button');
+			button.className = `file-row${at === fileChoice ? ' is-current' : ''}`;
+			button.type = 'button';
+			button.setAttribute('role', 'option');
+			button.setAttribute('aria-selected', String(at === fileChoice));
+			button.append(text('file-name', one.name), text('file-path', one.path));
+			button.addEventListener('click', () => chooseFile(at));
+			item.append(button);
+			filesList.append(item);
+		});
+		filesEmpty.hidden = fileMatches.length > 0;
+		filesPanel.hidden = false;
+	}
+
+	/** Writes the path where the @ was. The path is what carries it; the @ has done its job. */
+	function chooseFile(at) {
+		const one = fileMatches[at];
+		if (!one || !fileQuery) {
+			return;
+		}
+		const before = prompt.value.slice(0, fileQuery.from);
+		const after = prompt.value.slice((prompt.selectionStart ?? 0));
+		prompt.value = `${before}${one.path} ${after}`;
+		const caret = before.length + one.path.length + 1;
+		prompt.setSelectionRange(caret, caret);
+		closeFiles();
+		prompt.focus();
+		prompt.dispatchEvent(new Event('input', { bubbles: true }));
+	}
+
+	function closeFiles() {
+		filesPanel.hidden = true;
+		fileQuery = null;
+		fileMatches = [];
+		fileChoice = 0;
+		clearTimeout(fileAsk);
+	}
+
+	document.addEventListener('pointerdown', event => {
+		const target = /** @type {Node} */ (event.target);
+		if (!filesPanel.hidden && !filesPanel.contains(target) && target !== prompt) {
+			closeFiles();
+		}
+	}, true);
 
 	// --- what the panel may do ---------------------------------------------------------------------
 
@@ -1101,9 +1190,31 @@
 	prompt.addEventListener('input', () => {
 		sizePrompt();
 		save();
+		updateFiles();
 	});
+	prompt.addEventListener('blur', () => setTimeout(closeFiles, 120));
 
 	prompt.addEventListener('keydown', event => {
+		// The file list owns these keys while it is open: Enter there is choosing a file, not
+		// sending a half-typed message, which is the one thing that would make it worse than useless.
+		if (!filesPanel.hidden && fileMatches.length) {
+			if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+				event.preventDefault();
+				fileChoice = (fileChoice + (event.key === 'ArrowDown' ? 1 : -1) + fileMatches.length) % fileMatches.length;
+				drawFiles();
+				return;
+			}
+			if (event.key === 'Enter' || event.key === 'Tab') {
+				event.preventDefault();
+				chooseFile(fileChoice);
+				return;
+			}
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				closeFiles();
+				return;
+			}
+		}
 		// While an input method is composing, Enter is choosing a candidate, not sending. Sending
 		// there would post half a word in every language that needs one.
 		if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing && event.keyCode !== 229) {
@@ -1170,6 +1281,15 @@
 	window.addEventListener('message', event => {
 		const message = event.data;
 		switch (message.type) {
+			case 'files':
+				// The query is carried back so a slow answer for an older prefix cannot draw itself
+				// over a newer one, and so a list that arrived after the @ was deleted is dropped.
+				if (fileQuery && message.query === fileQuery.query) {
+					fileMatches = message.files || [];
+					drawFiles();
+				}
+				break;
+
 			case 'edits':
 				updateEdits(message.index, message.edits || {});
 				break;
@@ -1183,6 +1303,7 @@
 					text: turn.text,
 					blocks: turn.blocks,
 					attached: turn.attached,
+					left: turn.left,
 					model: turn.model,
 					stats: turn.stats,
 					error: turn.error,
@@ -1245,9 +1366,10 @@
 				break;
 
 			case 'attached':
-				if (live && live.question && (message.included || []).length) {
-					messages[live.index - 1].attached = message.included;
-					live.question.appendChild(contextNote(message.included));
+				if (live && live.question && ((message.included || []).length || (message.dropped || []).length)) {
+					messages[live.index - 1].attached = message.included || [];
+					messages[live.index - 1].left = message.dropped || [];
+					live.question.appendChild(contextNote(message.included || [], message.dropped));
 					stick();
 				}
 				break;

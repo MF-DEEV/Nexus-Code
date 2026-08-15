@@ -684,11 +684,18 @@ shape when the closing line finally arrives. */
 offered it is one you stop trusting. */
 .context-note {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: baseline;
 	gap: var(--s-2);
 	margin-top: var(--s-2);
 	font-size: 0.85em;
 	color: var(--muted);
+}
+
+.context-left {
+	flex: 1 1 100%;
+	padding-left: 20px;
+	color: var(--vscode-inputValidation-warningForeground, var(--muted));
 }
 
 .context-note .glyph {
@@ -1069,6 +1076,79 @@ inventing one, because it is still a piece of code in a reply. */
 .is-refused .edit-mark,
 .is-failed .edit-mark {
 	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+/* --- naming a file with @ --------------------------------------------------------------------- */
+
+/* Above the composer, like everything else that rises from it. Held to a height that leaves the
+message visible: a list that covers what you are typing is a list you cannot type against. */
+#files {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: calc(100% + var(--s-2));
+	z-index: 9;
+	display: flex;
+	flex-direction: column;
+	max-height: 260px;
+	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+	overflow: hidden;
+}
+
+#files-list {
+	margin: 0;
+	padding: var(--s-2);
+	list-style: none;
+	overflow-y: auto;
+}
+
+#files-empty {
+	padding: var(--s-3) var(--s-4);
+	font-size: 0.9em;
+}
+
+.file-row {
+	display: flex;
+	align-items: baseline;
+	gap: var(--s-3);
+	width: 100%;
+	padding: var(--s-2) var(--s-3);
+	background: transparent;
+	border: none;
+	border-radius: var(--r-small);
+	text-align: left;
+}
+
+.file-row:hover,
+.file-row.is-current {
+	background: var(--vscode-list-activeSelectionBackground, var(--raised-hover));
+	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+}
+
+.file-name {
+	flex: 0 0 auto;
+	font-family: var(--vscode-editor-font-family);
+}
+
+/* The end of the path is what tells two files with the same name apart, so it is the end that stays. */
+.file-path {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	direction: rtl;
+	text-align: left;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-size: 0.85em;
+	color: var(--muted);
+}
+
+.file-row.is-current .file-path {
+	color: inherit;
+	opacity: 0.8;
 }
 
 /* --- what the panel may do ------------------------------------------------------------------------ */

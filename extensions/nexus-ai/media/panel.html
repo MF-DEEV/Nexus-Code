@@ -88,6 +88,14 @@
 		nothing to say is a live region that is never announced. -->
 		<div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
 
+		<!-- The files in this workspace, offered while somebody is typing @. Choosing one writes its
+		path into the message, and the path is what carries it: the same words that make "in src/a.ts,
+		do X" work when typed by hand. -->
+		<div id="files" hidden role="dialog" aria-label="Files">
+			<ul id="files-list" role="listbox" aria-label="Files in this workspace"></ul>
+			<div id="files-empty" class="quiet" hidden>No file here matches that.</div>
+		</div>
+
 		<!-- What the panel may do with an answer. It rises from the control that opened it, like the
 		model chooser beside it, because they are the same kind of decision: how this message is handled. -->
 		<div id="modes" hidden role="dialog" aria-label="Modes">

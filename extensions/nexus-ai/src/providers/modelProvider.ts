@@ -67,6 +67,11 @@ export interface CompletionOptions {
 	readonly temperature?: number;
 	/** Context window in tokens. Backends may need to reload the model to change it. */
 	readonly contextWindow?: number;
+	/**
+	 * The most tokens an answer may run to. Not a length preference: a small model that starts
+	 * repeating itself will do so until somebody notices, and this is where that stops.
+	 */
+	readonly maxTokens?: number;
 	readonly timeoutMs?: number;
 }
 

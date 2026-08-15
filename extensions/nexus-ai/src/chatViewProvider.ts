@@ -16,14 +16,14 @@
 // last one.
 
 import * as vscode from 'vscode';
-import { gatherContext, previewContext } from './contextGatherer';
+import { findMentionable, gatherContext, previewContext } from './contextGatherer';
 import { forget, remember, Remembered, titleOf } from './pure/history';
 import { EditService, EditState } from './editService';
 import { EditBlock } from './pure/edits';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
-import { ChatMessage, CompletionStats, ModelProvider } from './providers/modelProvider';
+import { ChatMessage, CompletionStats, ModelInfo, ModelProvider } from './providers/modelProvider';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
 const CHOSEN_MODEL = 'nexusAi.model';
@@ -36,6 +36,13 @@ const CONVERSATIONS = 'nexusAi.conversations';
 
 /** What the panel may do with an answer here. Per workspace: it is a decision about this project. */
 const MODE = 'nexusAi.mode';
+
+/**
+ * Where a reply stops whatever the model thinks. Long enough for any answer worth reading - a
+ * thousand lines of code - and short enough that a model which has started repeating itself stops
+ * rather than filling the panel until somebody notices and presses Stop.
+ */
+const MOST_REPLY_TOKENS = 4096;
 
 /** How many are kept. Beyond this the oldest goes, which is what nobody was going back to. */
 const REMEMBERED = 30;
@@ -56,6 +63,11 @@ interface Turn {
 	 * replayed them would quietly ask the question again with no context at all.
 	 */
 	asked?: readonly string[];
+	/**
+	 * What did not fit in the budget. A file left out of an edit request is the whole difference
+	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
+	 */
+	left?: readonly string[];
 	/** Set when the reader stopped this answer, so it still says so after the panel is rebuilt. */
 	stopped?: boolean;
 	/**
@@ -98,6 +110,7 @@ type FromPanel =
 	| { type: 'insert'; text: string }
 	| { type: 'retry'; index: number }
 	| { type: 'mode'; id: string }
+	| { type: 'findFiles'; query: string }
 	| { type: 'applyEdit'; index: number; block: number }
 	| { type: 'discardEdit'; index: number; block: number }
 	| { type: 'clear' };
@@ -138,6 +151,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 */
 	private mode: ModeId = DEFAULT_MODE;
 	private readonly edits = new EditService();
+	/**
+	 * The last list from the backend, kept for one thing: how much each model can hold at once.
+	 * Ollama defaults to 4096 tokens whatever the model is capable of, and silently throws away
+	 * everything past it - which is a file the model then quotes from memory.
+	 */
+	private installed: readonly ModelInfo[] = [];
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -336,6 +355,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			case 'retry':
 				await this.retry(message.index);
 				return;
+			case 'findFiles':
+				this.post({ type: 'files', query: message.query, files: await findMentionable(message.query) });
+				return;
 			case 'mode':
 				this.mode = modeOf(message.id).id;
 				void this.context.workspaceState.update(MODE, this.mode);
@@ -420,6 +442,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.remember();
 	}
 
+	/**
+	 * How much the model is asked to hold at once.
+	 *
+	 * This is not a tuning knob, it is a correctness fix. Ollama's own default is 4096 tokens no
+	 * matter what the model can do, and anything past that is dropped without a word - measured
+	 * here on a 5137-token prompt, the model was handed 2050 of it and answered from what was left,
+	 * which for an edit means quoting a file it was never shown. The model's own limit is the
+	 * ceiling, and the setting is there for machines where memory is the binding constraint.
+	 */
+	private windowFor(model: string): number {
+		const wanted = vscode.workspace.getConfiguration('nexusAi').get<number>('contextWindow', 16384);
+		const capable = this.installed.find(one => one.name === model)?.contextTokens;
+		return capable ? Math.min(capable, wanted) : wanted;
+	}
+
 	/** The active model, shown next to the view's title where VS Code puts a view's description. */
 	private describeView(): void {
 		if (this.view) {
@@ -434,7 +471,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return;
 		}
 		try {
-			const faces = facesOf(await this.provider.listModels());
+			this.installed = await this.provider.listModels();
+			const faces = facesOf(this.installed);
 			this.model = defaultModel(faces, this.model) ?? '';
 			void this.context.globalState.update(CHOSEN_MODEL, this.model);
 			this.describeView();
@@ -523,7 +561,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// Said out loud rather than left to be guessed at: an assistant that quietly reads more than
 		// you offered it is one you stop trusting.
 		question.attached = context?.included ?? [];
-		this.post({ type: 'attached', included: question.attached });
+		question.left = context?.dropped ?? [];
+		this.post({ type: 'attached', included: question.attached, dropped: question.left });
 
 		const messages: ChatMessage[] = [{ role: 'system', content: promptFor(this.mode) }, ...this.history];
 		const asked = context ? `${context.text}\n\n${text}` : text;
@@ -539,7 +578,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				if (this.stream) {
 					this.stream.reply += token;
 				}
-			}, this.chatAbort.signal);
+			}, this.chatAbort.signal, { contextWindow: this.windowFor(model), maxTokens: MOST_REPLY_TOKENS });
 		} catch (error) {
 			cancelled = this.chatAbort.signal.aborted;
 			failure = cancelled ? undefined : (error instanceof Error ? error.message : String(error));
