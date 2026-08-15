@@ -8,7 +8,7 @@ import { DependencyAnalyzer } from './analyzers/dependencyAnalyzer';
 import { ErrorPath } from './debugErrorTracker';
 import { DependencyGraph } from './pure/graph';
 import { GraphFilter, ResolvedFilter, resolveFilter } from './pure/graphQuery';
-import { buildViewModel, clampFocusDepth, clampGroupDepth, describeNode, MAX_FOCUS_DEPTH, suggestGroupDepth, ViewMode, ViewRequest } from './pure/view';
+import { buildViewModel, clampFocusDepth, clampGroupDepth, clearPlaces, describeNode, MAX_FOCUS_DEPTH, PlacedNodes, placesKey, readPlaces, suggestGroupDepth, ViewMode, ViewRequest, writePlace } from './pure/view';
 
 type WebviewRequest =
 	| { type: 'ready' }
@@ -17,6 +17,8 @@ type WebviewRequest =
 	| { type: 'describe'; id: string }
 	| { type: 'clearErrors' }
 	| { type: 'clearFilter' }
+	| { type: 'moveNode'; id: string; x: number; y: number }
+	| { type: 'rearrange' }
 	| {
 		type: 'view';
 		mode: ViewMode;
@@ -45,6 +47,7 @@ interface ViewState {
 }
 
 const VIEW_STATE_KEY = 'nexusGraph.viewState';
+const PLACES_KEY = 'nexusGraph.places';
 const VIEW_RESOLVE_TIMEOUT_MS = 5000;
 const SOURCE_FILE_PATTERN = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 
@@ -227,7 +230,8 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			scope: this.state.scope,
 			surfaceWidth: this.state.surfaceWidth,
 		};
-		this.post({ type: 'model', model: buildViewModel(graph, request), state: { ...this.state } });
+		const places = readPlaces(this.memento.get<Record<string, PlacedNodes>>(PLACES_KEY), placesKey(request));
+		this.post({ type: 'model', model: buildViewModel(graph, request), state: { ...this.state }, places });
 	}
 
 	private async onMessage(message: WebviewRequest): Promise<void> {
@@ -278,7 +282,18 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			case 'clearFilter':
 				this.clearFilter();
 				break;
+			case 'moveNode':
+				await this.memento.update(PLACES_KEY, writePlace(this.memento.get<Record<string, PlacedNodes>>(PLACES_KEY), this.placesKey(), message.id, { x: message.x, y: message.y }));
+				break;
+			case 'rearrange':
+				await this.memento.update(PLACES_KEY, clearPlaces(this.memento.get<Record<string, PlacedNodes>>(PLACES_KEY), this.placesKey()));
+				await this.postModel();
+				break;
 		}
+	}
+
+	private placesKey(): string {
+		return placesKey({ mode: this.state.mode, groupDepth: this.state.groupDepth, scope: this.state.scope });
 	}
 
 	async showErrorPath(error: ErrorPath): Promise<void> {
@@ -460,6 +475,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 
 		<div id="status">
 			<span id="statusText"></span>
+			<button type="button" id="statusRearrange" class="hidden" title="Put the moved nodes back where the layout puts them">Rearrange</button>
 			<button type="button" id="statusFit" title="Fit the whole graph">Fit</button>
 		</div>
 

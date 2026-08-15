@@ -52,6 +52,7 @@
 	const sheetOpenEl = element('sheetOpen');
 	const sheetCloseEl = element('sheetClose');
 	const statusTextEl = element('statusText');
+	const rearrangeEl = element('statusRearrange');
 	const announcerEl = element('announcer');
 
 	/** @type {any} */
@@ -71,6 +72,7 @@
 	/** @type {{ message: string, frames: { id: string, line: number }[] } | undefined} */
 	let errorPath;
 	let preserveViewport = false;
+	let places = {};
 
 	function themeColor(token, fallback) {
 		const value = getComputedStyle(document.body).getPropertyValue(token).trim();
@@ -256,6 +258,10 @@
 				style: { 'line-color': danger, 'target-arrow-color': danger, 'line-style': 'dashed', 'width': 2, 'opacity': 1, 'z-index': 60 },
 			},
 			{
+				selector: 'node:grabbed',
+				style: { 'border-width': 3, 'border-color': accent, 'z-index': 70 },
+			},
+			{
 				selector: 'node.cycle-active',
 				style: { 'border-color': warn, 'border-width': 3, 'z-index': 50 },
 			},
@@ -339,10 +345,27 @@
 			maxZoom: 3,
 			wheelSensitivity: 0.25,
 			boxSelectionEnabled: false,
-			autoungrabify: true,
 			selectionType: 'single',
 		});
 
+		cy.batch(() => {
+			for (const node of cy.nodes()) {
+				const place = places[node.id()];
+				if (place) {
+					node.position({ x: place.x, y: place.y });
+				}
+			}
+		});
+
+		cy.on('dragfree', 'node', event => {
+			const node = event.target;
+			const position = node.position();
+			places[node.id()] = { x: Math.round(position.x), y: Math.round(position.y) };
+			renderStatus();
+			post({ type: 'moveNode', id: node.id(), x: position.x, y: position.y });
+		});
+		cy.on('grab', 'node', () => { graphEl.style.cursor = 'grabbing'; });
+		cy.on('free', 'node', () => { graphEl.style.cursor = ''; });
 		cy.on('tap', 'node', event => selectNode(event.target.id(), { reveal: false }));
 		cy.on('dbltap', 'node', event => activateNode(event.target.id()));
 		cy.on('tap', event => {
@@ -352,10 +375,12 @@
 		});
 		cy.on('mouseover', 'node', event => {
 			hoveredId = event.target.id();
+			graphEl.style.cursor = 'grab';
 			updateHighlight();
 		});
 		cy.on('mouseout', 'node', () => {
 			hoveredId = undefined;
+			graphEl.style.cursor = '';
 			updateHighlight();
 		});
 
@@ -670,6 +695,7 @@
 		}
 		parts.push(`${model.stats.shownEdges} dep${model.stats.shownEdges === 1 ? '' : 's'}`);
 		statusTextEl.textContent = parts.join(' · ');
+		rearrangeEl.classList.toggle('hidden', Object.keys(places).length === 0);
 	}
 
 	function measure(label, value, alert) {
@@ -931,6 +957,11 @@
 	element('zoomOut').addEventListener('click', () => cy && cy.zoom({ level: cy.zoom() / 1.25, renderedPosition: { x: stage.clientWidth / 2, y: stage.clientHeight / 2 } }));
 	element('zoomFit').addEventListener('click', fit);
 	element('statusFit').addEventListener('click', fit);
+	rearrangeEl.addEventListener('click', () => {
+		places = {};
+		preserveViewport = false;
+		post({ type: 'rearrange' });
+	});
 
 	sheetCloseEl.addEventListener('click', () => selectNode(undefined, { reveal: false }));
 	sheetOpenEl.addEventListener('click', () => {
@@ -1002,6 +1033,7 @@
 				if (message.state) {
 					request = Object.assign({}, request, message.state);
 				}
+				places = message.places || {};
 				applyModel(message.model);
 				break;
 			case 'details':

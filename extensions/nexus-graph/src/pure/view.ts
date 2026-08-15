@@ -45,6 +45,45 @@ export interface ViewRequest {
 	readonly surfaceWidth?: number;
 }
 
+export const PLACES_VERSION = 1;
+
+export interface PlacedNodes {
+	readonly version: number;
+	readonly positions: Record<string, { x: number; y: number }>;
+}
+
+export function placesKey(request: Pick<ViewRequest, 'mode' | 'groupDepth' | 'scope'>): string {
+	const grouping = request.mode === 'modules' ? clampGroupDepth(request.groupDepth) : 0;
+	return `${request.mode}:${grouping}:${request.scope ?? ''}`;
+}
+
+export function readPlaces(stored: Record<string, PlacedNodes> | undefined, key: string): Record<string, { x: number; y: number }> {
+	const entry = stored?.[key];
+	if (!entry || entry.version !== PLACES_VERSION) {
+		return {};
+	}
+	const positions: Record<string, { x: number; y: number }> = {};
+	for (const [id, point] of Object.entries(entry.positions ?? {})) {
+		if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
+			positions[id] = { x: point.x, y: point.y };
+		}
+	}
+	return positions;
+}
+
+export function writePlace(stored: Record<string, PlacedNodes> | undefined, key: string, id: string, point: { x: number; y: number }): Record<string, PlacedNodes> {
+	const next = { ...(stored ?? {}) };
+	const positions = { ...readPlaces(stored, key), [id]: { x: Math.round(point.x), y: Math.round(point.y) } };
+	next[key] = { version: PLACES_VERSION, positions };
+	return next;
+}
+
+export function clearPlaces(stored: Record<string, PlacedNodes> | undefined, key: string): Record<string, PlacedNodes> {
+	const next = { ...(stored ?? {}) };
+	delete next[key];
+	return next;
+}
+
 export interface ViewNode {
 	readonly id: string;
 	readonly label: string;

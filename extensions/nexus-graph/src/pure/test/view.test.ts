@@ -7,7 +7,7 @@ import * as assert from 'assert';
 import { aggregateByFolder, availableGroupDepth, groupOf } from '../aggregate';
 import { DependencyGraph } from '../graph';
 import { assignFolderSlots, NEUTRAL_SLOT, tallyFolders } from '../palette';
-import { buildViewModel, clampFocusDepth, clampGroupDepth, DEFAULT_VIEW_REQUEST, describeNode, fitLabel, suggestGroupDepth, ViewRequest } from '../view';
+import { buildViewModel, clampFocusDepth, clampGroupDepth, clearPlaces, DEFAULT_VIEW_REQUEST, describeNode, fitLabel, PLACES_VERSION, placesKey, readPlaces, suggestGroupDepth, ViewRequest, writePlace } from '../view';
 
 function graph(pairs: [string, string][], extra: string[] = []): DependencyGraph {
 	const ids = new Set<string>(extra);
@@ -366,6 +366,39 @@ suite('Nexus Graph - view model', () => {
 			importedBy: ['b.ts', 'd.ts'],
 			cycleWith: ['b.ts'],
 		});
+	});
+
+	test('moved nodes are remembered per view, and a stale stamp is ignored rather than half applied', () => {
+		const key = placesKey({ mode: 'files', groupDepth: 2, scope: 'src/lib' });
+		const other = placesKey({ mode: 'modules', groupDepth: 2 });
+		const stored = writePlace(writePlace(undefined, key, 'src/lib/api.ts', { x: 10.4, y: 20.6 }), other, 'src', { x: 5, y: 5 });
+
+		assert.deepStrictEqual({
+			key,
+			other,
+			kept: readPlaces(stored, key),
+			otherView: readPlaces(stored, other),
+			unknownView: readPlaces(stored, 'files:0:'),
+			stale: readPlaces({ [key]: { version: PLACES_VERSION + 1, positions: { 'src/lib/api.ts': { x: 1, y: 2 } } } }, key),
+			cleared: readPlaces(clearPlaces(stored, key), key),
+			clearingLeavesOthers: readPlaces(clearPlaces(stored, key), other),
+		}, {
+			key: 'files:0:src/lib',
+			other: 'modules:2:',
+			kept: { 'src/lib/api.ts': { x: 10, y: 21 } },
+			otherView: { src: { x: 5, y: 5 } },
+			unknownView: {},
+			stale: {},
+			cleared: {},
+			clearingLeavesOthers: { src: { x: 5, y: 5 } },
+		});
+	});
+
+	test('a position that is not a real point is dropped instead of moving a node to nowhere', () => {
+		const key = placesKey({ mode: 'files', groupDepth: 1 });
+		const corrupt = { [key]: { version: PLACES_VERSION, positions: { good: { x: 1, y: 2 }, bad: { x: Number.NaN, y: 0 } } } };
+
+		assert.deepStrictEqual(readPlaces(corrupt, key), { good: { x: 1, y: 2 } });
 	});
 
 	test('describing a file the graph does not have returns nothing', () => {
