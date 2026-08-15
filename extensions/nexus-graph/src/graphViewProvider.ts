@@ -3,30 +3,59 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Nexus Code — dependency graph webview host: runs the analyzer, streams the graph to
-// the webview, and keeps graph <-> editor navigation in sync both ways.
-
 import * as vscode from 'vscode';
 import { DependencyAnalyzer } from './analyzers/dependencyAnalyzer';
 import { ErrorPath } from './debugErrorTracker';
 import { DependencyGraph } from './pure/graph';
 import { GraphFilter, ResolvedFilter, resolveFilter } from './pure/graphQuery';
+import { buildViewModel, clampFocusDepth, clampGroupDepth, describeNode, MAX_FOCUS_DEPTH, suggestGroupDepth, ViewMode, ViewRequest } from './pure/view';
 
 type WebviewRequest =
 	| { type: 'ready' }
 	| { type: 'refresh' }
 	| { type: 'open'; id: string }
+	| { type: 'describe'; id: string }
 	| { type: 'clearErrors' }
-	| { type: 'clearFilter' };
+	| { type: 'clearFilter' }
+	| {
+		type: 'view';
+		mode: ViewMode;
+		groupDepth: number;
+		focusDepth: number;
+		showDetached: boolean;
+		follow: boolean;
+		scope?: string;
+		surfaceWidth?: number;
+	};
 
-/** A crash frame mapped onto the graph: node id (present in the current graph) + source line. */
 interface ErrorPathFrame {
 	readonly id: string;
 	readonly line: number;
 }
 
-/** How long to wait for a freshly revealed webview view to resolve before giving up. */
+interface ViewState {
+	mode: ViewMode;
+	groupDepth: number;
+	groupDepthAuto: boolean;
+	focusDepth: number;
+	showDetached: boolean;
+	follow: boolean;
+	scope?: string;
+	surfaceWidth?: number;
+}
+
+const VIEW_STATE_KEY = 'nexusGraph.viewState';
 const VIEW_RESOLVE_TIMEOUT_MS = 5000;
+const SOURCE_FILE_PATTERN = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
+
+const DEFAULT_VIEW_STATE: ViewState = {
+	mode: 'modules',
+	groupDepth: 1,
+	groupDepthAuto: true,
+	focusDepth: 2,
+	showDetached: false,
+	follow: false,
+};
 
 function delay(milliseconds: number): Promise<void> {
 	return new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -37,6 +66,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	static readonly viewType = 'nexusGraph.view';
 
 	private view: vscode.WebviewView | undefined;
+	private panel: vscode.WebviewPanel | undefined;
 	private analysisCts: vscode.CancellationTokenSource | undefined;
 	private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 	private knownNodeIds = new Set<string>();
@@ -44,6 +74,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	private activeFilter: GraphFilter | undefined;
 	private visibilitySub: vscode.Disposable | undefined;
 	private lastErrorPath: { message: string; frames: ErrorPathFrame[] } | undefined;
+	private state: ViewState;
 	private signalViewResolved: (() => void) | undefined;
 	private readonly viewResolved = new Promise<void>(resolve => { this.signalViewResolved = resolve; });
 	private readonly onDidChangeGraphEmitter = new vscode.EventEmitter<void>();
@@ -53,9 +84,13 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	constructor(
 		private readonly extensionUri: vscode.Uri,
 		private readonly analyzer: DependencyAnalyzer,
+		private readonly memento: vscode.Memento,
 	) {
+		this.state = { ...DEFAULT_VIEW_STATE, ...memento.get<Partial<ViewState>>(VIEW_STATE_KEY, {}) };
+		this.state.groupDepth = clampGroupDepth(this.state.groupDepth);
+		this.state.focusDepth = Math.max(1, clampFocusDepth(this.state.focusDepth) || DEFAULT_VIEW_STATE.focusDepth);
 		this.disposables.push(
-			vscode.window.onDidChangeActiveTextEditor(editor => this.onActiveEditorChanged(editor)),
+			vscode.window.onDidChangeActiveTextEditor(() => this.onActiveEditorChanged()),
 			vscode.workspace.onDidSaveTextDocument(document => this.onDocumentSaved(document)),
 		);
 	}
@@ -66,6 +101,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			clearTimeout(this.refreshTimer);
 		}
 		this.visibilitySub?.dispose();
+		this.panel?.dispose();
 		this.onDidChangeGraphEmitter.dispose();
 		for (const disposable of this.disposables) {
 			disposable.dispose();
@@ -75,12 +111,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
 		this.view = webviewView;
 		this.signalViewResolved?.();
-		webviewView.webview.options = {
-			enableScripts: true,
-			localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media')],
-		};
-		webviewView.webview.html = this.renderHtml(webviewView.webview);
-		webviewView.webview.onDidReceiveMessage((message: WebviewRequest) => this.onMessage(message));
+		this.attach(webviewView.webview);
 		this.visibilitySub?.dispose();
 		this.visibilitySub = webviewView.onDidChangeVisibility(() => {
 			if (webviewView.visible) {
@@ -89,11 +120,32 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		});
 	}
 
-	/**
-	 * The current graph, analysing it if necessary. Deliberately independent of the webview:
-	 * anything asking for graph data while the Explorer tab is selected would otherwise get
-	 * nothing at all.
-	 */
+	async openInEditor(): Promise<void> {
+		if (this.panel) {
+			this.panel.reveal(this.panel.viewColumn ?? vscode.ViewColumn.Active);
+			return;
+		}
+		const panel = vscode.window.createWebviewPanel(
+			'nexusGraph.panel',
+			'Architecture',
+			vscode.ViewColumn.Active,
+			{ enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media')] },
+		);
+		panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'media', 'graph.svg');
+		panel.onDidDispose(() => { this.panel = undefined; });
+		this.panel = panel;
+		this.attach(panel.webview);
+	}
+
+	private attach(webview: vscode.Webview): void {
+		webview.options = {
+			enableScripts: true,
+			localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media')],
+		};
+		webview.html = this.renderHtml(webview);
+		webview.onDidReceiveMessage((message: WebviewRequest) => this.onMessage(message));
+	}
+
 	async ensureGraph(options?: { refresh?: boolean }): Promise<DependencyGraph> {
 		if (this.lastGraph && !options?.refresh) {
 			return this.lastGraph;
@@ -110,11 +162,8 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	async refresh(): Promise<void> {
 		this.post({ type: 'busy' });
 		try {
-			const graph = await this.ensureGraph({ refresh: true });
-			this.post({ type: 'graph', ...graph, activeId: this.activeEditorNodeId() });
-			// The filter names terms, not ids, so it is re-resolved against the new graph
-			// rather than replayed — files that appeared since now match too. No reveal here:
-			// re-analysis happens on every save and must not steal the side bar.
+			await this.ensureGraph({ refresh: true });
+			this.postModel();
 			if (this.activeFilter) {
 				await this.applyFilter(this.activeFilter);
 			}
@@ -123,11 +172,6 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		}
 	}
 
-	/**
-	 * Dims everything outside the filter. Returns what was refused, if anything.
-	 * `reveal` brings the graph on screen — without it a filter typed while the file tree is
-	 * showing would post into a view that does not exist yet and appear to do nothing.
-	 */
 	async applyFilter(filter: GraphFilter, options?: { reveal?: boolean }): Promise<ResolvedFilter> {
 		const graph = await this.ensureGraph();
 		const resolved = resolveFilter(graph, filter);
@@ -147,11 +191,11 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		this.post({ type: 'clearFilter' });
 	}
 
-	/**
-	 * Brings the graph on screen and waits for its webview. Revealing a never-opened view
-	 * resolves the webview asynchronously, so posting straight afterwards would go nowhere.
-	 */
 	async reveal(): Promise<boolean> {
+		if (this.panel) {
+			this.panel.reveal(this.panel.viewColumn ?? vscode.ViewColumn.Active, true);
+			return true;
+		}
 		try {
 			await vscode.commands.executeCommand(`${GraphViewProvider.viewType}.focus`);
 		} catch {
@@ -168,6 +212,24 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		this.post({ type: 'focus', id });
 	}
 
+	private async postModel(): Promise<void> {
+		const graph = await this.ensureGraph();
+		if (this.state.groupDepthAuto) {
+			this.state.groupDepth = suggestGroupDepth(graph);
+		}
+		const request: ViewRequest = {
+			mode: this.state.mode,
+			groupDepth: this.state.groupDepth,
+			focusDepth: this.state.follow ? this.state.focusDepth : 0,
+			focusId: this.state.follow ? this.activeEditorNodeId() : undefined,
+			search: '',
+			showDetached: this.state.showDetached,
+			scope: this.state.scope,
+			surfaceWidth: this.state.surfaceWidth,
+		};
+		this.post({ type: 'model', model: buildViewModel(graph, request), state: { ...this.state } });
+	}
+
 	private async onMessage(message: WebviewRequest): Promise<void> {
 		switch (message.type) {
 			case 'ready':
@@ -179,6 +241,25 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			case 'refresh':
 				await this.refresh();
 				break;
+			case 'view':
+				this.state = {
+					mode: message.mode === 'modules' ? 'modules' : 'files',
+					groupDepth: clampGroupDepth(message.groupDepth),
+					groupDepthAuto: this.state.groupDepthAuto && clampGroupDepth(message.groupDepth) === this.state.groupDepth,
+					focusDepth: Math.max(1, Math.min(MAX_FOCUS_DEPTH, Math.floor(message.focusDepth) || DEFAULT_VIEW_STATE.focusDepth)),
+					showDetached: Boolean(message.showDetached),
+					follow: Boolean(message.follow),
+					scope: message.scope,
+					surfaceWidth: message.surfaceWidth,
+				};
+				void this.memento.update(VIEW_STATE_KEY, this.state);
+				await this.postModel();
+				break;
+			case 'describe': {
+				const graph = await this.ensureGraph();
+				this.post({ type: 'details', description: describeNode(graph, message.id) });
+				break;
+			}
 			case 'open': {
 				const workspaceRoot = vscode.workspace.workspaceFolders?.[0];
 				if (workspaceRoot) {
@@ -186,7 +267,6 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 					try {
 						await vscode.window.showTextDocument(uri, { preserveFocus: false });
 					} catch {
-						// file disappeared since the last scan — refresh the stale graph
 						await this.refresh();
 					}
 				}
@@ -201,12 +281,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		}
 	}
 
-	/**
-	 * Lights up the crash path in red on the graph: reveals the view, ensures the graph is
-	 * built, maps each stack frame to a node and posts the ordered path to the webview.
-	 */
 	async showErrorPath(error: ErrorPath): Promise<void> {
-		// Reveal the graph so the red path is actually visible when the app crashes.
 		if (!await this.reveal()) {
 			return;
 		}
@@ -218,35 +293,39 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		let previousId: string | undefined;
 		for (const frame of error.frames) {
 			if (!frame.path) {
-				continue; // framework / anonymous frame — not a workspace file
+				continue;
 			}
 			const nodeId = this.toNodeId(vscode.Uri.file(frame.path));
 			if (!nodeId || !this.knownNodeIds.has(nodeId) || nodeId === previousId) {
-				continue; // outside the workspace, not in the graph, or a duplicate of the frame above
+				continue;
 			}
 			frames.push({ id: nodeId, line: frame.line });
 			previousId = nodeId;
 		}
 
 		if (frames.length === 0) {
-			return; // crash happened entirely outside the analyzed workspace — nothing to highlight
+			return;
 		}
 		this.lastErrorPath = { message: error.message, frames };
 		this.post({ type: 'errorPath', ...this.lastErrorPath });
 	}
 
-	/** Clears any crash-path highlight from the graph. */
 	clearErrorPath(): void {
 		this.lastErrorPath = undefined;
 		this.post({ type: 'clearErrors' });
 	}
 
-	private onActiveEditorChanged(editor: vscode.TextEditor | undefined): void {
-		if (!editor || !this.view?.visible) {
+	private onActiveEditorChanged(): void {
+		if (!this.hasLiveSurface()) {
 			return;
 		}
-		const nodeId = this.toNodeId(editor.document.uri);
-		if (nodeId && this.knownNodeIds.has(nodeId)) {
+		const nodeId = this.activeEditorNodeId();
+		if (!nodeId) {
+			return;
+		}
+		if (this.state.follow) {
+			void this.postModel();
+		} else {
 			this.post({ type: 'focus', id: nodeId });
 		}
 	}
@@ -259,13 +338,17 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	}
 
 	private onDocumentSaved(document: vscode.TextDocument): void {
-		if (!this.view?.visible || !/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(document.uri.path)) {
+		if (!this.hasLiveSurface() || !SOURCE_FILE_PATTERN.test(document.uri.path)) {
 			return;
 		}
 		if (this.refreshTimer !== undefined) {
 			clearTimeout(this.refreshTimer);
 		}
 		this.refreshTimer = setTimeout(() => this.refresh(), 1000);
+	}
+
+	private hasLiveSurface(): boolean {
+		return Boolean(this.view?.visible || this.panel?.visible);
 	}
 
 	private activeEditorNodeId(): string | undefined {
@@ -282,11 +365,12 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			return undefined;
 		}
 		const relPath = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
-		return relPath === uri.path ? undefined : relPath; // asRelativePath returns input when outside workspace
+		return relPath === uri.path ? undefined : relPath;
 	}
 
 	private post(message: unknown): void {
 		this.view?.webview.postMessage(message);
+		this.panel?.webview.postMessage(message);
 	}
 
 	private renderHtml(webview: vscode.Webview): string {
@@ -301,32 +385,95 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<link href="${styleUri}" rel="stylesheet">
-	<title>Dependency Graph</title>
+	<title>Architecture</title>
 </head>
 <body>
-	<div id="status">Analyzing workspace…</div>
-	<div id="warning" class="hidden"></div>
-	<div id="errorBanner" class="hidden">
-		<span id="errorIcon">&#x26A0;</span>
-		<span id="errorText"></span>
-		<button id="errorDismiss" title="Clear crash highlight">&#x2715;</button>
+	<div id="app">
+		<div id="chrome">
+			<div class="search">
+				<span class="glyph">${icon('M6.5 1a5.5 5.5 0 0 1 4.38 8.84l3.14 3.14-1.04 1.04-3.14-3.14A5.5 5.5 0 1 1 6.5 1Zm0 1.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z')}</span>
+				<input id="search" type="search" placeholder="Search files…" aria-label="Search files in the graph" spellcheck="false">
+				<span id="searchCount" aria-hidden="true"></span>
+			</div>
+			<div id="controls">
+				<div class="segmented" role="tablist" aria-label="Level of detail">
+					<button type="button" role="tab" data-mode="modules" aria-selected="false">Modules</button>
+					<button type="button" role="tab" data-mode="files" aria-selected="true">Files</button>
+				</div>
+				<button type="button" id="scopeChip" class="chip hidden" title="Leave this folder">
+					<span class="glyph">${icon('M10.5 2.5 6 7l4.5 4.5-1 1L4 7l5.5-5.5z')}</span>
+					<span id="scopeName"></span>
+				</button>
+				<button type="button" id="focusChip" class="chip" aria-pressed="false" title="Follow the active editor and show only its neighbourhood">
+					<span class="glyph">${icon('M8 1v2.06A5 5 0 0 0 3.06 8H1v1h2.06A5 5 0 0 0 8 13.94V16h1v-2.06A5 5 0 0 0 13.94 9H16V8h-2.06A5 5 0 0 0 9 3.06V1H8Zm.5 3.5a4 4 0 1 1 0 8 4 4 0 0 1 0-8Zm0 2.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z')}</span>
+					<span class="wide-only">Focus</span>
+				</button>
+				<div id="depthStepper" class="chip stepper hidden">
+					<button type="button" data-step="-1" aria-label="Show fewer hops">&#8722;</button>
+					<span class="value" id="depthValue">2 hops</span>
+					<button type="button" data-step="1" aria-label="Show more hops">+</button>
+				</div>
+				<div id="groupStepper" class="chip stepper hidden">
+					<button type="button" data-group="-1" aria-label="Group by shallower folders">&#8722;</button>
+					<span class="value" id="groupValue">depth 1</span>
+					<button type="button" data-group="1" aria-label="Group by deeper folders">+</button>
+				</div>
+				<button type="button" id="cycleChip" class="chip warn hidden" title="Step through circular dependencies">
+					<span class="glyph">${icon('M8 2a6 6 0 1 0 5.66 4H12.2A4.5 4.5 0 1 1 8 3.5V6l3.5-2.5L8 1v1Z')}</span>
+					<span id="cycleCount"></span>
+				</button>
+				<button type="button" id="detachedChip" class="chip hidden" aria-pressed="false" title="Show files with no dependency either way">
+					<span class="glyph">${icon('M8 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13Zm0 1.5a5 5 0 0 0-3.9 8.13l7.03-7.03A4.98 4.98 0 0 0 8 3Zm3.9 1.87-7.03 7.03A5 5 0 0 0 11.9 4.87Z')}</span>
+					<span id="detachedCount"></span>
+				</button>
+			</div>
+		</div>
+
+		<div id="banner" class="hidden">
+			<span id="bannerText"></span>
+			<button type="button" id="bannerDismiss" class="icon-button" title="Dismiss">${icon('M4.4 3.3 8 6.9l3.6-3.6 1 1L9.1 8l3.6 3.6-1 1L8 9.1l-3.6 3.6-1-1L6.9 8 3.3 4.4l1-1Z')}</button>
+		</div>
+
+		<div id="stage">
+			<div id="graph" tabindex="0" role="application" aria-label="Dependency graph"></div>
+			<div id="overlay"></div>
+			<div id="zoom" class="floating">
+				<button type="button" id="zoomIn" title="Zoom in">${icon('M7.5 3h1v4.5H13v1H8.5V13h-1V8.5H3v-1h4.5V3Z')}</button>
+				<button type="button" id="zoomOut" title="Zoom out">${icon('M3 7.5h10v1H3v-1Z')}</button>
+				<button type="button" id="zoomFit" title="Fit the whole graph">${icon('M2 2h5v1.5H3.5V7H2V2Zm7 0h5v5h-1.5V3.5H9V2ZM2 9h1.5v3.5H7V14H2V9Zm10.5 0H14v5H9v-1.5h3.5V9Z')}</button>
+			</div>
+			<div id="legendPanel" class="floating hidden"></div>
+		</div>
+
+		<div id="sheet" class="hidden">
+			<div id="sheetHeader">
+				<div id="sheetTitle">
+					<span id="sheetName"></span>
+					<span id="sheetPath"></span>
+				</div>
+				<button type="button" id="sheetOpen" class="icon-button" title="Open this file">${icon('M9 2h5v5h-1.5V4.56l-5.47 5.47-1.06-1.06L11.44 3.5H9V2ZM2.5 4H7v1.5H4v6.5h6.5V9H12v4.5H2.5V4Z')}</button>
+				<button type="button" id="sheetClose" class="icon-button" title="Close">${icon('M4.4 3.3 8 6.9l3.6-3.6 1 1L9.1 8l3.6 3.6-1 1L8 9.1l-3.6 3.6-1-1L6.9 8 3.3 4.4l1-1Z')}</button>
+			</div>
+			<div id="sheetMeasures"></div>
+			<div id="sheetBody"></div>
+		</div>
+
+		<div id="status">
+			<span id="statusText"></span>
+			<button type="button" id="statusFit" title="Fit the whole graph">Fit</button>
+		</div>
+
+		<div id="announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 	</div>
-	<div id="filterBanner" class="hidden">
-		<span id="filterText"></span>
-		<span id="filterCount"></span>
-		<button id="filterDismiss" title="Clear filter">&#x2715;</button>
-	</div>
-	<div id="toolbar" class="hidden">
-		<span id="counts"></span>
-		<button id="fit" title="Fit graph to view">Fit</button>
-		<button id="refresh" title="Re-analyze workspace">&#x21bb;</button>
-	</div>
-	<div id="graph"></div>
 	<script nonce="${nonce}" src="${cytoscapeUri}"></script>
 	<script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;
 	}
+}
+
+function icon(path: string): string {
+	return `<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="${path}"/></svg>`;
 }
 
 function generateNonce(): string {
