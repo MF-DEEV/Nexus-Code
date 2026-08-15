@@ -269,6 +269,22 @@
 	border-color: var(--vscode-charts-green);
 }
 
+.nexus-library-sizes.is-asking .nexus-library-size {
+	opacity: 0.45;
+}
+
+.nexus-library-asking,
+.nexus-library-busy {
+	flex: 0 0 auto;
+	align-self: center;
+	font-size: 12px;
+	opacity: 0.7;
+}
+
+.nexus-library-busy.is-idle {
+	display: none;
+}
+
 .nexus-library-meta {
 	font-size: 11px;
 	opacity: 0.6;
@@ -381,6 +397,13 @@
 	border-top: 1px solid var(--vscode-editorWidget-border, transparent);
 }
 
+.nexus-library-said {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
 .nexus-library-note {
 	font-size: 11px;
 	opacity: 0.7;
@@ -405,5 +428,10 @@
 	.nexus-library-bar.indeterminate .nexus-library-bar-fill {
 		animation: none;
 		width: 100%;
+	}
+
+	.nexus-library-asking,
+	.nexus-library-busy {
+		animation: none;
 	}
 }

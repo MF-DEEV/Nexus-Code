@@ -12,6 +12,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import {
 	INexusLibraryEntry, INexusLibraryState, modelNameOf, NexusModelLibrary, percentOf, pullsLabel,
+	VARIANTS_HOVER_MS,
 } from '../../browser/modelLibrary.js';
 
 function entry(over: Partial<INexusLibraryEntry> = {}): INexusLibraryEntry {
@@ -266,6 +267,65 @@ suite('Nexus - the model library', () => {
 		container.querySelector<HTMLElement>('.nexus-library-block')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
 
 		assert.deepStrictEqual({ stillOpen, afterBackdrop: library.isOpen }, { stillOpen: true, afterBackdrop: false });
+	});
+
+	// Sizes are read when a card is hovered, so without this the card silently rewrites itself a
+	// moment after you scrolled past it: chips that said `7b` now say `7b · 4.7 GB`, from nothing.
+	test('a card being read for its sizes says so until they arrive', async () => {
+		await library.show();
+		const card = cards()[0];
+		const sizes = card.querySelector<HTMLElement>('.nexus-library-sizes');
+		card.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+		await new Promise(resolve => setTimeout(resolve, VARIANTS_HOVER_MS + 60));
+
+		const asking = {
+			marked: sizes?.classList.contains('is-asking'),
+			busy: sizes?.getAttribute('aria-busy'),
+			spinner: !!sizes?.querySelector('.nexus-library-asking'),
+			asked: commands.calls.filter(one => one.id === 'nexusAi.library.variants').map(one => one.args),
+		};
+
+		library.update(state({ entries: [entry({ variants: [{ tag: '7b', size: '4.7 GB' }] }), entry({ name: 'llama3.2', family: 'llama' })] }));
+		const settled = container.querySelector<HTMLElement>('.nexus-library-sizes');
+
+		assert.deepStrictEqual({ asking, after: { marked: settled?.classList.contains('is-asking'), spinner: !!settled?.querySelector('.nexus-library-asking') } }, {
+			asking: {
+				marked: true,
+				busy: 'true',
+				spinner: true,
+				asked: [['qwen2.5-coder']],
+			},
+			after: { marked: false, spinner: false },
+		});
+	});
+
+	// A model whose tags cannot be read comes back with an empty list rather than nothing at all,
+	// and the card has to stop claiming it is still reading them or it spins for ever.
+	test('a card stops saying it is reading when there was nothing to read', async () => {
+		await library.show();
+		cards()[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+		await new Promise(resolve => setTimeout(resolve, VARIANTS_HOVER_MS + 60));
+		library.update(state({ entries: [entry({ variants: [] })] }));
+
+		assert.deepStrictEqual({
+			marked: container.querySelector('.nexus-library-sizes')?.classList.contains('is-asking'),
+			spinner: !!container.querySelector('.nexus-library-asking'),
+		}, { marked: false, spinner: false });
+	});
+
+	test('the footer says when the list itself is being fetched, and stops when it is not', async () => {
+		await library.show();
+		const busy = container.querySelector<HTMLElement>('.nexus-library-busy');
+		const atRest = busy?.classList.contains('is-idle');
+		library.update(state({ loading: true }));
+		const whileLoading = busy?.classList.contains('is-idle');
+		library.update(state({ loading: false }));
+
+		assert.deepStrictEqual({ atRest, whileLoading, after: busy?.classList.contains('is-idle') }, {
+			atRest: true,
+			whileLoading: false,
+			after: true,
+		});
 	});
 
 	// Reopening a chooser that is still narrowed by a search nobody remembers making shows two

@@ -70,7 +70,7 @@ const FILTERS: readonly { readonly id: string; readonly label: string }[] = [
 ];
 
 const SEARCH_DEBOUNCE_MS = 160;
-const VARIANTS_HOVER_MS = 220;
+export const VARIANTS_HOVER_MS = 220;
 
 export function pullsLabel(pulls: number): string {
 	const shortened = (scale: number, suffix: string) => `${(pulls / scale).toFixed(1).replace(/\.0$/, '')}${suffix}`;
@@ -127,8 +127,11 @@ export class NexusModelLibrary extends Disposable {
 	private noteText: HTMLElement | undefined;
 	private search: HTMLInputElement | undefined;
 	private filterBar: HTMLElement | undefined;
+	private busy: HTMLElement | undefined;
 	private readonly whileOpen = this._register(new DisposableStore());
 	private readonly sides = new Map<string, HTMLElement>();
+	private readonly sizeRows = new Map<string, HTMLElement>();
+	private readonly asking = new Set<string>();
 	private chrome: HTMLElement[] = [];
 	private inList: HTMLElement[] = [];
 	private state: INexusLibraryState | undefined;
@@ -210,7 +213,10 @@ export class NexusModelLibrary extends Disposable {
 		this.list = box.appendChild($('.nexus-library-list'));
 
 		const foot = box.appendChild($('.nexus-library-foot'));
-		this.noteText = foot.appendChild($('span.nexus-library-note'));
+		const said = foot.appendChild($('.nexus-library-said'));
+		this.busy = said.appendChild($('span.nexus-library-busy.codicon.codicon-loading.codicon-modifier-spin.is-idle'));
+		this.busy.setAttribute('aria-hidden', 'true');
+		this.noteText = said.appendChild($('span.nexus-library-note'));
 		const reload = foot.appendChild($('button.nexus-library-reload'));
 		reload.textContent = localize('nexus.library.reload', "Refresh");
 
@@ -337,9 +343,35 @@ export class NexusModelLibrary extends Disposable {
 		if (this.hoverTimer !== undefined) {
 			window.clearTimeout(this.hoverTimer);
 		}
-		this.hoverTimer = window.setTimeout(
-			() => void this.commandService.executeCommand('nexusAi.library.variants', name),
-			VARIANTS_HOVER_MS);
+		this.hoverTimer = window.setTimeout(() => this.askForSizes(name), VARIANTS_HOVER_MS);
+	}
+
+	private askForSizes(name: string): void {
+		this.asking.add(name);
+		this.drawAsking(name);
+		this.commandService.executeCommand('nexusAi.library.variants', name).then(undefined, () => {
+			this.asking.delete(name);
+			this.drawAsking(name);
+		});
+	}
+
+	private drawAsking(name: string): void {
+		const row = this.sizeRows.get(name);
+		if (!row) {
+			return;
+		}
+		const asking = this.asking.has(name);
+		row.classList.toggle('is-asking', asking);
+		row.setAttribute('aria-busy', String(asking));
+		const spinner = row.lastElementChild;
+		const marked = isHTMLElement(spinner) && spinner.classList.contains('nexus-library-asking');
+		if (asking && !marked) {
+			const mark = row.appendChild($('span.nexus-library-asking.codicon.codicon-loading.codicon-modifier-spin'));
+			mark.setAttribute('aria-hidden', 'true');
+			mark.title = localize('nexus.library.reading', "Reading the download sizes");
+		} else if (!asking && marked) {
+			spinner.remove();
+		}
 	}
 
 	private draw(state: INexusLibraryState): void {
@@ -356,9 +388,17 @@ export class NexusModelLibrary extends Disposable {
 			? localize('nexus.library.failed', "{0} could not be installed — {1}", state.settled.model, state.settled.error)
 			: state.note;
 		this.noteText.classList.toggle('failed', !!state.settled?.error);
+		this.busy?.classList.toggle('is-idle', !state.loading);
+
+		for (const entry of state.entries) {
+			if (entry.variants !== undefined) {
+				this.asking.delete(entry.name);
+			}
+		}
 
 		clearNode(list);
 		this.sides.clear();
+		this.sizeRows.clear();
 		this.inList = [];
 
 		if (state.entries.length === 0) {
@@ -401,6 +441,7 @@ export class NexusModelLibrary extends Disposable {
 
 		if (entry.sizes.length > 0) {
 			const sizes = main.appendChild($('.nexus-library-sizes'));
+			this.sizeRows.set(entry.name, sizes);
 			for (const size of entry.sizes) {
 				const model = `${entry.name}:${size}`;
 				const measured = entry.variants?.find(one => one.tag === size);
@@ -414,6 +455,7 @@ export class NexusModelLibrary extends Disposable {
 					: localize('nexus.library.installSize', "Install {0}", model);
 				this.inList.push(chip);
 			}
+			this.drawAsking(entry.name);
 		}
 
 		const meta = main.appendChild($('.nexus-library-meta'));
@@ -490,6 +532,8 @@ export class NexusModelLibrary extends Disposable {
 		}
 		this.whileOpen.clear();
 		this.sides.clear();
+		this.sizeRows.clear();
+		this.asking.clear();
 		this.chrome = [];
 		this.inList = [];
 		this.hoverWanted = undefined;
@@ -498,6 +542,7 @@ export class NexusModelLibrary extends Disposable {
 		this.box = undefined;
 		this.list = undefined;
 		this.noteText = undefined;
+		this.busy = undefined;
 		this.search = undefined;
 		this.filterBar = undefined;
 		this.state = undefined;

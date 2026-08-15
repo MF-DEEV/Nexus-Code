@@ -27,6 +27,7 @@ export class ModelLibrary {
 	private installedNames: readonly string[] = [];
 	private readonly variantsByName = new Map<string, readonly CatalogVariant[]>();
 	private loading = false;
+	private searching = false;
 	private showing = false;
 	private query = '';
 	private filter: CatalogFilter = 'all';
@@ -96,18 +97,23 @@ export class ModelLibrary {
 	private async search(query: string, filter: CatalogFilter): Promise<void> {
 		this.query = query;
 		this.filter = filter ?? 'all';
-		this.push();
 
 		const asked = ++this.searchAt;
-		if (query.trim().length < 2 || this.state().entries.length >= 3) {
+		this.searching = query.trim().length >= 2 && this.state().entries.length < 3;
+		this.push();
+		if (!this.searching) {
 			return;
 		}
+
 		const found = await this.catalog.search(query);
-		if (asked !== this.searchAt || found.length === 0) {
+		if (asked !== this.searchAt) {
 			return;
 		}
-		const known = new Set(this.answer.entries.map(one => one.name));
-		this.answer = { ...this.answer, entries: [...this.answer.entries, ...found.filter(one => !known.has(one.name))] };
+		this.searching = false;
+		if (found.length > 0) {
+			const known = new Set(this.answer.entries.map(one => one.name));
+			this.answer = { ...this.answer, entries: [...this.answer.entries, ...found.filter(one => !known.has(one.name))] };
+		}
 		this.push();
 	}
 
@@ -145,7 +151,7 @@ export class ModelLibrary {
 			entries: this.answer.entries,
 			source: this.answer.source,
 			error: this.answer.error,
-			loading: this.loading,
+			loading: this.loading || this.searching,
 			query: this.query,
 			filter: this.filter,
 			installed: this.installedNames,
