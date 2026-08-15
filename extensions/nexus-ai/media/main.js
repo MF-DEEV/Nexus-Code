@@ -1106,26 +1106,36 @@
 
 	// --- installing ---------------------------------------------------------------------------------------
 
-	// A fixed list, so each one names its own family rather than having it worked out: what these
-	// four are is not going to change under us.
-	const SUGGESTIONS = [
-		{ model: 'qwen2.5-coder:1.5b', size: '1 GB', family: 'qwen' },
-		{ model: 'qwen2.5-coder:7b', size: '4.7 GB', family: 'qwen' },
-		{ model: 'llama3.2:3b', size: '2 GB', family: 'llama' },
-		{ model: 'deepseek-r1:8b', size: '5 GB', family: 'deepseek' },
-	];
+	// Worked out where the catalog is, and sent over: which models are worth offering is a decision,
+	// and a second copy of it here is a second answer to it.
+	let popular = [];
 
 	function drawSuggestions() {
 		const host = $('install-suggestions');
 		host.replaceChildren();
-		for (const one of SUGGESTIONS) {
+		for (const one of popular) {
+			const held = models.some(model => model.name === one.model);
 			const button = document.createElement('button');
-			button.className = 'suggestion';
+			button.className = `suggestion${held ? ' is-held' : ''}`;
 			button.type = 'button';
-			button.append(familyGlyph(one.family), document.createTextNode(one.model), text('size', one.size));
+			button.title = held ? `${one.model} is installed - use it` : `Install ${one.model}`;
+			button.append(familyGlyph(one.family), text('suggestion-name', one.model));
+			if (one.size) {
+				button.append(text('size', one.size));
+			}
+			button.append(glyph(held ? 'check' : 'down', 'suggestion-mark'));
 			button.addEventListener('click', () => {
+				if (held) {
+					current = one.model;
+					closePicker();
+					drawChooser();
+					save();
+					vscode.postMessage({ type: 'pick', model: current });
+					prompt.focus();
+					return;
+				}
 				installName.value = one.model;
-				installName.focus();
+				installStart.click();
 			});
 			host.append(button);
 		}
@@ -1150,6 +1160,10 @@
 	});
 
 	installCancel.addEventListener('click', () => vscode.postMessage({ type: 'cancelPull' }));
+	$('browse-models').addEventListener('click', () => {
+		closePicker();
+		vscode.postMessage({ type: 'browse' });
+	});
 	installName.addEventListener('keydown', event => {
 		if (event.key === 'Enter') {
 			event.preventDefault();
@@ -1329,14 +1343,25 @@
 			case 'models':
 				models = message.models || [];
 				current = message.current || '';
+				popular = message.popular || popular;
 				listed = true;
 				document.body.classList.toggle('has-no-models', models.length === 0);
 				drawChooser();
 				drawStarters();
+				drawSuggestions();
 				if (!picker.hidden) {
 					drawPicker();
 				}
 				say('', false);
+				break;
+
+			case 'picked':
+				current = message.model || '';
+				save();
+				drawChooser();
+				if (!picker.hidden) {
+					drawPicker();
+				}
 				break;
 
 			// One failed call is not news that every model has been uninstalled, so the list stands.

@@ -6,6 +6,7 @@
 import * as assert from 'assert';
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { BUNDLED_CATALOG, popularModels } from '../catalog';
 import { faceOf, MAKERS } from '../models';
 
 const MEDIA = join(__dirname, '../../../media');
@@ -86,23 +87,43 @@ suite('Nexus AI - the makers\' marks', () => {
 	// The chips name a maker by hand, because the webview cannot read this file. A typo there is
 	// invisible: the mark simply does not appear, which is exactly what shipped once already.
 	test('every model offered for install shows the mark of whoever made it', () => {
-		const source = readFileSync(join(MEDIA, 'main.js'), 'utf8');
-		const block = source.match(/const SUGGESTIONS = \[([\s\S]*?)\];/);
-		assert.ok(block, 'the SUGGESTIONS list moved or changed shape; this test reads it out of media/main.js');
-		const offered = [...block[1].matchAll(/model: '([^']+)'[^}]*family: '([^']+)'/g)];
-		assert.ok(offered.length > 0, 'no suggestion could be read out of the SUGGESTIONS list');
 		const set = marks();
+		const offered = popularModels(BUNDLED_CATALOG, 4);
 
-		assert.deepStrictEqual(offered.map(([, model, family]) => ({
-			model,
-			chip: family,
-			byName: faceOf({ name: model }).family,
-			marked: Boolean(set[family]),
+		assert.deepStrictEqual(offered.map(one => ({
+			model: one.model,
+			chip: one.family,
+			byName: faceOf({ name: one.model }).family,
+			marked: Boolean(set[one.family]),
 		})), [
-			{ model: 'qwen2.5-coder:1.5b', chip: 'qwen', byName: 'qwen', marked: true },
 			{ model: 'qwen2.5-coder:7b', chip: 'qwen', byName: 'qwen', marked: true },
+			{ model: 'codellama:7b', chip: 'llama', byName: 'llama', marked: true },
 			{ model: 'llama3.2:3b', chip: 'llama', byName: 'llama', marked: true },
 			{ model: 'deepseek-r1:8b', chip: 'deepseek', byName: 'deepseek', marked: true },
 		]);
+	});
+
+	// The model library is drawn in the workbench, which cannot read a file out of an extension, so
+	// the marks are there as well. A mark changed in one place and not the other is a maker whose
+	// logo is right in the panel and wrong in the library, and nothing says so.
+	test('the marks the model library draws are the marks the panel draws', () => {
+		const core = readFileSync(join(__dirname, '../../../../..', 'src/vs/workbench/contrib/nexus/browser/makerMarks.ts'), 'utf8');
+		const copied = new Map<string, string[]>();
+		for (const line of core.matchAll(/^\t(\w+): \[(.*)\],$/gm)) {
+			copied.set(line[1], [...line[2].matchAll(/'([^']*)'/g)].map(one => one[1]));
+		}
+		const drawn = new Map(Object.entries(marks()).map(([family, mark]) =>
+			[family, [...mark.matchAll(/<path\b[^>]*\bd="([^"]+)"/g)].map(one => one[1])]));
+
+		assert.deepStrictEqual({
+			families: [...copied.keys()],
+			differing: [...drawn.keys()].filter(family =>
+				JSON.stringify(copied.get(family)) !== JSON.stringify(drawn.get(family))),
+			empty: [...copied.entries()].filter(([, paths]) => paths.length === 0).map(([family]) => family),
+		}, {
+			families: [...drawn.keys()],
+			differing: [],
+			empty: [],
+		});
 	});
 });

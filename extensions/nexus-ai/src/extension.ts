@@ -10,6 +10,9 @@ import { ChatViewProvider } from './chatViewProvider';
 import { filterGraphFromDescription, resolveModel } from './filterCommand';
 import { ChangeTarget, changeFunction } from './changeFunctionCommand';
 import { mapFileIntoNodes } from './mapFileCommand';
+import { ModelCatalog } from './modelCatalog';
+import { ModelInstaller } from './modelInstaller';
+import { ModelLibrary } from './modelLibrary';
 import { OllamaProvider } from './providers/ollamaProvider';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -17,10 +20,22 @@ export function activate(context: vscode.ExtensionContext): void {
 		() => vscode.workspace.getConfiguration('nexusAi').get<string>('ollama.baseUrl', 'http://localhost:11434'),
 		fetch,
 	);
-	const chatView = new ChatViewProvider(context, provider);
+	const installer = new ModelInstaller(provider);
+	const catalog = new ModelCatalog(
+		context.globalState,
+		() => vscode.workspace.getConfiguration('nexusAi').get<boolean>('models.browseOnline', true),
+	);
+	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4));
+	const library = new ModelLibrary(catalog, installer, provider, {
+		get chosen() { return chatView.chosenModel; },
+		choose: model => chatView.chooseModel(model),
+		refresh: () => chatView.refreshModels(),
+	});
 	const inline = chatView.inlineReview;
 
 	context.subscriptions.push(
+		installer,
+		...library.register(),
 		// How the editor says a change was accepted or rejected in the file, so the card in the
 		// panel stops offering something that has already been decided.
 		vscode.commands.registerCommand('nexusAi.inlineEditSettled', (uri: string, applied: boolean) => inline.settledInEditor(uri, applied)),
