@@ -19,7 +19,7 @@ const REFUSAL_MESSAGES: Record<string, string> = {
 };
 
 export function activate(context: vscode.ExtensionContext): NexusGraphExports {
-	const graphView = new GraphViewProvider(context.extensionUri, new ImportScanAnalyzer());
+	const graphView = new GraphViewProvider(context.extensionUri, new ImportScanAnalyzer(), context.workspaceState);
 
 	context.subscriptions.push(
 		graphView,
@@ -27,6 +27,7 @@ export function activate(context: vscode.ExtensionContext): NexusGraphExports {
 			webviewOptions: { retainContextWhenHidden: true },
 		}),
 		vscode.commands.registerCommand('nexusGraph.refresh', () => graphView.refresh()),
+		vscode.commands.registerCommand('nexusGraph.openInEditor', () => graphView.openInEditor()),
 		vscode.commands.registerCommand('nexusGraph.clearErrors', () => graphView.clearErrorPath()),
 		vscode.commands.registerCommand('nexusGraph.filter', () => promptForFilter(graphView)),
 		vscode.commands.registerCommand('nexusGraph.clearFilter', () => graphView.clearFilter()),

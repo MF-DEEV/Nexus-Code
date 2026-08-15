@@ -3,365 +3,1074 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Nexus Graph webview script: renders the dependency graph with Cytoscape,
-// themed from VS Code CSS variables, and syncs selection with the editor.
 // @ts-check
 (function () {
 	const vscode = acquireVsCodeApi();
 
-	const statusEl = document.getElementById('status');
-	const warningEl = document.getElementById('warning');
-	const toolbarEl = document.getElementById('toolbar');
-	const countsEl = document.getElementById('counts');
-	const graphEl = document.getElementById('graph');
-	const errorBannerEl = document.getElementById('errorBanner');
-	const errorTextEl = document.getElementById('errorText');
-	const errorDismissEl = document.getElementById('errorDismiss');
-	const filterBannerEl = document.getElementById('filterBanner');
-	const filterTextEl = document.getElementById('filterText');
-	const filterCountEl = document.getElementById('filterCount');
-	const filterDismissEl = document.getElementById('filterDismiss');
+	const SLOT_TOKENS = [
+		['--vscode-charts-blue', '#59a4f9'],
+		['--vscode-symbolIcon-classForeground', '#ee9d28'],
+		['--vscode-charts-green', '#89d185'],
+		['--vscode-charts-purple', '#b180d7'],
+	];
+	const NEUTRAL_TOKEN = ['--vscode-descriptionForeground', '#9d9d9d'];
+	const NARROW_WIDTH = 230;
+	const MAX_LIST_ROWS = 12;
+	const FIT_PADDING = 24;
+	const READABLE_ZOOM = 0.85;
+	const MAX_FIT_ZOOM = 1.4;
+	const ZOOM_STEP = 1.4;
+	const MAX_FOCUS_DEPTH = 4;
+	const MAX_GROUP_DEPTH = 3;
 
-	/** Upper bound on the zoom used when framing a crash path, so a short path is not blown up. */
-	const MAX_ERROR_PATH_ZOOM = 1.5;
+	const element = id => /** @type {HTMLElement} */ (document.getElementById(id));
+	const stage = element('stage');
+	const graphEl = element('graph');
+	const overlayEl = element('overlay');
+	const bannerEl = element('banner');
+	const bannerTextEl = element('bannerText');
+	const bannerDismissEl = element('bannerDismiss');
+	const searchEl = /** @type {HTMLInputElement} */ (document.getElementById('search'));
+	const searchCountEl = element('searchCount');
+	const controlsEl = element('controls');
+	const scopeChipEl = element('scopeChip');
+	const scopeNameEl = element('scopeName');
+	const focusChipEl = element('focusChip');
+	const depthStepperEl = element('depthStepper');
+	const depthValueEl = element('depthValue');
+	const groupStepperEl = element('groupStepper');
+	const groupValueEl = element('groupValue');
+	const cycleChipEl = element('cycleChip');
+	const cycleCountEl = element('cycleCount');
+	const detachedChipEl = element('detachedChip');
+	const detachedCountEl = element('detachedCount');
+	const legendPanelEl = element('legendPanel');
+	const sheetEl = element('sheet');
+	const sheetNameEl = element('sheetName');
+	const sheetPathEl = element('sheetPath');
+	const sheetMeasuresEl = element('sheetMeasures');
+	const sheetBodyEl = element('sheetBody');
+	const sheetOpenEl = element('sheetOpen');
+	const sheetCloseEl = element('sheetClose');
+	const statusTextEl = element('statusText');
+	const rearrangeEl = element('statusRearrange');
+	const announcerEl = element('announcer');
 
 	/** @type {any} */
 	let cy;
-	/** Crash path to re-apply after a graph re-render (survives refresh while an error is shown). */
-	let pendingErrorPath = null;
-	/** Active filter to re-apply after a graph re-render. */
-	let pendingFilter = null;
+	/** @type {any} */
+	let model;
+	let request = { mode: 'files', groupDepth: 1, focusDepth: 2, showDetached: false, follow: false, scope: undefined };
+	let selectedId;
+	let hoveredId;
+	let searchText = '';
+	let legendFolder;
+	let legendExpanded = false;
+	let cycleIndex = -1;
+	/** @type {Set<string> | undefined} */
+	let externalFilter;
+	let externalFilterLabel = '';
+	/** @type {{ message: string, frames: { id: string, line: number }[] } | undefined} */
+	let errorPath;
+	let preserveViewport = false;
+	let places = {};
 
-	function themeColor(name, fallback) {
-		const value = getComputedStyle(document.body).getPropertyValue(name).trim();
+	function themeColor(token, fallback) {
+		const value = getComputedStyle(document.body).getPropertyValue(token).trim();
 		return value || fallback;
 	}
 
-	/** Deterministic pastel-ish color per top-level folder. */
-	function folderColor(folder) {
-		let hash = 0;
-		for (let i = 0; i < folder.length; i++) {
-			hash = (hash * 31 + folder.charCodeAt(i)) | 0;
-		}
-		const hue = ((hash % 360) + 360) % 360;
-		return 'hsl(' + hue + ', 55%, 55%)';
+	function slotColor(slot) {
+		const token = slot >= 0 && slot < SLOT_TOKENS.length ? SLOT_TOKENS[slot] : NEUTRAL_TOKEN;
+		return themeColor(token[0], token[1]);
 	}
 
-	function render(graph) {
-		statusEl.classList.add('hidden');
-		toolbarEl.classList.remove('hidden');
-		countsEl.textContent = graph.nodes.length + ' files, ' + graph.edges.length + ' deps';
+	function announce(text) {
+		announcerEl.textContent = text;
+	}
 
-		if (graph.truncated) {
-			warningEl.textContent = 'Workspace exceeds nexusGraph.maxFiles — graph is truncated.';
-			warningEl.classList.remove('hidden');
-		} else if (graph.nodes.length > 1200) {
-			warningEl.textContent = 'Large graph (' + graph.nodes.length + ' nodes) — layout may be slow.';
-			warningEl.classList.remove('hidden');
-		} else {
-			warningEl.classList.add('hidden');
+	function post(message) {
+		vscode.postMessage(message);
+	}
+
+	function requestView(changes) {
+		request = Object.assign({}, request, changes);
+		preserveViewport = false;
+		post({
+			type: 'view',
+			mode: request.mode,
+			groupDepth: request.groupDepth,
+			focusDepth: request.focusDepth,
+			showDetached: request.showDetached,
+			follow: request.follow,
+			scope: request.scope,
+			surfaceWidth: stage.clientWidth,
+		});
+	}
+
+	function showOverlay(title, body, spinner) {
+		overlayEl.innerHTML = '';
+		if (spinner) {
+			const dot = document.createElement('div');
+			dot.className = 'spinner';
+			overlayEl.appendChild(dot);
 		}
+		const heading = document.createElement('div');
+		heading.className = 'title';
+		heading.textContent = title;
+		overlayEl.appendChild(heading);
+		if (body) {
+			const detail = document.createElement('div');
+			detail.className = 'body';
+			detail.textContent = body;
+			overlayEl.appendChild(detail);
+		}
+		overlayEl.classList.remove('hidden');
+	}
 
-		const foreground = themeColor('--vscode-editor-foreground', '#ccc');
+	function hideOverlay() {
+		overlayEl.classList.add('hidden');
+	}
+
+	function showBanner(kind, text, dismissable) {
+		bannerEl.className = kind;
+		bannerTextEl.textContent = text;
+		bannerDismissEl.classList.toggle('hidden', !dismissable);
+		bannerEl.classList.remove('hidden');
+	}
+
+	function hideBanner() {
+		bannerEl.classList.add('hidden');
+	}
+
+	function graphStyle() {
+		const foreground = themeColor('--vscode-foreground', '#cccccc');
+		const surface = themeColor('--vscode-editorWidget-background', '#252526');
+		const line = themeColor('--vscode-editorIndentGuide-background', '#484848');
 		const accent = themeColor('--vscode-focusBorder', '#007fd4');
-		const edgeColor = themeColor('--vscode-editorIndentGuide-background', '#444');
+		const warn = themeColor('--vscode-editorWarning-foreground', '#cca700');
+		const danger = themeColor('--vscode-editorError-foreground', '#f14c4c');
+		const highlight = themeColor('--vscode-list-highlightForeground', accent);
+		const fontFamily = themeColor('--vscode-font-family', 'sans-serif');
 
-		const elements = []
-			.concat(graph.nodes.map(node => ({
-				data: { id: node.id, label: node.label, color: folderColor(node.folder) },
-			})))
-			.concat(graph.edges.map(edge => ({
-				data: { id: edge.source + '|' + edge.target, source: edge.source, target: edge.target },
-			})));
+		return [
+			{
+				selector: 'node',
+				style: {
+					'shape': 'round-rectangle',
+					'corner-radius': 5,
+					'width': 'data(width)',
+					'height': 'data(height)',
+					'background-color': surface,
+					'background-opacity': 1,
+					'border-width': 1,
+					'border-color': 'data(accent)',
+					'border-opacity': 0.85,
+					'label': 'data(label)',
+					'color': foreground,
+					'font-size': 'data(fontSize)',
+					'font-family': fontFamily,
+					'text-valign': 'center',
+					'text-halign': 'center',
+					'text-wrap': 'none',
+					'min-zoomed-font-size': 6,
+				},
+			},
+			{
+				selector: 'node[?important]',
+				style: { 'font-weight': 'bold', 'border-width': 2 },
+			},
+			{
+				selector: 'node[?external]',
+				style: { 'border-style': 'dashed', 'background-opacity': 0.35 },
+			},
+			{
+				selector: 'node[?inCycle]',
+				style: { 'border-color': warn, 'border-width': 2 },
+			},
+			{
+				selector: 'node[?isFocus]',
+				style: { 'border-color': accent, 'border-width': 2 },
+			},
+			{
+				selector: 'edge',
+				style: {
+					'width': 'data(width)',
+					'line-color': line,
+					'target-arrow-color': line,
+					'target-arrow-shape': 'triangle',
+					'arrow-scale': 0.6,
+					'curve-style': 'bezier',
+					'control-point-step-size': 26,
+					'source-endpoint': '0% 50%',
+					'target-endpoint': '0% -50%',
+					'opacity': 0.5,
+				},
+			},
+			{
+				selector: 'edge[?backward]',
+				style: {
+					'source-endpoint': '0% -50%',
+					'target-endpoint': '0% 50%',
+					'line-style': 'dashed',
+					'line-color': warn,
+					'target-arrow-color': warn,
+					'opacity': 0.75,
+				},
+			},
+			{
+				selector: 'node.dim',
+				style: { 'opacity': 0.18 },
+			},
+			{
+				selector: 'edge.dim',
+				style: { 'opacity': 0.06 },
+			},
+			{
+				selector: 'node.match',
+				style: { 'border-color': highlight, 'border-width': 2, 'color': highlight, 'font-weight': 'bold' },
+			},
+			{
+				selector: 'node.selected',
+				style: { 'border-color': accent, 'border-width': 3, 'z-index': 40 },
+			},
+			{
+				selector: 'node.upstream',
+				style: { 'border-color': accent, 'border-width': 2, 'z-index': 30 },
+			},
+			{
+				selector: 'node.downstream',
+				style: { 'border-color': highlight, 'border-width': 2, 'z-index': 30 },
+			},
+			{
+				selector: 'edge.upstream',
+				style: { 'line-color': accent, 'target-arrow-color': accent, 'opacity': 0.95, 'width': 2, 'z-index': 30 },
+			},
+			{
+				selector: 'edge.downstream',
+				style: { 'line-color': highlight, 'target-arrow-color': highlight, 'opacity': 0.95, 'width': 2, 'z-index': 30 },
+			},
+			{
+				selector: 'node.crash',
+				style: { 'border-color': danger, 'border-width': 3, 'color': danger, 'z-index': 60 },
+			},
+			{
+				selector: 'edge.crash',
+				style: { 'line-color': danger, 'target-arrow-color': danger, 'line-style': 'dashed', 'width': 2, 'opacity': 1, 'z-index': 60 },
+			},
+			{
+				selector: 'node:grabbed',
+				style: { 'border-width': 3, 'border-color': accent, 'z-index': 70 },
+			},
+			{
+				selector: 'node.cycle-active',
+				style: { 'border-color': warn, 'border-width': 3, 'z-index': 50 },
+			},
+		];
+	}
 
+	function buildElements(next) {
+		const nodes = next.nodes.map(node => ({
+			data: {
+				id: node.id,
+				label: node.label,
+				title: node.title,
+				width: node.width,
+				height: node.height,
+				fontSize: node.fontSize,
+				accent: slotColor(node.slot),
+				slot: node.slot,
+				folder: node.folder,
+				fanIn: node.fanIn,
+				fanOut: node.fanOut,
+				fileCount: node.fileCount,
+				important: node.tier >= 2,
+				inCycle: node.inCycle,
+				isFocus: node.isFocus,
+				kind: node.kind,
+				external: node.external,
+			},
+			position: { x: node.x, y: node.y },
+		}));
+		const edges = next.edges.map(edge => ({
+			data: {
+				id: edge.id,
+				source: edge.source,
+				target: edge.target,
+				width: Math.min(3.5, 0.9 + Math.log2(Math.max(1, edge.weight)) * 0.7),
+				backward: edge.backward,
+				inCycle: edge.inCycle,
+			},
+		}));
+		return nodes.concat(edges);
+	}
+
+	function applyModel(next) {
+		model = next;
+		request = Object.assign({}, request, {
+			mode: next.mode,
+			groupDepth: next.groupDepth,
+			focusDepth: next.focusDepth,
+			scope: next.scope,
+		});
+
+		const viewport = cy && preserveViewport ? { pan: cy.pan(), zoom: cy.zoom() } : undefined;
 		if (cy) {
 			cy.destroy();
+			cy = undefined;
 		}
+
+		renderChrome();
+		renderLegend();
+		renderStatus();
+
+		if (next.nodes.length === 0 && next.detached.length === 0) {
+			showOverlay(
+				next.stats.totalFiles === 0 ? 'Nothing to map yet' : 'Nothing matches this view',
+				next.stats.totalFiles === 0
+					? 'No JavaScript or TypeScript files were found in this workspace.'
+					: 'Widen the depth, clear the scope, or switch to Modules.',
+				false,
+			);
+			closeSheet();
+			return;
+		}
+		hideOverlay();
+
 		cy = cytoscape({
 			container: graphEl,
-			elements: elements,
-			minZoom: 0.05,
-			maxZoom: 4,
-			wheelSensitivity: 0.2,
-			style: [
-				{
-					selector: 'node',
-					style: {
-						'background-color': 'data(color)',
-						'label': 'data(label)',
-						'color': foreground,
-						'font-size': '9px',
-						'width': 14,
-						'height': 14,
-						'text-valign': 'bottom',
-						'text-margin-y': 3,
-					},
-				},
-				{
-					selector: 'edge',
-					style: {
-						'width': 1,
-						'line-color': edgeColor,
-						'target-arrow-color': edgeColor,
-						'target-arrow-shape': 'triangle',
-						'arrow-scale': 0.7,
-						'curve-style': 'straight',
-					},
-				},
-				{
-					selector: 'node:selected',
-					style: {
-						'border-width': 3,
-						'border-color': accent,
-					},
-				},
-				{
-					selector: '.focused',
-					style: {
-						'border-width': 3,
-						'border-color': accent,
-						'width': 20,
-						'height': 20,
-					},
-				},
-				{
-					selector: 'node.error-node',
-					style: {
-						'background-color': '#f14c4c',
-						'border-width': 3,
-						'border-color': '#f14c4c',
-						'color': '#f14c4c',
-						'font-weight': 'bold',
-						'z-index': 100,
-					},
-				},
-				{
-					selector: 'node.error-top',
-					style: {
-						'background-color': '#f14c4c',
-						'border-width': 4,
-						'border-color': '#ffcf3f',
-						'width': 24,
-						'height': 24,
-						'z-index': 101,
-					},
-				},
-				{
-					selector: 'edge.error-edge',
-					style: {
-						'width': 3,
-						'line-color': '#f14c4c',
-						'target-arrow-color': '#f14c4c',
-						'line-style': 'dashed',
-						'z-index': 100,
-					},
-				},
-			],
-			layout: {
-				name: 'cose',
-				animate: false,
-				nodeOverlap: 8,
-				idealEdgeLength: 60,
-				numIter: graph.nodes.length > 600 ? 400 : 1000,
-			},
+			elements: buildElements(next),
+			style: graphStyle(),
+			layout: { name: 'preset' },
+			minZoom: 0.08,
+			maxZoom: 3,
+			boxSelectionEnabled: false,
+			selectionType: 'single',
 		});
 
-		cy.on('tap', 'node', event => {
-			vscode.postMessage({ type: 'open', id: event.target.id() });
+		cy.batch(() => {
+			for (const node of cy.nodes()) {
+				const place = places[node.id()];
+				if (place) {
+					node.position({ x: place.x, y: place.y });
+				}
+			}
 		});
 
-		cy.fit(undefined, 30);
-		if (graph.activeId) {
-			focusNode(graph.activeId, false);
+		cy.on('dragfree', 'node', event => {
+			const node = event.target;
+			const position = node.position();
+			places[node.id()] = { x: Math.round(position.x), y: Math.round(position.y) };
+			renderStatus();
+			post({ type: 'moveNode', id: node.id(), x: position.x, y: position.y });
+		});
+		cy.on('grab', 'node', () => { graphEl.style.cursor = 'grabbing'; });
+		cy.on('free', 'node', () => { graphEl.style.cursor = ''; });
+		cy.on('tap', 'node', event => selectNode(event.target.id(), { reveal: false }));
+		cy.on('dbltap', 'node', event => activateNode(event.target.id()));
+		cy.on('tap', event => {
+			if (event.target === cy) {
+				selectNode(undefined, { reveal: false });
+			}
+		});
+		cy.on('mouseover', 'node', event => {
+			hoveredId = event.target.id();
+			graphEl.style.cursor = 'grab';
+			updateHighlight();
+		});
+		cy.on('mouseout', 'node', () => {
+			hoveredId = undefined;
+			graphEl.style.cursor = '';
+			updateHighlight();
+		});
+
+		if (viewport) {
+			cy.zoom(viewport.zoom);
+			cy.pan(viewport.pan);
+		} else {
+			openAtReadableZoom();
 		}
-		// A crash or a filter may have been active before this (re-)render — re-apply to the fresh graph.
-		if (pendingErrorPath) {
-			applyErrorPath(pendingErrorPath);
+
+		if (selectedId && cy.getElementById(selectedId).empty()) {
+			selectedId = undefined;
+			closeSheet();
 		}
-		if (pendingFilter) {
-			applyFilter(pendingFilter);
+		if (errorPath) {
+			paintErrorPath();
+		}
+		updateHighlight();
+		announce(`${next.stats.shownNodes} nodes, ${next.stats.shownEdges} dependencies shown.`);
+	}
+
+	function fit() {
+		if (!cy || cy.nodes().length === 0) {
+			return;
+		}
+		cy.fit(undefined, FIT_PADDING);
+		if (cy.zoom() > MAX_FIT_ZOOM) {
+			cy.zoom(MAX_FIT_ZOOM);
+			cy.center();
 		}
 	}
 
-	/** Highlights the crash stack path in red: nodes for each frame + dashed edges linking them. */
-	function applyErrorPath(errorPath) {
+	function openAtReadableZoom() {
+		if (!cy || cy.nodes().length === 0) {
+			return;
+		}
+		cy.fit(undefined, FIT_PADDING);
+		const fitted = cy.zoom();
+		if (fitted >= READABLE_ZOOM) {
+			if (fitted > MAX_FIT_ZOOM) {
+				cy.zoom(MAX_FIT_ZOOM);
+				cy.center();
+			}
+			return;
+		}
+		cy.zoom(READABLE_ZOOM);
+		const box = cy.elements().boundingBox();
+		const focus = model && model.nodes.find(node => node.isFocus);
+		const centreX = focus ? focus.x : box.x1 + box.w / 2;
+		cy.pan({
+			x: stage.clientWidth / 2 - centreX * READABLE_ZOOM,
+			y: FIT_PADDING - box.y1 * READABLE_ZOOM,
+		});
+	}
+
+	function neighbourSets(id) {
+		const upstream = new Set();
+		const downstream = new Set();
+		if (!model) {
+			return { upstream, downstream };
+		}
+		let frontier = [id];
+		while (frontier.length > 0) {
+			const next = [];
+			for (const current of frontier) {
+				for (const edge of model.edges) {
+					if (edge.target === current && !upstream.has(edge.source) && edge.source !== id) {
+						upstream.add(edge.source);
+						next.push(edge.source);
+					}
+				}
+			}
+			frontier = next;
+		}
+		frontier = [id];
+		while (frontier.length > 0) {
+			const next = [];
+			for (const current of frontier) {
+				for (const edge of model.edges) {
+					if (edge.source === current && !downstream.has(edge.target) && edge.target !== id) {
+						downstream.add(edge.target);
+						next.push(edge.target);
+					}
+				}
+			}
+			frontier = next;
+		}
+		return { upstream, downstream };
+	}
+
+	function updateHighlight() {
 		if (!cy) {
 			return;
 		}
-		clearErrorHighlight();
-		const frames = (errorPath.frames || []).filter(frame => {
-			const node = cy.getElementById(frame.id);
-			return node && !node.empty();
+		const active = selectedId || hoveredId;
+		const needle = searchText.trim().toLowerCase();
+
+		cy.batch(() => {
+			cy.elements().removeClass('dim match selected upstream downstream');
+
+			if (needle) {
+				let matched = 0;
+				cy.nodes().forEach(node => {
+					if (node.id().toLowerCase().includes(needle)) {
+						node.addClass('match');
+						matched++;
+					} else {
+						node.addClass('dim');
+					}
+				});
+				cy.edges().addClass('dim');
+				searchCountEl.textContent = `${matched}`;
+			} else {
+				searchCountEl.textContent = '';
+			}
+
+			if (legendFolder !== undefined) {
+				cy.nodes().forEach(node => {
+					if (node.data('folder') !== legendFolder) {
+						node.addClass('dim');
+					}
+				});
+			}
+
+			if (externalFilter) {
+				cy.nodes().forEach(node => {
+					if (!externalFilter.has(node.id())) {
+						node.addClass('dim');
+					}
+				});
+			}
+
+			if (active) {
+				const node = cy.getElementById(active);
+				if (!node.empty()) {
+					const { upstream, downstream } = neighbourSets(active);
+					cy.elements().addClass('dim');
+					node.removeClass('dim').addClass('selected');
+					cy.nodes().forEach(other => {
+						if (upstream.has(other.id())) {
+							other.removeClass('dim').addClass('upstream');
+						} else if (downstream.has(other.id())) {
+							other.removeClass('dim').addClass('downstream');
+						}
+					});
+					cy.edges().forEach(edge => {
+						const source = edge.data('source');
+						const target = edge.data('target');
+						const isUp = (upstream.has(source) || source === active) && (upstream.has(target) || target === active);
+						const isDown = (downstream.has(source) || source === active) && (downstream.has(target) || target === active);
+						if (isUp) {
+							edge.removeClass('dim').addClass('upstream');
+						} else if (isDown) {
+							edge.removeClass('dim').addClass('downstream');
+						}
+					});
+				}
+			}
+
+			if (errorPath) {
+				cy.elements('.crash').removeClass('dim');
+			}
 		});
+	}
+
+	function selectNode(id, options) {
+		selectedId = id;
+		cycleIndex = -1;
+		updateHighlight();
+		if (!id) {
+			closeSheet();
+			return;
+		}
+		if (options && options.reveal && cy) {
+			const node = cy.getElementById(id);
+			if (!node.empty()) {
+				cy.animate({ center: { eles: node }, duration: 180 });
+			}
+		}
+		const node = model && model.nodes.find(candidate => candidate.id === id);
+		if (node && node.kind === 'module') {
+			renderModuleDetails(node);
+			return;
+		}
+		post({ type: 'describe', id });
+	}
+
+	function activateNode(id) {
+		const node = model && model.nodes.find(candidate => candidate.id === id);
+		if (node && node.kind === 'module') {
+			requestView({ mode: 'files', scope: id });
+			return;
+		}
+		post({ type: 'open', id });
+	}
+
+	function renderChrome() {
+		if (!model) {
+			return;
+		}
+		for (const button of controlsEl.querySelectorAll('[data-mode]')) {
+			button.setAttribute('aria-selected', String(button.getAttribute('data-mode') === model.mode));
+		}
+
+		scopeChipEl.classList.toggle('hidden', !model.scope);
+		if (model.scope) {
+			scopeNameEl.textContent = model.scope === '.' ? 'root' : model.scope;
+		}
+
+		focusChipEl.setAttribute('aria-pressed', String(Boolean(request.follow)));
+		depthStepperEl.classList.toggle('hidden', !request.follow);
+		depthValueEl.textContent = `${model.focusDepth} hop${model.focusDepth === 1 ? '' : 's'}`;
+		depthStepperEl.querySelector('[data-step="-1"]').toggleAttribute('disabled', model.focusDepth <= 1);
+		depthStepperEl.querySelector('[data-step="1"]').toggleAttribute('disabled', model.focusDepth >= MAX_FOCUS_DEPTH);
+
+		groupStepperEl.classList.toggle('hidden', model.mode !== 'modules');
+		groupValueEl.textContent = `depth ${model.groupDepth}`;
+		groupStepperEl.querySelector('[data-group="-1"]').toggleAttribute('disabled', model.groupDepth <= 1);
+		groupStepperEl.querySelector('[data-group="1"]').toggleAttribute('disabled', model.groupDepth >= MAX_GROUP_DEPTH || !model.canGroupDeeper);
+
+		cycleChipEl.classList.toggle('hidden', model.stats.cycleCount === 0);
+		cycleCountEl.textContent = `${model.stats.cycleCount}`;
+
+		detachedChipEl.classList.toggle('hidden', model.stats.detachedCount === 0);
+		detachedChipEl.setAttribute('aria-pressed', String(Boolean(request.showDetached)));
+		detachedCountEl.textContent = `${model.stats.detachedCount}`;
+
+		if (model.truncated) {
+			showBanner('warning', 'Workspace is larger than nexusGraph.maxFiles — the graph is truncated.', false);
+		} else if (!errorPath && !externalFilter) {
+			hideBanner();
+		}
+	}
+
+	function renderLegend() {
+		legendPanelEl.innerHTML = '';
+		if (!model || model.legend.length <= 1) {
+			legendPanelEl.classList.add('hidden');
+			return;
+		}
+		legendPanelEl.classList.remove('hidden');
+		legendPanelEl.classList.toggle('collapsed', !legendExpanded);
+
+		const summary = document.createElement('button');
+		summary.type = 'button';
+		summary.className = 'legend-summary';
+		summary.title = legendExpanded ? 'Hide the folder legend' : 'Show the folder legend';
+		summary.setAttribute('aria-expanded', String(legendExpanded));
+		for (const entry of model.legend.slice(0, 5)) {
+			const dot = document.createElement('span');
+			dot.className = 'swatch';
+			if (entry.slot >= 0) {
+				dot.setAttribute('data-slot', String(entry.slot));
+			}
+			summary.appendChild(dot);
+		}
+		summary.addEventListener('click', () => {
+			legendExpanded = !legendExpanded;
+			renderLegend();
+		});
+		legendPanelEl.appendChild(summary);
+
+		if (!legendExpanded) {
+			return;
+		}
+
+		for (const entry of model.legend.slice(0, 8)) {
+			const row = document.createElement('button');
+			row.className = 'row';
+			row.type = 'button';
+			row.setAttribute('aria-pressed', String(legendFolder === entry.folder));
+			row.title = `${entry.folder} — ${entry.count} file${entry.count === 1 ? '' : 's'}`;
+
+			const swatch = document.createElement('span');
+			swatch.className = 'swatch';
+			if (entry.slot >= 0) {
+				swatch.setAttribute('data-slot', String(entry.slot));
+			}
+			const name = document.createElement('span');
+			name.className = 'name';
+			name.textContent = entry.folder === '.' ? 'root' : entry.folder;
+			const count = document.createElement('span');
+			count.className = 'count';
+			count.textContent = `${entry.count}`;
+
+			row.append(swatch, name, count);
+			row.addEventListener('click', () => {
+				legendFolder = legendFolder === entry.folder ? undefined : entry.folder;
+				renderLegend();
+				updateHighlight();
+			});
+			legendPanelEl.appendChild(row);
+		}
+	}
+
+	function renderStatus() {
+		if (!model) {
+			return;
+		}
+		const moduleCount = model.nodes.filter(node => node.kind === 'module').length;
+		const fileCount = model.nodes.length - moduleCount;
+		const parts = [];
+		if (model.mode === 'modules') {
+			parts.push(`${moduleCount} module${moduleCount === 1 ? '' : 's'}`, `${model.stats.totalFiles} files`);
+		} else if (model.scope) {
+			parts.push(`${fileCount} file${fileCount === 1 ? '' : 's'}`);
+			if (moduleCount > 0) {
+				parts.push(`${moduleCount} linked module${moduleCount === 1 ? '' : 's'}`);
+			}
+		} else {
+			parts.push(`${fileCount} of ${model.stats.totalFiles} files`);
+		}
+		parts.push(`${model.stats.shownEdges} dep${model.stats.shownEdges === 1 ? '' : 's'}`);
+		statusTextEl.textContent = parts.join(' · ');
+		rearrangeEl.classList.toggle('hidden', Object.keys(places).length === 0);
+	}
+
+	function measure(label, value, alert) {
+		const box = document.createElement('span');
+		box.className = alert ? 'measure alert' : 'measure';
+		const number = document.createElement('span');
+		number.className = 'value';
+		number.textContent = `${value}`;
+		const caption = document.createElement('span');
+		caption.textContent = label;
+		box.append(number, caption);
+		return box;
+	}
+
+	function fileList(ids, emptyText) {
+		const wrapper = document.createElement('div');
+		wrapper.className = 'file-list';
+		if (ids.length === 0) {
+			const none = document.createElement('div');
+			none.className = 'more';
+			none.textContent = emptyText;
+			wrapper.appendChild(none);
+			return wrapper;
+		}
+		for (const id of ids.slice(0, MAX_LIST_ROWS)) {
+			const row = document.createElement('button');
+			row.type = 'button';
+			row.title = id;
+			const swatch = document.createElement('span');
+			swatch.className = 'swatch';
+			const node = model && model.nodes.find(candidate => candidate.id === id);
+			if (node && node.slot >= 0) {
+				swatch.setAttribute('data-slot', String(node.slot));
+			}
+			const label = document.createElement('span');
+			label.className = 'label';
+			label.textContent = id;
+			row.append(swatch, label);
+			row.addEventListener('click', () => {
+				if (cy && !cy.getElementById(id).empty()) {
+					selectNode(id, { reveal: true });
+				} else {
+					post({ type: 'open', id });
+				}
+			});
+			wrapper.appendChild(row);
+		}
+		if (ids.length > MAX_LIST_ROWS) {
+			const more = document.createElement('div');
+			more.className = 'more';
+			more.textContent = `+ ${ids.length - MAX_LIST_ROWS} more`;
+			wrapper.appendChild(more);
+		}
+		return wrapper;
+	}
+
+	function renderDetails(description) {
+		if (!description) {
+			closeSheet();
+			return;
+		}
+		sheetNameEl.textContent = description.label;
+		sheetPathEl.textContent = description.id;
+		sheetPathEl.title = description.id;
+
+		sheetMeasuresEl.innerHTML = '';
+		sheetMeasuresEl.append(
+			measure('imported by', description.fanIn, false),
+			measure('imports', description.fanOut, false),
+		);
+		if (description.cycleWith.length > 0) {
+			sheetMeasuresEl.appendChild(measure('in a cycle', description.cycleWith.length + 1, true));
+		}
+
+		sheetBodyEl.innerHTML = '';
+		const importedByTitle = document.createElement('div');
+		importedByTitle.className = 'group-title';
+		importedByTitle.textContent = 'Imported by';
+		const importsTitle = document.createElement('div');
+		importsTitle.className = 'group-title';
+		importsTitle.textContent = 'Imports';
+		sheetBodyEl.append(
+			importedByTitle,
+			fileList(description.importedBy, 'Nothing imports this file.'),
+			importsTitle,
+			fileList(description.imports, 'This file imports nothing.'),
+		);
+
+		sheetOpenEl.classList.remove('hidden');
+		sheetEl.classList.remove('hidden');
+		announce(`${description.label}: imported by ${description.fanIn}, imports ${description.fanOut}.`);
+	}
+
+	function renderModuleDetails(node) {
+		sheetNameEl.textContent = node.id === '.' ? 'root' : node.id.split('/').pop();
+		sheetPathEl.textContent = node.title;
+		sheetPathEl.title = node.title;
+		sheetMeasuresEl.innerHTML = '';
+		sheetMeasuresEl.append(
+			measure('files', node.fileCount, false),
+			measure('imported by', node.fanIn, false),
+			measure('imports', node.fanOut, false),
+		);
+		sheetBodyEl.innerHTML = '';
+		const open = document.createElement('button');
+		open.type = 'button';
+		open.className = 'sheet-action';
+		open.textContent = `Open ${node.fileCount} file${node.fileCount === 1 ? '' : 's'} in this folder`;
+		open.addEventListener('click', () => requestView({ mode: 'files', scope: node.id }));
+		sheetBodyEl.appendChild(open);
+		sheetOpenEl.classList.add('hidden');
+		sheetEl.classList.remove('hidden');
+		announce(`${node.id}: ${node.fileCount} files, imported by ${node.fanIn} modules.`);
+	}
+
+	function closeSheet() {
+		sheetEl.classList.add('hidden');
+	}
+
+	function paintErrorPath() {
+		if (!cy || !errorPath) {
+			return;
+		}
+		cy.remove('.trace');
+		cy.elements().removeClass('crash');
+		const frames = errorPath.frames.filter(frame => !cy.getElementById(frame.id).empty());
 		if (frames.length === 0) {
 			return;
 		}
 		frames.forEach((frame, index) => {
-			const node = cy.getElementById(frame.id);
-			node.addClass(index === 0 ? 'error-top error-node' : 'error-node');
-			// Draw a dashed trace edge from this frame to its caller (the next frame) so the
-			// broken data-flow path reads as one connected red line, even without an import edge.
+			cy.getElementById(frame.id).addClass('crash');
 			const caller = frames[index + 1];
 			if (caller && caller.id !== frame.id) {
-				const traceId = 'trace:' + caller.id + '->' + frame.id;
-				if (cy.getElementById(traceId).empty()) { // recursion can repeat a caller->callee pair
-					cy.add({
-						group: 'edges',
-						data: { id: traceId, source: caller.id, target: frame.id },
-						classes: 'error-edge trace-edge',
-					});
+				const traceId = `trace:${caller.id}->${frame.id}`;
+				if (cy.getElementById(traceId).empty()) {
+					cy.add({ group: 'edges', data: { id: traceId, source: caller.id, target: frame.id, width: 2 }, classes: 'crash trace' });
 				}
 			}
 		});
-
-		const message = errorPath.message || 'Unhandled exception';
-		const top = frames[0];
-		errorTextEl.textContent = message + '  —  ' + top.id + ':' + top.line;
-		errorBannerEl.classList.remove('hidden');
-
-		// Frame the whole crash path, not just its top, so the broken flow is readable at a glance.
-		let pathNodes = cy.collection();
-		frames.forEach(frame => {
-			pathNodes = pathNodes.union(cy.getElementById(frame.id));
-		});
-		cy.animate({
-			fit: { eles: pathNodes, padding: 40 },
-			duration: 300,
-			complete: () => {
-				if (cy.zoom() > MAX_ERROR_PATH_ZOOM) {
-					cy.zoom(MAX_ERROR_PATH_ZOOM);
-					cy.center(pathNodes);
-				}
-			},
-		});
-	}
-
-	/**
-	 * Dims everything outside the filter. Deliberately a class toggle on the live graph rather
-	 * than a re-render: render() destroys the instance and re-runs the layout, which would
-	 * reshuffle every node position under the user for what is only a change of emphasis.
-	 */
-	function applyFilter(filter) {
-		if (!cy) {
-			return;
-		}
-		const kept = cy.collection();
-		filter.ids.forEach(id => {
-			const node = cy.getElementById(id);
-			if (node && !node.empty()) {
-				kept.merge(node);
-			}
-		});
-
-		cy.batch(() => {
-			cy.elements().removeClass('dimmed in-filter');
-			// A crash path stays legible: the whole point of the red path is that it is visible.
-			const exempt = cy.elements('.error-node, .error-top, .error-edge');
-			const outside = cy.elements().difference(kept.union(kept.connectedEdges())).difference(exempt);
-			outside.addClass('dimmed');
-			kept.addClass('in-filter');
-		});
-
-		filterTextEl.textContent = filter.label;
-		filterCountEl.textContent = `${kept.length}/${cy.nodes().length}`;
-		filterBannerEl.classList.remove('hidden');
-	}
-
-	function clearFilter() {
-		pendingFilter = null;
-		if (cy) {
-			cy.batch(() => cy.elements().removeClass('dimmed in-filter'));
-		}
-		filterBannerEl.classList.add('hidden');
-	}
-
-	function clearErrorHighlight() {
-		if (!cy) {
-			return;
-		}
-		cy.remove('.trace-edge');
-		cy.elements().removeClass('error-node error-top error-edge');
+		showBanner('error', `${errorPath.message} — ${frames[0].id}:${frames[0].line}`, true);
+		let path = cy.collection();
+		frames.forEach(frame => { path = path.union(cy.getElementById(frame.id)); });
+		cy.animate({ fit: { eles: path, padding: 40 }, duration: 260 });
 	}
 
 	function clearErrorPath() {
-		pendingErrorPath = null;
-		clearErrorHighlight();
-		errorBannerEl.classList.add('hidden');
-	}
-
-	function focusNode(id, animate) {
-		if (!cy) {
-			return;
-		}
-		const node = cy.getElementById(id);
-		if (!node || node.empty()) {
-			return;
-		}
-		cy.nodes().removeClass('focused');
-		node.addClass('focused');
-		if (animate) {
-			cy.animate({ center: { eles: node }, duration: 250 });
-		} else {
-			cy.center(node);
-		}
-	}
-
-	document.getElementById('refresh').addEventListener('click', () => {
-		vscode.postMessage({ type: 'refresh' });
-	});
-	document.getElementById('fit').addEventListener('click', () => {
+		errorPath = undefined;
 		if (cy) {
-			cy.fit(undefined, 20);
+			cy.remove('.trace');
+			cy.elements().removeClass('crash');
+		}
+		hideBanner();
+		renderChrome();
+	}
+
+	function stepCycle() {
+		if (!model || model.cycles.length === 0 || !cy) {
+			return;
+		}
+		cycleIndex = (cycleIndex + 1) % model.cycles.length;
+		const members = model.cycles[cycleIndex];
+		cy.elements().removeClass('cycle-active');
+		let group = cy.collection();
+		for (const id of members) {
+			const node = cy.getElementById(id);
+			if (!node.empty()) {
+				node.addClass('cycle-active');
+				group = group.union(node);
+			}
+		}
+		if (group.length > 0) {
+			cy.animate({ fit: { eles: group, padding: 60 }, duration: 220 });
+		}
+		announce(`Cycle ${cycleIndex + 1} of ${model.cycles.length}: ${members.join(', ')}.`);
+	}
+
+	function moveSelection(direction) {
+		if (!model || !selectedId) {
+			return;
+		}
+		const current = model.nodes.find(node => node.id === selectedId);
+		if (!current) {
+			return;
+		}
+		let candidates;
+		if (direction === 'up') {
+			candidates = model.edges.filter(edge => edge.target === selectedId).map(edge => edge.source);
+		} else if (direction === 'down') {
+			candidates = model.edges.filter(edge => edge.source === selectedId).map(edge => edge.target);
+		} else {
+			const sameRank = model.nodes.filter(node => Math.abs(node.y - current.y) < 4 && node.id !== current.id);
+			const side = sameRank.filter(node => direction === 'left' ? node.x < current.x : node.x > current.x);
+			side.sort((a, b) => Math.abs(a.x - current.x) - Math.abs(b.x - current.x));
+			candidates = side.map(node => node.id);
+		}
+		const byId = new Map(model.nodes.map(node => [node.id, node]));
+		const reachable = candidates.filter(id => byId.has(id));
+		if (reachable.length === 0) {
+			return;
+		}
+		reachable.sort((a, b) => Math.abs(byId.get(a).x - current.x) - Math.abs(byId.get(b).x - current.x));
+		selectNode(reachable[0], { reveal: true });
+	}
+
+	function updateDensity() {
+		document.body.classList.toggle('narrow', document.body.clientWidth < NARROW_WIDTH);
+	}
+
+	controlsEl.addEventListener('click', event => {
+		const target = /** @type {HTMLElement} */ (event.target);
+		const modeButton = target.closest('[data-mode]');
+		if (modeButton) {
+			const mode = modeButton.getAttribute('data-mode');
+			if (mode !== request.mode) {
+				requestView({ mode, scope: mode === 'modules' ? undefined : request.scope });
+			}
+			return;
+		}
+		const step = target.closest('[data-step]');
+		if (step) {
+			requestView({ focusDepth: Math.min(MAX_FOCUS_DEPTH, Math.max(1, request.focusDepth + Number(step.getAttribute('data-step')))) });
+			return;
+		}
+		const group = target.closest('[data-group]');
+		if (group) {
+			requestView({ groupDepth: Math.min(MAX_GROUP_DEPTH, Math.max(1, request.groupDepth + Number(group.getAttribute('data-group')))) });
 		}
 	});
-	errorDismissEl.addEventListener('click', () => {
-		clearErrorPath();
-		vscode.postMessage({ type: 'clearErrors' });
+
+	focusChipEl.addEventListener('click', () => {
+		requestView({ follow: !request.follow });
 	});
-	filterDismissEl.addEventListener('click', () => {
-		clearFilter();
-		vscode.postMessage({ type: 'clearFilter' });
+
+	detachedChipEl.addEventListener('click', () => {
+		requestView({ showDetached: !request.showDetached });
+	});
+
+	cycleChipEl.addEventListener('click', stepCycle);
+
+	scopeChipEl.addEventListener('click', () => {
+		requestView({ scope: undefined });
+	});
+
+	searchEl.addEventListener('input', () => {
+		searchText = searchEl.value;
+		updateHighlight();
+	});
+
+	searchEl.addEventListener('keydown', event => {
+		if (event.key === 'Escape') {
+			searchEl.value = '';
+			searchText = '';
+			updateHighlight();
+			event.stopPropagation();
+		}
+	});
+
+	element('zoomIn').addEventListener('click', () => cy && cy.zoom({ level: cy.zoom() * ZOOM_STEP, renderedPosition: { x: stage.clientWidth / 2, y: stage.clientHeight / 2 } }));
+	element('zoomOut').addEventListener('click', () => cy && cy.zoom({ level: cy.zoom() / ZOOM_STEP, renderedPosition: { x: stage.clientWidth / 2, y: stage.clientHeight / 2 } }));
+	element('zoomFit').addEventListener('click', fit);
+	element('statusFit').addEventListener('click', fit);
+	rearrangeEl.addEventListener('click', () => {
+		places = {};
+		preserveViewport = false;
+		post({ type: 'rearrange' });
+	});
+
+	sheetCloseEl.addEventListener('click', () => selectNode(undefined, { reveal: false }));
+	sheetOpenEl.addEventListener('click', () => {
+		if (selectedId) {
+			post({ type: 'open', id: selectedId });
+		}
+	});
+
+	bannerDismissEl.addEventListener('click', () => {
+		if (errorPath) {
+			clearErrorPath();
+			post({ type: 'clearErrors' });
+		} else if (externalFilter) {
+			externalFilter = undefined;
+			externalFilterLabel = '';
+			hideBanner();
+			updateHighlight();
+			post({ type: 'clearFilter' });
+		}
+	});
+
+	document.addEventListener('keydown', event => {
+		if (event.target === searchEl) {
+			return;
+		}
+		if ((event.ctrlKey || event.metaKey) && event.key === 'f') {
+			searchEl.focus();
+			searchEl.select();
+			event.preventDefault();
+			return;
+		}
+		if (!selectedId) {
+			return;
+		}
+		const moves = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+		if (moves[event.key]) {
+			moveSelection(moves[event.key]);
+			event.preventDefault();
+		} else if (event.key === 'Enter') {
+			activateNode(selectedId);
+			event.preventDefault();
+		} else if (event.key === 'Escape') {
+			selectNode(undefined, { reveal: false });
+		}
 	});
 
 	window.addEventListener('resize', () => {
+		updateDensity();
 		if (cy) {
 			cy.resize();
 		}
 	});
 
+	new MutationObserver(() => {
+		if (cy) {
+			cy.style(graphStyle());
+			cy.nodes().forEach(node => node.data('accent', slotColor(node.data('slot'))));
+		}
+	}).observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
+
 	window.addEventListener('message', event => {
 		const message = event.data;
 		switch (message.type) {
 			case 'busy':
-				statusEl.textContent = 'Analyzing workspace…';
-				statusEl.classList.remove('hidden');
+				preserveViewport = Boolean(cy);
+				showOverlay('Reading the workspace…', 'Scanning imports to build the dependency graph.', true);
 				break;
-			case 'graph':
-				render(message);
+			case 'model':
+				if (message.state) {
+					request = Object.assign({}, request, message.state);
+				}
+				places = message.places || {};
+				applyModel(message.model);
+				break;
+			case 'details':
+				if (message.description) {
+					renderDetails(message.description);
+				}
 				break;
 			case 'focus':
-				focusNode(message.id, true);
+				preserveViewport = true;
+				selectNode(message.id, { reveal: true });
 				break;
 			case 'errorPath':
-				pendingErrorPath = { message: message.message, frames: message.frames };
-				applyErrorPath(pendingErrorPath);
-				break;
-			case 'filter':
-				pendingFilter = { ids: message.ids, label: message.label };
-				applyFilter(pendingFilter);
-				break;
-			case 'clearFilter':
-				clearFilter();
+				errorPath = { message: message.message, frames: message.frames };
+				paintErrorPath();
 				break;
 			case 'clearErrors':
 				clearErrorPath();
 				break;
+			case 'filter':
+				externalFilter = new Set(message.ids);
+				externalFilterLabel = message.label;
+				showBanner('warning', `Filter: ${externalFilterLabel} (${externalFilter.size})`, true);
+				updateHighlight();
+				break;
+			case 'clearFilter':
+				externalFilter = undefined;
+				externalFilterLabel = '';
+				hideBanner();
+				updateHighlight();
+				break;
 			case 'error':
-				statusEl.textContent = 'Analysis failed: ' + message.message;
-				statusEl.classList.remove('hidden');
+				showOverlay('Analysis failed', message.message, false);
 				break;
 		}
 	});
 
-	vscode.postMessage({ type: 'ready' });
+	updateDensity();
+	showOverlay('Reading the workspace…', 'Scanning imports to build the dependency graph.', true);
+	post({ type: 'ready' });
 })();

@@ -10,10 +10,22 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { decodeRgba } from './build-icons.ts';
 
 const REPO_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const EXPECTED_ICO_SIZES = [16, 24, 32, 48, 64, 128, 256];
+
+const MIN_TRANSPARENT_RATIO = 0.4;
+
+const TRANSPARENT_ASSETS = [
+	'resources/nexus/nexus-icon-1024.png',
+	'resources/win32/code_70x70.png',
+	'resources/win32/code_150x150.png',
+	'resources/linux/code.png',
+	'resources/server/code-192.png',
+	'resources/server/code-512.png',
+];
 
 const REQUIRED_ASSETS = [
 	'resources/win32/code.ico',
@@ -75,6 +87,28 @@ export function parseIco(bytes: Buffer): IIcoEntry[] {
 	return entries;
 }
 
+/** The raster icons must not paint their own ground either: the shell composites them onto its own. */
+export function findOpaqueTile(png: Buffer): string | undefined {
+	const { width, height, pixels } = decodeRgba(png);
+	const alphaAt = (x: number, y: number): number => pixels[(y * width + x) * 4 + 3];
+	const corners = [alphaAt(0, 0), alphaAt(width - 1, 0), alphaAt(0, height - 1), alphaAt(width - 1, height - 1)];
+	if (corners.some(alpha => alpha !== 0)) {
+		return `corners are not transparent (alpha ${corners.join(', ')})`;
+	}
+
+	let clear = 0;
+	for (let at = 3; at < pixels.length; at += 4) {
+		if (pixels[at] === 0) {
+			clear++;
+		}
+	}
+	const ratio = clear / (width * height);
+	if (ratio < MIN_TRANSPARENT_RATIO) {
+		return `only ${(100 * ratio).toFixed(1)}% transparent, so it still carries a tile`;
+	}
+	return undefined;
+}
+
 /** The in-app icon must not paint its own ground: it sits on the workbench background. */
 export function findOpaqueBackground(svg: string): string | undefined {
 	const backgroundRect = /<rect\b[^>]*>/i.exec(svg);
@@ -117,6 +151,39 @@ function validate(): string[] {
 			}
 		} catch (error) {
 			problems.push(`${asset}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
+	for (const asset of TRANSPARENT_ASSETS) {
+		const file = path.join(REPO_ROOT, asset);
+		if (!fs.existsSync(file)) {
+			continue;
+		}
+		try {
+			const tile = findOpaqueTile(fs.readFileSync(file));
+			if (tile) {
+				problems.push(`${asset}: ${tile}`);
+			}
+		} catch (error) {
+			problems.push(`${asset}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
+	for (const asset of ['resources/win32/code.ico', 'resources/server/favicon.ico']) {
+		const file = path.join(REPO_ROOT, asset);
+		if (!fs.existsSync(file)) {
+			continue;
+		}
+		const bytes = fs.readFileSync(file);
+		try {
+			for (const entry of parseIco(bytes).filter(candidate => candidate.isPng && candidate.width >= 128)) {
+				const tile = findOpaqueTile(bytes.subarray(entry.offset, entry.offset + entry.length));
+				if (tile) {
+					problems.push(`${asset}: the ${entry.width}px entry ${tile}`);
+				}
+			}
+		} catch {
+			// the container itself is already reported above
 		}
 	}
 

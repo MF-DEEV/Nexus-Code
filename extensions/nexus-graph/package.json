@@ -64,24 +64,35 @@
         "title": "Clear Filter",
         "category": "Nexus Graph",
         "icon": "$(filter-filled)"
+      },
+      {
+        "command": "nexusGraph.openInEditor",
+        "title": "Open Architecture in Editor",
+        "category": "Nexus Graph",
+        "icon": "$(link-external)"
       }
     ],
     "menus": {
       "view/title": [
         {
+          "command": "nexusGraph.filter",
+          "when": "view == nexusGraph.view",
+          "group": "navigation@1"
+        },
+        {
+          "command": "nexusGraph.openInEditor",
+          "when": "view == nexusGraph.view",
+          "group": "navigation@2"
+        },
+        {
           "command": "nexusGraph.refresh",
           "when": "view == nexusGraph.view",
-          "group": "navigation"
+          "group": "navigation@3"
         },
         {
           "command": "nexusGraph.clearErrors",
           "when": "view == nexusGraph.view",
-          "group": "navigation"
-        },
-        {
-          "command": "nexusGraph.filter",
-          "when": "view == nexusGraph.view",
-          "group": "navigation"
+          "group": "1_nexus"
         }
       ]
     },
