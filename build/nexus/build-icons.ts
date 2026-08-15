@@ -96,9 +96,28 @@ export function decodeRgba(png: Buffer): Rgba {
 	return { width, height, pixels };
 }
 
+/**
+ * Where the ink is, as coverage.
+ *
+ * The artwork arrived as white line work on an opaque black tile, so the coverage has to be read
+ * off the luminance. An image that already carries alpha has already been through that and its
+ * alpha is the answer: reading its luminance a second time treats white-on-clear as ink at 107%,
+ * which clips, and the strokes lose their antialiasing a little more on every run. This script
+ * writes its own master, so that second run is just running it twice.
+ */
 export function inkCoverage(png: Buffer): Coverage {
 	const { width, height, pixels } = decodeRgba(png);
 	const alpha = new Uint8Array(width * height);
+
+	for (let at = 3; at < pixels.length; at += 4) {
+		if (pixels[at] !== 255) {
+			for (let index = 0; index < alpha.length; index++) {
+				alpha[index] = pixels[index * 4 + 3];
+			}
+			return { width, height, alpha };
+		}
+	}
+
 	const span = INK_WHITE_POINT - INK_BLACK_POINT;
 	for (let index = 0; index < alpha.length; index++) {
 		const at = index * 4;
