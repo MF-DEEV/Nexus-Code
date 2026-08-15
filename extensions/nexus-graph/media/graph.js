@@ -19,6 +19,7 @@
 	const FIT_PADDING = 24;
 	const READABLE_ZOOM = 0.85;
 	const MAX_FIT_ZOOM = 1.4;
+	const ZOOM_STEP = 1.4;
 	const MAX_FOCUS_DEPTH = 4;
 	const MAX_GROUP_DEPTH = 3;
 
@@ -343,7 +344,6 @@
 			layout: { name: 'preset' },
 			minZoom: 0.08,
 			maxZoom: 3,
-			wheelSensitivity: 0.25,
 			boxSelectionEnabled: false,
 			selectionType: 'single',
 		});
@@ -953,8 +953,8 @@
 		}
 	});
 
-	element('zoomIn').addEventListener('click', () => cy && cy.zoom({ level: cy.zoom() * 1.25, renderedPosition: { x: stage.clientWidth / 2, y: stage.clientHeight / 2 } }));
-	element('zoomOut').addEventListener('click', () => cy && cy.zoom({ level: cy.zoom() / 1.25, renderedPosition: { x: stage.clientWidth / 2, y: stage.clientHeight / 2 } }));
+	element('zoomIn').addEventListener('click', () => cy && cy.zoom({ level: cy.zoom() * ZOOM_STEP, renderedPosition: { x: stage.clientWidth / 2, y: stage.clientHeight / 2 } }));
+	element('zoomOut').addEventListener('click', () => cy && cy.zoom({ level: cy.zoom() / ZOOM_STEP, renderedPosition: { x: stage.clientWidth / 2, y: stage.clientHeight / 2 } }));
 	element('zoomFit').addEventListener('click', fit);
 	element('statusFit').addEventListener('click', fit);
 	rearrangeEl.addEventListener('click', () => {
