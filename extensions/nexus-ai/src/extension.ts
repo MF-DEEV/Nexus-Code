@@ -30,6 +30,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.window.registerWebviewViewProvider(ChatViewProvider.viewType, chatView),
 		vscode.commands.registerCommand('nexusAi.refreshModels', () => chatView.refreshModels()),
 		vscode.commands.registerCommand('nexusAi.newChat', () => chatView.newChat()),
+		vscode.commands.registerCommand('nexusAi.showHistory', () => chatView.toggleHistory()),
 		vscode.commands.registerCommand('nexusAi.filterGraph', () => filterGraphFromDescription(provider)),
 		vscode.commands.registerCommand('nexusAi.mapFileIntoNodes', () => mapFileIntoNodes(provider, () => resolveModel(provider))),
 		vscode.commands.registerCommand('nexusAi.changeFunction', (target?: ChangeTarget) => changeFunction(provider, () => resolveModel(provider), target)),

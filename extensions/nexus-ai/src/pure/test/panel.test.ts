@@ -15,18 +15,48 @@ function read(...parts: string[]): string {
 
 suite('Nexus AI - the panel\'s own chrome', () => {
 
-	// The view's title bar sits a few pixels above the panel's own bar, so anything contributed to
-	// it lands next to the button already drawn there. Two plus signs is what shipped once.
-	test('the panel draws its own bar, so it contributes nothing to the view title', () => {
+	// There is one row of chrome above the panel and it is the view's own title bar. A control drawn
+	// in the webview as well lands a second button a few pixels below the one already there, which
+	// is what shipped once: two plus signs, one above the other.
+	test('the conversation controls are contributed to the view title, and drawn nowhere else', () => {
 		const markup = read('media', 'panel.html');
-		const manifest: { contributes?: { menus?: Record<string, unknown[]> } } = JSON.parse(read('package.json'));
+		const manifest: { contributes?: { menus?: Record<string, { command?: string; group?: string }[]> } } = JSON.parse(read('package.json'));
 
 		assert.deepStrictEqual({
-			drawsItsOwn: ['id="history"', 'id="new-chat"'].filter(one => markup.includes(one)),
-			contributed: manifest.contributes?.menus?.['view/title'] ?? [],
+			drawnInThePanel: ['id="bar"', 'id="chat-title"', 'id="history"', 'id="new-chat"'].filter(one => markup.includes(one)),
+			contributed: (manifest.contributes?.menus?.['view/title'] ?? []).map(one => `${one.command} ${one.group}`),
 		}, {
-			drawsItsOwn: ['id="history"', 'id="new-chat"'],
-			contributed: [],
+			drawnInThePanel: [],
+			contributed: ['nexusAi.newChat navigation@1', 'nexusAi.showHistory navigation@2'],
+		});
+	});
+
+	// That title is the one row: with nothing asked yet it is the container's own name, and the
+	// workbench writes "<container>: <view>" the moment the two differ. Renaming either one alone
+	// is how the panel comes to be called "Nexus AI: Chat".
+	test('the view carries the container\'s name, and every contributed command exists', () => {
+		type Manifest = {
+			contributes: {
+				viewsContainers: { secondarySidebar: { title: string }[] };
+				views: Record<string, { name: string }[]>;
+				commands: { command: string }[];
+				menus: Record<string, { command: string }[]>;
+			};
+		};
+		const { contributes } = JSON.parse(read('package.json')) as Manifest;
+		const declared = new Set(contributes.commands.map(one => one.command));
+		const entry = read('src', 'extension.ts');
+
+		assert.deepStrictEqual({
+			container: contributes.viewsContainers.secondarySidebar[0].title,
+			view: contributes.views['nexus-ai'][0].name,
+			undeclared: contributes.menus['view/title'].filter(one => !declared.has(one.command)).map(one => one.command),
+			unregistered: contributes.menus['view/title'].filter(one => !entry.includes(`'${one.command}'`)).map(one => one.command),
+		}, {
+			container: 'Nexus AI',
+			view: 'Nexus AI',
+			undeclared: [],
+			unregistered: [],
 		});
 	});
 

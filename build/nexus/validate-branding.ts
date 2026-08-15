@@ -109,6 +109,23 @@ export function findOpaqueTile(png: Buffer): string | undefined {
 	return undefined;
 }
 
+/**
+ * White line work downscaled by averaging alone comes out as a grey with nothing solid in it, and
+ * a stroke a twelfth of a pixel wide comes out patchy: the 16px icon shipped once with no pixel
+ * above 145 of 255 and half of them below 64, which the shell drew as a dashed goose. One fully
+ * opaque pixel is what separates a drawing from an approximation of one.
+ */
+export function findWashedOutInk(png: Buffer): string | undefined {
+	const { pixels } = decodeRgba(png);
+	let peak = 0;
+	for (let at = 3; at < pixels.length; at += 4) {
+		if (pixels[at] > peak) {
+			peak = pixels[at];
+		}
+	}
+	return peak === 255 ? undefined : `has no fully opaque pixel (the strongest is ${peak} of 255), so the line work is washed out`;
+}
+
 /** The in-app icon must not paint its own ground: it sits on the workbench background. */
 export function findOpaqueBackground(svg: string): string | undefined {
 	const backgroundRect = /<rect\b[^>]*>/i.exec(svg);
@@ -160,9 +177,11 @@ function validate(): string[] {
 			continue;
 		}
 		try {
-			const tile = findOpaqueTile(fs.readFileSync(file));
-			if (tile) {
-				problems.push(`${asset}: ${tile}`);
+			const bytes = fs.readFileSync(file);
+			for (const problem of [findOpaqueTile(bytes), findWashedOutInk(bytes)]) {
+				if (problem) {
+					problems.push(`${asset}: ${problem}`);
+				}
 			}
 		} catch (error) {
 			problems.push(`${asset}: ${error instanceof Error ? error.message : String(error)}`);
@@ -176,10 +195,14 @@ function validate(): string[] {
 		}
 		const bytes = fs.readFileSync(file);
 		try {
-			for (const entry of parseIco(bytes).filter(candidate => candidate.isPng && candidate.width >= 128)) {
-				const tile = findOpaqueTile(bytes.subarray(entry.offset, entry.offset + entry.length));
-				if (tile) {
-					problems.push(`${asset}: the ${entry.width}px entry ${tile}`);
+			for (const entry of parseIco(bytes).filter(candidate => candidate.isPng)) {
+				const png = bytes.subarray(entry.offset, entry.offset + entry.length);
+				// The tile is only readable where there is room for one; the ink has to hold at
+				// every size, and the small entries are exactly where it stopped holding.
+				for (const problem of [entry.width >= 128 ? findOpaqueTile(png) : undefined, findWashedOutInk(png)]) {
+					if (problem) {
+						problems.push(`${asset}: the ${entry.width}px entry ${problem}`);
+					}
 				}
 			}
 		} catch {

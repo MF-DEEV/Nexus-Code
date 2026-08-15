@@ -202,6 +202,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	dispose(): void {
+		// Dropped rather than kept: this runs whenever the sidebar hides the panel, and a disposed
+		// view throws on being written to. New Chat from the command palette with the panel hidden
+		// is exactly that write.
+		this.view = undefined;
 		this.chatAbort?.abort();
 		this.pullAbort?.abort();
 		for (const disposable of this.disposables.splice(0)) {
@@ -213,7 +217,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		await this.sendStatusAndModels();
 	}
 
-	/** Starts a new conversation. The panel's own bar calls this; so does the command palette. */
+	/** Starts a new conversation. The view's title bar calls this; so does the command palette. */
 	newChat(): void {
 		void this.inlineReview.clear();
 		this.chatAbort?.abort();
@@ -223,7 +227,26 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.turns = [];
 		this.conversation = newId();
 		this.stopStream();
+		this.nameView();
 		this.post({ type: 'cleared' });
+	}
+
+	/** Shows or hides the list of earlier conversations, from the button in the view's title bar. */
+	toggleHistory(): void {
+		this.sendHistory();
+		this.post({ type: 'toggleHistory' });
+	}
+
+	/**
+	 * Names the view after the conversation on screen. The panel draws no bar of its own: this title
+	 * is what the workbench shows above it, in the row that already has the panel's other controls.
+	 */
+	private nameView(): void {
+		if (!this.view) {
+			return;
+		}
+		const first = this.turns.find(turn => turn.role === 'user');
+		this.view.title = first ? titleOf(first.text) : undefined;
 	}
 
 	// --- what was said before ---------------------------------------------------------------------
@@ -283,7 +306,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.history = this.turns
 			.filter(turn => turn.role === 'user' || turn.text.length > 0)
 			.map(turn => ({ role: turn.role, content: turn.text }));
-		this.post({ type: 'restore', turns: this.drawable(), working: false, title: found.title });
+		this.nameView();
+		this.post({ type: 'restore', turns: this.drawable(), working: false });
 		this.sendHistory();
 	}
 
@@ -324,12 +348,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				if (this.stream) {
 					this.stream.blocks = [];
 				}
+				this.nameView();
 				this.post({
 					type: 'restore',
 					turns: this.drawable(),
 					working: !!this.stream,
 					pulling: this.pulling,
-					title: this.turns.find(turn => turn.role === 'user')?.text,
 					mode: this.mode,
 					// The table itself, not just which one is on: what a mode allows is decided in
 					// pure/modes.ts, and a second copy in the webview is a second answer to it.
@@ -619,6 +643,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const question: Turn = { role: 'user', text, asked: attachments };
 		this.turns.push(question);
 		this.turns.push({ role: 'assistant', text: '', model });
+		this.nameView();
 		this.post({ type: 'begin', text, model });
 		this.stream = { reply: '', blocks: [] };
 

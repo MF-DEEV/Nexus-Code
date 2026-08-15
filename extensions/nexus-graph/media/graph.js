@@ -269,6 +269,134 @@
 		];
 	}
 
+	// --- what a dragged node pulls with it -------------------------------------------------------
+	//
+	// The neighbours are not welded to the pointer, they are sprung to where the drag has taken
+	// them: each one is pulled towards its own place plus the drag, and arrives a moment late.
+	// Which nodes follow and by how much is decided in src/pure/physics.ts and asked for when the
+	// drag starts - only the integration is here, because a spring is stepped every frame and no
+	// round trip survives that.
+
+	/** Fraction of the remaining distance turned into speed each frame, and how much speed is kept. */
+	const PULL_STIFFNESS = 0.16;
+	const PULL_DAMPING = 0.75;
+	/** Below this, in graph units, a node has arrived and the loop can stop. */
+	const PULL_REST = 0.06;
+
+	/** @type {{ id: string, origin: {x:number,y:number}, origins: Record<string,{x:number,y:number}>, weights: Record<string,number> | undefined, motion: Record<string,{vx:number,vy:number}>, delta: {x:number,y:number}, dragging: boolean } | undefined} */
+	let pull;
+	let pullFrame;
+
+	function beginPull(node) {
+		// A grab while the last drag is still settling: that one is finished where it stands rather
+		// than abandoned, or its nodes would keep the positions and lose the record of them.
+		settlePull();
+		const origins = {};
+		for (const one of cy.nodes()) {
+			const at = one.position();
+			origins[one.id()] = { x: at.x, y: at.y };
+		}
+		pull = { id: node.id(), origin: origins[node.id()], origins, weights: undefined, motion: {}, delta: { x: 0, y: 0 }, dragging: true };
+		post({ type: 'pull', id: node.id() });
+	}
+
+	function receivePull(id, weights) {
+		if (pull && pull.id === id) {
+			pull.weights = weights;
+			aimPull(cy.getElementById(id));
+		}
+	}
+
+	function aimPull(node) {
+		if (!pull || !pull.weights || node.id() !== pull.id) {
+			return;
+		}
+		const at = node.position();
+		pull.delta = { x: at.x - pull.origin.x, y: at.y - pull.origin.y };
+		if (pullFrame === undefined) {
+			pullFrame = requestAnimationFrame(stepPull);
+		}
+	}
+
+	function stepPull() {
+		pullFrame = undefined;
+		if (!pull || !pull.weights) {
+			return;
+		}
+		let moving = false;
+		cy.batch(() => {
+			for (const id of Object.keys(pull.weights)) {
+				const node = cy.getElementById(id);
+				const origin = pull.origins[id];
+				if (!node || node.length === 0 || !origin) {
+					continue;
+				}
+				const weight = pull.weights[id];
+				const targetX = origin.x + pull.delta.x * weight;
+				const targetY = origin.y + pull.delta.y * weight;
+				const at = node.position();
+				const motion = pull.motion[id] || (pull.motion[id] = { vx: 0, vy: 0 });
+				motion.vx = (motion.vx + (targetX - at.x) * PULL_STIFFNESS) * PULL_DAMPING;
+				motion.vy = (motion.vy + (targetY - at.y) * PULL_STIFFNESS) * PULL_DAMPING;
+				node.position({ x: at.x + motion.vx, y: at.y + motion.vy });
+				if (Math.abs(motion.vx) > PULL_REST || Math.abs(motion.vy) > PULL_REST
+					|| Math.abs(targetX - at.x) > PULL_REST || Math.abs(targetY - at.y) > PULL_REST) {
+					moving = true;
+				}
+			}
+		});
+		if (moving || pull.dragging) {
+			pullFrame = requestAnimationFrame(stepPull);
+		} else {
+			settlePull();
+		}
+	}
+
+	function releasePull() {
+		if (!pull) {
+			return;
+		}
+		pull.dragging = false;
+		const node = cy.getElementById(pull.id);
+		if (node && node.length > 0) {
+			const at = node.position();
+			pull.delta = { x: at.x - pull.origin.x, y: at.y - pull.origin.y };
+		}
+		if (pull.weights && pullFrame === undefined) {
+			pullFrame = requestAnimationFrame(stepPull);
+		} else if (!pull.weights) {
+			settlePull();
+		}
+	}
+
+	/** Writes down where everything this drag touched ended up, and only what actually moved. */
+	function settlePull() {
+		if (!pull) {
+			return;
+		}
+		const settling = pull;
+		pull = undefined;
+		const moved = [];
+		for (const id of [settling.id, ...Object.keys(settling.weights || {})]) {
+			const node = cy.getElementById(id);
+			const origin = settling.origins[id];
+			if (!node || node.length === 0 || !origin) {
+				continue;
+			}
+			const at = node.position();
+			if (Math.abs(at.x - origin.x) < 0.5 && Math.abs(at.y - origin.y) < 0.5) {
+				continue;
+			}
+			const point = { x: Math.round(at.x), y: Math.round(at.y) };
+			places[id] = point;
+			moved.push({ id, x: point.x, y: point.y });
+		}
+		if (moved.length > 0) {
+			renderStatus();
+			post({ type: 'moveNodes', moved });
+		}
+	}
+
 	function buildElements(next) {
 		const nodes = next.nodes.map(node => ({
 			data: {
@@ -316,6 +444,12 @@
 
 		const viewport = cy && preserveViewport ? { pan: cy.pan(), zoom: cy.zoom() } : undefined;
 		if (cy) {
+			// Whatever was still springing belongs to a drawing that is about to stop existing.
+			settlePull();
+			if (pullFrame !== undefined) {
+				cancelAnimationFrame(pullFrame);
+				pullFrame = undefined;
+			}
 			cy.destroy();
 			cy = undefined;
 		}
@@ -357,15 +491,15 @@
 			}
 		});
 
-		cy.on('dragfree', 'node', event => {
-			const node = event.target;
-			const position = node.position();
-			places[node.id()] = { x: Math.round(position.x), y: Math.round(position.y) };
-			renderStatus();
-			post({ type: 'moveNode', id: node.id(), x: position.x, y: position.y });
+		cy.on('grab', 'node', event => {
+			graphEl.style.cursor = 'grabbing';
+			beginPull(event.target);
 		});
-		cy.on('grab', 'node', () => { graphEl.style.cursor = 'grabbing'; });
-		cy.on('free', 'node', () => { graphEl.style.cursor = ''; });
+		cy.on('drag', 'node', event => aimPull(event.target));
+		cy.on('free', 'node', () => {
+			graphEl.style.cursor = '';
+			releasePull();
+		});
 		cy.on('tap', 'node', event => selectNode(event.target.id(), { reveal: false }));
 		cy.on('dbltap', 'node', event => activateNode(event.target.id()));
 		cy.on('tap', event => {
@@ -1035,6 +1169,9 @@
 				}
 				places = message.places || {};
 				applyModel(message.model);
+				break;
+			case 'pull':
+				receivePull(message.id, message.weights || {});
 				break;
 			case 'details':
 				if (message.description) {

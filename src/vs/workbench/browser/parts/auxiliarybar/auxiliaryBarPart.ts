@@ -149,6 +149,14 @@ export class AuxiliaryBarPart extends AbstractPaneCompositePart {
 	}
 
 	private onDidChangeAutoHideViewContainers(e: { before: number; after: number }): void {
+		// NEXUS PATCH
+		if (this.getCompositeBarPosition() === CompositeBarPosition.TITLE) {
+			if ((e.before > 1) !== (e.after > 1)) {
+				this.onDidChangeActivityBarLocation();
+			}
+			return;
+		}
+
 		// Only update if auto-hide is enabled and composite bar would show
 		const autoHide = this.configurationService.getValue<boolean>(LayoutSettings.ACTIVITY_BAR_AUTO_HIDE);
 		if (autoHide && (this.configuration.position === ActivityBarPosition.TOP || this.configuration.position === ActivityBarPosition.BOTTOM)) {
@@ -262,6 +270,11 @@ export class AuxiliaryBarPart extends AbstractPaneCompositePart {
 
 	protected shouldShowCompositeBar(): boolean {
 		if (this.configuration.position === ActivityBarPosition.HIDDEN) {
+			return false;
+		}
+
+		// NEXUS PATCH
+		if (this.getCompositeBarPosition() === CompositeBarPosition.TITLE && this.visibleViewContainersTracker.visibleCount <= 1) {
 			return false;
 		}
 

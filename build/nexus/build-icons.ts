@@ -14,6 +14,15 @@ const MASTER = 'resources/nexus/nexus-icon-1024.png';
 const INK_BLACK_POINT = 32;
 const INK_WHITE_POINT = 240;
 
+/**
+ * How far a downscaled cell is lifted towards the strongest ink in it, as an exponent on its own
+ * coverage. The artwork is line work whose strokes run about 5px wide at 1024, which is a twelfth
+ * of a pixel at 16: averaged, the whole mark came out below 145 of 255 with half its pixels under
+ * 64, and a stroke that alternates between the two reads as a dashed line rather than a drawn one.
+ * A cell that is solid already sits at its own peak and does not move; only the slivers come up.
+ */
+const INK_LIFT = 0.3;
+
 const ICO_SIZES = [16, 24, 32, 48, 64, 128, 256];
 const ICNS_ENTRIES: [string, number][] = [
 	['ic11', 32], ['ic12', 64], ['ic07', 128], ['ic13', 256],
@@ -87,9 +96,28 @@ export function decodeRgba(png: Buffer): Rgba {
 	return { width, height, pixels };
 }
 
+/**
+ * Where the ink is, as coverage.
+ *
+ * The artwork arrived as white line work on an opaque black tile, so the coverage has to be read
+ * off the luminance. An image that already carries alpha has already been through that and its
+ * alpha is the answer: reading its luminance a second time treats white-on-clear as ink at 107%,
+ * which clips, and the strokes lose their antialiasing a little more on every run. This script
+ * writes its own master, so that second run is just running it twice.
+ */
 export function inkCoverage(png: Buffer): Coverage {
 	const { width, height, pixels } = decodeRgba(png);
 	const alpha = new Uint8Array(width * height);
+
+	for (let at = 3; at < pixels.length; at += 4) {
+		if (pixels[at] !== 255) {
+			for (let index = 0; index < alpha.length; index++) {
+				alpha[index] = pixels[index * 4 + 3];
+			}
+			return { width, height, alpha };
+		}
+	}
+
 	const span = INK_WHITE_POINT - INK_BLACK_POINT;
 	for (let index = 0; index < alpha.length; index++) {
 		const at = index * 4;
@@ -100,7 +128,17 @@ export function inkCoverage(png: Buffer): Coverage {
 	return { width, height, alpha };
 }
 
-export function resample(source: Coverage, size: number): Coverage {
+export function peakOf(coverage: Coverage): number {
+	let peak = 0;
+	for (const alpha of coverage.alpha) {
+		if (alpha > peak) {
+			peak = alpha;
+		}
+	}
+	return peak;
+}
+
+function sample(source: Coverage, size: number, lift: number): Coverage {
 	const alpha = new Uint8Array(size * size);
 	const scaleX = source.width / size;
 	const scaleY = source.height / size;
@@ -112,16 +150,51 @@ export function resample(source: Coverage, size: number): Coverage {
 			const toX = Math.max(fromX + 1, Math.floor((x + 1) * scaleX));
 			let total = 0;
 			let count = 0;
+			let peak = 0;
 			for (let sy = fromY; sy < toY && sy < source.height; sy++) {
 				for (let sx = fromX; sx < toX && sx < source.width; sx++) {
-					total += source.alpha[sy * source.width + sx];
+					const here = source.alpha[sy * source.width + sx];
+					total += here;
 					count++;
+					if (here > peak) {
+						peak = here;
+					}
 				}
 			}
-			alpha[y * size + x] = count === 0 ? 0 : Math.round(total / count);
+			if (count === 0 || peak === 0) {
+				continue;
+			}
+			const average = total / count;
+			alpha[y * size + x] = lift === 1 ? Math.round(average) : Math.round(peak * Math.pow(average / peak, lift));
 		}
 	}
 	return { width: size, height: size, alpha };
+}
+
+/**
+ * Averaging is right while a stroke still covers a whole pixel, and is what washes the mark out
+ * once it does not. Which of the two has happened is not guessed at from the size: it is read off
+ * the averaged image, which keeps a fully opaque pixel for as long as the artwork survives being
+ * averaged at all. Below that the cells are lifted and the result is scaled back up to full ink,
+ * so every icon this writes has somewhere that is properly white rather than a grey approximation.
+ */
+export function resample(source: Coverage, size: number): Coverage {
+	const averaged = sample(source, size, 1);
+	if (peakOf(averaged) === 255) {
+		return averaged;
+	}
+
+	const lifted = sample(source, size, INK_LIFT);
+	const strongest = peakOf(lifted);
+	if (strongest === 0) {
+		return lifted;
+	}
+
+	const gain = 255 / strongest;
+	for (let index = 0; index < lifted.alpha.length; index++) {
+		lifted.alpha[index] = Math.min(255, Math.round(lifted.alpha[index] * gain));
+	}
+	return lifted;
 }
 
 function crc32(bytes: Buffer): number {
@@ -209,6 +282,15 @@ export function encodeIcns(entries: { type: string; png: Buffer }[]): Buffer {
 	return Buffer.concat([head, body]);
 }
 
+/**
+ * The mark as one file the workbench can paint. It is wrapped in an svg rather than written as a
+ * png because it is used as a css mask and the colour comes from a theme token, not from the file:
+ * a watermark baked in one colour is a watermark that is invisible in one theme out of four.
+ */
+export function markAsSvg(size: number, png: Buffer): string {
+	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}"><title>Nexus Code</title><image width="${size}" height="${size}" href="data:image/png;base64,${png.toString('base64')}"/></svg>\n`;
+}
+
 function write(relativePath: string, bytes: Buffer): void {
 	const file = path.join(REPO_ROOT, relativePath);
 	fs.writeFileSync(file, bytes);
@@ -235,6 +317,7 @@ function main(): void {
 	write('resources/server/code-192.png', pngFor(192));
 	write('resources/server/code-512.png', pngFor(512));
 	write('resources/darwin/code.icns', encodeIcns(ICNS_ENTRIES.map(([type, size]) => ({ type, png: pngFor(size) }))));
+	write('src/vs/workbench/browser/parts/editor/media/nexus-letterpress.svg', Buffer.from(markAsSvg(512, pngFor(512)), 'utf8'));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

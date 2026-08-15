@@ -29,9 +29,8 @@ interface WatermarkEntry {
 	};
 }
 
-const showChatContextKey = ContextKeyExpr.and(ContextKeyExpr.equals('chatSetupHidden', false), ContextKeyExpr.equals('chatSetupDisabledInWorkspace', false));
-
-const openChat: WatermarkEntry = { text: localize('watermark.openChat', "Open Chat"), id: 'workbench.action.chat.open', when: { native: showChatContextKey, web: showChatContextKey } };
+// NEXUS PATCH
+const openChat: WatermarkEntry = { text: localize('watermark.openChat', "Open Nexus AI"), id: 'nexusAi.chat.focus' };
 const showCommands: WatermarkEntry = { text: localize('watermark.showCommands', "Show All Commands"), id: 'workbench.action.showCommands' };
 const gotoFile: WatermarkEntry = { text: localize('watermark.quickAccess', "Go to File"), id: 'workbench.action.quickOpen' };
 const openFile: WatermarkEntry = { text: localize('watermark.openFile', "Open File"), id: 'workbench.action.files.openFile' };
@@ -165,16 +164,20 @@ export class EditorGroupWatermark extends Disposable {
 			return;
 		}
 
-		const entries = this.filterEntries(this.workbenchState !== WorkbenchState.EMPTY ? workspaceEntries : emptyWindowEntries);
-		if (entries.length < EditorGroupWatermark.MINIMUM_ENTRIES) {
-			const additionalEntries = this.filterEntries(otherEntries);
-			shuffle(additionalEntries);
-			entries.push(...additionalEntries.slice(0, EditorGroupWatermark.MINIMUM_ENTRIES - entries.length));
-		}
-
+		const candidates = this.workbenchState !== WorkbenchState.EMPTY ? workspaceEntries : emptyWindowEntries;
 		const box = append(this.shortcuts, $('.watermark-box'));
 
 		const update = () => {
+			// NEXUS PATCH: chosen on every redraw rather than once. An entry whose command comes
+			// from an extension - Nexus AI is the first line here - has neither a command nor a
+			// keybinding at the moment this first draws, and filtering once dropped it for good.
+			const entries = this.filterEntries(candidates);
+			if (entries.length < EditorGroupWatermark.MINIMUM_ENTRIES) {
+				const additionalEntries = this.filterEntries(otherEntries);
+				shuffle(additionalEntries);
+				entries.push(...additionalEntries.slice(0, EditorGroupWatermark.MINIMUM_ENTRIES - entries.length));
+			}
+
 			clearNode(box);
 			this.keybindingLabels.clear();
 

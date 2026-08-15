@@ -56,6 +56,8 @@ export class WebviewViewPane extends ViewPane {
 
 	private readonly defaultTitle: string;
 	private setTitle: string | undefined;
+	// NEXUS PATCH
+	private extensionTitle: string | undefined;
 
 	private badge: IViewBadge | undefined;
 	private readonly activity = this._register(new MutableDisposable<IDisposable>());
@@ -210,7 +212,8 @@ export class WebviewViewPane extends ViewPane {
 				onDispose: this.onDispose,
 
 				get title(): string | undefined { return self.setTitle; },
-				set title(value: string | undefined) { self.updateTitle(value); },
+				// NEXUS PATCH
+				set title(value: string | undefined) { self.extensionTitle = value; self.updateTitle(value); },
 
 				get description(): string | undefined { return self.titleDescription; },
 				set description(value: string | undefined) { self.updateTitleDescription(value); },
@@ -237,6 +240,11 @@ export class WebviewViewPane extends ViewPane {
 	protected override updateTitle(value: string | undefined) {
 		this.setTitle = value;
 		super.updateTitle(typeof value === 'string' ? value : this.defaultTitle);
+	}
+
+	// NEXUS PATCH
+	override get containerTitleOverride(): string | undefined {
+		return this.extensionTitle;
 	}
 
 	protected updateBadge(badge: IViewBadge | undefined) {

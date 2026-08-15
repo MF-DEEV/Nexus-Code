@@ -5,9 +5,9 @@
 	extension render the same thing: a preview that has drifted from the panel is worse than no
 	preview. The extension fills in {{style}}, {{script}}, {{mark}}, {{nonce}} and {{csp}}.
 
-	Nothing in this panel is a toolbar. The view already has a title bar, and on a sidebar that can
-	be dragged down to 170px a second row of buttons is a row of transcript nobody gets to read, so
-	New Chat, Install a Model and the rest are contributed as view/title menu items instead.
+	Nothing in this panel is a toolbar. The view already has a title bar - it carries the name of the
+	conversation and the buttons that act on it, contributed as view/title menu items - and a second
+	row of chrome under it is a row of transcript nobody gets to read.
 -->
 <!DOCTYPE html>
 <html lang="en">
@@ -39,14 +39,8 @@
 		</div>
 	</div>
 
-	<!-- The one row of chrome in the panel: what this conversation is, and the two things you do to
-	conversations. Everything else lives in the view's own title bar. -->
-	<header id="bar">
-		<span id="chat-title">New chat</span>
-		<button id="history" class="ghost" title="Earlier conversations" aria-label="Earlier conversations" aria-haspopup="true" aria-expanded="false"></button>
-		<button id="new-chat" class="ghost" title="New chat" aria-label="New chat"></button>
-	</header>
-
+	<!-- Opened from the button in the view's title bar directly above, so it hangs from the top edge
+	of the panel where that button is. -->
 	<div id="history-panel" hidden role="dialog" aria-label="Earlier conversations">
 		<ul id="history-list"></ul>
 		<div id="history-empty" class="quiet" hidden>Nothing here yet. A conversation is kept once you have asked something.</div>
