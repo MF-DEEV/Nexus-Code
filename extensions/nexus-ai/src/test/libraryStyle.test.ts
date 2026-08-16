@@ -55,6 +55,35 @@ suite('Nexus AI - how the model library is painted', () => {
 		assert.deepStrictEqual(written, ['rgba(0, 0, 0, 0.5)']);
 	});
 
+	// Cards left to size themselves leave one with six size chips towering over the two beside it,
+	// and a grid where every card stops wherever its text ran out reads as broken rather than dense.
+	test('cards in a row are the same height, and rows still pack to the top', () => {
+		const list = rulesFor('.nexus-library-list').join(' ');
+
+		assert.deepStrictEqual({
+			cardsMatch: /align-items:\s*stretch/.test(list),
+			rowsToTheTop: /align-content:\s*start/.test(list),
+			// Without this the extra height a card was given lands under the text as dead space.
+			metaOnTheFloor: /margin-top:\s*auto/.test(rulesFor('.nexus-library-meta').join(' ')),
+		}, { cardsMatch: true, rowsToTheTop: true, metaOnTheFloor: true });
+	});
+
+	// The modal carries tabindex="-1" so a click on its own background stays inside the focus trap.
+	// The workbench draws a focus ring on anything with a tabindex, and that selector beats a plain
+	// `outline: none` here - so a ring appeared around the whole window on every click into empty
+	// space, and again on every redraw, since rebuilding the list drops focus back onto the box.
+	test('the window itself draws no focus ring, however specific the workbench is about it', () => {
+		const sheet = stylesheet();
+		const suppression = /\.monaco-workbench\s+\.nexus-library-block\s+\.nexus-library:focus\s*\{([^}]*)\}/.exec(sheet);
+
+		assert.deepStrictEqual({
+			present: !!suppression,
+			removesIt: /outline:\s*none/.test(suppression?.[1] ?? ''),
+			// Beating `.monaco-workbench [tabindex="-1"]:focus` takes one more class than it has.
+			outWeighsTheWorkbench: (suppression?.[0].match(/\.[\w-]+/g) ?? []).length >= 3,
+		}, { present: true, removesIt: true, outWeighsTheWorkbench: true });
+	});
+
 	// Everything in the modal is either drawn on the editor's own background or on the widget's;
 	// a card painted with neither is a card that vanishes into whatever is behind it.
 	test('the modal and its cards name a background of their own', () => {

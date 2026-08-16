@@ -32,6 +32,21 @@
 	outline: none;
 }
 
+/*
+ * No focus ring around the window itself.
+ *
+ * The modal carries tabindex="-1" so that a click on its own background stays inside the focus trap
+ * instead of escaping to the workbench behind it. The workbench draws a focus ring on anything with
+ * a tabindex (`[tabindex="-1"]:focus` in workbench/browser/media/style.css), which beats a plain
+ * `outline: none` here on specificity - so that ring appeared around the whole window on every
+ * click into empty space, and again on every redraw, because rebuilding the list drops focus back
+ * onto the box. A ring drawn around an entire dialog says nothing anyway; the controls inside it
+ * keep theirs, and those are the ones a keyboard is actually on.
+ */
+.monaco-workbench .nexus-library-block .nexus-library:focus {
+	outline: none;
+}
+
 .nexus-library-head {
 	display: flex;
 	align-items: center;
@@ -125,6 +140,12 @@
 	outline-offset: 1px;
 }
 
+/*
+ * Rows pack to the top, but the cards within a row match each other. Left to size themselves, one
+ * card with six size chips leaves the two beside it visibly short - measured at 138/189/137px
+ * across one row - and a grid where every card stops wherever its text ran out reads as broken
+ * rather than as dense.
+ */
 .nexus-library-list {
 	flex: 1;
 	min-height: 0;
@@ -134,7 +155,7 @@
 	grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
 	gap: 10px;
 	align-content: start;
-	align-items: start;
+	align-items: stretch;
 }
 
 .nexus-library-list::-webkit-scrollbar {
@@ -285,7 +306,13 @@
 	display: none;
 }
 
+/*
+ * Sits on the floor of the card rather than wherever the text above it stopped, so a card made
+ * taller by the one beside it reads as laid out rather than as padded.
+ */
 .nexus-library-meta {
+	margin-top: auto;
+	padding-top: 2px;
 	font-size: 11px;
 	opacity: 0.6;
 }
