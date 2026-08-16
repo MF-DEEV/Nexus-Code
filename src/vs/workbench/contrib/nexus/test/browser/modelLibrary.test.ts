@@ -11,8 +11,8 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import {
-	INexusLibraryEntry, INexusLibraryState, modelNameOf, NexusModelLibrary, percentOf, pullsLabel,
-	VARIANTS_HOVER_MS,
+	INexusLibraryEntry, INexusLibraryService, INexusLibraryState, modelNameOf, NexusModelLibrary,
+	percentOf, pullsLabel, VARIANTS_HOVER_MS,
 } from '../../browser/modelLibrary.js';
 
 function entry(over: Partial<INexusLibraryEntry> = {}): INexusLibraryEntry {
@@ -32,15 +32,40 @@ function entry(over: Partial<INexusLibraryEntry> = {}): INexusLibraryEntry {
 	};
 }
 
+function service(over: Partial<INexusLibraryService> = {}): INexusLibraryService {
+	return {
+		id: 'anthropic',
+		title: 'Anthropic',
+		family: 'anthropic',
+		kind: 'key',
+		blurb: 'Claude, billed to an Anthropic API account.',
+		hint: 'sk-ant-…',
+		where: 'https://console.anthropic.com/settings/keys',
+		baseUrl: 'https://api.anthropic.com',
+		openBaseUrl: true,
+		connected: false,
+		busy: false,
+		detail: '',
+		error: '',
+		models: [{ name: 'anthropic/claude-opus-5', title: 'Claude Opus 5', blurb: 'The most capable Claude.', context: '200k', chosen: false }],
+		...over,
+	};
+}
+
 function state(over: Partial<INexusLibraryState> = {}): INexusLibraryState {
 	return {
 		loading: false,
 		note: '2 models from ollama.com',
 		query: '',
 		filter: 'all',
+		tab: 'local',
 		total: 2,
 		chosen: '',
 		entries: [entry(), entry({ name: 'llama3.2', family: 'llama', recommended: '3b', sizes: ['1b', '3b'], purpose: 'general' })],
+		services: [
+			service(),
+			service({ id: 'claude-cli', title: 'Claude Code', kind: 'cli', hint: 'claude', openBaseUrl: false, baseUrl: '', models: [{ name: 'claude-cli/sonnet', title: 'Claude Sonnet', blurb: '', context: '200k', chosen: false }] }),
+		],
 		...over,
 	};
 }
@@ -348,6 +373,202 @@ suite('Nexus - the model library', () => {
 			search: '',
 			asked: [['', 'code']],
 		});
+	});
+
+	// --- the cloud tab ---------------------------------------------------------------------------
+
+	function tab(label: string): HTMLElement | undefined {
+		return [...container.querySelectorAll<HTMLElement>('.nexus-library-tab')].find(one => one.textContent === label);
+	}
+
+	/** Moves to the Cloud tab the way a reader does, and answers the push the click asks for. */
+	async function toCloud(over: Partial<INexusLibraryState> = {}): Promise<void> {
+		await library.show();
+		tab('Cloud')?.click();
+		library.update(state({ tab: 'cloud', ...over }));
+	}
+
+	test('the window opens on what is on this machine, and says so', async () => {
+		await library.show();
+
+		assert.deepStrictEqual({
+			tabs: [...container.querySelectorAll<HTMLElement>('.nexus-library-tab')].map(one => one.textContent),
+			checked: container.querySelector('.nexus-library-tab.checked')?.textContent,
+			services: container.querySelectorAll('.nexus-library-service').length,
+		}, {
+			tabs: ['On This Machine', 'Cloud'],
+			checked: 'On This Machine',
+			services: 0,
+		});
+	});
+
+	test('the Cloud tab draws one card per service and tells the extension where it is', async () => {
+		await toCloud();
+
+		assert.deepStrictEqual({
+			checked: container.querySelector('.nexus-library-tab.checked')?.textContent,
+			drawn: [...container.querySelectorAll<HTMLElement>('.nexus-library-service')].map(one => one.getAttribute('data-nexus-service')),
+			told: commands.calls.filter(one => one.id === 'nexusAi.library.tab').map(one => one.args),
+			// The catalogue's chips belong to the catalogue and have nothing to narrow here.
+			filtersHidden: container.querySelector('.nexus-library-filters')?.classList.contains('is-hidden'),
+			downloadCards: [...container.querySelectorAll<HTMLElement>('.nexus-library-card')].filter(one => one.hasAttribute('data-nexus-model')).length,
+		}, {
+			checked: 'Cloud',
+			drawn: ['anthropic', 'claude-cli'],
+			told: [['cloud']],
+			filtersHidden: true,
+			downloadCards: 0,
+		});
+	});
+
+	test('a key service asks for a key; a subscription one asks for nothing', async () => {
+		await toCloud();
+		const [withKey, withCommand] = [...container.querySelectorAll<HTMLElement>('.nexus-library-service')];
+
+		assert.deepStrictEqual({
+			keyField: withKey.querySelector<HTMLInputElement>('[data-nexus-field="key"]')?.type,
+			addressField: !!withKey.querySelector('[data-nexus-field="address"]'),
+			commandHasNoKeyField: !withCommand.querySelector('[data-nexus-field="key"]'),
+			commandSaysWhatItLooksFor: withCommand.querySelector('.nexus-library-service-detail')?.textContent,
+		}, {
+			// Never a text field: a key typed in front of somebody is a key they now have.
+			keyField: 'password',
+			addressField: true,
+			commandHasNoKeyField: true,
+			commandSaysWhatItLooksFor: 'Looks for claude on your PATH and answers through it, using the sign-in it already has.',
+		});
+	});
+
+	test('typing a key and pressing Connect sends exactly that, and nothing is stored on the way', async () => {
+		await toCloud();
+		const field = container.querySelector<HTMLInputElement>('[data-nexus-field="key"]');
+		field!.value = 'sk-ant-typed';
+		field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+		container.querySelector<HTMLElement>('.nexus-library-service .nexus-library-primary')?.click();
+
+		assert.deepStrictEqual(commands.calls.filter(one => one.id === 'nexusAi.library.connect').map(one => one.args), [
+			['anthropic', 'sk-ant-typed', 'https://api.anthropic.com'],
+		]);
+	});
+
+	// Any connection changing pushes a fresh state, which rebuilds every card. Without the typed
+	// value being held here, connecting one service empties the key being pasted into another.
+	test('a key half typed survives another service connecting underneath it', async () => {
+		await toCloud();
+		const field = container.querySelector<HTMLInputElement>('[data-nexus-field="key"]');
+		field!.value = 'sk-ant-half';
+		field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+		field!.focus();
+		field!.setSelectionRange(5, 5);
+
+		library.update(state({ tab: 'cloud', services: [service(), service({ id: 'claude-cli', title: 'Claude Code', kind: 'cli', connected: true, openBaseUrl: false, models: [] })] }));
+		const after = container.querySelector<HTMLInputElement>('[data-nexus-field="key"]');
+
+		assert.deepStrictEqual({
+			kept: after?.value,
+			stillFocused: container.ownerDocument.activeElement === after,
+			caret: after?.selectionStart,
+		}, { kept: 'sk-ant-half', stillFocused: true, caret: 5 });
+	});
+
+	test('a connected service offers its models, and clicking one is the same Use the local cards send', async () => {
+		await toCloud({ services: [service({ connected: true, detail: 'https://api.anthropic.com' })] });
+		container.querySelector<HTMLElement>('.nexus-library-service .nexus-library-size')?.click();
+
+		assert.deepStrictEqual({
+			connected: !!container.querySelector('.nexus-library-service .nexus-library-held'),
+			chip: container.querySelector('.nexus-library-service .nexus-library-size')?.textContent,
+			action: container.querySelector('.nexus-library-service .nexus-library-secondary')?.textContent,
+			used: commands.calls.filter(one => one.id === 'nexusAi.library.use').map(one => one.args),
+			noKeyField: !container.querySelector('[data-nexus-field="key"]'),
+		}, {
+			connected: true,
+			chip: 'Claude Opus 5 · 200k',
+			action: 'Disconnect',
+			used: [['anthropic/claude-opus-5']],
+			noKeyField: true,
+		});
+	});
+
+	test('disconnecting asks the extension to, and nothing else', async () => {
+		await toCloud({ services: [service({ connected: true })] });
+		container.querySelector<HTMLElement>('.nexus-library-service .nexus-library-secondary')?.click();
+
+		assert.deepStrictEqual(commands.calls.filter(one => one.id.startsWith('nexusAi.library.dis')).map(one => one.args), [['anthropic']]);
+	});
+
+	test('a service that refused says what it said, on its own card', async () => {
+		await toCloud({ services: [service({ error: 'invalid x-api-key' }), service({ id: 'claude-cli', kind: 'cli' })] });
+
+		assert.deepStrictEqual({
+			said: container.querySelector('.nexus-library-service-error')?.textContent,
+			onlyOne: container.querySelectorAll('.nexus-library-service-error').length,
+		}, { said: 'invalid x-api-key', onlyOne: 1 });
+	});
+
+	test('a service being connected says so instead of offering to connect again', async () => {
+		await toCloud({ services: [service({ busy: true })] });
+
+		assert.deepStrictEqual({
+			status: container.querySelector('.nexus-library-service .nexus-library-status')?.textContent,
+			connect: container.querySelector('.nexus-library-service .nexus-library-primary'),
+		}, { status: 'Connecting…', connect: null });
+	});
+
+	// A gateway can offer hundreds. All of them at once is a wall nobody reads, and the first eight
+	// with no way to reach the rest is a model somebody connected for and cannot select.
+	test('a long model list is cut down, and the rest is one click away', async () => {
+		const many = Array.from({ length: 12 }, (_, at) => ({ name: `openrouter/model-${at}`, title: `Model ${at}`, blurb: '', context: '', chosen: false }));
+		await toCloud({ services: [service({ id: 'openrouter', connected: true, models: many })] });
+		const before = container.querySelectorAll('.nexus-library-service .nexus-library-size').length;
+		container.querySelector<HTMLElement>('.nexus-library-more')?.click();
+
+		assert.deepStrictEqual({
+			before,
+			more: container.querySelector('.nexus-library-more')?.textContent,
+			after: container.querySelectorAll('.nexus-library-service .nexus-library-size').length,
+		}, { before: 8, more: 'Show fewer', after: 12 });
+	});
+
+	// The box is shared between the tabs and its text is not: a word typed against two hundred
+	// downloadable models narrows a dozen services down to nothing, for no visible reason.
+	test('the search box narrows the cards here, and never carries a word across the tabs', async () => {
+		await toCloud();
+		const search = container.querySelector<HTMLInputElement>('.nexus-library-search');
+		search!.value = 'claude code';
+		search!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+		await new Promise(resolve => setTimeout(resolve, 220));
+		const narrowed = [...container.querySelectorAll<HTMLElement>('.nexus-library-service')].map(one => one.getAttribute('data-nexus-service'));
+
+		tab('On This Machine')?.click();
+
+		assert.deepStrictEqual({
+			narrowed,
+			placeholder: search?.placeholder,
+			clearedOnTheWayBack: search?.value,
+			// Narrowing here is done here: there is nothing to fetch and nobody to ask.
+			neverAsked: commands.calls.filter(one => one.id === 'nexusAi.library.search' && one.args[0] === 'claude code').length,
+		}, {
+			narrowed: ['claude-cli'],
+			placeholder: 'Search models',
+			clearedOnTheWayBack: '',
+			neverAsked: 0,
+		});
+	});
+
+	test('a key typed but never sent does not survive the window closing', async () => {
+		await toCloud();
+		const field = container.querySelector<HTMLInputElement>('[data-nexus-field="key"]');
+		field!.value = 'sk-ant-typed';
+		field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+		library.hide();
+
+		await toCloud();
+
+		assert.deepStrictEqual({
+			field: container.querySelector<HTMLInputElement>('[data-nexus-field="key"]')?.value,
+			reopenedOn: container.querySelector('.nexus-library-tab.checked')?.textContent,
+		}, { field: '', reopenedOn: 'Cloud' });
 	});
 
 	test('opening it twice does not draw it twice', async () => {

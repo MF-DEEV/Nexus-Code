@@ -41,12 +41,32 @@ suite('Nexus AI - the model library speaks to the editor', () => {
 			variant: fieldsOf(core, 'INexusLibraryVariant'),
 			progress: fieldsOf(core, 'INexusLibraryProgress'),
 			settled: fieldsOf(core, 'INexusLibrarySettled'),
+			service: fieldsOf(core, 'INexusLibraryService'),
+			cloudModel: fieldsOf(core, 'INexusLibraryCloudModel'),
 		}, {
 			entry: fieldsOf(pure, 'LibraryEntry'),
 			state: fieldsOf(pure, 'LibraryState'),
 			variant: fieldsOf(read('extensions/nexus-ai/src/pure/catalog.ts'), 'CatalogVariant'),
 			progress: fieldsOf(pure, 'LibraryProgress'),
 			settled: fieldsOf(pure, 'LibrarySettled'),
+			service: fieldsOf(pure, 'LibraryService'),
+			cloudModel: fieldsOf(pure, 'LibraryCloudModel'),
+		});
+	});
+
+	// The tab is a string on the wire and a union in the extension. A tab id drawn in the workbench
+	// that the extension does not recognise is a click that silently does nothing at all.
+	test('the tabs the workbench draws are the tabs the extension accepts', () => {
+		const core = read(CORE);
+		const drawn = [...core.matchAll(/\{ id: '(\w+)', label: localize\('nexus\.library\.tab\./g)].map(one => one[1]);
+		const accepted = /export type LibraryTab = ([^;]+);/.exec(read('extensions/nexus-ai/src/pure/library.ts'));
+
+		assert.deepStrictEqual({
+			drawn,
+			accepted: accepted ? [...accepted[1].matchAll(/'(\w+)'/g)].map(one => one[1]) : [],
+		}, {
+			drawn: ['local', 'cloud'],
+			accepted: ['local', 'cloud'],
 		});
 	});
 

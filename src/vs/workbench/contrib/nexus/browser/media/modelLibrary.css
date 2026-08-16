@@ -32,6 +32,21 @@
 	outline: none;
 }
 
+/*
+ * No focus ring around the window itself.
+ *
+ * The modal carries tabindex="-1" so that a click on its own background stays inside the focus trap
+ * instead of escaping to the workbench behind it. The workbench draws a focus ring on anything with
+ * a tabindex (`[tabindex="-1"]:focus` in workbench/browser/media/style.css), which beats a plain
+ * `outline: none` here on specificity - so that ring appeared around the whole window on every
+ * click into empty space, and again on every redraw, because rebuilding the list drops focus back
+ * onto the box. A ring drawn around an entire dialog says nothing anyway; the controls inside it
+ * keep theirs, and those are the ones a keyboard is actually on.
+ */
+.monaco-workbench .nexus-library-block .nexus-library:focus {
+	outline: none;
+}
+
 .nexus-library-head {
 	display: flex;
 	align-items: center;
@@ -125,6 +140,12 @@
 	outline-offset: 1px;
 }
 
+/*
+ * Rows pack to the top, but the cards within a row match each other. Left to size themselves, one
+ * card with six size chips leaves the two beside it visibly short - measured at 138/189/137px
+ * across one row - and a grid where every card stops wherever its text ran out reads as broken
+ * rather than as dense.
+ */
 .nexus-library-list {
 	flex: 1;
 	min-height: 0;
@@ -134,7 +155,7 @@
 	grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
 	gap: 10px;
 	align-content: start;
-	align-items: start;
+	align-items: stretch;
 }
 
 .nexus-library-list::-webkit-scrollbar {
@@ -285,7 +306,13 @@
 	display: none;
 }
 
+/*
+ * Sits on the floor of the card rather than wherever the text above it stopped, so a card made
+ * taller by the one beside it reads as laid out rather than as padded.
+ */
 .nexus-library-meta {
+	margin-top: auto;
+	padding-top: 2px;
 	font-size: 11px;
 	opacity: 0.6;
 }
@@ -434,4 +461,147 @@
 	.nexus-library-busy {
 		animation: none;
 	}
+}
+
+/* --- the two halves ------------------------------------------------------------------------- */
+
+.nexus-library-tabs {
+	display: flex;
+	gap: 2px;
+	padding: 0 18px;
+	border-bottom: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+}
+
+.nexus-library-tab {
+	position: relative;
+	padding: 7px 12px 8px;
+	color: inherit;
+	background: transparent;
+	border: none;
+	border-bottom: 1px solid transparent;
+	margin-bottom: -1px;
+	font-family: inherit;
+	font-size: 13px;
+	opacity: 0.7;
+	cursor: pointer;
+}
+
+.nexus-library-tab:hover {
+	opacity: 1;
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.nexus-library-tab.checked {
+	opacity: 1;
+	border-bottom-color: var(--vscode-focusBorder);
+}
+
+.nexus-library-tab:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.nexus-library-filters {
+	padding-top: 12px;
+}
+
+.nexus-library-filters.is-hidden {
+	display: none;
+}
+
+/* A service card carries fields and a list; it needs the room a download card does not. */
+.nexus-library-list.is-cloud {
+	grid-template-columns: repeat(auto-fill, minmax(390px, 1fr));
+	padding-top: 12px;
+}
+
+/* Said once, across the whole tab, rather than repeated on twelve cards. */
+.nexus-library-preamble {
+	grid-column: 1 / -1;
+	margin: 0 0 2px;
+	padding: 10px 12px;
+	font-size: 12px;
+	line-height: 1.5;
+	opacity: 0.8;
+	background-color: var(--vscode-textBlockQuote-background);
+	border-left: 2px solid var(--vscode-textBlockQuote-border);
+	border-radius: 4px;
+}
+
+.nexus-library-service {
+	align-items: flex-start;
+}
+
+/* The catalogue clamps a blurb to two lines because they are all one sentence. These are not. */
+.nexus-library-service .nexus-library-description {
+	-webkit-line-clamp: 4;
+}
+
+.nexus-library-service-detail {
+	margin: 0;
+	font-size: 11px;
+	line-height: 1.45;
+	opacity: 0.65;
+	overflow-wrap: anywhere;
+}
+
+.nexus-library-service-error {
+	margin: 0;
+	font-size: 11px;
+	line-height: 1.45;
+	color: var(--vscode-errorForeground);
+	overflow-wrap: anywhere;
+}
+
+.nexus-library-form {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.nexus-library-field {
+	flex: 1 1 160px;
+	min-width: 0;
+	height: 26px;
+	padding: 0 8px;
+	color: var(--vscode-input-foreground);
+	background-color: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+	border-radius: 4px;
+	font-family: inherit;
+	font-size: 12px;
+}
+
+.nexus-library-field::placeholder {
+	color: var(--vscode-input-placeholderForeground);
+}
+
+.nexus-library-field:focus {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.nexus-library-more {
+	padding: 2px 7px;
+	color: var(--vscode-textLink-foreground);
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	font-family: inherit;
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.nexus-library-more:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.nexus-library-more:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.hc-black .nexus-library-tabs,
+.hc-light .nexus-library-tabs {
+	border-bottom-color: var(--vscode-contrastBorder);
 }

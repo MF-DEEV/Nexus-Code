@@ -39,6 +39,10 @@ export interface ModelFace {
 	readonly context?: string;
 	/** False for anything that cannot answer a question, which is offered but never selected. */
 	readonly chats: boolean;
+	/** True where the question leaves this machine to be answered. */
+	readonly remote: boolean;
+	/** Who answers it, where that is not this machine: `Anthropic`, `Claude Code CLI`. */
+	readonly via?: string;
 }
 
 const PURPOSE_MARKERS: readonly { readonly purpose: ModelPurpose; readonly pattern: RegExp }[] = [
@@ -66,6 +70,16 @@ const FAMILIES: readonly { readonly family: string; readonly pattern: RegExp }[]
 	{ family: 'starcoder', pattern: /^(starcoder|bigcode)/ },
 	{ family: 'nomic', pattern: /^nomic/ },
 	{ family: 'smollm', pattern: /^smol/ },
+	// The makers reached over the network. A model from one of these is named `service/model`, and
+	// `faceOf` takes the last segment, so a Claude model borrowed through OpenRouter still reads as
+	// Anthropic's - which is whose it is. The last two make nothing themselves and are here only so
+	// the card offering the connection has a mark.
+	{ family: 'anthropic', pattern: /^(claude|anthropic)/ },
+	{ family: 'openai', pattern: /^(gpt|chatgpt|openai|codex|o[1-9](\.\d+)?(-|$))/ },
+	{ family: 'google', pattern: /^(gemini|google|palm)/ },
+	{ family: 'xai', pattern: /^(grok|xai)/ },
+	{ family: 'groq', pattern: /^groq/ },
+	{ family: 'openrouter', pattern: /^openrouter/ },
 ];
 
 /**
@@ -88,12 +102,29 @@ export function sizeLabel(bytes: number | undefined): string | undefined {
 	return `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
-/** A context window as a person says it: 32k, not 32768. */
+/**
+ * A context window as a person says it: 32k, not 32768.
+ *
+ * Which thousand is meant depends on who is counting. A local model's window is a power of two and
+ * reads in binary thousands - 32768 is 32k to everyone. A hosted one's is a decimal round number,
+ * and 200000 divided by 1024 is 195k, which is a window nobody has ever advertised or asked for.
+ * So the divisor that comes out whole wins, and only where neither does is one assumed.
+ */
 export function contextLabel(tokens: number | undefined): string | undefined {
 	if (!tokens || tokens <= 0) {
 		return undefined;
 	}
-	return tokens >= 1000 ? `${Math.round(tokens / 1024)}k` : String(tokens);
+	if (tokens < 1000) {
+		return String(tokens);
+	}
+	if (tokens % (1024 * 1024) === 0) {
+		return `${tokens / (1024 * 1024)}M`;
+	}
+	if (tokens % 1e6 === 0) {
+		return `${tokens / 1e6}M`;
+	}
+	const thousand = tokens % 1024 === 0 || tokens % 1000 !== 0 ? 1024 : 1000;
+	return `${Math.round(tokens / thousand)}k`;
 }
 
 function purposeOf(name: string): ModelPurpose {
@@ -155,6 +186,8 @@ export function faceOf(model: ModelInfo): ModelFace {
 		size: sizeLabel(model.sizeBytes),
 		context: contextLabel(model.contextTokens),
 		chats: purpose !== 'embedding',
+		remote: model.remote === true,
+		via: model.via,
 	};
 }
 
@@ -163,11 +196,18 @@ export function faceOf(model: ModelInfo): ModelFace {
  * within that the smaller and faster ones first, since a local machine feels every parameter.
  * Models that cannot chat stay in the list - seeing that they are installed is worth something -
  * but they sink to the bottom and are never chosen for you.
+ *
+ * What is on this machine comes before what is not. Connecting an account must not quietly move
+ * somebody off the model they have been using: `defaultModel` takes the first that can answer, and
+ * with the remote ones interleaved by name that would be whichever one sorts earliest.
  */
 export function facesOf(models: readonly ModelInfo[]): ModelFace[] {
 	return models.map(faceOf).sort((left, right) => {
 		if (left.chats !== right.chats) {
 			return left.chats ? -1 : 1;
+		}
+		if (left.remote !== right.remote) {
+			return left.remote ? 1 : -1;
 		}
 		const byName = left.title.localeCompare(right.title);
 		return byName !== 0 ? byName : parametersOf(left) - parametersOf(right);

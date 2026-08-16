@@ -4,6 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CatalogEntry, CatalogFilter, CatalogVariant, recommendedTag, searchCatalog } from './catalog';
+import { CLOUD_SERVICES, CloudConnectionState, qualify } from './cloud';
+import { contextLabel } from './models';
+
+/** Which half of the library is on screen. The local one, because that is what this editor is. */
+export type LibraryTab = 'local' | 'cloud';
 
 export interface LibraryEntry {
 	readonly name: string;
@@ -33,13 +38,47 @@ export interface LibrarySettled {
 	readonly cancelled?: boolean;
 }
 
+/** One model a connected service can answer with, as the card lists it. */
+export interface LibraryCloudModel {
+	/** Qualified, so clicking it needs no second lookup: `anthropic/claude-opus-5`. */
+	readonly name: string;
+	readonly title: string;
+	readonly blurb: string;
+	readonly context: string;
+	readonly chosen: boolean;
+}
+
+/** One card in the Cloud tab: a service, whether it is on, and what it offers if it is. */
+export interface LibraryService {
+	readonly id: string;
+	readonly title: string;
+	readonly family: string;
+	/** `key` wants a credential typed into the card; `cli` wants a program on this machine. */
+	readonly kind: string;
+	readonly blurb: string;
+	/** What the empty key field should say, or for a command service, the command it looks for. */
+	readonly hint: string;
+	/** Where to go and get a key. Said in words: a card cannot open a browser for you. */
+	readonly where: string;
+	readonly baseUrl: string;
+	/** True where the reader may point it somewhere else. */
+	readonly openBaseUrl: boolean;
+	readonly connected: boolean;
+	readonly busy: boolean;
+	readonly detail: string;
+	readonly error: string;
+	readonly models: readonly LibraryCloudModel[];
+}
+
 export interface LibraryState {
 	readonly loading: boolean;
 	readonly note: string;
 	readonly query: string;
 	readonly filter: CatalogFilter;
+	readonly tab: string;
 	readonly total: number;
 	readonly entries: readonly LibraryEntry[];
+	readonly services: readonly LibraryService[];
 	readonly chosen: string;
 	readonly pulling?: LibraryProgress;
 	readonly settled?: LibrarySettled;
@@ -52,8 +91,10 @@ export interface LibraryInput {
 	readonly loading: boolean;
 	readonly query: string;
 	readonly filter: CatalogFilter;
+	readonly tab: LibraryTab;
 	readonly installed: readonly string[];
 	readonly variants: ReadonlyMap<string, readonly CatalogVariant[]>;
+	readonly connections: readonly CloudConnectionState[];
 	readonly chosen: string;
 	readonly pulling?: LibraryProgress;
 	readonly settled?: LibrarySettled;
@@ -82,13 +123,70 @@ export function noteFor(input: Pick<LibraryInput, 'entries' | 'source' | 'error'
 	}
 }
 
+/**
+ * The Cloud tab's cards: every service there is, in the order the catalogue names them, each
+ * carrying whatever has become of it.
+ *
+ * Every service is listed whether or not it is connected, because the card *is* how it is
+ * connected - a tab that showed only what is already on would open empty and say nothing about how
+ * to change that. A service with no state yet reads as one that has never been touched, which is
+ * exactly what it is.
+ */
+export function servicesFor(connections: readonly CloudConnectionState[], chosen: string): LibraryService[] {
+	return CLOUD_SERVICES.map(service => {
+		const state = connections.find(one => one.service === service.id);
+		const models = state?.models ?? service.models;
+		return {
+			id: service.id,
+			title: service.title,
+			family: service.family,
+			kind: service.kind,
+			blurb: service.blurb,
+			hint: service.kind === 'cli' ? service.command : service.keyHint,
+			where: service.keyUrl,
+			baseUrl: state?.baseUrl || service.baseUrl,
+			openBaseUrl: service.openBaseUrl,
+			connected: state?.connected ?? false,
+			busy: state?.busy ?? false,
+			detail: state?.detail ?? '',
+			error: state?.error ?? '',
+			models: models.map(model => {
+				const name = qualify(service.id, model.id);
+				return {
+					name,
+					title: model.title,
+					blurb: model.blurb,
+					context: contextLabel(model.contextTokens) ?? '',
+					chosen: name === chosen,
+				};
+			}),
+		};
+	});
+}
+
+/**
+ * What the Cloud tab says along the bottom. The count is of services rather than of models: how
+ * many places can answer is the thing a reader is deciding about there, and the models follow from
+ * it. Nothing connected says so plainly rather than showing a zero, because zero is the state this
+ * editor is designed around and not a shortfall.
+ */
+export function cloudNote(connections: readonly CloudConnectionState[]): string {
+	const on = connections.filter(one => one.connected).length;
+	if (on === 0) {
+		return `Nothing connected — every question is answered on this machine. ${CLOUD_SERVICES.length} services can be connected.`;
+	}
+	return `${on} of ${CLOUD_SERVICES.length} services connected.`;
+}
+
 export function libraryState(input: LibraryInput): LibraryState {
 	return {
 		loading: input.loading,
-		note: noteFor(input),
+		note: input.tab === 'cloud' ? cloudNote(input.connections) : noteFor(input),
 		query: input.query,
 		filter: input.filter,
+		tab: input.tab,
 		total: input.entries.length,
+		services: servicesFor(input.connections, input.chosen),
 		chosen: input.chosen,
 		pulling: input.pulling,
 		settled: input.settled,

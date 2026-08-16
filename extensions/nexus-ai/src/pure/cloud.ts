@@ -1,0 +1,379 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// What can answer a question from somewhere other than this machine, and how it is reached.
+//
+// Nexus Code is local-first and that is not being traded away: nothing here is on, nothing here is
+// reachable, and no byte leaves the machine until somebody opens the Cloud tab and connects one of
+// these by hand. What this file adds is that the choice exists.
+//
+// There are two ways in, and they are genuinely different things rather than two spellings of one:
+//
+//   - a key, which bills an API account, and
+//   - a command, which is the vendor's own CLI already signed in on this machine, and therefore
+//     bills whatever subscription that sign-in belongs to.
+//
+// The second is the one people actually ask for - somebody paying for Claude Code or Codex wants
+// that, not a second invoice - and it is only possible because those tools have a one-shot mode.
+// We hand the prompt to the vendor's binary and read what it prints; the credential never exists
+// here, is never stored here, and is never seen here.
+//
+// Everything in this file is pure. Reaching any of it is `cloudConnections.ts`, and answering with
+// it is the three providers next to that.
+
+/** How a service is talked to. Each maps to exactly one provider implementation. */
+export type CloudWire = 'anthropic' | 'openai' | 'claudeCli' | 'codexCli' | 'geminiCli';
+
+/** How a service is paid for, which is the whole of the difference the reader has to understand. */
+export type CloudKind = 'key' | 'cli';
+
+export interface CloudModel {
+	/** Exactly what the backend calls it. Never prettified: this string goes on the wire. */
+	readonly id: string;
+	readonly title: string;
+	readonly blurb: string;
+	/** What it can hold at once, so the panel does not ask for a window the model has not got. */
+	readonly contextTokens?: number;
+}
+
+export interface CloudService {
+	readonly id: string;
+	readonly title: string;
+	/** Whose mark is drawn on the card. Keyed into `media/logos.js` and its copy in the workbench. */
+	readonly family: string;
+	readonly kind: CloudKind;
+	readonly wire: CloudWire;
+	readonly blurb: string;
+	/** Where the HTTP API lives, up to but not including the endpoint. Empty for a command. */
+	readonly baseUrl: string;
+	/** True where the reader may point it somewhere else - a gateway, a proxy, a local server. */
+	readonly openBaseUrl: boolean;
+	/** What the key looks like, shown in the empty field. Empty for a command. */
+	readonly keyHint: string;
+	/** Where to go and get one, said in words because a card cannot open a browser for you. */
+	readonly keyUrl: string;
+	/** The binary, for a command service. Empty for a key. */
+	readonly command: string;
+	/** Worth offering up front. The backend's own list is merged over this once connected. */
+	readonly models: readonly CloudModel[];
+}
+
+/**
+ * The services that can be connected.
+ *
+ * The model lists are a starting point rather than the truth: a key service is asked for its own
+ * list the moment it is connected, and `mergeModels` keeps only what the backend confirms. A name
+ * here that has since been retired therefore costs nothing, which is deliberate - the alternative
+ * is a list that has to be right forever and silently offers dead models when it is not.
+ *
+ * A command service cannot be asked, so its list is the only one there is. That is why those are
+ * the vendors' stable aliases (`sonnet`, `opus`) wherever they publish them: an alias outlives the
+ * model it points at, which is exactly the property needed here.
+ */
+export const CLOUD_SERVICES: readonly CloudService[] = [
+	{
+		id: 'claude-cli',
+		title: 'Claude Code',
+		family: 'anthropic',
+		kind: 'cli',
+		wire: 'claudeCli',
+		blurb: 'Answers through the Claude Code CLI already signed in on this machine, so questions go to whatever plan that sign-in pays for.',
+		baseUrl: '',
+		openBaseUrl: false,
+		keyHint: '',
+		keyUrl: 'https://claude.com/product/claude-code',
+		command: 'claude',
+		models: [
+			{ id: 'opus', title: 'Claude Opus', blurb: 'The most capable of the three, and the slowest.', contextTokens: 200000 },
+			{ id: 'sonnet', title: 'Claude Sonnet', blurb: 'What Claude Code answers with unless told otherwise.', contextTokens: 200000 },
+			{ id: 'haiku', title: 'Claude Haiku', blurb: 'The fast one, for questions that do not need the others.', contextTokens: 200000 },
+		],
+	},
+	{
+		id: 'codex-cli',
+		title: 'Codex',
+		family: 'openai',
+		kind: 'cli',
+		wire: 'codexCli',
+		blurb: 'Answers through the Codex CLI already signed in on this machine, on whatever ChatGPT plan that sign-in belongs to.',
+		baseUrl: '',
+		openBaseUrl: false,
+		keyHint: '',
+		keyUrl: 'https://developers.openai.com/codex/cli',
+		command: 'codex',
+		models: [
+			{ id: 'gpt-5.1-codex', title: 'GPT-5.1 Codex', blurb: 'What Codex answers with unless told otherwise.', contextTokens: 272000 },
+			{ id: 'gpt-5.1-codex-mini', title: 'GPT-5.1 Codex Mini', blurb: 'Cheaper and faster, for smaller changes.', contextTokens: 272000 },
+		],
+	},
+	{
+		id: 'gemini-cli',
+		title: 'Gemini CLI',
+		family: 'google',
+		kind: 'cli',
+		wire: 'geminiCli',
+		blurb: 'Answers through the Gemini CLI already signed in on this machine, on the plan that sign-in belongs to.',
+		baseUrl: '',
+		openBaseUrl: false,
+		keyHint: '',
+		keyUrl: 'https://google-gemini.github.io/gemini-cli',
+		command: 'gemini',
+		models: [
+			{ id: 'gemini-2.5-pro', title: 'Gemini 2.5 Pro', blurb: 'The careful one, with a very large window.', contextTokens: 1048576 },
+			{ id: 'gemini-2.5-flash', title: 'Gemini 2.5 Flash', blurb: 'The fast one, at the same window.', contextTokens: 1048576 },
+		],
+	},
+	{
+		id: 'anthropic',
+		title: 'Anthropic',
+		family: 'anthropic',
+		kind: 'key',
+		wire: 'anthropic',
+		blurb: 'Claude, billed to an Anthropic API account. Separate from a Claude Code or Claude.ai subscription.',
+		baseUrl: 'https://api.anthropic.com',
+		openBaseUrl: true,
+		keyHint: 'sk-ant-…',
+		keyUrl: 'https://console.anthropic.com/settings/keys',
+		command: '',
+		models: [
+			{ id: 'claude-opus-5', title: 'Claude Opus 5', blurb: 'The most capable Claude.', contextTokens: 200000 },
+			{ id: 'claude-sonnet-5', title: 'Claude Sonnet 5', blurb: 'The everyday one: quick, and strong at code.', contextTokens: 200000 },
+			{ id: 'claude-fable-5', title: 'Claude Fable 5', blurb: 'Tuned for writing rather than for code.', contextTokens: 200000 },
+			{ id: 'claude-haiku-4-5', title: 'Claude Haiku 4.5', blurb: 'The cheapest and the fastest.', contextTokens: 200000 },
+		],
+	},
+	{
+		id: 'openai',
+		title: 'OpenAI',
+		family: 'openai',
+		kind: 'key',
+		wire: 'openai',
+		blurb: 'GPT, billed to an OpenAI API account. Separate from a ChatGPT subscription.',
+		baseUrl: 'https://api.openai.com/v1',
+		openBaseUrl: true,
+		keyHint: 'sk-…',
+		keyUrl: 'https://platform.openai.com/api-keys',
+		command: '',
+		models: [
+			{ id: 'gpt-5.1', title: 'GPT-5.1', blurb: 'The general one.', contextTokens: 400000 },
+			{ id: 'gpt-5.1-codex', title: 'GPT-5.1 Codex', blurb: 'The same model tuned for writing code.', contextTokens: 400000 },
+			{ id: 'gpt-5-mini', title: 'GPT-5 Mini', blurb: 'Cheaper, for the questions that do not need the big one.', contextTokens: 400000 },
+		],
+	},
+	{
+		id: 'google',
+		title: 'Google AI Studio',
+		family: 'google',
+		kind: 'key',
+		wire: 'openai',
+		blurb: 'Gemini, through the OpenAI-shaped endpoint Google publishes for it.',
+		baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+		openBaseUrl: true,
+		keyHint: 'AIza…',
+		keyUrl: 'https://aistudio.google.com/apikey',
+		command: '',
+		models: [
+			{ id: 'gemini-2.5-pro', title: 'Gemini 2.5 Pro', blurb: 'The careful one, with a very large window.', contextTokens: 1048576 },
+			{ id: 'gemini-2.5-flash', title: 'Gemini 2.5 Flash', blurb: 'The fast one, at the same window.', contextTokens: 1048576 },
+		],
+	},
+	{
+		id: 'openrouter',
+		title: 'OpenRouter',
+		family: 'openrouter',
+		kind: 'key',
+		wire: 'openai',
+		blurb: 'One key for most of the others. Useful for trying a model without opening an account with whoever made it.',
+		baseUrl: 'https://openrouter.ai/api/v1',
+		openBaseUrl: false,
+		keyHint: 'sk-or-…',
+		keyUrl: 'https://openrouter.ai/keys',
+		command: '',
+		models: [
+			{ id: 'anthropic/claude-sonnet-4.5', title: 'Claude Sonnet 4.5', blurb: 'Anthropic, through OpenRouter.', contextTokens: 200000 },
+			{ id: 'openai/gpt-5.1', title: 'GPT-5.1', blurb: 'OpenAI, through OpenRouter.', contextTokens: 400000 },
+			{ id: 'google/gemini-2.5-pro', title: 'Gemini 2.5 Pro', blurb: 'Google, through OpenRouter.', contextTokens: 1048576 },
+		],
+	},
+	{
+		id: 'xai',
+		title: 'xAI',
+		family: 'xai',
+		kind: 'key',
+		wire: 'openai',
+		blurb: 'Grok, billed to an xAI account.',
+		baseUrl: 'https://api.x.ai/v1',
+		openBaseUrl: false,
+		keyHint: 'xai-…',
+		keyUrl: 'https://console.x.ai',
+		command: '',
+		models: [
+			{ id: 'grok-4', title: 'Grok 4', blurb: 'The current one.', contextTokens: 256000 },
+			{ id: 'grok-code-fast-1', title: 'Grok Code Fast', blurb: 'Tuned for code, and quick about it.', contextTokens: 256000 },
+		],
+	},
+	{
+		id: 'groq',
+		title: 'Groq',
+		family: 'groq',
+		kind: 'key',
+		wire: 'openai',
+		blurb: 'Open models on their own hardware, which is the fastest way to run one you do not host.',
+		baseUrl: 'https://api.groq.com/openai/v1',
+		openBaseUrl: false,
+		keyHint: 'gsk_…',
+		keyUrl: 'https://console.groq.com/keys',
+		command: '',
+		models: [
+			{ id: 'llama-3.3-70b-versatile', title: 'Llama 3.3 70B', blurb: 'Meta\'s, answering about as fast as a local small one.', contextTokens: 131072 },
+			{ id: 'qwen/qwen3-32b', title: 'Qwen3 32B', blurb: 'Alibaba\'s, strong at code for its size.', contextTokens: 131072 },
+		],
+	},
+	{
+		id: 'deepseek',
+		title: 'DeepSeek',
+		family: 'deepseek',
+		kind: 'key',
+		wire: 'openai',
+		blurb: 'DeepSeek\'s own API, which is the cheapest way to reach their larger models.',
+		baseUrl: 'https://api.deepseek.com',
+		openBaseUrl: false,
+		keyHint: 'sk-…',
+		keyUrl: 'https://platform.deepseek.com/api_keys',
+		command: '',
+		models: [
+			{ id: 'deepseek-chat', title: 'DeepSeek Chat', blurb: 'The general one.', contextTokens: 65536 },
+			{ id: 'deepseek-reasoner', title: 'DeepSeek Reasoner', blurb: 'Thinks before it answers, and says so.', contextTokens: 65536 },
+		],
+	},
+	{
+		id: 'mistral',
+		title: 'Mistral',
+		family: 'mistral',
+		kind: 'key',
+		wire: 'openai',
+		blurb: 'Mistral\'s own API, including the Codestral models.',
+		baseUrl: 'https://api.mistral.ai/v1',
+		openBaseUrl: false,
+		keyHint: '',
+		keyUrl: 'https://console.mistral.ai/api-keys',
+		command: '',
+		models: [
+			{ id: 'mistral-large-latest', title: 'Mistral Large', blurb: 'The general one.', contextTokens: 131072 },
+			{ id: 'codestral-latest', title: 'Codestral', blurb: 'Tuned for code.', contextTokens: 262144 },
+		],
+	},
+	{
+		id: 'custom',
+		title: 'Anything OpenAI-shaped',
+		family: '',
+		kind: 'key',
+		wire: 'openai',
+		blurb: 'Any server that speaks /chat/completions — a gateway, a company proxy, vLLM, LM Studio, llama.cpp. Give it the address and, where it wants one, a key.',
+		baseUrl: '',
+		openBaseUrl: true,
+		keyHint: 'leave empty where none is wanted',
+		keyUrl: '',
+		command: '',
+		models: [],
+	},
+];
+
+/**
+ * What has become of one service. Declared here rather than next to the class that produces it so
+ * that the shaping of a card stays pure and testable - the class it comes from holds keys and
+ * spawns processes, and nothing that draws a card should have to reach through that to be tested.
+ */
+export interface CloudConnectionState {
+	readonly service: string;
+	readonly connected: boolean;
+	readonly busy: boolean;
+	/** The version of a command, or the address of a key service. What the reader can act on. */
+	readonly detail: string;
+	readonly error: string;
+	readonly baseUrl: string;
+	readonly models: readonly CloudModel[];
+}
+
+export function serviceOf(id: string): CloudService | undefined {
+	return CLOUD_SERVICES.find(one => one.id === id);
+}
+
+/**
+ * A model as it is named everywhere outside the provider that answers it: `anthropic/claude-opus-5`,
+ * `claude-cli/sonnet`. The prefix is a service id and never anything else, which is what makes this
+ * safe to split - Ollama has its own slashes (`hf.co/user/repo:tag`) and must not be caught by them.
+ */
+export function qualify(serviceId: string, modelId: string): string {
+	return `${serviceId}/${modelId}`;
+}
+
+/** The service and the model back out of a qualified name, or nothing where it is not one. */
+export function splitModel(name: string): { readonly service: string; readonly model: string } | undefined {
+	const slash = name.indexOf('/');
+	if (slash <= 0) {
+		return undefined;
+	}
+	const service = name.slice(0, slash);
+	const model = name.slice(slash + 1);
+	return model.length > 0 && serviceOf(service) ? { service, model } : undefined;
+}
+
+/**
+ * The curated list and whatever the backend actually reported, as one list.
+ *
+ * Curated first and in curated order, because that order is a recommendation; then everything else
+ * the backend named, alphabetically. A curated model the backend did not report is dropped: it has
+ * been retired, or this key cannot reach it, and either way offering it is offering an error.
+ *
+ * An empty live list means the backend was not asked rather than that it has no models - a command
+ * service cannot be asked at all - so the curated list stands.
+ */
+export function mergeModels(curated: readonly CloudModel[], live: readonly string[]): CloudModel[] {
+	if (live.length === 0) {
+		return [...curated];
+	}
+	const offered = new Set(live);
+	const known = new Set(curated.map(one => one.id));
+	return [
+		...curated.filter(one => offered.has(one.id)),
+		...live.filter(id => !known.has(id)).sort().map(id => ({ id, title: id, blurb: '' })),
+	];
+}
+
+/**
+ * What is wrong with a credential before it is spent on a request, or nothing.
+ *
+ * Deliberately shallow. The only thing worth refusing here is what cannot possibly work - an empty
+ * key where one is needed, or one carrying whitespace, which is what a copy out of a web page comes
+ * with and produces a bewildering 401. Whether the key is *valid* is not knowable from its shape
+ * and is answered a moment later by the backend, whose word on it is the real one.
+ */
+export function checkCredential(service: CloudService, key: string, baseUrl: string): string {
+	if (service.kind === 'cli') {
+		return '';
+	}
+	if (service.openBaseUrl && service.baseUrl === '' && baseUrl.trim() === '') {
+		return 'Give it an address to talk to.';
+	}
+	if (baseUrl.trim() !== '' && !/^https?:\/\/\S+$/.test(baseUrl.trim())) {
+		return 'That address does not look like a URL.';
+	}
+	// `custom` is the one service where no key at all is a real answer: a proxy on this machine, or
+	// a company gateway that authenticates some other way, wants the field left empty.
+	if (key.trim() === '') {
+		return service.id === 'custom' ? '' : 'Paste a key.';
+	}
+	if (/\s/.test(key.trim())) {
+		return 'That key has a space in it — it was probably copied with something else.';
+	}
+	return '';
+}
+
+/** The address a connection should use: whatever the reader gave, else whatever the service says. */
+export function baseUrlFor(service: CloudService, chosen: string | undefined): string {
+	const trimmed = (chosen ?? '').trim().replace(/\/+$/, '');
+	return trimmed || service.baseUrl;
+}

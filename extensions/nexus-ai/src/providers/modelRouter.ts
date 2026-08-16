@@ -1,0 +1,112 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// One ModelProvider over several backends.
+//
+// Everything else in the extension - the panel, the edit retry, the graph filter, the Blueprint
+// change - talks to a single provider and asks it about a model by name. That stays true now that a
+// model might not be on this machine: this class is that single provider, and it decides which
+// backend a name belongs to.
+//
+// The decision is made on the name alone and nowhere else. A remote model is called `service/model`
+// and a service is one of a closed set, which is what makes the split safe: Ollama has slashes of
+// its own (`hf.co/user/repo:tag`), and a rule like "a slash means remote" would send those to a
+// backend that has never heard of them.
+
+import { splitModel } from '../pure/cloud';
+import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
+
+/**
+ * What the router needs to know about the connected services. Implemented by `cloudConnections.ts`,
+ * which owns the keys, the state and the lifetimes; this file owns none of those.
+ */
+export interface CloudBackends {
+	/** The provider for a service id, where that service is connected. */
+	providerFor(service: string): ModelProvider | undefined;
+	/** Every model that can be reached right now, already named `service/model`. */
+	models(): readonly ModelInfo[];
+	/**
+	 * Settles once what was connected last time has been put back.
+	 *
+	 * Waited on before the list is answered, and that is not a nicety. The panel takes the first
+	 * list it is given as the truth about what exists, and writes down the model it settled on -
+	 * so a list answered while the keychain is still being read says the connected account has no
+	 * models, and quietly replaces the reader's remembered choice with a local one. Every restart.
+	 */
+	ready(): Promise<void>;
+}
+
+export class ModelRouter implements ModelProvider {
+
+	readonly id = 'nexus';
+
+	constructor(
+		private readonly local: ModelProvider,
+		private readonly cloud: CloudBackends,
+	) { }
+
+	/** Whatever will actually answer, for the panel's benefit: the reader picked a model, not a URL. */
+	get displayName(): string {
+		return this.local.displayName;
+	}
+
+	/** The backend a model belongs to. Anything not named for a connected service is local. */
+	providerFor(model: string): ModelProvider {
+		const split = splitModel(model);
+		return (split && this.cloud.providerFor(split.service)) ?? this.local;
+	}
+
+	/** The name that backend knows it by, which for a remote model is without the service prefix. */
+	private nameFor(model: string): string {
+		const split = splitModel(model);
+		return split && this.cloud.providerFor(split.service) ? split.model : model;
+	}
+
+	/**
+	 * Reachable if anything is. A connected account is a working panel even with Ollama not running,
+	 * and saying "offline" over the top of it would be false - the panel goes grey and refuses to
+	 * send a question it could perfectly well have answered.
+	 */
+	async status(): Promise<ProviderStatus> {
+		await this.cloud.ready();
+		const local = await this.local.status();
+		if (local.available || this.cloud.models().length === 0) {
+			return local;
+		}
+		return { ...local, available: true };
+	}
+
+	/**
+	 * Everything that can answer, local first.
+	 *
+	 * A backend that cannot be reached contributes nothing rather than emptying the list. Ollama not
+	 * running is not news that the connected account has no models, and one failed call must not
+	 * take the other backend's models off the picker with it.
+	 */
+	async listModels(): Promise<ModelInfo[]> {
+		await this.cloud.ready();
+		const remote = this.cloud.models();
+		try {
+			return [...await this.local.listModels(), ...remote];
+		} catch (error) {
+			if (remote.length > 0) {
+				return [...remote];
+			}
+			throw error;
+		}
+	}
+
+	async pullModel(model: string, onProgress: (progress: PullProgress) => void, signal: AbortSignal): Promise<void> {
+		return this.providerFor(model).pullModel(this.nameFor(model), onProgress, signal);
+	}
+
+	async chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
+		return this.providerFor(model).chat(this.nameFor(model), messages, onToken, signal, options);
+	}
+
+	async complete(model: string, messages: readonly ChatMessage[], signal: AbortSignal, options?: CompletionOptions): Promise<string> {
+		return this.providerFor(model).complete(this.nameFor(model), messages, signal, options);
+	}
+}

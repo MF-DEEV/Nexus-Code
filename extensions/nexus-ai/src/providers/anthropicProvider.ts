@@ -1,0 +1,193 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// Nexus Code - Anthropic's Messages API as a ModelProvider.
+// This is the ONLY file that knows the shape of that API.
+
+import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
+import { describeFailure, readEvents } from './stream';
+
+/** The version of the API this file was written against, which the header must name on every call. */
+const API_VERSION = '2023-06-01';
+
+/**
+ * Anthropic requires `max_tokens` on every request and will not default it, so a caller that did
+ * not say gets this. Chosen to match what the panel asks for elsewhere rather than to be generous.
+ */
+const FALLBACK_MAX_TOKENS = 4096;
+
+interface IAnthropicEvent {
+	readonly type?: string;
+	readonly delta?: { readonly type?: string; readonly text?: string };
+	readonly message?: { readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number } };
+	readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number };
+	readonly error?: { readonly message?: string };
+}
+
+interface IAnthropicMessage {
+	readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
+	readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number };
+	readonly error?: { readonly message?: string };
+}
+
+interface IAnthropicModelList {
+	readonly data?: ReadonlyArray<{ readonly id?: string; readonly display_name?: string }>;
+}
+
+export class AnthropicProvider implements ModelProvider {
+
+	readonly id = 'anthropic';
+
+	constructor(
+		readonly displayName: string,
+		private readonly getKey: () => string,
+		private readonly getBaseUrl: () => string,
+		private readonly fetchImpl: typeof fetch = fetch,
+		private readonly timeouts: { status: number; list: number } = { status: 8000, list: 10000 },
+	) { }
+
+	private get baseUrl(): string {
+		return this.getBaseUrl().replace(/\/+$/, '');
+	}
+
+	private headers(): Record<string, string> {
+		return {
+			'Content-Type': 'application/json',
+			'anthropic-version': API_VERSION,
+			'x-api-key': this.getKey(),
+		};
+	}
+
+	/**
+	 * Reachable and the key accepted. Listing models is the cheapest call that proves both: it is
+	 * free, and a bad key comes back 401 from it exactly as it would from a real question.
+	 */
+	async status(): Promise<ProviderStatus> {
+		const baseUrl = this.baseUrl;
+		try {
+			const response = await this.fetchImpl(`${baseUrl}/v1/models?limit=1`, {
+				headers: this.headers(),
+				signal: AbortSignal.timeout(this.timeouts.status),
+			});
+			if (!response.ok) {
+				return { available: false, baseUrl, error: await describeFailure('Anthropic /v1/models', response) };
+			}
+			return { available: true, baseUrl };
+		} catch (error) {
+			return { available: false, baseUrl, error: error instanceof Error ? error.message : String(error) };
+		}
+	}
+
+	async listModels(): Promise<ModelInfo[]> {
+		const response = await this.fetchImpl(`${this.baseUrl}/v1/models?limit=1000`, {
+			headers: this.headers(),
+			signal: AbortSignal.timeout(this.timeouts.list),
+		});
+		if (!response.ok) {
+			throw new Error(await describeFailure('Anthropic /v1/models', response));
+		}
+		const data = await response.json() as IAnthropicModelList;
+		return (data.data ?? [])
+			.filter((one): one is { id: string; display_name?: string } => typeof one.id === 'string')
+			.map(one => ({ name: one.id, remote: true, via: this.displayName }));
+	}
+
+	/** Nothing is downloaded to answer from here; the model is already wherever it runs. */
+	async pullModel(_model: string, _onProgress: (progress: PullProgress) => void, _signal: AbortSignal): Promise<void> {
+		throw new Error(`${this.displayName} models are not downloaded — they answer where they are.`);
+	}
+
+	async chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
+		const started = Date.now();
+		const response = await this.fetchImpl(`${this.baseUrl}/v1/messages`, {
+			method: 'POST',
+			headers: this.headers(),
+			body: JSON.stringify({ ...this.body(model, messages, options), stream: true }),
+			signal,
+		});
+		if (!response.ok || !response.body) {
+			throw new Error(await describeFailure('Anthropic /v1/messages', response));
+		}
+
+		let promptTokens: number | undefined;
+		let replyTokens: number | undefined;
+		for await (const event of readEvents<IAnthropicEvent>(response.body)) {
+			if (event.type === 'error') {
+				throw new Error(event.error?.message ?? 'Anthropic ended the stream with an error.');
+			}
+			if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
+				onToken(event.delta.text);
+			}
+			// The prompt is counted once at the start and the reply once at the end, in two events.
+			promptTokens = event.message?.usage?.input_tokens ?? promptTokens;
+			replyTokens = event.usage?.output_tokens ?? replyTokens;
+		}
+		const totalMs = Date.now() - started;
+		return { promptTokens, replyTokens, totalMs, replyMs: totalMs };
+	}
+
+	async complete(model: string, messages: readonly ChatMessage[], signal: AbortSignal, options?: CompletionOptions): Promise<string> {
+		const response = await this.fetchImpl(`${this.baseUrl}/v1/messages`, {
+			method: 'POST',
+			headers: this.headers(),
+			body: JSON.stringify(this.body(model, messages, options)),
+			signal,
+		});
+		if (!response.ok) {
+			throw new Error(await describeFailure('Anthropic /v1/messages', response));
+		}
+		const data = await response.json() as IAnthropicMessage;
+		if (data.error) {
+			throw new Error(data.error.message ?? 'Anthropic refused the request.');
+		}
+		return (data.content ?? []).filter(part => part.type === 'text').map(part => part.text ?? '').join('');
+	}
+
+	/**
+	 * The request body. Two things differ from every other wire here and both are load-bearing:
+	 * the system prompt is its own field rather than a message with a role, and `max_tokens` is
+	 * required. A system message left in the array is rejected outright with a 400.
+	 */
+	private body(model: string, messages: readonly ChatMessage[], options: CompletionOptions | undefined): Record<string, unknown> {
+		const asked = [...messages.filter(one => one.role === 'system').map(one => one.content), jsonInstruction(options)];
+		const system = asked.filter(Boolean).join('\n\n');
+		const rest = messages.filter(one => one.role !== 'system').map(one => ({ role: one.role, content: one.content }));
+		const body: Record<string, unknown> = {
+			model,
+			max_tokens: options?.maxTokens ?? FALLBACK_MAX_TOKENS,
+			// An empty array is a 400 as surely as a system message is; a question with no user turn
+			// cannot happen from the panel, but this is the one place that would fail obscurely.
+			messages: rest.length > 0 ? rest : [{ role: 'user', content: system || 'Hello' }],
+		};
+		if (system && rest.length > 0) {
+			body.system = system;
+		}
+		if (options?.temperature !== undefined) {
+			body.temperature = options.temperature;
+		}
+		// `contextWindow` is deliberately dropped: it exists because Ollama silently truncates a
+		// prompt to 4096 tokens unless told otherwise. Anthropic does no such thing - it answers, or
+		// it refuses the request for being too long - so there is nothing here to set.
+		return body;
+	}
+}
+
+/**
+ * How a JSON answer is asked for on a wire that has no field for it.
+ *
+ * The other backends take the shape as a parameter and enforce it. Here the only lever is the
+ * system prompt, so the requirement is stated in it - and stated twice over, because the failure
+ * this guards against is not invalid JSON but valid JSON inside a code fence, which every model
+ * offers unprompted and which `JSON.parse` will not take.
+ */
+function jsonInstruction(options: CompletionOptions | undefined): string {
+	if (!options?.json) {
+		return '';
+	}
+	const shape = typeof options.json === 'object'
+		? `\n\nIt must match this JSON Schema:\n${JSON.stringify(options.json)}`
+		: '';
+	return `Answer with one JSON value and nothing else: no explanation before it, no code fence around it.${shape}`;
+}

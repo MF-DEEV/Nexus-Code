@@ -80,6 +80,14 @@ suite('Nexus AI - reading what a local model is', () => {
 			['32k', '128k', '4k', '512', undefined, undefined]);
 	});
 
+	// A hosted model's window is a decimal round number, and put through the binary thousand a
+	// 200000-token window reads 195k - a number nobody has ever advertised or gone looking for.
+	test('a window advertised in decimal thousands is written in them', () => {
+		assert.deepStrictEqual(
+			[contextLabel(200000), contextLabel(400000), contextLabel(272000), contextLabel(262144), contextLabel(1048576), contextLabel(2e6)],
+			['200k', '400k', '272k', '256k', '1M', '2M']);
+	});
+
 	test('a size is written the way a person would say it', () => {
 		assert.deepStrictEqual(
 			[sizeLabel(986_000_000), sizeLabel(4_700_000_000), sizeLabel(19_000_000_000), sizeLabel(0), sizeLabel(undefined)],

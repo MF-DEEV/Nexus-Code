@@ -48,17 +48,54 @@ export interface INexusLibrarySettled {
 	readonly cancelled?: boolean;
 }
 
+export interface INexusLibraryCloudModel {
+	readonly name: string;
+	readonly title: string;
+	readonly blurb: string;
+	readonly context: string;
+	readonly chosen: boolean;
+}
+
+export interface INexusLibraryService {
+	readonly id: string;
+	readonly title: string;
+	readonly family: string;
+	readonly kind: string;
+	readonly blurb: string;
+	readonly hint: string;
+	readonly where: string;
+	readonly baseUrl: string;
+	readonly openBaseUrl: boolean;
+	readonly connected: boolean;
+	readonly busy: boolean;
+	readonly detail: string;
+	readonly error: string;
+	readonly models: readonly INexusLibraryCloudModel[];
+}
+
 export interface INexusLibraryState {
 	readonly loading: boolean;
 	readonly note: string;
 	readonly query: string;
 	readonly filter: string;
+	readonly tab: string;
 	readonly total: number;
 	readonly entries: readonly INexusLibraryEntry[];
+	readonly services: readonly INexusLibraryService[];
 	readonly chosen: string;
 	readonly pulling?: INexusLibraryProgress;
 	readonly settled?: INexusLibrarySettled;
 }
+
+/**
+ * The two halves of the library. NEXUS PATCH: a model used to mean a model on this machine, and
+ * the local-first default has not moved - this tab is first, it is what the window opens on, and
+ * nothing on the other one is reachable until somebody connects it by hand.
+ */
+const TABS: readonly { readonly id: string; readonly label: string }[] = [
+	{ id: 'local', label: localize('nexus.library.tab.local', "On This Machine") },
+	{ id: 'cloud', label: localize('nexus.library.tab.cloud', "Cloud") },
+];
 
 const FILTERS: readonly { readonly id: string; readonly label: string }[] = [
 	{ id: 'all', label: localize('nexus.library.filter.all', "All") },
@@ -71,6 +108,20 @@ const FILTERS: readonly { readonly id: string; readonly label: string }[] = [
 
 const SEARCH_DEBOUNCE_MS = 160;
 export const VARIANTS_HOVER_MS = 220;
+
+/** Past this many, a connected service lists what is worth reading and offers the rest on request. */
+export const MODELS_BEFORE_MORE = 8;
+
+/** Whether a service's card matches what was typed in the search box. */
+export function serviceMatches(service: INexusLibraryService, query: string): boolean {
+	const wanted = query.trim().toLowerCase();
+	if (wanted === '') {
+		return true;
+	}
+	return service.title.toLowerCase().includes(wanted)
+		|| service.id.toLowerCase().includes(wanted)
+		|| service.models.some(model => model.name.toLowerCase().includes(wanted) || model.title.toLowerCase().includes(wanted));
+}
 
 export function pullsLabel(pulls: number): string {
 	const shortened = (scale: number, suffix: string) => `${(pulls / scale).toFixed(1).replace(/\.0$/, '')}${suffix}`;
@@ -93,6 +144,16 @@ export function percentOf(progress: INexusLibraryProgress): number | undefined {
 		return undefined;
 	}
 	return Math.max(0, Math.min(100, Math.round((progress.completed / progress.total) * 100)));
+}
+
+function childrenOf(host: HTMLElement | undefined): HTMLElement[] {
+	const found: HTMLElement[] = [];
+	for (const child of host?.children ?? []) {
+		if (isHTMLElement(child)) {
+			found.push(child);
+		}
+	}
+	return found;
 }
 
 function markFor(family: string, owner: Document): SVGElement {
@@ -126,9 +187,12 @@ export class NexusModelLibrary extends Disposable {
 	private list: HTMLElement | undefined;
 	private noteText: HTMLElement | undefined;
 	private search: HTMLInputElement | undefined;
+	private tabBar: HTMLElement | undefined;
 	private filterBar: HTMLElement | undefined;
 	private busy: HTMLElement | undefined;
 	private readonly whileOpen = this._register(new DisposableStore());
+	/** Torn down and rebuilt with the list on every draw, unlike the listeners on the chrome. */
+	private readonly whileDrawn = this._register(new DisposableStore());
 	private readonly sides = new Map<string, HTMLElement>();
 	private readonly sizeRows = new Map<string, HTMLElement>();
 	private readonly asking = new Set<string>();
@@ -136,6 +200,19 @@ export class NexusModelLibrary extends Disposable {
 	private inList: HTMLElement[] = [];
 	private state: INexusLibraryState | undefined;
 	private filter = 'all';
+	private tab = 'local';
+	/**
+	 * What has been typed into a card but not yet submitted, by service.
+	 *
+	 * The list is rebuilt from scratch whenever the extension pushes a new state, and a state is
+	 * pushed whenever any connection changes - so without this, connecting one service empties the
+	 * key somebody was halfway through pasting into another, with nothing on screen to say why.
+	 */
+	private readonly typed = new Map<string, { key: string; baseUrl: string }>();
+	/** The fields of the drawing on screen, so the caret can be put back into the one it was in. */
+	private readonly fields = new Map<string, HTMLInputElement>();
+	/** Services whose full model list the reader has asked to see. */
+	private readonly expanded = new Set<string>();
 	private searchTimer: number | undefined;
 	private hoverTimer: number | undefined;
 	private hoverWanted: string | undefined;
@@ -161,6 +238,9 @@ export class NexusModelLibrary extends Disposable {
 		const active = container.ownerDocument.activeElement;
 		this.returnFocusTo = isHTMLElement(active) ? active : undefined;
 		this.filter = 'all';
+		this.tab = 'local';
+		this.typed.clear();
+		this.expanded.clear();
 		this.build(container);
 		const state = await this.commandService.executeCommand<INexusLibraryState>('nexusAi.library.opened');
 		if (state && this.block) {
@@ -209,6 +289,8 @@ export class NexusModelLibrary extends Disposable {
 		close.title = localize('nexus.library.close', "Close");
 		close.setAttribute('aria-label', localize('nexus.library.close', "Close"));
 
+		this.tabBar = box.appendChild($('.nexus-library-tabs'));
+		this.tabBar.setAttribute('role', 'tablist');
 		this.filterBar = box.appendChild($('.nexus-library-filters'));
 		this.list = box.appendChild($('.nexus-library-list'));
 
@@ -220,6 +302,7 @@ export class NexusModelLibrary extends Disposable {
 		const reload = foot.appendChild($('button.nexus-library-reload'));
 		reload.textContent = localize('nexus.library.reload', "Refresh");
 
+		this.drawTabs();
 		this.drawFilters();
 
 		this.whileOpen.add(addDisposableListener(close, EventType.CLICK, () => this.hide()));
@@ -238,12 +321,58 @@ export class NexusModelLibrary extends Disposable {
 		search.focus();
 	}
 
+	private drawTabs(): void {
+		const host = this.tabBar;
+		if (!host) {
+			return;
+		}
+		clearNode(host);
+		for (const one of TABS) {
+			const button = host.appendChild($('button.nexus-library-tab'));
+			button.textContent = one.label;
+			button.classList.toggle('checked', one.id === this.tab);
+			button.setAttribute('role', 'tab');
+			button.setAttribute('aria-selected', String(one.id === this.tab));
+			this.whileOpen.add(addDisposableListener(button, EventType.CLICK, () => this.chooseTab(one.id)));
+		}
+	}
+
+	/**
+	 * Moves between the two halves. The search box is shared and its text is not: what was typed to
+	 * narrow two hundred downloadable models means nothing against a dozen services, and leaving it
+	 * in place would open the other tab already filtered down to nothing by a word nobody can see a
+	 * reason for.
+	 */
+	private chooseTab(tab: string): void {
+		if (tab === this.tab) {
+			return;
+		}
+		this.tab = tab;
+		if (this.search) {
+			this.search.value = '';
+			this.search.placeholder = tab === 'cloud'
+				? localize('nexus.library.searchServices', "Search services and models")
+				: localize('nexus.library.search', "Search models");
+		}
+		this.drawTabs();
+		this.drawFilters();
+		// The filter chips belong to the catalogue, so leaving the local tab drops whatever was
+		// narrowed there; coming back starts from All, which is what the tab itself opens on.
+		this.filter = 'all';
+		void this.commandService.executeCommand('nexusAi.library.tab', tab);
+		this.searchNow();
+	}
+
 	private drawFilters(): void {
 		const host = this.filterBar;
 		if (!host) {
 			return;
 		}
+		host.classList.toggle('is-hidden', this.tab !== 'local');
 		clearNode(host);
+		if (this.tab !== 'local') {
+			return;
+		}
 		for (const one of FILTERS) {
 			const button = host.appendChild($('button.nexus-library-filter'));
 			button.textContent = one.label;
@@ -265,7 +394,18 @@ export class NexusModelLibrary extends Disposable {
 		this.searchTimer = window.setTimeout(() => this.searchNow(), SEARCH_DEBOUNCE_MS);
 	}
 
+	/**
+	 * The local tab asks the extension, because narrowing there can reach past what has been fetched
+	 * and go on to ask the site itself. The cloud tab narrows here: it is a dozen cards that are
+	 * already on screen, and a round trip to redraw them would be a round trip for nothing.
+	 */
 	private searchNow(): void {
+		if (this.tab === 'cloud') {
+			if (this.state) {
+				this.draw(this.state);
+			}
+			return;
+		}
 		void this.commandService.executeCommand('nexusAi.library.search', this.search?.value ?? '', this.filter);
 	}
 
@@ -283,7 +423,7 @@ export class NexusModelLibrary extends Disposable {
 		if (!box) {
 			return;
 		}
-		const focusable = [...this.chrome.slice(0, 2), ...this.filterButtons(), ...this.inList, ...this.chrome.slice(2)]
+		const focusable = [...this.chrome.slice(0, 2), ...childrenOf(this.tabBar), ...this.filterButtons(), ...this.inList, ...this.chrome.slice(2)]
 			.filter(one => one.isConnected && !one.hasAttribute('disabled'));
 		if (focusable.length === 0) {
 			return;
@@ -298,13 +438,7 @@ export class NexusModelLibrary extends Disposable {
 	}
 
 	private filterButtons(): HTMLElement[] {
-		const found: HTMLElement[] = [];
-		for (const child of this.filterBar?.children ?? []) {
-			if (isHTMLElement(child)) {
-				found.push(child);
-			}
-		}
-		return found;
+		return childrenOf(this.filterBar);
 	}
 
 	private onListClick(event: MouseEvent): void {
@@ -381,7 +515,9 @@ export class NexusModelLibrary extends Disposable {
 			return;
 		}
 		const owner = this.box.ownerDocument;
-		if (this.search && this.search.value !== state.query && owner.activeElement !== this.search) {
+		// Only on the local tab: `state.query` is what the catalogue was narrowed by, and the cloud
+		// tab's box holds something else entirely, typed here and never sent anywhere.
+		if (this.tab === 'local' && this.search && this.search.value !== state.query && owner.activeElement !== this.search) {
 			this.search.value = state.query;
 		}
 		this.noteText.textContent = state.settled?.error
@@ -396,10 +532,27 @@ export class NexusModelLibrary extends Disposable {
 			}
 		}
 
+		// Where the caret was, before the drawing it was in is thrown away. Any connection changing
+		// redraws every card, so without this, one service finishing connecting takes the focus out
+		// of the field somebody is still typing a key into - and they carry on typing into nothing.
+		const wasFocused = this.focusedField(owner);
+
+		// Everything hung off the previous drawing goes with it. A card carries listeners of its own
+		// - a key field is not a button and cannot be read off a data attribute - and a redraw that
+		// left them behind would leak one set per connection change for as long as the window is up.
+		this.whileDrawn.clear();
 		clearNode(list);
 		this.sides.clear();
 		this.sizeRows.clear();
+		this.fields.clear();
 		this.inList = [];
+		list.classList.toggle('is-cloud', this.tab === 'cloud');
+
+		if (this.tab === 'cloud') {
+			this.drawServices(state, owner);
+			this.restoreField(wasFocused);
+			return;
+		}
 
 		if (state.entries.length === 0) {
 			const empty = list.appendChild($('.nexus-library-empty'));
@@ -414,6 +567,240 @@ export class NexusModelLibrary extends Disposable {
 		for (const entry of state.entries) {
 			list.appendChild(this.card(entry, state, owner));
 		}
+	}
+
+	private drawServices(state: INexusLibraryState, owner: Document): void {
+		const list = this.list;
+		if (!list) {
+			return;
+		}
+		const query = this.search?.value ?? '';
+		const shown = state.services.filter(service => serviceMatches(service, query));
+
+		const preamble = list.appendChild($('.nexus-library-preamble'));
+		preamble.textContent = localize('nexus.library.cloudPreamble',
+			"Nothing here is on until you connect it, and a question only ever leaves this machine for a service you have connected. A key is kept in the system keychain, never in a settings file. A subscription is not kept here at all — the vendor's own signed-in command answers, and Nexus never sees the credential.");
+
+		if (shown.length === 0) {
+			const empty = list.appendChild($('.nexus-library-empty'));
+			empty.textContent = localize('nexus.library.nothing', "Nothing here matches \"{0}\".", query);
+			return;
+		}
+		for (const service of shown) {
+			list.appendChild(this.serviceCard(service, owner));
+		}
+	}
+
+	private serviceCard(service: INexusLibraryService, owner: Document): HTMLElement {
+		const card = $('.nexus-library-card.nexus-library-service');
+		card.setAttribute('data-nexus-service', service.id);
+
+		const markBox = card.appendChild($('.nexus-library-mark-box'));
+		markBox.appendChild(markFor(service.family, owner));
+
+		const main = card.appendChild($('.nexus-library-main'));
+		const heading = main.appendChild($('.nexus-library-name-row'));
+		const name = heading.appendChild($('span.nexus-library-name'));
+		name.textContent = service.title;
+		const kind = heading.appendChild($('span.nexus-library-badge'));
+		kind.textContent = service.kind === 'cli'
+			? localize('nexus.library.kindSubscription', "SUBSCRIPTION")
+			: localize('nexus.library.kindKey', "API KEY");
+		if (service.connected) {
+			const held = heading.appendChild($('span.nexus-library-held'));
+			held.textContent = localize('nexus.library.connected', "Connected");
+		}
+
+		const description = main.appendChild($('p.nexus-library-description'));
+		description.textContent = service.blurb;
+
+		if (service.connected) {
+			this.drawConnected(main, service);
+		} else {
+			this.drawConnectForm(main, service);
+		}
+
+		if (service.error) {
+			const failed = main.appendChild($('p.nexus-library-service-error'));
+			failed.textContent = service.error;
+		}
+
+		const side = card.appendChild($('.nexus-library-side'));
+		this.drawServiceAction(side, service);
+		return card;
+	}
+
+	/** What a connected service offers. Clicking a model is the same `use` the local cards send. */
+	private drawConnected(main: HTMLElement, service: INexusLibraryService): void {
+		if (service.detail) {
+			const detail = main.appendChild($('p.nexus-library-service-detail'));
+			detail.textContent = service.detail;
+		}
+		if (service.models.length === 0) {
+			const none = main.appendChild($('p.nexus-library-service-detail'));
+			none.textContent = localize('nexus.library.noCloudModels', "It answered, but named no models it can answer with.");
+			return;
+		}
+
+		const open = this.expanded.has(service.id);
+		const shown = open ? service.models : service.models.slice(0, MODELS_BEFORE_MORE);
+		const chips = main.appendChild($('.nexus-library-sizes'));
+		for (const model of shown) {
+			const chip = chips.appendChild($('button.nexus-library-size'));
+			chip.classList.toggle('held', model.chosen);
+			chip.textContent = model.context ? `${model.title} · ${model.context}` : model.title;
+			chip.setAttribute('data-nexus-use', model.name);
+			chip.title = model.blurb
+				? localize('nexus.library.useCloudModel', "Answer with {0} — {1}", model.name, model.blurb)
+				: localize('nexus.library.useSize', "Use {0}", model.name);
+			this.inList.push(chip);
+		}
+		if (service.models.length > shown.length || open) {
+			const more = chips.appendChild($<HTMLButtonElement>('button.nexus-library-more'));
+			more.textContent = open
+				? localize('nexus.library.showFewer', "Show fewer")
+				: localize('nexus.library.showAll', "Show all {0}", service.models.length);
+			this.whileDrawn.add(addDisposableListener(more, EventType.CLICK, () => {
+				if (open) {
+					this.expanded.delete(service.id);
+				} else {
+					this.expanded.add(service.id);
+				}
+				if (this.state) {
+					this.draw(this.state);
+				}
+			}));
+			this.inList.push(more);
+		}
+	}
+
+	/**
+	 * How a service is turned on: the fields it wants, in the card itself.
+	 *
+	 * Deliberately not a quick input. This window is a focus trap of its own drawn over a dimmed
+	 * workbench, and a quick pick opening on top of it takes the focus out of the trap and leaves
+	 * the card underneath looking live while it is not. The field belongs where the thing it
+	 * connects is.
+	 */
+	private drawConnectForm(main: HTMLElement, service: INexusLibraryService): void {
+		if (service.kind === 'cli') {
+			const looks = main.appendChild($('p.nexus-library-service-detail'));
+			looks.textContent = localize('nexus.library.looksFor', "Looks for {0} on your PATH and answers through it, using the sign-in it already has.", service.hint);
+			return;
+		}
+
+		const held = this.remembered(service);
+		const form = main.appendChild($('.nexus-library-form'));
+
+		if (service.openBaseUrl) {
+			const address = form.appendChild($('input.nexus-library-field')) as HTMLInputElement;
+			address.type = 'text';
+			address.spellcheck = false;
+			address.value = held.baseUrl || service.baseUrl;
+			address.placeholder = localize('nexus.library.address', "Address");
+			address.setAttribute('aria-label', localize('nexus.library.addressFor', "Address for {0}", service.title));
+			address.setAttribute('data-nexus-field', 'address');
+			this.fields.set(`${service.id}:address`, address);
+			this.whileDrawn.add(addDisposableListener(address, EventType.INPUT, () => {
+				this.remembered(service).baseUrl = address.value;
+			}));
+			this.inList.push(address);
+		}
+
+		const key = form.appendChild($('input.nexus-library-field')) as HTMLInputElement;
+		// A key is a password and is treated as one: never echoed, and never put in the DOM as a
+		// value anything else can read back off the element after the card is redrawn.
+		key.type = 'password';
+		key.spellcheck = false;
+		key.value = held.key;
+		key.placeholder = service.hint || localize('nexus.library.key', "Key");
+		key.setAttribute('aria-label', localize('nexus.library.keyFor', "Key for {0}", service.title));
+		key.setAttribute('data-nexus-field', 'key');
+		this.fields.set(`${service.id}:key`, key);
+		this.whileDrawn.add(addDisposableListener(key, EventType.INPUT, () => {
+			this.remembered(service).key = key.value;
+		}));
+		this.whileDrawn.add(addStandardDisposableListener(key, EventType.KEY_DOWN, event => {
+			if (event.equals(KeyCode.Enter)) {
+				event.preventDefault();
+				this.connect(service);
+			}
+		}));
+		this.inList.push(key);
+
+		if (service.where) {
+			const where = main.appendChild($('p.nexus-library-service-detail'));
+			where.textContent = localize('nexus.library.getKey', "Keys are at {0}", service.where);
+		}
+	}
+
+	private drawServiceAction(side: HTMLElement, service: INexusLibraryService): void {
+		clearNode(side);
+		if (service.busy) {
+			const bar = side.appendChild($('.nexus-library-bar.indeterminate'));
+			bar.appendChild($('.nexus-library-bar-fill'));
+			const status = side.appendChild($('span.nexus-library-status'));
+			status.textContent = localize('nexus.library.connecting', "Connecting…");
+			return;
+		}
+
+		const action = side.appendChild($<HTMLButtonElement>(service.connected ? 'button.nexus-library-secondary' : 'button.nexus-library-primary'));
+		action.textContent = service.connected
+			? localize('nexus.library.disconnect', "Disconnect")
+			: localize('nexus.library.connect', "Connect");
+		action.title = service.connected
+			? localize('nexus.library.disconnectFrom', "Stop answering with {0}", service.title)
+			: localize('nexus.library.connectTo', "Connect {0}", service.title);
+		this.whileDrawn.add(addDisposableListener(action, EventType.CLICK, () => {
+			if (service.connected) {
+				this.typed.delete(service.id);
+				this.expanded.delete(service.id);
+				void this.commandService.executeCommand('nexusAi.library.disconnect', service.id);
+			} else {
+				this.connect(service);
+			}
+		}));
+		this.inList.push(action);
+	}
+
+	private connect(service: INexusLibraryService): void {
+		const held = this.remembered(service);
+		void this.commandService.executeCommand('nexusAi.library.connect', service.id, held.key, held.baseUrl || service.baseUrl);
+	}
+
+	/**
+	 * Which card's field has the caret, and where in it, or nothing where the caret is elsewhere.
+	 *
+	 * Found by identity against the fields this drawing made, rather than by searching the tree for
+	 * them: the elements are already in hand at the moment they are built, and a selector written
+	 * out here is a second description of the markup that can quietly stop matching it.
+	 */
+	private focusedField(owner: Document): { which: string; caret: number } | undefined {
+		const active = owner.activeElement;
+		for (const [which, field] of this.fields) {
+			if (field === active) {
+				return { which, caret: field.selectionStart ?? 0 };
+			}
+		}
+		return undefined;
+	}
+
+	private restoreField(was: { which: string; caret: number } | undefined): void {
+		const found = was && this.fields.get(was.which);
+		if (!found) {
+			return;
+		}
+		found.focus();
+		found.setSelectionRange(was.caret, was.caret);
+	}
+
+	private remembered(service: INexusLibraryService): { key: string; baseUrl: string } {
+		let held = this.typed.get(service.id);
+		if (!held) {
+			held = { key: '', baseUrl: '' };
+			this.typed.set(service.id, held);
+		}
+		return held;
 	}
 
 	private card(entry: INexusLibraryEntry, state: INexusLibraryState, owner: Document): HTMLElement {
@@ -531,9 +918,15 @@ export class NexusModelLibrary extends Disposable {
 			this.hoverTimer = undefined;
 		}
 		this.whileOpen.clear();
+		this.whileDrawn.clear();
 		this.sides.clear();
 		this.sizeRows.clear();
 		this.asking.clear();
+		// A key typed but never submitted goes when the window does. It was never stored anywhere,
+		// and keeping it in memory past the window that asked for it buys nothing worth the risk.
+		this.typed.clear();
+		this.expanded.clear();
+		this.fields.clear();
 		this.chrome = [];
 		this.inList = [];
 		this.hoverWanted = undefined;
@@ -544,6 +937,7 @@ export class NexusModelLibrary extends Disposable {
 		this.noteText = undefined;
 		this.busy = undefined;
 		this.search = undefined;
+		this.tabBar = undefined;
 		this.filterBar = undefined;
 		this.state = undefined;
 		this.returnFocusTo?.focus();
