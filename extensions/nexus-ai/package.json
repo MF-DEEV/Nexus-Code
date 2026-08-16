@@ -1,7 +1,7 @@
 {
   "name": "nexus-ai",
   "displayName": "Nexus AI",
-  "description": "Local-first AI assistant powered by your own models (Ollama).",
+  "description": "Local-first AI assistant powered by your own models (Ollama), or by a service you connect yourself.",
   "version": "0.1.0",
   "publisher": "nexus-code",
   "license": "MIT",

@@ -21,6 +21,14 @@ export interface ModelInfo {
 	readonly quantisation?: string;
 	/** How many tokens the model can hold at once, where the backend says. */
 	readonly contextTokens?: number;
+	/**
+	 * True for a model that answers somewhere else. Nothing routes on this - the router reads the
+	 * name - but a question leaving the machine is the one thing about a model a person must be able
+	 * to see before they ask it, so it is carried rather than inferred from the name in the panel.
+	 */
+	readonly remote?: boolean;
+	/** What answers it, as the reader connected it: `Anthropic`, `Claude Code CLI`. */
+	readonly via?: string;
 }
 
 export interface PullProgress {

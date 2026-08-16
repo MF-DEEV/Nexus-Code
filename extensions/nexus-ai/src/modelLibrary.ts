@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { CloudConnections } from './cloudConnections';
 import { CatalogAnswer, ModelCatalog } from './modelCatalog';
 import { InstallProgress, InstallSettled, ModelInstaller } from './modelInstaller';
 import { CatalogFilter, CatalogVariant } from './pure/catalog';
-import { libraryState, LibraryState } from './pure/library';
+import { libraryState, LibraryState, LibraryTab } from './pure/library';
 import { ModelProvider } from './providers/modelProvider';
 
 const OPEN_IN_EDITOR = 'nexus.modelLibrary.open';
@@ -31,6 +32,7 @@ export class ModelLibrary {
 	private showing = false;
 	private query = '';
 	private filter: CatalogFilter = 'all';
+	private tab: LibraryTab = 'local';
 	private pulling: InstallProgress | undefined;
 	private settled: InstallSettled | undefined;
 	private progressAt = 0;
@@ -40,6 +42,7 @@ export class ModelLibrary {
 		private readonly catalog: ModelCatalog,
 		private readonly installer: ModelInstaller,
 		private readonly provider: ModelProvider,
+		private readonly connections: CloudConnections,
 		private readonly chat: ChatSurface,
 	) { }
 
@@ -54,6 +57,12 @@ export class ModelLibrary {
 			vscode.commands.registerCommand('nexusAi.library.cancel', () => this.installer.cancel()),
 			vscode.commands.registerCommand('nexusAi.library.use', (model: string) => this.chat.choose(model)),
 			vscode.commands.registerCommand('nexusAi.library.reload', () => this.load(true)),
+			vscode.commands.registerCommand('nexusAi.library.tab', (tab: LibraryTab) => this.showTab(tab)),
+			vscode.commands.registerCommand('nexusAi.library.connect', (service: string, key: string, baseUrl: string) => this.connect(service, key, baseUrl)),
+			vscode.commands.registerCommand('nexusAi.library.disconnect', (service: string) => this.disconnect(service)),
+			// A connection turning on or off changes what the panel can answer with, not just what
+			// this window draws, so the card and the picker are refreshed from the one event.
+			this.connections.onChanged(() => { this.push(); void this.chat.refresh(); }),
 			this.installer.onProgress(progress => this.progressed(progress)),
 			this.installer.onSettled(settled => void this.installSettled(settled)),
 		];
@@ -67,6 +76,7 @@ export class ModelLibrary {
 		this.showing = true;
 		this.query = '';
 		this.filter = 'all';
+		this.tab = 'local';
 		this.settled = undefined;
 		this.pulling = this.installer.pulling ? { model: this.installer.pulling, status: 'downloading' } : undefined;
 		if (this.answer.entries.length === 0) {
@@ -117,6 +127,25 @@ export class ModelLibrary {
 		this.push();
 	}
 
+	private showTab(tab: LibraryTab): void {
+		this.tab = tab === 'cloud' ? 'cloud' : 'local';
+		this.push();
+	}
+
+	/**
+	 * Connecting is slow - it is a round trip to somewhere else, or a process being started - and
+	 * `CloudConnections` says so both at the start and at the end through `onChanged`, which is what
+	 * redraws the card. Nothing is awaited here: holding the command open would hold the workbench's
+	 * command service open with it, and the card is already showing that it is working.
+	 */
+	private connect(service: string, key: string, baseUrl: string): void {
+		void this.connections.connect(service, key, baseUrl);
+	}
+
+	private disconnect(service: string): void {
+		void this.connections.disconnect(service);
+	}
+
 	private async loadVariants(name: string): Promise<void> {
 		if (this.variantsByName.has(name)) {
 			return;
@@ -154,8 +183,10 @@ export class ModelLibrary {
 			loading: this.loading || this.searching,
 			query: this.query,
 			filter: this.filter,
+			tab: this.tab,
 			installed: this.installedNames,
 			variants: this.variantsByName,
+			connections: this.connections.states(),
 			chosen: this.chat.chosen,
 			pulling: this.pulling,
 			settled: this.settled,

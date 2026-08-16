@@ -1,0 +1,317 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// The connected services: what is on, what it can answer with, and what answers it.
+//
+// Where the secrets live is the one decision in this file worth arguing about, and it is settled:
+// `context.secrets`, which is the OS keychain, and never a setting. A key in settings.json is a key
+// in a file that gets opened in front of a screen share, committed by a Settings Sync, and read by
+// every extension on the machine. Nothing here ever writes a key anywhere else, and nothing here
+// ever puts one in a log or an error message.
+//
+// A subscription connection holds no secret at all: the vendor's CLI is already signed in and keeps
+// its own credential wherever it keeps it. All that is stored for those is that the reader turned
+// it on.
+
+import * as vscode from 'vscode';
+import { spawn } from 'child_process';
+import { baseUrlFor, CLOUD_SERVICES, CloudConnectionState, CloudModel, CloudService, mergeModels, qualify, serviceOf } from './pure/cloud';
+import { AnthropicProvider } from './providers/anthropicProvider';
+import { CliOutcome, CliProvider, RunCommand } from './providers/cliProvider';
+import { ModelInfo, ModelProvider } from './providers/modelProvider';
+import { OpenAiProvider } from './providers/openAiProvider';
+import { CloudBackends } from './providers/modelRouter';
+
+/** Where the connections themselves are remembered. The keys are not here; only that there are keys. */
+const CONNECTIONS = 'nexusAi.cloud.connections';
+
+/** One secret per service, under its own name, so disconnecting one cannot take another's with it. */
+function secretKey(service: string): string {
+	return `nexusAi.cloud.${service}`;
+}
+
+/** What is remembered about a connection between sessions. Note the absence of a credential. */
+interface StoredConnection {
+	readonly baseUrl?: string;
+	/** What the backend said it could answer with, at connect time. Empty for a command service. */
+	readonly models?: readonly string[];
+}
+
+/**
+ * Everything that can be spawned must survive being spelled with a space, and nothing here ever is.
+ * Enforced rather than assumed because a command service is reached through the platform shell on
+ * Windows - a `.cmd` shim cannot be spawned without one - and an argument carrying a shell
+ * metacharacter there is not a bad argument, it is a second command.
+ */
+const SAFE_ARGUMENT = /^[\w.:@,+=/\\-]*$/;
+
+/** Runs a command and reports its output a line at a time. The one place a process is started. */
+export const runCommand: RunCommand = (command, args, stdin, signal, onLine) => {
+	return new Promise<CliOutcome>(resolve => {
+		if (!SAFE_ARGUMENT.test(command) || args.some(one => !SAFE_ARGUMENT.test(one))) {
+			resolve({ code: null, failed: 'that command was refused for containing something that is not part of a command' });
+			return;
+		}
+		let child;
+		try {
+			child = spawn(command, [...args], {
+				// A `.cmd` shim is what npm installs these as on Windows, and Node will not spawn one
+				// without a shell. The arguments are checked above precisely because of this line.
+				shell: process.platform === 'win32',
+				windowsHide: true,
+				signal,
+			});
+		} catch (error) {
+			resolve({ code: null, failed: error instanceof Error ? error.message : String(error) });
+			return;
+		}
+
+		const partial = { out: '', err: '' };
+		const take = (stream: 'out' | 'err') => (chunk: Buffer | string) => {
+			partial[stream] += String(chunk);
+			let at = partial[stream].indexOf('\n');
+			while (at >= 0) {
+				onLine({ stream, line: partial[stream].slice(0, at).replace(/\r$/, '') });
+				partial[stream] = partial[stream].slice(at + 1);
+				at = partial[stream].indexOf('\n');
+			}
+		};
+		child.stdout?.on('data', take('out'));
+		child.stderr?.on('data', take('err'));
+
+		let settled = false;
+		const finish = (outcome: CliOutcome) => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			// A tool that printed its last line without a newline has still printed it, and for a
+			// one-line answer that is the whole answer.
+			for (const stream of ['out', 'err'] as const) {
+				if (partial[stream]) {
+					onLine({ stream, line: partial[stream] });
+					partial[stream] = '';
+				}
+			}
+			resolve(outcome);
+		};
+
+		child.on('error', error => finish({
+			code: null,
+			// An abort is the reader pressing Stop, which is not a failure to start.
+			failed: signal.aborted ? undefined : (error instanceof Error ? error.message : String(error)),
+		}));
+		child.on('close', code => finish({ code }));
+
+		if (child.stdin) {
+			// EPIPE where the tool exited before reading its input: it has already decided, and the
+			// close handler above is about to say what it decided.
+			child.stdin.on('error', () => { });
+			child.stdin.end(stdin);
+		}
+	});
+};
+
+export class CloudConnections implements CloudBackends {
+
+	private readonly providers = new Map<string, ModelProvider>();
+	private readonly keys = new Map<string, string>();
+	private readonly listed = new Map<string, readonly string[]>();
+	private readonly errors = new Map<string, string>();
+	private readonly details = new Map<string, string>();
+	private readonly working = new Set<string>();
+	private readonly changed = new vscode.EventEmitter<void>();
+	/** Settles once `restore` has finished. Awaited by anything that asks what can answer. */
+	private restored: Promise<void> = Promise.resolve();
+
+	readonly onChanged = this.changed.event;
+
+	constructor(
+		private readonly context: vscode.ExtensionContext,
+		private readonly fetchImpl: typeof fetch = fetch,
+		private readonly run: RunCommand = runCommand,
+	) { }
+
+	dispose(): void {
+		this.changed.dispose();
+	}
+
+	/**
+	 * Puts back what was connected last time. The key comes out of the keychain here and is held in
+	 * memory for the life of the window, because a provider is asked for it on every request and
+	 * reading the keychain per request would be both slow and pointless.
+	 */
+	restore(): Promise<void> {
+		this.restored = this.putBack();
+		return this.restored;
+	}
+
+	/** Settles once what was connected last time is connected again. */
+	ready(): Promise<void> {
+		return this.restored;
+	}
+
+	private async putBack(): Promise<void> {
+		const stored = this.stored();
+		for (const [service, connection] of Object.entries(stored)) {
+			const definition = serviceOf(service);
+			if (!definition) {
+				continue;
+			}
+			if (definition.kind === 'key') {
+				this.keys.set(service, await this.context.secrets.get(secretKey(service)) ?? '');
+			}
+			this.listed.set(service, connection.models ?? []);
+			this.providers.set(service, this.build(definition, connection.baseUrl));
+		}
+		if (this.providers.size > 0) {
+			this.changed.fire();
+		}
+	}
+
+	/**
+	 * Turns a service on, having first proved it works.
+	 *
+	 * Nothing is written down until the backend has answered: a card that says Connected over a key
+	 * with a typo in it is worse than one that says nothing, because the failure then arrives
+	 * disguised as the model being unable to answer a question.
+	 */
+	async connect(service: string, key: string, baseUrl: string | undefined): Promise<void> {
+		const definition = serviceOf(service);
+		if (!definition || this.working.has(service)) {
+			return;
+		}
+		this.working.add(service);
+		this.errors.delete(service);
+		this.changed.fire();
+
+		try {
+			if (definition.kind === 'key') {
+				this.keys.set(service, key);
+			}
+			const provider = this.build(definition, baseUrl);
+			const status = await provider.status();
+			if (!status.available) {
+				this.keys.delete(service);
+				this.errors.set(service, status.error ?? 'It did not answer.');
+				return;
+			}
+
+			// The backend's own list, so the card offers what this account can actually reach rather
+			// than what this file guessed when it was written.
+			let live: string[] = [];
+			try {
+				live = (await provider.listModels()).map(one => one.name);
+			} catch {
+				// It answered `status` and then would not list. The curated list stands; a service
+				// that cannot enumerate is not a service that cannot answer.
+			}
+
+			if (definition.kind === 'key') {
+				await this.context.secrets.store(secretKey(service), key);
+			}
+			this.listed.set(service, live);
+			this.providers.set(service, provider);
+			this.details.set(service, status.version ?? status.baseUrl);
+			await this.remember(service, { baseUrl, models: live });
+		} catch (error) {
+			this.keys.delete(service);
+			this.errors.set(service, error instanceof Error ? error.message : String(error));
+		} finally {
+			this.working.delete(service);
+			this.changed.fire();
+		}
+	}
+
+	/** Turns one off and forgets its key. The other connections are untouched. */
+	async disconnect(service: string): Promise<void> {
+		this.providers.delete(service);
+		this.keys.delete(service);
+		this.listed.delete(service);
+		this.errors.delete(service);
+		this.details.delete(service);
+		await this.context.secrets.delete(secretKey(service));
+		const stored = { ...this.stored() };
+		delete stored[service];
+		await this.context.globalState.update(CONNECTIONS, stored);
+		this.changed.fire();
+	}
+
+	providerFor(service: string): ModelProvider | undefined {
+		return this.providers.get(service);
+	}
+
+	/**
+	 * Every model that can be reached right now, named the way the router splits them.
+	 *
+	 * `family` is carried rather than left to be read off the name, because these names are the
+	 * vendors' stable aliases where they publish them - `sonnet`, `opus` - and nothing in the string
+	 * `sonnet` says Anthropic. It is the fallback `faceOf` reaches for when the name says nothing.
+	 */
+	models(): readonly ModelInfo[] {
+		const found: ModelInfo[] = [];
+		for (const service of CLOUD_SERVICES) {
+			if (!this.providers.has(service.id)) {
+				continue;
+			}
+			for (const model of this.modelsOf(service)) {
+				found.push({
+					name: qualify(service.id, model.id),
+					family: service.family,
+					contextTokens: model.contextTokens,
+					remote: true,
+					via: service.title,
+				});
+			}
+		}
+		return found;
+	}
+
+	/** What each card should say. Every service, connected or not - the card is how you connect it. */
+	states(): readonly CloudConnectionState[] {
+		const stored = this.stored();
+		return CLOUD_SERVICES.map(service => {
+			const on = this.providers.has(service.id);
+			return {
+				service: service.id,
+				connected: on,
+				busy: this.working.has(service.id),
+				// What connecting measured, where this window is the one that connected it. A window
+				// that only put the connection back has measured nothing, and says the next most
+				// useful true thing rather than a version it would have to start a process to learn
+				// - or an empty line where the card said something before the restart.
+				detail: this.details.get(service.id)
+					?? (on ? (service.kind === 'cli' ? service.command : baseUrlFor(service, stored[service.id]?.baseUrl)) : ''),
+				error: this.errors.get(service.id) ?? '',
+				baseUrl: baseUrlFor(service, stored[service.id]?.baseUrl),
+				models: on ? this.modelsOf(service) : service.models,
+			};
+		});
+	}
+
+	private modelsOf(service: CloudService): readonly CloudModel[] {
+		return mergeModels(service.models, this.listed.get(service.id) ?? []);
+	}
+
+	private stored(): Record<string, StoredConnection> {
+		return this.context.globalState.get<Record<string, StoredConnection>>(CONNECTIONS, {});
+	}
+
+	private async remember(service: string, connection: StoredConnection): Promise<void> {
+		await this.context.globalState.update(CONNECTIONS, { ...this.stored(), [service]: connection });
+	}
+
+	private build(service: CloudService, baseUrl: string | undefined): ModelProvider {
+		const url = baseUrlFor(service, baseUrl);
+		switch (service.wire) {
+			case 'anthropic':
+				return new AnthropicProvider(service.title, () => this.keys.get(service.id) ?? '', () => url, this.fetchImpl);
+			case 'openai':
+				return new OpenAiProvider(service.id, service.title, () => this.keys.get(service.id) ?? '', () => url, this.fetchImpl);
+			default:
+				return new CliProvider(service.id, service.title, service.wire, service.command, this.run);
+		}
+	}
+}

@@ -7,34 +7,47 @@
 
 import * as vscode from 'vscode';
 import { ChatViewProvider } from './chatViewProvider';
+import { CloudConnections } from './cloudConnections';
 import { filterGraphFromDescription, resolveModel } from './filterCommand';
 import { ChangeTarget, changeFunction } from './changeFunctionCommand';
 import { mapFileIntoNodes } from './mapFileCommand';
 import { ModelCatalog } from './modelCatalog';
 import { ModelInstaller } from './modelInstaller';
 import { ModelLibrary } from './modelLibrary';
+import { ModelRouter } from './providers/modelRouter';
 import { OllamaProvider } from './providers/ollamaProvider';
 
 export function activate(context: vscode.ExtensionContext): void {
-	const provider = new OllamaProvider(
+	// The local backend, and the only one that exists until somebody connects another by hand.
+	const local = new OllamaProvider(
 		() => vscode.workspace.getConfiguration('nexusAi').get<string>('ollama.baseUrl', 'http://localhost:11434'),
 		fetch,
 	);
-	const installer = new ModelInstaller(provider);
+	const connections = new CloudConnections(context);
+	// What the rest of the extension talks to. It routes on the model's name and nothing else, so
+	// every caller goes on asking one provider about one model exactly as it did before.
+	const provider = new ModelRouter(local, connections);
+	// Installing is downloading, and only the local backend downloads anything.
+	const installer = new ModelInstaller(local);
 	const catalog = new ModelCatalog(
 		context.globalState,
 		() => vscode.workspace.getConfiguration('nexusAi').get<boolean>('models.browseOnline', true),
 	);
 	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4));
-	const library = new ModelLibrary(catalog, installer, provider, {
+	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
 		choose: model => chatView.chooseModel(model),
 		refresh: () => chatView.refreshModels(),
 	});
 	const inline = chatView.inlineReview;
 
+	// What was connected last time, put back. Not awaited: activation must not wait on a keychain,
+	// and `onChanged` redraws whatever is on screen once it has.
+	void connections.restore();
+
 	context.subscriptions.push(
 		installer,
+		connections,
 		...library.register(),
 		// How the editor says a change was accepted or rejected in the file, so the card in the
 		// panel stops offering something that has already been decided.

@@ -700,7 +700,7 @@
 			if (tag) {
 				modelButton.append(text('model-tag', tag));
 			}
-			modelButton.title = [face.name, face.purpose, face.parameters, face.quantisation, face.size, face.context && `${face.context} context`]
+			modelButton.title = [face.name, face.remote ? face.via : face.purpose, face.parameters, face.quantisation, face.size, face.context && `${face.context} context`]
 				.filter(Boolean).join(' · ');
 		}
 		modelButton.append(glyph('chevron'));
@@ -732,7 +732,9 @@
 			const main = document.createElement('div');
 			main.className = 'model-main';
 			main.append(text('model-title', model.title + (model.tag && model.tag !== 'latest' ? `:${model.tag}` : '')));
-			const meta = [model.chats ? model.purpose : 'embeddings only', model.parameters, model.quantisation, model.size, model.context && `${model.context} context`].filter(Boolean);
+			// Where a model answers is said first and in full, never abbreviated to an icon: it is
+			// the one thing about a model that decides whether the question leaves this machine.
+			const meta = [model.remote ? model.via : (model.chats ? model.purpose : 'embeddings only'), model.parameters, model.quantisation, model.size, model.context && `${model.context} context`].filter(Boolean);
 			main.append(text('model-meta', meta.join(' · ')));
 			button.append(main);
 

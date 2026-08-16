@@ -22,8 +22,10 @@ function input(over: Partial<LibraryInput> = {}): LibraryInput {
 		loading: false,
 		query: '',
 		filter: 'all',
+		tab: 'local',
 		installed: [],
 		variants: new Map<string, readonly CatalogVariant[]>(),
+		connections: [],
 		chosen: '',
 		...over,
 	};

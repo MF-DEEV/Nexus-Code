@@ -1,0 +1,154 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as assert from 'assert';
+import { baseUrlFor, checkCredential, CLOUD_SERVICES, mergeModels, qualify, serviceOf, splitModel } from '../cloud';
+import { faceOf, MAKERS } from '../models';
+
+function service(id: string) {
+	const found = serviceOf(id);
+	assert.ok(found, `${id} is not in the catalogue`);
+	return found;
+}
+
+suite('Nexus AI - the services a question can be sent to', () => {
+
+	// Nothing routes on anything but the name, so a duplicate id is two services quietly answering
+	// as one - and the second one is unreachable, with nothing anywhere saying so.
+	test('every service is named once and reached one way', () => {
+		const ids = CLOUD_SERVICES.map(one => one.id);
+
+		assert.deepStrictEqual({
+			duplicated: ids.filter((id, at) => ids.indexOf(id) !== at),
+			keysWithoutAnAddress: CLOUD_SERVICES.filter(one => one.kind === 'key' && !one.baseUrl && !one.openBaseUrl).map(one => one.id),
+			commandsWithoutACommand: CLOUD_SERVICES.filter(one => one.kind === 'cli' && !one.command).map(one => one.id),
+			commandsHoldingAKey: CLOUD_SERVICES.filter(one => one.kind === 'cli' && (one.keyHint || one.baseUrl)).map(one => one.id),
+		}, {
+			duplicated: [],
+			keysWithoutAnAddress: [],
+			commandsWithoutACommand: [],
+			commandsHoldingAKey: [],
+		});
+	});
+
+	// The mark on a card is looked up by family, and a family nobody drew falls back to the shape
+	// that means "some model" - which on a card headed Anthropic reads as a bug, because it is one.
+	test('every service is drawn with a mark that exists', () => {
+		assert.deepStrictEqual(
+			CLOUD_SERVICES.filter(one => one.family && !MAKERS.includes(one.family)).map(one => one.id),
+			[]);
+	});
+
+	// A model is named `service/model` everywhere outside the provider that answers it. Splitting on
+	// a slash alone would catch Ollama's own names, which is why only known services count.
+	test('a qualified name splits back into the service and the model', () => {
+		assert.deepStrictEqual({
+			anthropic: splitModel(qualify('anthropic', 'claude-opus-5')),
+			nested: splitModel(qualify('openrouter', 'anthropic/claude-sonnet-4.5')),
+			ollamaPlain: splitModel('qwen2.5-coder:7b'),
+			ollamaFromHuggingFace: splitModel('hf.co/bartowski/Qwen2.5-7B-GGUF:Q4_K_M'),
+			unknownService: splitModel('someone-else/whatever'),
+			emptyModel: splitModel('anthropic/'),
+			leadingSlash: splitModel('/claude-opus-5'),
+		}, {
+			anthropic: { service: 'anthropic', model: 'claude-opus-5' },
+			nested: { service: 'openrouter', model: 'anthropic/claude-sonnet-4.5' },
+			ollamaPlain: undefined,
+			ollamaFromHuggingFace: undefined,
+			unknownService: undefined,
+			emptyModel: undefined,
+			leadingSlash: undefined,
+		});
+	});
+
+	// The panel reads a maker off the model's name and falls back to what the backend said. These
+	// names have to survive that: `claude-cli/sonnet` says nothing on its own, and gets its mark
+	// from the family the connection carries.
+	test('a remote model still reads as whoever made it', () => {
+		const read = (name: string, family?: string) => faceOf({ name, family }).family;
+
+		assert.deepStrictEqual({
+			anthropic: read(qualify('anthropic', 'claude-opus-5')),
+			openai: read(qualify('openai', 'gpt-5.1-codex')),
+			throughOpenRouter: read(qualify('openrouter', 'anthropic/claude-sonnet-4.5'), 'openrouter'),
+			aliasNeedsTheFamily: read(qualify('claude-cli', 'sonnet'), 'anthropic'),
+			aliasWithoutOne: read(qualify('claude-cli', 'sonnet')),
+		}, {
+			anthropic: 'anthropic',
+			openai: 'openai',
+			// Whose model it is, not whose bill it went through: the name says Anthropic and the
+			// name is what the reader is looking at.
+			throughOpenRouter: 'anthropic',
+			aliasNeedsTheFamily: 'anthropic',
+			aliasWithoutOne: 'sonnet',
+		});
+	});
+
+	// A curated model the backend does not offer is a button that produces an error when pressed.
+	test('the offered list is the curated order, then whatever else the backend named', () => {
+		const curated = [
+			{ id: 'a', title: 'A', blurb: '' },
+			{ id: 'b', title: 'B', blurb: '' },
+		];
+
+		assert.deepStrictEqual({
+			bothOffered: mergeModels(curated, ['b', 'a']).map(one => one.id),
+			oneRetired: mergeModels(curated, ['a', 'zebra']).map(one => one.id),
+			titlesKept: mergeModels(curated, ['a', 'zebra']).map(one => one.title),
+			nothingLive: mergeModels(curated, []).map(one => one.id),
+			nothingCurated: mergeModels([], ['zebra', 'apple']).map(one => one.id),
+		}, {
+			bothOffered: ['a', 'b'],
+			oneRetired: ['a', 'zebra'],
+			titlesKept: ['A', 'zebra'],
+			nothingLive: ['a', 'b'],
+			nothingCurated: ['apple', 'zebra'],
+		});
+	});
+
+	// Shallow on purpose - whether a key works is the backend's word, not this file's. What is
+	// refused here is only what cannot possibly work, and a wrongly refused key is a dead end.
+	test('a credential is only refused for what cannot work', () => {
+		const anthropic = service('anthropic');
+		const custom = service('custom');
+		const cli = service('claude-cli');
+
+		assert.deepStrictEqual({
+			ordinary: checkCredential(anthropic, 'sk-ant-whatever', ''),
+			// Nothing here knows what an Anthropic key looks like this year, and guessing wrong
+			// locks somebody out of a key that would have worked.
+			unfamiliarShape: checkCredential(anthropic, 'whatever-shape-this-is', ''),
+			empty: checkCredential(anthropic, '', ''),
+			pastedWithCompany: checkCredential(anthropic, 'sk-ant-abc def', ''),
+			commandWantsNothing: checkCredential(cli, '', ''),
+			customWithoutAnAddress: checkCredential(custom, 'k', ''),
+			customWithoutAKey: checkCredential(custom, '', 'http://localhost:1234/v1'),
+			notAUrl: checkCredential(custom, 'k', 'localhost:1234'),
+		}, {
+			ordinary: '',
+			unfamiliarShape: '',
+			empty: 'Paste a key.',
+			pastedWithCompany: 'That key has a space in it — it was probably copied with something else.',
+			commandWantsNothing: '',
+			customWithoutAnAddress: 'Give it an address to talk to.',
+			customWithoutAKey: '',
+			notAUrl: 'That address does not look like a URL.',
+		});
+	});
+
+	test('an address given by the reader wins, and a trailing slash never doubles one', () => {
+		const anthropic = service('anthropic');
+
+		assert.deepStrictEqual({
+			given: baseUrlFor(anthropic, 'https://gateway.example.com/'),
+			blank: baseUrlFor(anthropic, '   '),
+			absent: baseUrlFor(anthropic, undefined),
+		}, {
+			given: 'https://gateway.example.com',
+			blank: 'https://api.anthropic.com',
+			absent: 'https://api.anthropic.com',
+		});
+	});
+});
