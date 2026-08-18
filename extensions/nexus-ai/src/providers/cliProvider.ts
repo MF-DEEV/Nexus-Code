@@ -105,7 +105,7 @@ export class CliProvider implements ModelProvider {
 	async chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
 		const started = Date.now();
 		const asked = promptFrom(messages, options);
-		const reader = readerFor(this.wire, onToken);
+		const reader = readerFor(this.wire, onToken, options?.onThought);
 		const stderr: string[] = [];
 
 		const outcome = await this.run(this.command, argsFor(this.wire, model), asked.stdin, signal, line => {
@@ -214,12 +214,12 @@ interface Reader {
 	failure(): string;
 }
 
-function readerFor(wire: CloudWire, onToken: (token: string) => void): Reader {
+function readerFor(wire: CloudWire, onToken: (token: string) => void, onThought?: (text: string) => void): Reader {
 	switch (wire) {
 		case 'claudeCli':
-			return claudeReader(onToken);
+			return claudeReader(onToken, onThought);
 		case 'codexCli':
-			return codexReader(onToken);
+			return codexReader(onToken, onThought);
 		default:
 			return plainReader(onToken);
 	}
@@ -240,7 +240,7 @@ function plainReader(onToken: (token: string) => void): Reader {
 
 interface IClaudeEvent {
 	readonly type?: string;
-	readonly event?: { readonly type?: string; readonly delta?: { readonly type?: string; readonly text?: string } };
+	readonly event?: { readonly type?: string; readonly delta?: { readonly type?: string; readonly text?: string; readonly thinking?: string } };
 	readonly message?: { readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }> };
 	readonly result?: unknown;
 	readonly is_error?: boolean;
@@ -256,12 +256,12 @@ interface IClaudeEvent {
  * held back until the end, by which point it is known whether there were.
  *
  * Two things measured against claude 2.1.224 rather than assumed. Thinking arrives on this same
- * stream as `thinking_delta` and is deliberately not passed on: it is not the answer, and the
- * panel would draw it as though it were. And a failed run says so *here*, in a `result` whose
- * `is_error` is set, with stderr left completely empty - so that text is a failure to be raised,
- * never an answer to be shown.
+ * stream as `thinking_delta` and never joins the answer: it goes to `onThought` instead, because a
+ * panel that draws it as the answer shows the model talking to itself. And a failed run says so
+ * *here*, in a `result` whose `is_error` is set, with stderr left completely empty - so that text
+ * is a failure to be raised, never an answer to be shown.
  */
-function claudeReader(onToken: (token: string) => void): Reader {
+function claudeReader(onToken: (token: string) => void, onThought?: (text: string) => void): Reader {
 	const plain = plainReader(onToken);
 	let sawJson = false;
 	let sawDelta = false;
@@ -290,6 +290,10 @@ function claudeReader(onToken: (token: string) => void): Reader {
 				onToken(event.event.delta.text ?? '');
 				return;
 			}
+			if (event.type === 'stream_event' && event.event?.type === 'content_block_delta' && event.event.delta?.type === 'thinking_delta') {
+				onThought?.(event.event.delta.thinking ?? '');
+				return;
+			}
 			if (event.type === 'assistant') {
 				held = (event.message?.content ?? []).filter(part => part.type === 'text').map(part => part.text ?? '').join('') || held;
 				return;
@@ -316,14 +320,14 @@ interface ICodexEvent {
 	readonly type?: string;
 	readonly delta?: string;
 	readonly item?: { readonly type?: string; readonly text?: string };
-	readonly msg?: { readonly type?: string; readonly delta?: string; readonly message?: string };
+	readonly msg?: { readonly type?: string; readonly delta?: string; readonly message?: string; readonly text?: string };
 }
 
 /**
  * Codex's --json. It has printed at least two different event vocabularies across versions, so both
  * are read; as with Claude, deltas win over the finished message where both turn up.
  */
-function codexReader(onToken: (token: string) => void): Reader {
+function codexReader(onToken: (token: string) => void, onThought?: (text: string) => void): Reader {
 	const plain = plainReader(onToken);
 	let sawJson = false;
 	let sawDelta = false;
@@ -355,6 +359,14 @@ function codexReader(onToken: (token: string) => void): Reader {
 			if (event.type === 'item.delta' && event.delta) {
 				sawDelta = true;
 				onToken(event.delta);
+				return;
+			}
+			if (event.msg?.type === 'agent_reasoning_delta' && event.msg.delta) {
+				onThought?.(event.msg.delta);
+				return;
+			}
+			if (event.msg?.type === 'agent_reasoning' && event.msg.text) {
+				onThought?.(event.msg.text);
 				return;
 			}
 			if (event.type === 'error' || event.msg?.type === 'error') {

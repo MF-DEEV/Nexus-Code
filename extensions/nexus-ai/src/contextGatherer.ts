@@ -14,7 +14,7 @@ import * as vscode from 'vscode';
 import { getBlueprintApi } from './blueprintBridge';
 import { getGraphApi } from './graphBridge';
 import { assembleContext, ContextPart, describeCode, describeFunction, describeNeighbourhood } from './pure/context';
-import { mentionsIn } from './pure/mentions';
+import { namesToRead } from './pure/mentions';
 
 /** How the structure is divided up when there is room for all of it. */
 const FUNCTION_SHARE = 0.35;
@@ -47,6 +47,7 @@ export interface GatheredContext {
 	 * difference between an edit that lands and one that quotes lines from nowhere.
 	 */
 	readonly dropped: readonly string[];
+	readonly searched: number;
 }
 
 /** One thing the editor is offering to hand over, named before it is handed over. */
@@ -117,10 +118,10 @@ async function workspacePart(editor: vscode.TextEditor, budget: number): Promise
  * A name that matches nothing contributes nothing, which is the same failure everything else here
  * has. What was read is named on the message afterwards, as always.
  */
-async function mentionedParts(question: string, budget: number): Promise<ContextPart[]> {
-	const names = mentionsIn(question);
+async function mentionedParts(question: string, picked: readonly string[], budget: number): Promise<{ parts: ContextPart[]; searched: number }> {
+	const names = namesToRead(question, picked);
 	if (names.length === 0 || !vscode.workspace.workspaceFolders?.length) {
-		return [];
+		return { parts: [], searched: 0 };
 	}
 
 	const parts: ContextPart[] = [];
@@ -150,7 +151,7 @@ async function mentionedParts(question: string, budget: number): Promise<Context
 			}
 		}
 	}
-	return parts;
+	return { parts, searched: names.length };
 }
 
 /**
@@ -239,13 +240,16 @@ async function functionName(editor: vscode.TextEditor): Promise<string | undefin
  * `wanted` is the set of parts the reader left attached. A part they dropped is not gathered at
  * all, rather than gathered and discarded, so dropping the file is also what makes the message fast.
  */
-export async function gatherContext(budget: number, wanted?: readonly string[], question?: string): Promise<GatheredContext | undefined> {
+export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[]): Promise<GatheredContext | undefined> {
 	const editor = vscode.window.activeTextEditor;
 	const asked = (id: string) => !wanted || wanted.includes(id);
 
 	// First, because it is the file the question is about. It is not one of the chips: a chip is
 	// something the editor offered, and this is something the reader wrote. Nothing to opt into.
-	const named = question ? await mentionedParts(question, Math.floor(budget * MENTION_SHARE)) : [];
+	const mentioned = question || picked?.length
+		? await mentionedParts(question ?? '', picked ?? [], Math.floor(budget * MENTION_SHARE))
+		: { parts: [], searched: 0 };
+	const named = mentioned.parts;
 
 	// Nothing open and nothing named: there is no context, which is different from an empty one.
 	if (!editor) {
@@ -253,7 +257,7 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 			return undefined;
 		}
 		const only = assembleContext(named, budget);
-		return only.text === '' ? undefined : { text: `Context:\n${only.text}`, included: only.included, dropped: only.dropped };
+		return only.text === '' ? undefined : { text: `Context:\n${only.text}`, included: only.included, dropped: only.dropped, searched: mentioned.searched };
 	}
 
 	const selection = editor.selection;
@@ -294,5 +298,5 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	if (assembled.text === '') {
 		return undefined;
 	}
-	return { text: `Context:\n${assembled.text}`, included: assembled.included, dropped: assembled.dropped };
+	return { text: `Context:\n${assembled.text}`, included: assembled.included, dropped: assembled.dropped, searched: mentioned.searched };
 }

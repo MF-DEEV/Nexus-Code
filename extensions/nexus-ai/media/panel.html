@@ -67,8 +67,8 @@
 		<div id="composer-column">
 		<div id="composer">
 			<div id="attachments" hidden></div>
-			<label for="prompt" class="sr-only">Ask your local model</label>
-			<textarea id="prompt" rows="1" placeholder="Ask about this file" spellcheck="false"></textarea>
+			<div id="prompt" contenteditable="true" role="textbox" aria-multiline="true"
+				aria-label="Ask your local model" data-placeholder="Ask about this file" spellcheck="false"></div>
 			<div id="composer-row">
 				<button id="mode" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="What Nexus AI may do with an answer (Shift+Tab)"></button>
 				<button id="model" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="Choose the model that answers"></button>
@@ -82,9 +82,9 @@
 		nothing to say is a live region that is never announced. -->
 		<div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
 
-		<!-- The files in this workspace, offered while somebody is typing @. Choosing one writes its
-		path into the message, and the path is what carries it: the same words that make "in src/a.ts,
-		do X" work when typed by hand. -->
+		<!-- The files in this workspace, offered while somebody is typing @. Choosing one draws it in
+		the message as a pill where it was typed - the path travels on the pill rather than in the
+		text, which is why the composer cannot be a textarea. A path typed by hand still counts. -->
 		<div id="files" hidden role="dialog" aria-label="Files">
 			<ul id="files-list" role="listbox" aria-label="Files in this workspace"></ul>
 			<div id="files-empty" class="quiet" hidden>No file here matches that.</div>

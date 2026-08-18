@@ -62,6 +62,22 @@ export function mentionsIn(text: string): string[] {
 	return found;
 }
 
+export function namesToRead(question: string, picked: readonly string[] = []): string[] {
+	const found: string[] = [];
+	for (const one of picked) {
+		const normal = one.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+		if (normal && !found.includes(normal)) {
+			found.push(normal);
+		}
+	}
+	for (const one of mentionsIn(question)) {
+		if (!found.includes(one) && !found.some(already => already.endsWith(`/${one}`))) {
+			found.push(one);
+		}
+	}
+	return found.slice(0, MOST + picked.length);
+}
+
 /** Trims what a sentence puts around a path: quotes, brackets, and the full stop that ended it. */
 function clean(written: string): string | undefined {
 	let out = written.replace(/^[`'"([{<]+/, '').replace(/[`'"),.\]}>;:]+$/, '');

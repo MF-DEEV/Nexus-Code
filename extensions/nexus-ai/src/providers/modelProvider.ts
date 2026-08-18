@@ -81,6 +81,7 @@ export interface CompletionOptions {
 	 */
 	readonly maxTokens?: number;
 	readonly timeoutMs?: number;
+	readonly onThought?: (text: string) => void;
 }
 
 export interface ModelProvider {
