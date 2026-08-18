@@ -76,11 +76,20 @@ function shorten(text: string): string {
 	return single.length > 48 ? `${single.slice(0, 45)}...` : single;
 }
 
-/** The node whose statement covers a line, preferring the innermost where several do. */
-function nodeAt(blueprint: BlueprintDto, line: number): BlueprintNodeDto | undefined {
+/** Every node covering a line, innermost first. A line holds one statement and its expressions. */
+function nodesAt(blueprint: BlueprintDto, line: number): BlueprintNodeDto[] {
 	return blueprint.nodes
 		.filter(node => node.kind !== 'entry' && node.startLine <= line && line <= node.endLine)
-		.sort((a, b) => (a.endLine - a.startLine) - (b.endLine - b.startLine))[0];
+		.sort((a, b) => (a.endLine - a.startLine) - (b.endLine - b.startLine));
+}
+
+/**
+ * The statement on a line. The innermost node there is usually an expression inside it - an
+ * operator, a nested call - and those are not lines: commenting on one, removing it or moving
+ * something after it are all refused further down, so asking for one here only loses the change.
+ */
+function nodeAt(blueprint: BlueprintDto, line: number): BlueprintNodeDto | undefined {
+	return nodesAt(blueprint, line).find(node => !node.value);
 }
 
 /**
@@ -136,14 +145,19 @@ export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution
 					complain('did not say which value to change');
 					break;
 				}
-				// The model names the expression it can see; the pin is found here. A name that
-				// matches nothing on that statement is a change to nowhere, so it is refused.
-				const pin = node.values.find(value => value.text === find)
-					?? node.values.find(value => value.text.trim() === find);
-				if (!pin) {
+				// The model names the expression it can see; which node holds it is found here. It
+				// is looked for innermost first, because an operand belongs to the operator that
+				// reads it rather than to the whole statement that operator sits in. A name that
+				// matches nothing on the line is a change to nowhere, so it is refused.
+				const on = nodesAt(blueprint, line);
+				const holder = on.find(candidate => candidate.values.some(value => value.text === find))
+					?? on.find(candidate => candidate.values.some(value => value.text.trim() === find));
+				const pin = holder && (holder.values.find(value => value.text === find)
+					?? holder.values.find(value => value.text.trim() === find));
+				if (!holder || !pin) {
 					// Saying what is there turns a dead end into something the reader can act on,
 					// and shows at a glance when the model has quoted the wrong thing entirely.
-					const available = node.values.map(value => shorten(value.text)).join(', ');
+					const available = [...new Set(on.flatMap(candidate => candidate.values.map(value => shorten(value.text))))].join(', ');
 					complain(`line ${line} has no value "${shorten(find)}"`
 						+ (available ? `; it reads ${available}` : ', and nothing on it can be changed'));
 					break;
@@ -152,7 +166,7 @@ export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution
 					complain('did not say what to change it to');
 					break;
 				}
-				changes.push({ op: 'setValue', node: node.id, pin: pin.pin, text: written });
+				changes.push({ op: 'setValue', node: holder.id, pin: pin.pin, text: written });
 				break;
 			}
 			case 'comment':

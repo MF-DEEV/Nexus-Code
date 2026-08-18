@@ -42,8 +42,34 @@ export type NodeKind =
 	| 'declare'
 	/** Code with no pin-and-wire form. Shown verbatim and edited as text, like a comment node. */
 	| 'code'
+	/** An operator worked out from its operands: `a * b`, `!ok`, `i++`. */
+	| 'op'
+	/** Reading something out of something else: `user.name`, `rows[0]`. */
+	| 'get'
+	/** Building a value out of parts: an object literal, an array literal. */
+	| 'make'
+	/** A string built from pieces: a template literal, one pin per hole. */
+	| 'format'
+	/** Choosing between two values on a condition: `a ? b : c`. */
+	| 'select'
+	/** A function written in place, drawn as its own graph rather than as text. */
+	| 'lambda'
+	/** Markup built from attributes and children: one JSX element. */
+	| 'element'
 	/** Where execution starts, one per function, carrying the parameters as output pins. */
 	| 'entry';
+
+/**
+ * A node that works a value out rather than doing something. It stands for an expression written
+ * inside a statement, sits to the left of whatever reads it, and is not a line anything can delete
+ * or move. What says so is the absence of execution pins rather than the kind: a call is a call
+ * whether it is a statement or an argument to one, and only its pins tell the two apart.
+ */
+export function isValueNode(node: BlueprintNode): boolean {
+	return node.kind !== 'entry'
+		&& !node.inputs.some(pin => pin.kind === 'exec')
+		&& !node.outputs.some(pin => pin.kind === 'exec');
+}
 
 export type PinKind = 'exec' | 'data';
 
@@ -64,6 +90,17 @@ export interface Pin {
 	 * and writing it back replaces the code with an abbreviation of itself.
 	 */
 	readonly text?: string;
+	/**
+	 * The expression is a value written down rather than worked out, so the pin shows it as a field
+	 * to type in instead of sending it to a node of its own. A Blueprint has no node for `4096`.
+	 */
+	readonly literal?: boolean;
+	/**
+	 * What the pin is for, where that is not the value it shows. A JSX attribute is the case this
+	 * exists for: the field holds `"ring"` and the pin is still the `className`, and a box drawn
+	 * with only one of those either loses which attribute it is or loses what it is set to.
+	 */
+	readonly role?: string;
 }
 
 export interface BlueprintNode {
@@ -71,6 +108,13 @@ export interface BlueprintNode {
 	readonly kind: NodeKind;
 	/** What the box says: `query`, `rows`, `branch`, or the raw text for a code node. */
 	readonly title: string;
+	/**
+	 * Where the title is written in the file, when it stands for exactly those bytes: the operator
+	 * of `a * b`, the name in `user.name`, the function in `parse(x)`. Set only where retyping it
+	 * would replace that token and nothing else - an `await f` says two things and only one of them
+	 * is in the file, so a box promising to edit it would be promising more than it can do.
+	 */
+	readonly titleSpan?: SourceSpan;
 	readonly inputs: readonly Pin[];
 	readonly outputs: readonly Pin[];
 	readonly span: SourceSpan;
@@ -95,6 +139,13 @@ export interface Wire {
 export interface Blueprint {
 	/** The function this graph is of. */
 	readonly name: string;
+	/**
+	 * The function has no name of its own: a callback written where it is passed. Measured over
+	 * this repository those are 48% of all functions, so listing them beside the named ones would
+	 * bury the picker under one entry per `.map(...)`. They are reached by opening the node that
+	 * stands for them instead, and the name here is only what that node and the trail call them.
+	 */
+	readonly anonymous: boolean;
 	/** The file it was read from. `.tsx` and `.ts` are not the same language, so this matters. */
 	readonly fileName: string;
 	/**
@@ -125,8 +176,8 @@ export function execPin(id: string, name = ''): Pin {
 	return { id, name, kind: 'exec' };
 }
 
-export function dataPin(id: string, name: string, type?: string, span?: SourceSpan, text?: string): Pin {
-	return { id, name, kind: 'data', type, span, text };
+export function dataPin(id: string, name: string, type?: string, span?: SourceSpan, text?: string, literal?: boolean, role?: string): Pin {
+	return { id, name, kind: 'data', type, span, text, literal, role };
 }
 
 /**
@@ -134,7 +185,7 @@ export function dataPin(id: string, name: string, type?: string, span?: SourceSp
  * worse view of the function than the text was, and the canvas should say so rather than pretend.
  */
 export function computeCoverage(nodes: readonly BlueprintNode[]): number {
-	const drawable = nodes.filter(node => node.kind !== 'entry');
+	const drawable = nodes.filter(node => node.kind !== 'entry' && !isValueNode(node));
 	if (drawable.length === 0) {
 		return 1;
 	}

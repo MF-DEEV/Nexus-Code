@@ -108,8 +108,10 @@ export async function changeFunction(provider: ModelProvider, resolveModel: () =
 
 	const uri = target?.uri ?? editor!.document.uri.toString();
 	const blueprints = await api.read(uri);
+	// The canvas says which function it means by key, not by name: a file holding several called
+	// `constructor` would otherwise send changes meant for one of them to whichever came first.
 	const blueprint = target
-		? blueprints.find(candidate => candidate.name === target.fn)
+		? blueprints.find(candidate => candidate.key === target.fn)
 		: functionAt(blueprints, editor!.selection.active.line + 1);
 	if (!blueprint) {
 		void vscode.window.showInformationMessage(target
@@ -184,7 +186,7 @@ export async function changeFunction(provider: ModelProvider, resolveModel: () =
 
 	// Onto the canvas, where each one is shown with what the planner would do about it. Nothing
 	// has touched the file yet, and nothing will until the reader picks.
-	await api.review(uri, blueprint.name, changes, instruction.trim());
+	await api.review(uri, blueprint.key, changes, instruction.trim());
 
 	if (unresolved.length) {
 		void vscode.window.showInformationMessage(

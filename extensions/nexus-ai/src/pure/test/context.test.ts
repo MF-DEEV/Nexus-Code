@@ -8,12 +8,13 @@ import { BlueprintDto } from '../../api/nexusBlueprint';
 import { assembleContext, describeCode, describeFunction, describeNeighbourhood } from '../context';
 
 const node = (over: Partial<BlueprintDto['nodes'][number]>): BlueprintDto['nodes'][number] => ({
-	id: 'n', kind: 'call', title: 'x', startLine: 1, endLine: 1, values: [], produces: [], ...over,
+	id: 'n', kind: 'call', title: 'x', startLine: 1, endLine: 1, value: false, values: [], produces: [], ...over,
 });
 
 /** A function with a loop and a branch, so nesting has something to show. */
 const CHECKOUT: BlueprintDto = {
 	name: 'checkout',
+	key: 'checkout:0',
 	startLine: 1,
 	endLine: 12,
 	coverage: 1,

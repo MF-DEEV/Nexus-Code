@@ -19,6 +19,12 @@ import { Blueprint, BlueprintNode, checksumOf, computeCoverage, dataPin, execPin
 const PIN_LABEL_LENGTH = 40;
 /** Titles have more room than pins, but not much more. */
 const TITLE_LENGTH = 30;
+/**
+ * How far into an expression this will keep making nodes. Measured over this repository the
+ * deepest expression nests 13, so nothing real reaches this; it is here so that generated or
+ * minified source cannot walk the stack off the end, and what it stops simply stays on the pin.
+ */
+const MAX_EXPRESSION_DEPTH = 24;
 
 interface Producer {
 	readonly node: string;
@@ -59,13 +65,172 @@ class Builder {
 		return this.source.text.slice(node.getStart(this.source), node.getEnd());
 	}
 
+	spanOfMaybe(node: ts.Node | undefined): SourceSpan | undefined {
+		return node ? this.spanOf(node) : undefined;
+	}
+
 	/**
-	 * A pin reading an expression: labelled with as much of its source as fits, carrying all of it,
-	 * and pointing back at where it lives.
+	 * A pin reading an expression. Anything worked out becomes nodes of its own and the pin is left
+	 * saying what it is for; anything written down stays on the pin as a field to type in. That is
+	 * the whole of the difference between a Blueprint and a picture of some code.
 	 */
-	valuePin(id: string, expression: ts.Expression): Pin {
+	input(id: string, role: string, expression: ts.Expression, node: string, depth = 0): Pin {
 		const text = this.textOf(expression);
-		return dataPin(id, label(text), undefined, this.spanOf(expression), text);
+		const span = this.spanOf(expression);
+		const producer = this.value(expression, depth);
+		if (producer) {
+			this.wires.push({ from: producer, to: { node, pin: id }, kind: 'data' });
+			return dataPin(id, role, undefined, span, text);
+		}
+		return dataPin(id, label(text), undefined, span, text, isWritten(expression));
+	}
+
+	/**
+	 * The node that works an expression out, where one is needed. A name already on the canvas
+	 * wires back to whatever produced it, and a value written down needs no node at all - so this
+	 * answers with nothing for those two, and the pin keeps them.
+	 */
+	value(expression: ts.Expression, depth = 0): Producer | undefined {
+		if (depth > MAX_EXPRESSION_DEPTH) {
+			return undefined;
+		}
+		const inner = peelValue(expression);
+		const next = depth + 1;
+
+		if (ts.isIdentifier(inner)) {
+			return this.scope.get(inner.text);
+		}
+		if (isWritten(inner)) {
+			return undefined;
+		}
+		if (ts.isAwaitExpression(inner)) {
+			const awaited = peelValue(inner.expression);
+			return ts.isCallExpression(awaited) || ts.isNewExpression(awaited)
+				? this.callValue(awaited, true, next)
+				: this.valueNode('op', 'await', inner, id => [this.input('a', 'a', inner.expression, id, next)]);
+		}
+
+		if (ts.isPropertyAccessExpression(inner)) {
+			return this.valueNode('get', inner.name.text, inner, id => [this.input('target', 'target', inner.expression, id, next)], undefined, inner.name);
+		}
+		if (ts.isElementAccessExpression(inner)) {
+			return this.valueNode('get', 'item', inner, id => [
+				this.input('target', 'target', inner.expression, id, next),
+				this.input('index', 'index', inner.argumentExpression, id, next),
+			]);
+		}
+		if (ts.isBinaryExpression(inner) && !isAssignment(inner.operatorToken.kind)) {
+			const operator = ts.tokenToString(inner.operatorToken.kind) ?? '?';
+			return this.valueNode('op', operator, inner, id => [
+				this.input('a', 'a', inner.left, id, next),
+				this.input('b', 'b', inner.right, id, next),
+			], operatorResult(inner.operatorToken.kind), inner.operatorToken);
+		}
+		if (ts.isPrefixUnaryExpression(inner) || ts.isPostfixUnaryExpression(inner)) {
+			const operator = ts.tokenToString(inner.operator) ?? '?';
+			const title = ts.isPrefixUnaryExpression(inner) ? operator : `${operator} after`;
+			return this.valueNode('op', title, inner, id => [this.input('a', 'a', inner.operand, id, next)], operatorResult(inner.operator));
+		}
+		if (ts.isTypeOfExpression(inner) || ts.isDeleteExpression(inner) || ts.isVoidExpression(inner)) {
+			const title = ts.isTypeOfExpression(inner) ? 'type of' : ts.isDeleteExpression(inner) ? 'delete' : 'void';
+			const produces = ts.isTypeOfExpression(inner) ? 'string' : ts.isDeleteExpression(inner) ? 'boolean' : undefined;
+			return this.valueNode('op', title, inner, id => [this.input('a', 'a', inner.expression, id, next)], produces);
+		}
+		if (ts.isConditionalExpression(inner)) {
+			return this.valueNode('select', 'select', inner, id => [
+				this.input('condition', 'condition', inner.condition, id, next),
+				this.input('true', 'true', inner.whenTrue, id, next),
+				this.input('false', 'false', inner.whenFalse, id, next),
+			]);
+		}
+		if (ts.isCallExpression(inner) || ts.isNewExpression(inner)) {
+			return this.callValue(inner, false, next);
+		}
+		if (ts.isArrayLiteralExpression(inner)) {
+			return this.valueNode('make', 'make array', inner, id =>
+				inner.elements.map((element, index) => this.input(`e${index}`, String(index), element, id, next)), 'array');
+		}
+		if (ts.isObjectLiteralExpression(inner)) {
+			return this.valueNode('make', 'make object', inner, id => objectPins(this, inner, id, next), '{');
+		}
+		if (ts.isTemplateExpression(inner)) {
+			return this.valueNode('format', 'format', inner, id =>
+				inner.templateSpans.map((templateSpan, index) => this.input(`h${index}`, String(index), templateSpan.expression, id, next)), 'string');
+		}
+		if (ts.isJsxElement(inner) || ts.isJsxSelfClosingElement(inner) || ts.isJsxFragment(inner)) {
+			return this.elementValue(inner, next);
+		}
+		if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) {
+			return this.valueNode('lambda', lambdaTitle(inner), inner, () => []);
+		}
+		return undefined;
+	}
+
+	private callValue(call: ts.CallExpression | ts.NewExpression, awaited: boolean, depth: number): Producer {
+		const callee = call.expression;
+		const written = ts.isNewExpression(call) ? `new ${this.textOf(callee).slice(0, TITLE_LENGTH)}` : callTitle(call as ts.CallExpression);
+		// Only a plain call's title is exactly the bytes it stands for. `await f` and `new X` say
+		// two things, and a box offering to retype the whole of it would rewrite only half.
+		const named = !awaited && !ts.isNewExpression(call) ? calleeToken(callee) : undefined;
+		return this.valueNode('call', awaited ? `await ${written}` : written, call, id => [
+			...(ts.isPropertyAccessExpression(callee) && !isFreeName(this, callee.expression)
+				? [this.input('target', 'target', callee.expression, id, depth)]
+				: []),
+			...(call.arguments ?? []).map((argument, index) => this.input(`a${index}`, argumentRole(index), argument, id, depth)),
+		], undefined, named);
+	}
+
+	private elementValue(element: ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment, depth: number): Producer {
+		const opening = ts.isJsxElement(element) ? element.openingElement : ts.isJsxFragment(element) ? undefined : element;
+		const attributes = opening ? opening.attributes.properties : [];
+		const children = ts.isJsxSelfClosingElement(element) ? [] : element.children;
+		return this.valueNode('element', jsxTitle(this, element), element, id => [
+			...attributes.flatMap((attribute, index) => {
+				if (ts.isJsxSpreadAttribute(attribute)) {
+					return [this.input(`s${index}`, '...', attribute.expression, id, depth)];
+				}
+				const name = attribute.name.getText(this.source);
+				if (!attribute.initializer) {
+					return [dataPin(`p${index}`, name, undefined, this.spanOf(attribute), name, true)];
+				}
+				if (ts.isJsxExpression(attribute.initializer)) {
+					return attribute.initializer.expression
+						? [this.input(`p${index}`, name, attribute.initializer.expression, id, depth)]
+						: [];
+				}
+				const written = this.textOf(attribute.initializer);
+				return [dataPin(`p${index}`, label(written), undefined, this.spanOf(attribute.initializer), written, true, name)];
+			}),
+			...children.flatMap((child, index) => {
+				if (ts.isJsxExpression(child)) {
+					return child.expression ? [this.input(`c${index}`, 'child', child.expression, id, depth)] : [];
+				}
+				if (ts.isJsxText(child)) {
+					const written = child.getText(this.source).trim();
+					return written ? [dataPin(`c${index}`, label(written), undefined, this.spanOf(child), child.getText(this.source), true)] : [];
+				}
+				return [this.input(`c${index}`, 'child', child, id, depth)];
+			}),
+		]);
+	}
+
+	private valueNode(kind: BlueprintNode['kind'], title: string, expression: ts.Node, build: (id: string) => Pin[], produces?: string, titleToken?: ts.Node): Producer {
+		const id = this.nextId('v');
+		const inputs = build(id);
+		this.add({
+			id,
+			kind,
+			title,
+			titleSpan: titleToken ? this.spanOf(titleToken) : undefined,
+			inputs,
+			outputs: [dataPin('value', '', produces)],
+			span: this.spanOf(expression),
+		});
+		return { node: id, pin: 'value' };
+	}
+
+	inScope(name: string): boolean {
+		return this.scope.has(name);
 	}
 
 	add(node: BlueprintNode): BlueprintNode {
@@ -121,15 +286,6 @@ class Builder {
 		this.scope.set(name, { node, pin });
 	}
 
-	/** Wires an argument to whatever produces it, when that is something on this canvas. */
-	connectData(expression: ts.Expression, target: { node: string; pin: string }): void {
-		const root = rootIdentifier(expression);
-		const producer = root && this.scope.get(root);
-		if (producer) {
-			this.wires.push({ from: producer, to: target, kind: 'data' });
-		}
-	}
-
 	/**
 	 * Joins every open end of the preceding execution to a node. There is more than one end
 	 * whenever a branch rejoins: both arms continue into whatever follows the `if`.
@@ -156,23 +312,116 @@ function label(text: string): string {
 	return single.length > PIN_LABEL_LENGTH ? `${single.slice(0, PIN_LABEL_LENGTH - 3)}...` : single;
 }
 
-/** The name an expression ultimately reads from: `a`, `a.b`, `a.b()` all root at `a`. */
-function rootIdentifier(expression: ts.Expression): string | undefined {
-	let current: ts.Node = expression;
-	while (true) {
-		if (ts.isIdentifier(current)) {
-			return current.text;
-		}
-		if (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current)) {
+/**
+ * The wrappings that say nothing about what a value is: brackets, a type assertion, a `!`. Taking
+ * them off is what lets `(a as string).length` draw as reading `length`, and every span underneath
+ * still points at its own bytes, so nothing is lost by ignoring them.
+ */
+function peelValue(expression: ts.Expression): ts.Expression {
+	let current = expression;
+	for (; ;) {
+		if (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression(current)
+			|| ts.isNonNullExpression(current) || ts.isTypeAssertionExpression(current) || ts.isExpressionWithTypeArguments(current)) {
 			current = current.expression;
-			continue;
+		} else {
+			return current;
 		}
-		if (ts.isCallExpression(current) || ts.isAwaitExpression(current) || ts.isNonNullExpression(current) || ts.isParenthesizedExpression(current)) {
-			current = current.expression;
-			continue;
-		}
-		return undefined;
 	}
+}
+
+/** A value written down rather than worked out. A Blueprint gives these a field, not a node. */
+function isWritten(expression: ts.Expression): boolean {
+	const inner = peelValue(expression);
+	return ts.isStringLiteral(inner) || ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner)
+		|| ts.isNoSubstitutionTemplateLiteral(inner) || ts.isRegularExpressionLiteral(inner)
+		|| ts.isIdentifier(inner) || ts.isPrivateIdentifier(inner)
+		|| inner.kind === ts.SyntaxKind.TrueKeyword || inner.kind === ts.SyntaxKind.FalseKeyword
+		|| inner.kind === ts.SyntaxKind.NullKeyword || inner.kind === ts.SyntaxKind.ThisKeyword
+		|| inner.kind === ts.SyntaxKind.SuperKeyword;
+}
+
+/** A name nothing on this canvas produces: an import, a global, something from an outer scope. */
+function isFreeName(builder: Builder, expression: ts.Expression): boolean {
+	const inner = peelValue(expression);
+	return ts.isIdentifier(inner) && !builder.inScope(inner.text);
+}
+
+/**
+ * What an operator hands out, as far as a colour is concerned. There is no type checker here, so
+ * this is read off the operator itself: a comparison is a boolean whatever it compares, and
+ * arithmetic is a number. `+` on two strings is the one that is wrong, and nothing but the colour
+ * of the pin depends on it.
+ */
+function operatorResult(kind: ts.SyntaxKind): string | undefined {
+	switch (kind) {
+		case ts.SyntaxKind.EqualsEqualsToken:
+		case ts.SyntaxKind.EqualsEqualsEqualsToken:
+		case ts.SyntaxKind.ExclamationEqualsToken:
+		case ts.SyntaxKind.ExclamationEqualsEqualsToken:
+		case ts.SyntaxKind.LessThanToken:
+		case ts.SyntaxKind.GreaterThanToken:
+		case ts.SyntaxKind.LessThanEqualsToken:
+		case ts.SyntaxKind.GreaterThanEqualsToken:
+		case ts.SyntaxKind.InstanceOfKeyword:
+		case ts.SyntaxKind.InKeyword:
+		case ts.SyntaxKind.ExclamationToken:
+			return 'boolean';
+		case ts.SyntaxKind.AsteriskToken:
+		case ts.SyntaxKind.AsteriskAsteriskToken:
+		case ts.SyntaxKind.SlashToken:
+		case ts.SyntaxKind.PercentToken:
+		case ts.SyntaxKind.MinusToken:
+		case ts.SyntaxKind.PlusPlusToken:
+		case ts.SyntaxKind.MinusMinusToken:
+		case ts.SyntaxKind.LessThanLessThanToken:
+		case ts.SyntaxKind.GreaterThanGreaterThanToken:
+			return 'number';
+		default:
+			return undefined;
+	}
+}
+
+/** What an argument pin is called, with no types to read a parameter name out of. */
+function argumentRole(index: number): string {
+	return `arg ${index + 1}`;
+}
+
+function lambdaTitle(fn: ts.ArrowFunction | ts.FunctionExpression): string {
+	const names = fn.parameters.map(parameter => parameter.name.getText()).join(', ');
+	return names ? `function (${names})` : 'function';
+}
+
+function jsxTitle(builder: Builder, element: ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment): string {
+	if (ts.isJsxFragment(element)) {
+		return '<>';
+	}
+	const opening = ts.isJsxElement(element) ? element.openingElement : element;
+	return `<${builder.textOf(opening.tagName).slice(0, TITLE_LENGTH)}>`;
+}
+
+/** An object literal drawn as what it is built out of: one pin per property, named as written. */
+function objectPins(builder: Builder, literal: ts.ObjectLiteralExpression, node: string, depth: number): Pin[] {
+	return literal.properties.flatMap((property, index) => {
+		const id = `p${index}`;
+		if (ts.isPropertyAssignment(property)) {
+			return [builder.input(id, property.name.getText(), property.initializer, node, depth)];
+		}
+		if (ts.isShorthandPropertyAssignment(property)) {
+			return [builder.input(id, property.name.text, property.name, node, depth)];
+		}
+		if (ts.isSpreadAssignment(property)) {
+			return [builder.input(id, '...', property.expression, node, depth)];
+		}
+		return [dataPin(id, label(builder.textOf(property)), undefined, builder.spanOf(property), builder.textOf(property))];
+	});
+}
+
+/** The token a call's title is: the method name, or the function's own name. */
+function calleeToken(callee: ts.Expression): ts.Node | undefined {
+	if (ts.isPropertyAccessExpression(callee)) {
+		return callee.name;
+	}
+	return ts.isIdentifier(callee) ? callee : undefined;
 }
 
 /** What to call a call node: the method name, not the whole expression. */
@@ -263,14 +512,11 @@ function emitCall(builder: Builder, call: ts.CallExpression, statement: ts.State
 	// called on is a pin of its own: wireable, and editable without retyping the whole statement.
 	const callee = call.expression;
 	if (ts.isPropertyAccessExpression(callee)) {
-		inputs.push(builder.valuePin('target', callee.expression));
-		builder.connectData(callee.expression, { node: id, pin: 'target' });
+		inputs.push(builder.input('target', 'target', callee.expression, id));
 	}
 
 	call.arguments.forEach((argument, index) => {
-		const pin = builder.valuePin(`a${index}`, argument);
-		inputs.push(pin);
-		builder.connectData(argument, { node: id, pin: pin.id });
+		inputs.push(builder.input(`a${index}`, argumentRole(index), argument, id));
 	});
 
 	if (resultName) {
@@ -281,6 +527,7 @@ function emitCall(builder: Builder, call: ts.CallExpression, statement: ts.State
 		id,
 		kind: 'call',
 		title: awaited ? `await ${callTitle(call)}` : callTitle(call),
+		titleSpan: awaited ? undefined : builder.spanOfMaybe(calleeToken(call.expression)),
 		inputs,
 		outputs,
 		span: builder.spanOf(statement),
@@ -311,13 +558,10 @@ function emitSet(builder: Builder, statement: ts.Statement, title: string, names
 		id,
 		kind: 'set',
 		title,
-		inputs: [execPin('in'), ...(value ? [builder.valuePin('value', value)] : [])],
+		inputs: [execPin('in'), ...(value ? [builder.input('value', 'value', value, id)] : [])],
 		outputs: [execPin('out'), ...names.map(name => dataPin(name, name))],
 		span: builder.spanOf(statement),
 	});
-	if (value) {
-		builder.connectData(value, { node: id, pin: 'value' });
-	}
 	for (const name of names) {
 		builder.produce(name, id, name);
 	}
@@ -413,11 +657,10 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 					id,
 					kind: 'call',
 					title: 'delete',
-					inputs: [execPin('in'), builder.valuePin('target', expression.expression)],
+					inputs: [execPin('in'), builder.input('target', 'target', expression.expression, id)],
 					outputs: [execPin('out')],
 					span: builder.spanOf(statement),
 				});
-				builder.connectData(expression.expression, { node: id, pin: 'target' });
 
 			} else if (ts.isYieldExpression(expression)) {
 				const id = builder.nextId('n');
@@ -426,13 +669,10 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 					id,
 					kind: 'yield',
 					title: expression.asteriskToken ? 'yield each' : 'yield',
-					inputs: [execPin('in'), ...(value ? [builder.valuePin('value', value)] : [])],
+					inputs: [execPin('in'), ...(value ? [builder.input('value', 'value', value, id)] : [])],
 					outputs: [execPin('out')],
 					span: builder.spanOf(statement),
 				});
-				if (value) {
-					builder.connectData(value, { node: id, pin: 'value' });
-				}
 
 			} else if (awaited) {
 				emitted = emitSet(builder, statement, `await ${builder.textOf(expression).slice(0, TITLE_LENGTH)}`, [], expression);
@@ -450,20 +690,18 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				id,
 				kind: 'return',
 				title: 'return',
-				inputs: [execPin('in'), ...(statement.expression ? [builder.valuePin('value', statement.expression)] : [])],
+				inputs: [execPin('in'), ...(statement.expression ? [builder.input('value', 'value', statement.expression, id)] : [])],
 				outputs: [],
 				span: builder.spanOf(statement),
 			});
-			if (statement.expression) {
-				builder.connectData(statement.expression, { node: id, pin: 'value' });
-			}
 
 		} else if (ts.isThrowStatement(statement)) {
+			const id = builder.nextId('n');
 			emitted = builder.add({
-				id: builder.nextId('n'),
+				id,
 				kind: 'throw',
 				title: 'throw',
-				inputs: [execPin('in'), builder.valuePin('value', statement.expression)],
+				inputs: [execPin('in'), builder.input('value', 'value', statement.expression, id)],
 				outputs: [],
 				span: builder.spanOf(statement),
 			});
@@ -474,11 +712,10 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				id,
 				kind: 'branch',
 				title: 'branch',
-				inputs: [execPin('in'), builder.valuePin('condition', statement.expression)],
+				inputs: [execPin('in'), builder.input('condition', 'condition', statement.expression, id)],
 				outputs: [execPin('then', 'then'), execPin('else', 'else')],
 				span: builder.spanOf(statement),
 			});
-			builder.connectData(statement.expression, { node: id, pin: 'condition' });
 			const branch = statement;
 			expand = () => [
 				...emitStatements(builder, blockStatements(branch.thenStatement), [{ node: id, pin: 'then' }]),
@@ -531,7 +768,7 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				id,
 				kind: 'switch',
 				title: 'switch',
-				inputs: [execPin('in'), builder.valuePin('value', statement.expression)],
+				inputs: [execPin('in'), builder.input('value', 'value', statement.expression, id)],
 				outputs: [
 					...clauses.map((clause, index) =>
 						execPin(`c${index}`, ts.isCaseClause(clause) ? builder.textOf(clause.expression).slice(0, 24) : 'default')),
@@ -539,7 +776,6 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				],
 				span: builder.spanOf(statement),
 			});
-			builder.connectData(statement.expression, { node: id, pin: 'value' });
 			expand = () => {
 				const ends = clauses.flatMap((clause, index) =>
 					emitStatements(builder, clause.statements, [{ node: id, pin: `c${index}` }]));
@@ -595,16 +831,10 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				id,
 				kind: 'loop',
 				title: loopTitle(statement),
-				inputs: [execPin('in'), ...(over ? [builder.valuePin('over', over)] : []), ...(condition ? [builder.valuePin('while', condition)] : [])],
+				inputs: [execPin('in'), ...(over ? [builder.input('over', 'over', over, id)] : []), ...(condition ? [builder.input('while', 'while', condition, id)] : [])],
 				outputs: [execPin('body', 'body'), execPin('completed', 'completed'), ...(element ? [dataPin('element', element)] : [])],
 				span: builder.spanOf(statement),
 			});
-			if (over) {
-				builder.connectData(over, { node: id, pin: 'over' });
-			}
-			if (condition) {
-				builder.connectData(condition, { node: id, pin: 'while' });
-			}
 			if (element) {
 				builder.produce(element, id, 'element');
 			}
@@ -661,22 +891,25 @@ function blockStatements(statement: ts.Statement): readonly ts.Statement[] {
 	return ts.isBlock(statement) ? statement.statements : [statement];
 }
 
-export type FunctionLike = ts.FunctionDeclaration | ts.MethodDeclaration | ts.FunctionExpression | ts.ArrowFunction;
+export type FunctionLike = ts.FunctionDeclaration | ts.MethodDeclaration | ts.FunctionExpression | ts.ArrowFunction
+	| ts.ConstructorDeclaration | ts.GetAccessorDeclaration | ts.SetAccessorDeclaration;
 
 /** Turns one function into a Blueprint. Returns undefined when it has no body to draw. */
-export function blueprintFromFunction(source: ts.SourceFile, fn: FunctionLike, name: string): Blueprint | undefined {
-	if (!fn.body || !ts.isBlock(fn.body)) {
+export function blueprintFromFunction(source: ts.SourceFile, fn: FunctionLike, name: string, anonymous = false): Blueprint | undefined {
+	if (!fn.body) {
 		return undefined;
 	}
 
 	const builder = new Builder(source);
 	const entryId = builder.nextId('entry');
-	const parameterPins = fn.parameters
-		.filter(parameter => ts.isIdentifier(parameter.name))
-		.map(parameter => {
-			const name = parameter.name as ts.Identifier;
-			return dataPin(name.text, name.text, parameter.type ? builder.textOf(parameter.type) : undefined);
-		});
+	// A parameter taken apart on the way in - `function f({ progress, label })` - names just as
+	// much as a plain one does, and every one of those names is something the body reads. Left out,
+	// each of them is a value nobody on the canvas produces, and the whole of a React component
+	// draws with its props written on the pins instead of wired from where they arrive.
+	const parameterPins = fn.parameters.flatMap(parameter =>
+		ts.isIdentifier(parameter.name)
+			? [dataPin(parameter.name.text, parameter.name.text, parameter.type ? builder.textOf(parameter.type) : undefined)]
+			: boundNames(parameter.name).map(name => dataPin(name, name)));
 
 	builder.nodes.push({
 		id: entryId,
@@ -690,10 +923,28 @@ export function blueprintFromFunction(source: ts.SourceFile, fn: FunctionLike, n
 		builder.produce(pin.name, entryId, pin.id);
 	}
 
-	emitStatements(builder, fn.body.statements, [{ node: entryId, pin: 'out' }]);
+	if (ts.isBlock(fn.body)) {
+		emitStatements(builder, fn.body.statements, [{ node: entryId, pin: 'out' }]);
+	} else {
+		// `x => x + 1`. A body written without braces is one expression handed straight back, which
+		// is a return with no `return` written down; drawn as anything else it would be the one
+		// shape of function that has a value but no node saying where the value goes.
+		const body = fn.body;
+		const id = builder.nextId('n');
+		builder.add({
+			id,
+			kind: 'return',
+			title: 'return',
+			inputs: [execPin('in'), builder.input('value', 'value', body, id)],
+			outputs: [],
+			span: builder.spanOf(body),
+		});
+		builder.connectExec([{ node: entryId, pin: 'out' }], id);
+	}
 
 	return {
 		name,
+		anonymous,
 		fileName: source.fileName,
 		checksum: checksumOf(source.text),
 		span: builder.spanOf(fn),
@@ -703,17 +954,68 @@ export function blueprintFromFunction(source: ts.SourceFile, fn: FunctionLike, n
 	};
 }
 
-/** Every function in a file, in source order, with the name it should be drawn under. */
+function isFunctionLike(node: ts.Node): node is FunctionLike {
+	return ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isFunctionExpression(node)
+		|| ts.isArrowFunction(node) || ts.isConstructorDeclaration(node)
+		|| ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
+}
+
+/**
+ * What a function is called, and whether that is a name of its own. A function written where it is
+ * passed has none, so it is called after the call it was handed to - `map callback` reads as what
+ * it is, where the id it would otherwise be named by reads as nothing.
+ */
+function nameOf(source: ts.SourceFile, fn: FunctionLike): { name: string; anonymous: boolean } {
+	if (ts.isConstructorDeclaration(fn)) {
+		return { name: 'constructor', anonymous: false };
+	}
+	if (ts.isGetAccessorDeclaration(fn) || ts.isSetAccessorDeclaration(fn)) {
+		return { name: `${ts.isGetAccessorDeclaration(fn) ? 'get' : 'set'} ${fn.name.getText(source)}`, anonymous: false };
+	}
+	if (ts.isMethodDeclaration(fn)) {
+		return { name: fn.name.getText(source), anonymous: false };
+	}
+	if (ts.isFunctionDeclaration(fn)) {
+		return { name: fn.name ? fn.name.text : 'default', anonymous: false };
+	}
+	// A function expression may carry its own name - `const f = function inner() {}` - and that is
+	// the one the stack trace will say, so it wins over the name it was assigned to.
+	if (ts.isFunctionExpression(fn) && fn.name) {
+		return { name: fn.name.text, anonymous: false };
+	}
+
+	const parent = fn.parent;
+	if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+		return { name: parent.name.text, anonymous: false };
+	}
+	if (ts.isPropertyDeclaration(parent) || ts.isPropertyAssignment(parent)) {
+		return { name: parent.name.getText(source), anonymous: false };
+	}
+	if (ts.isExportAssignment(parent)) {
+		return { name: 'default', anonymous: false };
+	}
+	if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === fn) {
+		return { name: parent.left.getText(source).slice(0, TITLE_LENGTH), anonymous: false };
+	}
+	if (ts.isCallExpression(parent) && parent.arguments.includes(fn)) {
+		return { name: `${callTitle(parent)} callback`, anonymous: true };
+	}
+	return { name: `function (line ${source.getLineAndCharacterOfPosition(fn.getStart(source)).line + 1})`, anonymous: true };
+}
+
+/**
+ * Every function in a file, in source order, with the name it should be drawn under. Everything
+ * with a body counts, named or not: a callback is still a function somebody has to read, and the
+ * one written inline is the one they cannot open in any other view.
+ */
 export function blueprintsFromSource(fileName: string, text: string): Blueprint[] {
-	const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
+	const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
 	const blueprints: Blueprint[] = [];
 
 	const visit = (node: ts.Node): void => {
-		if (ts.isFunctionDeclaration(node) && node.name) {
-			const blueprint = blueprintFromFunction(source, node, node.name.text);
-			if (blueprint) { blueprints.push(blueprint); }
-		} else if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name)) {
-			const blueprint = blueprintFromFunction(source, node, node.name.text);
+		if (isFunctionLike(node)) {
+			const { name, anonymous } = nameOf(source, node);
+			const blueprint = blueprintFromFunction(source, node, name, anonymous);
 			if (blueprint) { blueprints.push(blueprint); }
 		}
 		ts.forEachChild(node, visit);
@@ -721,4 +1023,13 @@ export function blueprintsFromSource(fileName: string, text: string): Blueprint[
 	ts.forEachChild(source, visit);
 
 	return blueprints;
+}
+
+/**
+ * `.tsx` and `.ts` are not the same language: the same characters are markup in one and a type
+ * assertion in the other. Left to infer it from the extension this is right, but saying it means a
+ * caller passing text with no real file name behind it still gets the language it meant.
+ */
+function scriptKindOf(fileName: string): ts.ScriptKind {
+	return /\.tsx$/i.test(fileName) ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
 }

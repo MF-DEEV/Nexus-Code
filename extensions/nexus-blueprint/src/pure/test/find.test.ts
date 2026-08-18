@@ -32,8 +32,10 @@ suite('Nexus Blueprint - looking for something in a drawing', () => {
 			findInBlueprint(only(SAMPLE), 'total').map(hit => [hit.title, hit.part, hit.text]),
 			[
 				['sum', 'comment', 'the totals nobody reads'],
-				['branch', 'value', 'total > 0'],
-				['write', 'value', 'formatTotal(total)'],
+				['>', 'value', 'total'],
+				['branch', 'value', 'total'],
+				['formatTotal', 'title', 'formatTotal'],
+				['write', 'value', 'formatTotal'],
 				['return', 'value', 'total'],
 			]);
 	});
@@ -55,7 +57,7 @@ suite('Nexus Blueprint - looking for something in a drawing', () => {
 			shouting: findInBlueprint(only(SAMPLE), 'FORMATTOTAL').map(hit => hit.title),
 			blank: findInBlueprint(only(SAMPLE), '   '),
 		}, {
-			shouting: ['write'],
+			shouting: ['formatTotal', 'write'],
 			blank: [],
 		});
 	});
@@ -66,7 +68,7 @@ suite('Nexus Blueprint - looking for something in a drawing', () => {
 		const long = only('function f(a) {\n\tsend(a === undefined ? fallbackForMissingInput : a);\n}');
 		const found = findInBlueprint(long, 'fallbackForMissingInput');
 
-		assert.deepStrictEqual(found.map(hit => [hit.title, hit.part]), [['send', 'value']]);
+		assert.deepStrictEqual(found.map(hit => [hit.title, hit.part]), [['select', 'value'], ['send', 'value']]);
 	});
 
 	test('a hit carries the line, so the reader can find it in the text', () => {

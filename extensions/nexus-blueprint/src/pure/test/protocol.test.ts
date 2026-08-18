@@ -20,8 +20,14 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'edit', edit: { op: 'remove', node: 'n1' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'insertAfter', node: 'n1', text: 'f();' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'move', node: 'n1', after: 'n2' } }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'setTitle', node: 'v3', text: '+' } }),
 			parseFromCanvas({ type: 'find', query: 'rows' }),
 			parseFromCanvas({ type: 'arrange', mode: 'straighten', nodes: ['n1', 'n2'] }),
+			parseFromCanvas({ type: 'drill', node: 'v7' }),
+			parseFromCanvas({ type: 'climb', index: 0 }),
+			parseFromCanvas({ type: 'insertTemplate', template: 'if', after: 'n2' }),
+			parseFromCanvas({ type: 'wrapPin', template: 'multiply', node: 'n2', pin: 'a0' }),
+			parseFromCanvas({ type: 'askPreviews', node: 'n2', pin: 'a0' }),
 		], [
 			{ type: 'ready' },
 			{ type: 'pick', index: 2 },
@@ -33,8 +39,14 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			{ type: 'edit', edit: { op: 'remove', node: 'n1' } },
 			{ type: 'edit', edit: { op: 'insertAfter', node: 'n1', text: 'f();' } },
 			{ type: 'edit', edit: { op: 'move', node: 'n1', after: 'n2' } },
+			{ type: 'edit', edit: { op: 'setTitle', node: 'v3', text: '+' } },
 			{ type: 'find', query: 'rows' },
 			{ type: 'arrange', mode: 'straighten', nodes: ['n1', 'n2'] },
+			{ type: 'drill', node: 'v7' },
+			{ type: 'climb', index: 0 },
+			{ type: 'insertTemplate', template: 'if', after: 'n2' },
+			{ type: 'wrapPin', template: 'multiply', node: 'n2', pin: 'a0' },
+			{ type: 'askPreviews', node: 'n2', pin: 'a0' },
 		]);
 	});
 
@@ -51,17 +63,25 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'pick', index: '2' }),
 			parseFromCanvas({ type: 'pick', index: 1.5 }),
 			parseFromCanvas({ type: 'reveal', node: 7 }),
+			parseFromCanvas({ type: 'drill' }),
+			parseFromCanvas({ type: 'drill', node: 7 }),
+			parseFromCanvas({ type: 'climb' }),
+			parseFromCanvas({ type: 'climb', index: '0' }),
+			parseFromCanvas({ type: 'insertTemplate', template: 'if' }),
+			parseFromCanvas({ type: 'wrapPin', template: 'multiply', node: 'n2' }),
+			parseFromCanvas({ type: 'askPreviews', node: 'n2' }),
 			parseFromCanvas({ type: 'edit' }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'setPin', node: 'n1', pin: 'a0' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'remove' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'rename', node: 'n1', text: 'x' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'move', node: 'n1' } }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'setTitle', node: 'n1' } }),
 			parseFromCanvas({ type: 'place', node: 'n1' }),
 			parseFromCanvas({ type: 'place', node: 'n1', x: 'left', y: 0 }),
 			parseFromCanvas({ type: 'find' }),
 			parseFromCanvas({ type: 'arrange', mode: 'sideways', nodes: ['n1'] }),
 			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: 'n1' }),
 			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: [1, 2] }),
-		], new Array(20).fill(undefined));
+		], new Array(28).fill(undefined));
 	});
 });
