@@ -70,6 +70,20 @@ class Builder {
 	}
 
 	/**
+	 * The room inside a call's brackets. Found from the end of what it is called on rather than by
+	 * searching for a bracket: the callee may hold any number of them itself, in a type argument or
+	 * in a call of its own, and the first one found would be the wrong one.
+	 */
+	bracketsOf(call: ts.CallExpression | ts.NewExpression): SourceSpan | undefined {
+		const open = this.source.text.indexOf('(', call.expression.getEnd());
+		const close = call.getEnd() - 1;
+		if (open < 0 || open >= close || this.source.text[close] !== ')') {
+			return undefined;
+		}
+		return this.spanAt(open + 1, close);
+	}
+
+	/**
 	 * A pin reading an expression. Anything worked out becomes nodes of its own and the pin is left
 	 * saying what it is for; anything written down stays on the pin as a field to type in. That is
 	 * the whole of the difference between a Blueprint and a picture of some code.
@@ -172,12 +186,13 @@ class Builder {
 		// Only a plain call's title is exactly the bytes it stands for. `await f` and `new X` say
 		// two things, and a box offering to retype the whole of it would rewrite only half.
 		const named = !awaited && !ts.isNewExpression(call) ? calleeToken(callee) : undefined;
+		const brackets = this.bracketsOf(call);
 		return this.valueNode('call', awaited ? `await ${written}` : written, call, id => [
 			...(ts.isPropertyAccessExpression(callee) && !isFreeName(this, callee.expression)
 				? [this.input('target', 'target', callee.expression, id, depth)]
 				: []),
 			...(call.arguments ?? []).map((argument, index) => this.input(`a${index}`, argumentRole(index), argument, id, depth)),
-		], undefined, named);
+		], undefined, named, brackets);
 	}
 
 	private elementValue(element: ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxFragment, depth: number): Producer {
@@ -214,7 +229,7 @@ class Builder {
 		]);
 	}
 
-	private valueNode(kind: BlueprintNode['kind'], title: string, expression: ts.Node, build: (id: string) => Pin[], produces?: string, titleToken?: ts.Node): Producer {
+	private valueNode(kind: BlueprintNode['kind'], title: string, expression: ts.Node, build: (id: string) => Pin[], produces?: string, titleToken?: ts.Node, argumentsSpan?: SourceSpan): Producer {
 		const id = this.nextId('v');
 		const inputs = build(id);
 		this.add({
@@ -222,6 +237,7 @@ class Builder {
 			kind,
 			title,
 			titleSpan: titleToken ? this.spanOf(titleToken) : undefined,
+			argumentsSpan,
 			inputs,
 			outputs: [dataPin('value', '', produces)],
 			span: this.spanOf(expression),
@@ -528,6 +544,7 @@ function emitCall(builder: Builder, call: ts.CallExpression, statement: ts.State
 		kind: 'call',
 		title: awaited ? `await ${callTitle(call)}` : callTitle(call),
 		titleSpan: awaited ? undefined : builder.spanOfMaybe(calleeToken(call.expression)),
+		argumentsSpan: builder.bracketsOf(call),
 		inputs,
 		outputs,
 		span: builder.spanOf(statement),
@@ -895,7 +912,7 @@ export type FunctionLike = ts.FunctionDeclaration | ts.MethodDeclaration | ts.Fu
 	| ts.ConstructorDeclaration | ts.GetAccessorDeclaration | ts.SetAccessorDeclaration;
 
 /** Turns one function into a Blueprint. Returns undefined when it has no body to draw. */
-export function blueprintFromFunction(source: ts.SourceFile, fn: FunctionLike, name: string, anonymous = false): Blueprint | undefined {
+export function blueprintFromFunction(source: ts.SourceFile, fn: FunctionLike, name: string, anonymous = false, fileNames: readonly string[] = []): Blueprint | undefined {
 	if (!fn.body) {
 		return undefined;
 	}
@@ -951,7 +968,50 @@ export function blueprintFromFunction(source: ts.SourceFile, fn: FunctionLike, n
 		nodes: builder.nodes,
 		wires: builder.wires,
 		coverage: computeCoverage(builder.nodes),
+		fileNames,
 	};
+}
+
+/**
+ * What the file declares around its functions: what it brings in, and what stands at its top level.
+ * Every one of those is in scope inside every function here, and nothing in a drawing of one
+ * function can know them - so anything offering a name to read has to be told.
+ */
+function fileNamesOf(source: ts.SourceFile): string[] {
+	const names = new Set<string>();
+	const bind = (name: ts.BindingName | ts.Identifier | undefined): void => {
+		if (!name) {
+			return;
+		}
+		if (ts.isIdentifier(name)) {
+			names.add(name.text);
+			return;
+		}
+		for (const bound of boundNames(name)) {
+			names.add(bound);
+		}
+	};
+
+	for (const statement of source.statements) {
+		if (ts.isImportDeclaration(statement) && statement.importClause) {
+			bind(statement.importClause.name);
+			const bindings = statement.importClause.namedBindings;
+			if (bindings && ts.isNamespaceImport(bindings)) {
+				bind(bindings.name);
+			} else if (bindings && ts.isNamedImports(bindings)) {
+				for (const element of bindings.elements) {
+					bind(element.name);
+				}
+			}
+		} else if (ts.isVariableStatement(statement)) {
+			for (const declaration of statement.declarationList.declarations) {
+				bind(declaration.name);
+			}
+		} else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isEnumDeclaration(statement)) {
+			bind(statement.name);
+		}
+	}
+	return [...names];
 }
 
 function isFunctionLike(node: ts.Node): node is FunctionLike {
@@ -1012,10 +1072,11 @@ export function blueprintsFromSource(fileName: string, text: string): Blueprint[
 	const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
 	const blueprints: Blueprint[] = [];
 
+	const fileNames = fileNamesOf(source);
 	const visit = (node: ts.Node): void => {
 		if (isFunctionLike(node)) {
 			const { name, anonymous } = nameOf(source, node);
-			const blueprint = blueprintFromFunction(source, node, name, anonymous);
+			const blueprint = blueprintFromFunction(source, node, name, anonymous, fileNames);
 			if (blueprint) { blueprints.push(blueprint); }
 		}
 		ts.forEachChild(node, visit);

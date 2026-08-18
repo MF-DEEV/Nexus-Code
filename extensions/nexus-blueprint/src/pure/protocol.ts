@@ -14,6 +14,7 @@ import { Hit } from './find';
 import { BlueprintEdit } from './toEdits';
 import { Layout } from './layout';
 import { Blueprint } from './model';
+import { AvailableName } from './scope';
 import { Template } from './templates';
 
 /** One entry in the function picker. */
@@ -67,6 +68,12 @@ export type ToCanvas =
 	| { readonly type: 'highlight'; readonly node: string | undefined }
 	/** An edit was refused; say so where the user asked for it rather than in a corner. */
 	| { readonly type: 'refused'; readonly reason: string }
+	/**
+	 * Open the editor on this pin, or on the node's title when no pin is named. Sent after the
+	 * palette writes a template that left a placeholder: a word nobody declared, sitting in the
+	 * file, is only acceptable if whoever put it there is asked about it immediately.
+	 */
+	| { readonly type: 'focus'; readonly node: string; readonly pin?: string }
 	/** Run the walkthrough, because someone asked for it. */
 	| { readonly type: 'tour' }
 	/** Somebody is proposing changes to this function. Nothing has been done to the file yet. */
@@ -79,7 +86,16 @@ export type ToCanvas =
 	 * expression has to be bracketed to keep its meaning - and a palette that shows
 	 * `a + b * value` while writing `(a + b) * value` is showing a different sum.
 	 */
-	| { readonly type: 'previews'; readonly node: string; readonly pin: string; readonly entries: readonly TemplatePreview[] }
+	| {
+		readonly type: 'previews'; readonly node: string; readonly pin: string;
+		readonly entries: readonly TemplatePreview[];
+		/**
+		 * The names this pin could read instead, worked out from the drawing itself. Offered above
+		 * the templates because reading something that is already there is the commoner answer, and
+		 * the only one that leaves no word behind for the reader to replace.
+		 */
+		readonly names: readonly AvailableName[];
+	}
 	/** The statements that mention what was typed in the search box. */
 	| { readonly type: 'found'; readonly query: string; readonly hits: readonly Hit[] }
 	/** Where these nodes now sit, after a tidying gesture. Moves nothing in the file. */
@@ -226,6 +242,10 @@ function parseEdit(raw: unknown): BlueprintEdit | undefined {
 			return typeof edit.text === 'string' ? { op: 'setTitle', node, text: edit.text } : undefined;
 		case 'extract':
 			return typeof edit.text === 'string' ? { op: 'extract', node, text: edit.text } : undefined;
+		case 'addArgument':
+			return { op: 'addArgument', node };
+		case 'removeArgument':
+			return typeof edit.pin === 'string' ? { op: 'removeArgument', node, pin: edit.pin } : undefined;
 		case 'remove':
 			return { op: 'remove', node };
 		case 'insertAfter':

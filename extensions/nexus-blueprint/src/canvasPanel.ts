@@ -19,7 +19,8 @@ import { HEADER_HEIGHT, layoutBlueprint, PIN_PADDING, PIN_ROW_HEIGHT } from './p
 import { Blueprint } from './pure/model';
 import { HEADER_FAMILIES, pinType } from './pure/palette';
 import { DrawingContext, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
-import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, templateById } from './pure/templates';
+import { enclosingStatement, namesInScopeAt } from './pure/scope';
+import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, Template, templateById } from './pure/templates';
 import { applyEdits, planEdit } from './pure/toEdits';
 
 /** Once anyone has been shown the walkthrough, it stops opening itself. */
@@ -170,6 +171,7 @@ export class CanvasPanel {
 			trail: this.trail(),
 			...this.contextFor(blueprint),
 		});
+		this.resolveFocus(blueprint);
 	}
 
 	/**
@@ -457,13 +459,18 @@ export class CanvasPanel {
 		const blueprint = this.blueprints[this.active];
 		const node = blueprint?.nodes.find(candidate => candidate.id === nodeId);
 		const pin = node?.inputs.find(candidate => candidate.id === pinId);
-		if (!pin || typeof pin.text !== 'string') {
+		if (!blueprint || !node || !pin || typeof pin.text !== 'string') {
 			return;
 		}
+		// Measured from the start of the statement, not of the value: inside `const size = ...` the
+		// name `size` is not yet a thing that can be read, and offering it would offer a value that
+		// does not exist until the line it is on has finished running.
+		const statement = enclosingStatement(blueprint, node) ?? node;
 		this.post({
 			type: 'previews',
 			node: nodeId,
 			pin: pinId,
+			names: namesInScopeAt(blueprint, statement.span.start),
 			entries: EXPRESSION_TEMPLATES.map(template => ({
 				id: template.id,
 				label: template.label,
@@ -480,7 +487,7 @@ export class CanvasPanel {
 			this.post({ type: 'refused', reason: vscode.l10n.t('That is not something the palette can add.') });
 			return;
 		}
-		await this.apply({ op: 'insertAfter', node: after, text: expand(template) });
+		await this.applyTemplate(template, { op: 'insertAfter', node: after, text: expand(template) });
 	}
 
 	/**
@@ -497,7 +504,7 @@ export class CanvasPanel {
 			this.post({ type: 'refused', reason: vscode.l10n.t('There is nothing on that pin to build around.') });
 			return;
 		}
-		await this.apply({ op: 'setPin', node: nodeId, pin: pinId, text: expand(template, pin.text) });
+		await this.applyTemplate(template, { op: 'setPin', node: nodeId, pin: pinId, text: expand(template, pin.text) });
 	}
 
 	private find(query: string): void {
@@ -548,16 +555,23 @@ export class CanvasPanel {
 		void vscode.window.showTextDocument(this.document, { viewColumn: vscode.ViewColumn.One, preserveFocus: false, selection: range });
 	}
 
-	private async apply(edit: Parameters<typeof planEdit>[2]): Promise<void> {
+	/**
+	 * A placeholder just written into the file, and the bytes it was written among. Held until the
+	 * next drawing arrives - the edit goes through applyEdit and the redraw comes back on the
+	 * document's own change event, so there is no moment in between to point at anything.
+	 */
+	private pendingFocus: { readonly placeholder: string; readonly from: number; readonly to: number } | undefined;
+
+	private async apply(edit: Parameters<typeof planEdit>[2]): Promise<boolean> {
 		const blueprint = this.blueprints[this.active];
 		if (!blueprint) {
-			return;
+			return false;
 		}
 		const text = this.document.getText();
 		const plan = planEdit(blueprint, text, edit);
 		if (!plan.ok) {
 			this.post({ type: 'refused', reason: plan.reason });
-			return;
+			return false;
 		}
 
 		// Applied as one workspace edit so the whole gesture is a single undo step, and so it goes
@@ -573,11 +587,58 @@ export class CanvasPanel {
 		const applied = await vscode.workspace.applyEdit(workspaceEdit);
 		if (!applied) {
 			this.post({ type: 'refused', reason: vscode.l10n.t('The editor would not accept that change.') });
-			return;
+			return false;
 		}
 		// applyEdits is what the plan was checked against; if the document now disagrees with it the
 		// file moved under us, and the redraw on the change event is what puts the canvas right.
 		void applyEdits;
+		return true;
+	}
+
+	/**
+	 * Writes a template, and where it left a word for the reader to replace, remembers where that
+	 * word landed so the next drawing can be opened on it.
+	 */
+	private async applyTemplate(template: Template, edit: Parameters<typeof planEdit>[2]): Promise<void> {
+		const blueprint = this.blueprints[this.active];
+		const text = this.document.getText();
+		const plan = blueprint ? planEdit(blueprint, text, edit) : undefined;
+		if (template.placeholder && plan?.ok) {
+			const from = Math.min(...plan.edits.map(one => one.start));
+			const to = Math.max(...plan.edits.map(one => one.start + one.newText.length));
+			this.pendingFocus = { placeholder: template.placeholder, from, to };
+		}
+		if (!await this.apply(edit)) {
+			this.pendingFocus = undefined;
+		}
+	}
+
+	/**
+	 * Opens the editor on a placeholder the palette has just written. Found in the drawing that came
+	 * back rather than remembered from the one that went in, because node ids are counted out as the
+	 * function is read and the edit renamed every one of them.
+	 */
+	private resolveFocus(blueprint: Blueprint): void {
+		const waiting = this.pendingFocus;
+		if (!waiting) {
+			return;
+		}
+		this.pendingFocus = undefined;
+		const within = (span: { start: number; end: number } | undefined) =>
+			!!span && span.start >= waiting.from && span.end <= waiting.to;
+
+		for (const node of blueprint.nodes) {
+			for (const pin of node.inputs) {
+				if (pin.text === waiting.placeholder && within(pin.span)) {
+					this.post({ type: 'focus', node: node.id, pin: pin.id });
+					return;
+				}
+			}
+			if (node.title === waiting.placeholder && within(node.titleSpan)) {
+				this.post({ type: 'focus', node: node.id });
+				return;
+			}
+		}
 	}
 
 	private html(extensionUri: vscode.Uri): string {

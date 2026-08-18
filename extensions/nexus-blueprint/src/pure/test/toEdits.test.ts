@@ -532,3 +532,71 @@ suite('Nexus Blueprint - giving a worked-out value a name', () => {
 			['entry:ring', 'get:length', 'set:count', 'op:*', 'set:size', 'return:return']);
 	});
 });
+
+suite('Nexus Blueprint - how many things a call is given', () => {
+
+	function node(title: string, source: string) {
+		const found = blueprintsFromSource('sample.ts', source)[0].nodes.find(candidate => candidate.title === title);
+		assert.ok(found, `no node titled ${title}`);
+		return found;
+	}
+
+	function pinOf(title: string, source: string, at: number) {
+		return node(title, source).inputs.filter(pin => /^a\d+$/.test(pin.id))[at];
+	}
+
+	const THREE = 'function f(a, b, c) {\n\treport(a, b, c);\n}';
+
+	// The number of arguments used to be whatever stood in the file, and nothing on the canvas could
+	// change it - so a call could have its function and every argument retyped, and not its shape.
+	test('an argument can be added to a call with none, one, or several', () => {
+		assert.deepStrictEqual([
+			edited({ op: 'addArgument', node: node('report', 'function f() {\n\treport();\n}').id }, 'function f() {\n\treport();\n}'),
+			edited({ op: 'addArgument', node: node('report', 'function f(a) {\n\treport(a);\n}').id }, 'function f(a) {\n\treport(a);\n}'),
+			edited({ op: 'addArgument', node: node('report', THREE).id }, THREE),
+		], [
+			'function f() {\n\treport(0);\n}',
+			'function f(a) {\n\treport(a, 0);\n}',
+			'function f(a, b, c) {\n\treport(a, b, c, 0);\n}',
+		]);
+	});
+
+	// The comma goes with the argument. Left behind, either side of it is a hole in the list.
+	test('removing an argument takes its comma, whichever side it is on', () => {
+		assert.deepStrictEqual([
+			edited({ op: 'removeArgument', node: node('report', THREE).id, pin: pinOf('report', THREE, 0).id }, THREE),
+			edited({ op: 'removeArgument', node: node('report', THREE).id, pin: pinOf('report', THREE, 1).id }, THREE),
+			edited({ op: 'removeArgument', node: node('report', THREE).id, pin: pinOf('report', THREE, 2).id }, THREE),
+		], [
+			'function f(a, b, c) {\n\treport(b, c);\n}',
+			'function f(a, b, c) {\n\treport(a, c);\n}',
+			'function f(a, b, c) {\n\treport(a, b);\n}',
+		]);
+	});
+
+	test('the last argument can go, leaving a call that is given nothing', () => {
+		const one = 'function f(a) {\n\treport(a);\n}';
+
+		assert.strictEqual(
+			edited({ op: 'removeArgument', node: node('report', one).id, pin: pinOf('report', one, 0).id }, one),
+			'function f(a) {\n\treport();\n}');
+	});
+
+	test('a call nested inside an expression can be given one too', () => {
+		const nested = 'function f(a) {\n\tconst n = size(a) + 1;\n}';
+
+		assert.strictEqual(
+			edited({ op: 'addArgument', node: node('size', nested).id }, nested),
+			'function f(a) {\n\tconst n = size(a, 0) + 1;\n}');
+	});
+
+	test('what is not a call, and what is not an argument, are both refused', () => {
+		assert.deepStrictEqual([
+			edited({ op: 'addArgument', node: node('branch', 'function f(a) {\n\tif (a) { go(); }\n}').id }, 'function f(a) {\n\tif (a) { go(); }\n}'),
+			edited({ op: 'removeArgument', node: node('report', THREE).id, pin: 'in' }, THREE),
+		], [
+			'refused: branch is not a call, so there is nothing to hand anything to',
+			'refused: that pin is not one of the things a call is given',
+		]);
+	});
+});

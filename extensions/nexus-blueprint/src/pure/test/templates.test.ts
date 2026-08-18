@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
+import * as ts from 'typescript';
 import { blueprintsFromSource } from '../fromSource';
 import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, Template, templateById } from '../templates';
 import { applyEdits, planEdit } from '../toEdits';
@@ -77,11 +78,11 @@ suite('Nexus Blueprint - what the palette can add', () => {
 			call: expand(templateById('multiply')!, 'size(x)'),
 			ternary: expand(templateById('add')!, 'a ? b : c'),
 		}, {
-			compound: '(a + b) * value',
-			name: 'total * value',
-			path: 'user.age * value',
-			call: 'size(x) * value',
-			ternary: '(a ? b : c) + value',
+			compound: '(a + b) * 1',
+			name: 'total * 1',
+			path: 'user.age * 1',
+			call: 'size(x) * 1',
+			ternary: '(a ? b : c) + 0',
 		});
 	});
 
@@ -112,5 +113,74 @@ suite('Nexus Blueprint - what the palette can add', () => {
 
 	test('an id nothing offers is nothing, rather than something near it', () => {
 		assert.deepStrictEqual([templateById('multiply')?.id, templateById('nonsense')], ['multiply', undefined]);
+	});
+});
+
+suite('Nexus Blueprint - no template writes a name nobody declared', () => {
+
+	/** Globals any file can read without declaring them, plus what the substituted value stands in for. */
+	const ALWAYS_THERE = new Set(['undefined', 'NaN', 'Infinity', 'Error', 'here']);
+
+	/**
+	 * Every name the expanded template reads. Property names are left out - `x.field` names a field
+	 * rather than a variable, so a wrong one is a type error the reader can see, not a value that
+	 * silently is not there - and so is anything the template declares itself.
+	 */
+	function namesRead(written: string, asExpression: boolean): string[] {
+		const body = asExpression ? `const probe = (${written});` : written;
+		const wrapped = ts.createSourceFile('t.ts', `function wrapper() {\n${body}\n}`, ts.ScriptTarget.Latest, true);
+		const wrapper = wrapped.statements[0] as ts.FunctionDeclaration;
+		const declared = new Set<string>();
+		const read: string[] = [];
+		const visit = (node: ts.Node): void => {
+			if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+				declared.add(node.name.text);
+			}
+			if (ts.isCatchClause(node) && node.variableDeclaration && ts.isIdentifier(node.variableDeclaration.name)) {
+				declared.add(node.variableDeclaration.name.text);
+			}
+			if (ts.isIdentifier(node)) {
+				const parent = node.parent;
+				const isProperty = (ts.isPropertyAccessExpression(parent) && parent.name === node)
+					|| (ts.isPropertyAssignment(parent) && parent.name === node);
+				if (!isProperty) {
+					read.push(node.text);
+				}
+			}
+			ts.forEachChild(node, visit);
+		};
+		// Only what the template itself writes: the wrapper is scaffolding for the parser and its own
+		// name would come back as a name nobody declared.
+		ts.forEachChild(wrapper.body!, visit);
+		return read.filter(name => !declared.has(name));
+	}
+
+	// The rule this suite exists for. A template that writes `factor * value` leaves behind a name
+	// nobody declared: the file parses, so planEdit lets it through, and it will not compile. Either
+	// the second operand is a value written down, or the template says which word is a placeholder
+	// and the editor opens on it the moment it lands.
+	test('every name a template reads is a global, in scope, or a declared placeholder', () => {
+		const offenders: string[] = [];
+		for (const [templates, asExpression] of [[STATEMENT_TEMPLATES, false], [EXPRESSION_TEMPLATES, true]] as const) {
+			for (const template of templates) {
+			for (const name of namesRead(expand(template, 'here'), asExpression)) {
+				if (!ALWAYS_THERE.has(name) && name !== template.placeholder) {
+					offenders.push(`${template.id}: ${name}`);
+				}
+			}
+			}
+		}
+
+		assert.deepStrictEqual(offenders, []);
+	});
+
+	// A placeholder that is never actually written is a promise the editor cannot keep: it would open
+	// on nothing, leaving the reader with a word they were told they would be asked about.
+	test('every declared placeholder is a word the template really writes', () => {
+		assert.deepStrictEqual(
+			[...STATEMENT_TEMPLATES, ...EXPRESSION_TEMPLATES]
+				.filter(template => template.placeholder && !expand(template, 'here').includes(template.placeholder))
+				.map(template => template.id),
+			[]);
 	});
 });

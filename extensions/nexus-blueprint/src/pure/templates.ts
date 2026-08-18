@@ -30,22 +30,26 @@ export interface Template {
 	 * that says one thing and writes another is not a state the two can get into.
 	 */
 	readonly pattern: string;
+	/**
+	 * The one word in the pattern that stands for something the reader has to put there. Naming it
+	 * here is what lets the editor open on it the moment it lands: a template that writes a word
+	 * nobody declared and then leaves it sitting there has written code that only looks like code.
+	 */
+	readonly placeholder?: string;
 }
 
 /** A statement stands on its own, so its pattern has nothing to build around. */
 export const STATEMENT_TEMPLATES: readonly Template[] = [
-	{ id: 'call', label: 'call', kind: 'call', pattern: 'doSomething();' },
+	{ id: 'call', label: 'call', kind: 'call', pattern: 'doSomething();', placeholder: 'doSomething' },
 	{ id: 'const', label: 'const', kind: 'set', pattern: 'const value = 0;' },
-	{ id: 'assign', label: 'set a name', kind: 'set', pattern: 'value = 0;' },
-	{ id: 'if', label: 'if', kind: 'branch', pattern: 'if (condition) {\n}' },
-	{ id: 'ifElse', label: 'if else', kind: 'branch', pattern: 'if (condition) {\n} else {\n}' },
-	{ id: 'forEach', label: 'for each', kind: 'loop', pattern: 'for (const item of items) {\n}' },
-	{ id: 'while', label: 'while', kind: 'loop', pattern: 'while (condition) {\n}' },
-	{ id: 'return', label: 'return', kind: 'return', pattern: 'return value;' },
+	{ id: 'if', label: 'if', kind: 'branch', pattern: 'if (condition) {\n}', placeholder: 'condition' },
+	{ id: 'ifElse', label: 'if else', kind: 'branch', pattern: 'if (condition) {\n} else {\n}', placeholder: 'condition' },
+	{ id: 'forEach', label: 'for each', kind: 'loop', pattern: 'for (const item of items) {\n}', placeholder: 'items' },
+	{ id: 'while', label: 'while', kind: 'loop', pattern: 'while (condition) {\n}', placeholder: 'condition' },
+	{ id: 'return', label: 'return', kind: 'return', pattern: 'return value;', placeholder: 'value' },
 	{ id: 'try', label: 'try catch', kind: 'try', pattern: 'try {\n} catch (error) {\n}' },
-	{ id: 'switch', label: 'switch', kind: 'switch', pattern: 'switch (value) {\n\tcase 0:\n\t\tbreak;\n}' },
+	{ id: 'switch', label: 'switch', kind: 'switch', pattern: 'switch (value) {\n\tcase 0:\n\t\tbreak;\n}', placeholder: 'value' },
 	{ id: 'throw', label: 'throw', kind: 'throw', pattern: 'throw new Error(\'went wrong\');' },
-	{ id: 'await', label: 'await', kind: 'call', pattern: 'await doSomething();' },
 ];
 
 /**
@@ -54,22 +58,22 @@ export const STATEMENT_TEMPLATES: readonly Template[] = [
  * it reads", and a template that dropped it would be a delete wearing the wrong name.
  */
 export const EXPRESSION_TEMPLATES: readonly Template[] = [
-	{ id: 'add', label: 'add', kind: 'op', pattern: '{0} + value' },
-	{ id: 'subtract', label: 'subtract', kind: 'op', pattern: '{0} - value' },
-	{ id: 'multiply', label: 'multiply', kind: 'op', pattern: '{0} * value' },
-	{ id: 'divide', label: 'divide', kind: 'op', pattern: '{0} / value' },
-	{ id: 'equals', label: 'is equal to', kind: 'op', pattern: '{0} === value' },
-	{ id: 'notEquals', label: 'is not equal to', kind: 'op', pattern: '{0} !== value' },
-	{ id: 'greater', label: 'is greater than', kind: 'op', pattern: '{0} > value' },
-	{ id: 'less', label: 'is less than', kind: 'op', pattern: '{0} < value' },
-	{ id: 'and', label: 'and', kind: 'op', pattern: '{0} && value' },
-	{ id: 'or', label: 'or', kind: 'op', pattern: '{0} || value' },
+	{ id: 'add', label: 'add', kind: 'op', pattern: '{0} + 0' },
+	{ id: 'subtract', label: 'subtract', kind: 'op', pattern: '{0} - 0' },
+	{ id: 'multiply', label: 'multiply', kind: 'op', pattern: '{0} * 1' },
+	{ id: 'divide', label: 'divide', kind: 'op', pattern: '{0} / 1' },
+	{ id: 'equals', label: 'is equal to', kind: 'op', pattern: '{0} === undefined' },
+	{ id: 'notEquals', label: 'is not equal to', kind: 'op', pattern: '{0} !== undefined' },
+	{ id: 'greater', label: 'is greater than', kind: 'op', pattern: '{0} > 0' },
+	{ id: 'less', label: 'is less than', kind: 'op', pattern: '{0} < 0' },
+	{ id: 'and', label: 'and', kind: 'op', pattern: '{0} && true' },
+	{ id: 'or', label: 'or', kind: 'op', pattern: '{0} || false' },
 	{ id: 'not', label: 'not', kind: 'op', pattern: '!{0}' },
-	{ id: 'select', label: 'choose between two', kind: 'select', pattern: 'condition ? {0} : value' },
-	{ id: 'field', label: 'read a field', kind: 'get', pattern: '{0}.field' },
+	{ id: 'select', label: 'choose between two', kind: 'select', pattern: 'condition ? {0} : undefined', placeholder: 'condition' },
+	{ id: 'field', label: 'read a field', kind: 'get', pattern: '{0}.field', placeholder: 'field' },
 	{ id: 'index', label: 'read an item', kind: 'get', pattern: '{0}[0]' },
-	{ id: 'pass', label: 'pass to a call', kind: 'call', pattern: 'doSomething({0})' },
-	{ id: 'method', label: 'call a method on it', kind: 'call', pattern: '{0}.doSomething()' },
+	{ id: 'pass', label: 'pass to a call', kind: 'call', pattern: 'doSomething({0})', placeholder: 'doSomething' },
+	{ id: 'method', label: 'call a method on it', kind: 'call', pattern: '{0}.doSomething()', placeholder: 'doSomething' },
 	{ id: 'array', label: 'put in an array', kind: 'make', pattern: '[{0}]' },
 	{ id: 'object', label: 'put in an object', kind: 'make', pattern: '{ value: {0} }' },
 ];

@@ -28,6 +28,8 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'insertTemplate', template: 'if', after: 'n2' }),
 			parseFromCanvas({ type: 'wrapPin', template: 'multiply', node: 'n2', pin: 'a0' }),
 			parseFromCanvas({ type: 'askPreviews', node: 'n2', pin: 'a0' }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'addArgument', node: 'n2' } }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'removeArgument', node: 'n2', pin: 'a1' } }),
 		], [
 			{ type: 'ready' },
 			{ type: 'pick', index: 2 },
@@ -47,6 +49,8 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			{ type: 'insertTemplate', template: 'if', after: 'n2' },
 			{ type: 'wrapPin', template: 'multiply', node: 'n2', pin: 'a0' },
 			{ type: 'askPreviews', node: 'n2', pin: 'a0' },
+			{ type: 'edit', edit: { op: 'addArgument', node: 'n2' } },
+			{ type: 'edit', edit: { op: 'removeArgument', node: 'n2', pin: 'a1' } },
 		]);
 	});
 
@@ -70,6 +74,7 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'insertTemplate', template: 'if' }),
 			parseFromCanvas({ type: 'wrapPin', template: 'multiply', node: 'n2' }),
 			parseFromCanvas({ type: 'askPreviews', node: 'n2' }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'removeArgument', node: 'n2' } }),
 			parseFromCanvas({ type: 'edit' }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'setPin', node: 'n1', pin: 'a0' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'remove' } }),
@@ -82,6 +87,6 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'arrange', mode: 'sideways', nodes: ['n1'] }),
 			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: 'n1' }),
 			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: [1, 2] }),
-		], new Array(28).fill(undefined));
+		], new Array(29).fill(undefined));
 	});
 });

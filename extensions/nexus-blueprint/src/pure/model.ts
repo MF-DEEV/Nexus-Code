@@ -115,6 +115,12 @@ export interface BlueprintNode {
 	 * is in the file, so a box promising to edit it would be promising more than it can do.
 	 */
 	readonly titleSpan?: SourceSpan;
+	/**
+	 * The room inside a call's brackets, from just after `(` to just before `)`. What makes the
+	 * number of arguments something the graph can change: without it a new one could only be guessed
+	 * at from where the last one ended, and a call with none has no last one to measure from.
+	 */
+	readonly argumentsSpan?: SourceSpan;
 	readonly inputs: readonly Pin[];
 	readonly outputs: readonly Pin[];
 	readonly span: SourceSpan;
@@ -158,6 +164,12 @@ export interface Blueprint {
 	readonly wires: readonly Wire[];
 	/** How much of the function the graph actually expresses, 0..1. One opaque node lowers it. */
 	readonly coverage: number;
+	/**
+	 * The names the file declares around this function: what it imports, and what stands at its top
+	 * level. Those are in scope here and the graph has no other way of knowing them, so without
+	 * them anything offering a name to read would offer only the ones this function made itself.
+	 */
+	readonly fileNames: readonly string[];
 }
 
 /**
