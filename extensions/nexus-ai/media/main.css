@@ -692,6 +692,145 @@ control that only exists on hover cannot be reached from a keyboard or a touch s
 	opacity: 1;
 }
 
+.trail {
+	display: flex;
+	flex-direction: column;
+	margin-bottom: var(--s-3);
+}
+
+.step {
+	position: relative;
+	padding-left: 16px;
+}
+
+.step::before {
+	content: '';
+	position: absolute;
+	left: 4px;
+	top: 0;
+	bottom: 0;
+	width: 1px;
+	background: var(--hairline);
+}
+
+.step:first-child::before {
+	top: 11px;
+}
+
+.step:last-child::before {
+	bottom: auto;
+	height: 11px;
+}
+
+.step:first-child:last-child::before {
+	display: none;
+}
+
+.step-head {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	width: 100%;
+	min-height: 22px;
+	padding: 1px 0;
+	background: none;
+	border: 0;
+	border-radius: var(--r-small);
+	color: var(--muted);
+	font-family: inherit;
+	font-size: 0.88em;
+	text-align: left;
+}
+
+button.step-head {
+	cursor: pointer;
+}
+
+button.step-head:hover {
+	color: var(--vscode-foreground);
+}
+
+button.step-head:focus-visible {
+	outline: 1px solid var(--accent);
+	outline-offset: 1px;
+}
+
+.step-dot {
+	position: absolute;
+	left: 1px;
+	top: 8px;
+	width: 7px;
+	height: 7px;
+	border: 1px solid var(--muted);
+	border-radius: 50%;
+	background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+
+.step.is-running .step-dot {
+	border-color: var(--vscode-foreground);
+	background: var(--vscode-foreground);
+	animation: step-pulse 1.2s ease-in-out infinite;
+}
+
+.step.is-running .step-label {
+	color: var(--vscode-foreground);
+}
+
+.step.is-failed .step-dot {
+	border-color: var(--vscode-errorForeground);
+	background: var(--vscode-errorForeground);
+}
+
+.step.is-failed .step-label {
+	color: var(--vscode-errorForeground);
+}
+
+@keyframes step-pulse {
+	0%, 100% { opacity: 1; }
+	50% { opacity: 0.3; }
+}
+
+.step-label {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.step-time {
+	flex: 0 0 auto;
+	opacity: 0.75;
+	font-variant-numeric: tabular-nums;
+}
+
+.step-chevron {
+	flex: 0 0 auto;
+	margin-left: auto;
+	opacity: 0.6;
+	transform: rotate(-90deg);
+	transition: transform var(--quick) var(--ease);
+}
+
+.step.is-open .step-chevron {
+	transform: rotate(0);
+}
+
+.step-detail {
+	margin: var(--s-1) 0 var(--s-3);
+	padding: var(--s-2) var(--s-3);
+	max-height: 260px;
+	overflow: auto;
+	background: var(--raised);
+	border-left: 2px solid var(--hairline);
+	border-radius: 0 var(--r-small) var(--r-small) 0;
+	color: var(--muted);
+	font-size: 0.88em;
+	line-height: 1.5;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
 /* --- buttons ---------------------------------------------------------------------------------- */
 
 .ghost {
@@ -816,11 +955,15 @@ body.is-working #composer {
 	border-color: var(--accent);
 }
 
+/* A rich field, not a textarea: a file chosen from the `@` list is drawn in the sentence where it
+was typed, and only an editable element can hold anything but characters. Everything a textarea gave
+for free is given back by hand - the placeholder below, and Enter, paste and growth in main.js. */
 #prompt {
 	display: block;
 	width: 100%;
+	min-height: 1.45em;
 	max-height: 40vh;
-	resize: none;
+	overflow-y: auto;
 	background: transparent;
 	color: var(--vscode-input-foreground);
 	border: none;
@@ -829,11 +972,79 @@ body.is-working #composer {
 	font-family: inherit;
 	font-size: inherit;
 	line-height: 1.45;
-	field-sizing: content;
+	white-space: pre-wrap;
+	word-break: break-word;
 }
 
-#prompt::placeholder {
+/* Not :empty - a field somebody typed in and emptied again keeps whatever the browser left behind,
+usually a stray <br>, and :empty stops matching the moment it does. What counts as empty is decided
+where the text is read. */
+#prompt.is-blank::before {
+	content: attr(data-placeholder);
 	color: var(--vscode-input-placeholderForeground);
+	pointer-events: none;
+}
+
+/* A file in the middle of a sentence. It behaves like one character - the caret steps over it and
+Backspace takes the whole thing - which is what contenteditable="false" buys, and it carries its
+path on itself so nobody has to read a path in their own question. */
+.mention {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 3px;
+	margin: 0 1px;
+	padding: 0 4px;
+	background: var(--raised-hover);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-small);
+	color: var(--vscode-foreground);
+	white-space: nowrap;
+	user-select: none;
+	cursor: default;
+}
+
+.mention .glyph {
+	width: 11px;
+	height: 11px;
+	align-self: center;
+	opacity: 0.75;
+}
+
+/* The icon theme's own glyph for this file - the same character the file tree draws, in the same
+colour, from the same font. The font is loaded from JS rather than declared here, because where it
+lives is something only the extension knows; until it has loaded, the letters below stand in. */
+.file-icon {
+	flex: 0 0 auto;
+	align-self: center;
+	width: 1.1em;
+	font-family: 'nexus-file-icons';
+	font-size: 1.15em;
+	line-height: 1;
+	text-align: center;
+	font-style: normal;
+	font-weight: normal;
+}
+
+/* The file's kind, drawn as its extension rather than as a picture. An icon theme's marks cannot
+reach a webview, and a per-language drawing would be twenty pictures to maintain and four to get
+wrong; the letters are what those marks say anyway. Monochrome, like every other mark in this panel
+- a row of brand colours in a monochrome panel reads as stickers. */
+.file-kind {
+	flex: 0 0 auto;
+	align-self: center;
+	padding: 1px 3px;
+	border-radius: 3px;
+	background: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
+	color: var(--vscode-foreground);
+	font-size: 0.68em;
+	font-weight: 700;
+	line-height: 1.25;
+	letter-spacing: 0.02em;
+	font-variant-numeric: tabular-nums;
+}
+
+body.vscode-high-contrast .mention {
+	border-color: var(--vscode-contrastBorder, var(--hairline));
 }
 
 #composer-row {
@@ -894,6 +1105,7 @@ body.is-working #composer {
 	opacity: 0.5;
 	text-decoration: line-through;
 }
+
 
 /* --- a change to a file --------------------------------------------------------------------------- */
 
@@ -1605,6 +1817,8 @@ so stopping the motion loses nothing. */
 
 	.thinking i { opacity: 0.7 !important; }
 
+	.step.is-running .step-dot { opacity: 1 !important; }
+
 	/* A travelling stripe that cannot travel is a bar stuck at 35%, which reads as a download that
 	has stalled. Without motion it fills the track and the words carry the progress instead. */
 	#install-bar.is-indeterminate #install-bar-fill { width: 100% !important; opacity: 0.4; }
@@ -1622,6 +1836,10 @@ body.vscode-reduce-motion .thinking i {
 	opacity: 0.7 !important;
 }
 
+body.vscode-reduce-motion .step.is-running .step-dot {
+	opacity: 1 !important;
+}
+
 body.vscode-reduce-motion #install-bar.is-indeterminate #install-bar-fill {
 	width: 100% !important;
 	opacity: 0.4;
@@ -1633,6 +1851,7 @@ body.vscode-reduce-motion #install-bar.is-indeterminate #install-bar-fill {
 button, widget shadow are all undefined there - so everything that carried meaning by fill carries
 it by border instead. */
 body.vscode-high-contrast .starter,
+body.vscode-high-contrast .step-detail,
 body.vscode-high-contrast .chip,
 body.vscode-high-contrast .block-code,
 body.vscode-high-contrast .message.user .body,

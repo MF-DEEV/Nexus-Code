@@ -1,0 +1,277 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+export type StepState = 'running' | 'done' | 'failed';
+
+export type StepKind = 'context' | 'thought' | 'answer' | 'edit' | 'retry';
+
+export interface Step {
+	readonly kind: StepKind;
+	readonly label: string;
+	readonly detail?: string;
+	readonly items?: readonly string[];
+	readonly ms?: number;
+	readonly state: StepState;
+}
+
+export interface Reasoning {
+	readonly thinking: string;
+	readonly answer: string;
+	readonly open: boolean;
+}
+
+export interface Gathered {
+	readonly included: readonly string[];
+	readonly dropped: readonly string[];
+	readonly searched: number;
+}
+
+export interface EditOutcome {
+	readonly path: string;
+	readonly state: string;
+	readonly because?: string;
+}
+
+export type StepsDelta =
+	| { readonly kind: 'replace'; readonly from: number; readonly steps: readonly Step[] }
+	| { readonly kind: 'grow'; readonly at: number; readonly text: string };
+
+const THINKING_TAGS = ['think', 'thinking', 'reason', 'reasoning'];
+const OPEN_TAG = new RegExp(`<(${THINKING_TAGS.join('|')})\\s*>`, 'i');
+const MOST_STEPS = 60;
+const LABEL_LIMIT = 72;
+const LONG_PARAGRAPH = 600;
+const MARKDOWN_LEAD = /^(?:#{1,6}\s+|[-*+]\s+|\d{1,3}[.)]\s+|>\s?)+/;
+
+export function splitReasoning(raw: string, final = false): Reasoning {
+	const thoughts: string[] = [];
+	let answer = '';
+	let open = false;
+	let at = 0;
+
+	while (at < raw.length) {
+		const rest = raw.slice(at);
+		const opened = OPEN_TAG.exec(rest);
+		if (!opened) {
+			answer += rest;
+			break;
+		}
+		answer += rest.slice(0, opened.index);
+		const body = at + opened.index + opened[0].length;
+		const closed = new RegExp(`</${opened[1]}\\s*>`, 'i').exec(raw.slice(body));
+		if (!closed) {
+			thoughts.push(raw.slice(body));
+			open = true;
+			break;
+		}
+		thoughts.push(raw.slice(body, body + closed.index));
+		at = body + closed.index + closed[0].length;
+	}
+
+	if (!final && !open) {
+		answer = withoutPartialTag(answer);
+	}
+	const thinking = thoughts.map(one => one.trim()).filter(Boolean).join('\n\n');
+	return { thinking, answer: thoughts.length ? answer.replace(/^\s+/, '') : answer, open };
+}
+
+function withoutPartialTag(text: string): string {
+	const cut = text.lastIndexOf('<');
+	if (cut < 0) {
+		return text;
+	}
+	const tail = text.slice(cut + 1).toLowerCase();
+	if (tail.includes('>') || tail.includes('\n')) {
+		return text;
+	}
+	const whole = THINKING_TAGS.flatMap(name => [`${name}>`, `/${name}>`]);
+	return whole.some(one => one.startsWith(tail)) ? text.slice(0, cut) : text;
+}
+
+export function thoughtSteps(thinking: string, running = false): Step[] {
+	const chunks = chunksOf(thinking);
+	if (chunks.length === 0) {
+		return [];
+	}
+	const kept = chunks.length > MOST_STEPS
+		? [...chunks.slice(0, MOST_STEPS - 1), chunks.slice(MOST_STEPS - 1).join('\n\n')]
+		: chunks;
+	return kept.map((chunk, at) => ({
+		kind: 'thought' as const,
+		label: labelOf(chunk),
+		detail: chunk,
+		state: (running && at === kept.length - 1 ? 'running' : 'done') as StepState,
+	}));
+}
+
+function chunksOf(thinking: string): string[] {
+	const paragraphs = thinking.split(/\n[ \t]*\n+/).map(one => one.trim()).filter(Boolean);
+	const chunks: string[] = [];
+	for (const paragraph of paragraphs) {
+		if (paragraph.length <= LONG_PARAGRAPH || !paragraph.includes('\n')) {
+			chunks.push(paragraph);
+			continue;
+		}
+		chunks.push(...paragraph.split('\n').map(one => one.trim()).filter(Boolean));
+	}
+	return chunks;
+}
+
+function labelOf(chunk: string): string {
+	const sentence = chunk.split(/(?<=[.!?:])\s+/)[0] ?? chunk;
+	const cleaned = sentence
+		.replace(MARKDOWN_LEAD, '')
+		.replace(/[*_`]/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	return shorten(cleaned || chunk.replace(/\s+/g, ' ').trim(), LABEL_LIMIT);
+}
+
+function shorten(text: string, limit: number): string {
+	if (text.length <= limit) {
+		return text;
+	}
+	const slice = text.slice(0, limit - 1);
+	const space = slice.lastIndexOf(' ');
+	return `${(space > limit * 0.6 ? slice.slice(0, space) : slice).trimEnd()}…`;
+}
+
+export function readingStep(): Step {
+	return { kind: 'context', label: 'Reading the editor', state: 'running' };
+}
+
+export function gatherStep(gathered: Gathered, ms: number): Step | undefined {
+	const counted = countParts(gathered.included);
+	const said: string[] = [];
+	if (counted.files) {
+		said.push(plural(counted.files, 'file'));
+	}
+	if (counted.outlines) {
+		said.push(plural(counted.outlines, 'outline'));
+	}
+	if (counted.selections) {
+		said.push(plural(counted.selections, 'selection'));
+	}
+	if (counted.maps) {
+		said.push('the workspace map');
+	}
+	if (gathered.searched) {
+		said.push(plural(gathered.searched, 'search', 'searches'));
+	}
+	if (said.length === 0) {
+		return undefined;
+	}
+	const items = [
+		...gathered.included,
+		...gathered.dropped.map(one => `${one} did not fit`),
+	];
+	return { kind: 'context', label: `Read ${said.join(', ')}`, items, ms, state: 'done' };
+}
+
+function countParts(included: readonly string[]): { files: number; outlines: number; selections: number; maps: number } {
+	const counted = { files: 0, outlines: 0, selections: 0, maps: 0 };
+	for (const title of included) {
+		if (title === 'selection') {
+			counted.selections++;
+		} else if (title === 'workspace') {
+			counted.maps++;
+		} else if (/\(\)$/.test(title)) {
+			counted.outlines++;
+		} else {
+			counted.files++;
+		}
+	}
+	return counted;
+}
+
+export function answerStep(state: StepState, ms?: number, error?: string): Step {
+	if (state === 'failed') {
+		return { kind: 'answer', label: 'The answer stopped short', detail: error, ms, state };
+	}
+	return { kind: 'answer', label: state === 'running' ? 'Writing the answer' : 'Answered', ms, state };
+}
+
+export function stoppedStep(ms: number): Step {
+	return { kind: 'answer', label: 'Stopped', ms, state: 'done' };
+}
+
+export function retryStep(paths: readonly string[]): Step | undefined {
+	if (paths.length === 0) {
+		return undefined;
+	}
+	return {
+		kind: 'retry',
+		label: `Asked again for ${plural(paths.length, 'block')} that missed`,
+		items: paths.map(one => `${one} — the lines it quoted are not in the file`),
+		state: 'done',
+	};
+}
+
+export function editStep(outcomes: readonly EditOutcome[]): Step | undefined {
+	if (outcomes.length === 0) {
+		return undefined;
+	}
+	const counted = new Map<string, number>();
+	for (const one of outcomes) {
+		counted.set(one.state, (counted.get(one.state) ?? 0) + 1);
+	}
+	const said = [...counted.entries()].map(([state, count]) => `${wordFor(state)} ${plural(count, 'change')}`);
+	const label = said.join(', ').replace(/^./, first => first.toUpperCase());
+	const items = outcomes.map(one => `${one.path} — ${one.state}${one.because ? `: ${one.because}` : ''}`);
+	return { kind: 'edit', label, items, state: outcomes.some(one => one.state === 'failed') ? 'failed' : 'done' };
+}
+
+function wordFor(state: string): string {
+	switch (state) {
+		case 'applied': return 'applied';
+		case 'held': return 'held back';
+		case 'refused': return 'refused';
+		case 'failed': return 'could not place';
+		case 'discarded': return 'discarded';
+		default: return 'proposed';
+	}
+}
+
+function plural(count: number, word: string, many = `${word}s`): string {
+	return `${count} ${count === 1 ? word : many}`;
+}
+
+export function stepsDelta(previous: readonly Step[], next: readonly Step[]): StepsDelta | undefined {
+	let same = 0;
+	while (same < previous.length && same < next.length && sameStep(previous[same], next[same])) {
+		same++;
+	}
+	if (same === previous.length && same === next.length) {
+		return undefined;
+	}
+	const last = next.length - 1;
+	if (same === last && previous.length === next.length) {
+		const before = previous[last];
+		const after = next[last];
+		if (before.kind === after.kind && before.label === after.label && before.state === after.state
+			&& before.ms === after.ms && !before.items && !after.items
+			&& before.detail !== undefined && after.detail !== undefined
+			&& after.detail.length > before.detail.length && after.detail.startsWith(before.detail)) {
+			return { kind: 'grow', at: last, text: after.detail.slice(before.detail.length) };
+		}
+	}
+	return { kind: 'replace', from: same, steps: next.slice(same) };
+}
+
+function sameStep(left: Step, right: Step): boolean {
+	return left.kind === right.kind
+		&& left.label === right.label
+		&& left.state === right.state
+		&& left.ms === right.ms
+		&& left.detail === right.detail
+		&& sameList(left.items, right.items);
+}
+
+function sameList(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {
+	if (!left || !right) {
+		return left === right || (!left?.length && !right?.length);
+	}
+	return left.length === right.length && left.every((one, at) => one === right[at]);
+}

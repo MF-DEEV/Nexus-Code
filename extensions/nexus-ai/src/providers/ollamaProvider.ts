@@ -22,7 +22,7 @@ interface IOllamaTagsResponse {
 }
 
 interface IOllamaChatChunk {
-	readonly message?: { readonly content?: string };
+	readonly message?: { readonly content?: string; readonly thinking?: string };
 	readonly done?: boolean;
 	readonly error?: string;
 	/** Durations arrive in nanoseconds on the final chunk only. */
@@ -128,6 +128,10 @@ export class OllamaProvider implements ModelProvider {
 			const token = chunk.message?.content;
 			if (token) {
 				onToken(token);
+			}
+			const thought = chunk.message?.thinking;
+			if (thought) {
+				options?.onThought?.(thought);
 			}
 			if (chunk.done) {
 				return statsFrom(chunk);

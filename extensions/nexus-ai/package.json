@@ -134,6 +134,16 @@
           "default": true,
           "description": "Let the model library read the catalogue published at ollama.com, so it lists what is actually available. Nothing about you or your code is sent: it is an HTTP GET of the same public pages a browser would fetch, and the models themselves are downloaded by Ollama on this machine either way. Turn it off to browse only the models Nexus Code ships knowing about."
         },
+        "nexusAi.reasoning.show": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show how an answer came about above it: what was read from the editor, what the model itself worked out on the way, and what became of the changes it proposed."
+        },
+        "nexusAi.reasoning.expandWhileThinking": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open the step the model is thinking through while it is still thinking, and close it again once it moves on."
+        },
         "nexusAi.contextWindow": {
           "type": "number",
           "default": 16384,

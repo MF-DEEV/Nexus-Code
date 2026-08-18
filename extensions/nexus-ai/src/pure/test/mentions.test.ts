@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { mentionsIn } from '../mentions';
+import { mentionsIn, namesToRead } from '../mentions';
 
 suite('Nexus AI - the files a question names', () => {
 
@@ -53,6 +53,32 @@ suite('Nexus AI - the files a question names', () => {
 			nested: ['build/out/thing.weird'],
 			bare: [],
 		});
+	});
+
+	test('a file chosen from the list is read, and its path never has to be typed', () => {
+		assert.deepStrictEqual(namesToRead('what does this do?', ['src/vs/base/node/bootstrap-cli.ts']), [
+			'src/vs/base/node/bootstrap-cli.ts',
+		]);
+	});
+
+	test('chosen files come first, then the ones the sentence names', () => {
+		assert.deepStrictEqual(namesToRead('compare it with helper.ts', ['src/a.ts']), ['src/a.ts', 'helper.ts']);
+	});
+
+	test('a chosen file named again in the sentence is still one file', () => {
+		assert.deepStrictEqual({
+			byName: namesToRead('what about bootstrap-cli.ts?', ['src/base/bootstrap-cli.ts']),
+			byPath: namesToRead('what about src/base/bootstrap-cli.ts?', ['src/base/bootstrap-cli.ts']),
+			windows: namesToRead('', ['src\\base\\bootstrap-cli.ts']),
+		}, {
+			byName: ['src/base/bootstrap-cli.ts'],
+			byPath: ['src/base/bootstrap-cli.ts'],
+			windows: ['src/base/bootstrap-cli.ts'],
+		});
+	});
+
+	test('choosing nothing leaves the sentence to say what it names', () => {
+		assert.deepStrictEqual(namesToRead('look at a.ts', []), ['a.ts']);
 	});
 
 	test('nothing at all names nothing', () => {

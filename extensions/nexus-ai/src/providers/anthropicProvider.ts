@@ -20,7 +20,7 @@ const FALLBACK_MAX_TOKENS = 4096;
 
 interface IAnthropicEvent {
 	readonly type?: string;
-	readonly delta?: { readonly type?: string; readonly text?: string };
+	readonly delta?: { readonly type?: string; readonly text?: string; readonly thinking?: string };
 	readonly message?: { readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number } };
 	readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number };
 	readonly error?: { readonly message?: string };
@@ -119,6 +119,9 @@ export class AnthropicProvider implements ModelProvider {
 			}
 			if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
 				onToken(event.delta.text);
+			}
+			if (event.type === 'content_block_delta' && event.delta?.type === 'thinking_delta' && event.delta.thinking) {
+				options?.onThought?.(event.delta.thinking);
 			}
 			// The prompt is counted once at the start and the reply once at the end, in two events.
 			promptTokens = event.message?.usage?.input_tokens ?? promptTokens;

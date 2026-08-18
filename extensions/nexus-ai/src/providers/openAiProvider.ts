@@ -18,7 +18,10 @@ import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvid
 import { describeFailure, readEvents } from './stream';
 
 interface IChatChunk {
-	readonly choices?: ReadonlyArray<{ readonly delta?: { readonly content?: string | null }; readonly message?: { readonly content?: string | null } }>;
+	readonly choices?: ReadonlyArray<{
+		readonly delta?: { readonly content?: string | null; readonly reasoning_content?: string | null; readonly reasoning?: string | null };
+		readonly message?: { readonly content?: string | null };
+	}>;
 	readonly usage?: { readonly prompt_tokens?: number; readonly completion_tokens?: number } | null;
 	readonly error?: { readonly message?: string } | string;
 }
@@ -117,6 +120,10 @@ export class OpenAiProvider implements ModelProvider {
 			const token = chunk.choices?.[0]?.delta?.content;
 			if (token) {
 				onToken(token);
+			}
+			const thought = chunk.choices?.[0]?.delta?.reasoning_content ?? chunk.choices?.[0]?.delta?.reasoning;
+			if (thought) {
+				options?.onThought?.(thought);
 			}
 			if (chunk.usage) {
 				promptTokens = chunk.usage.prompt_tokens ?? promptTokens;

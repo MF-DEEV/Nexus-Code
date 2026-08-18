@@ -17,6 +17,7 @@
 
 import * as vscode from 'vscode';
 import { findMentionable, gatherContext, previewContext } from './contextGatherer';
+import { FileIcons } from './fileIcons';
 import { forget, remember, Remembered, titleOf } from './pure/history';
 import { EditService, EditState } from './editService';
 import { InlineReview } from './inlineReview';
@@ -24,6 +25,7 @@ import { ModelInstaller } from './modelInstaller';
 import { EditBlock } from './pure/edits';
 import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
+import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps } from './pure/reasoning';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider } from './providers/modelProvider';
@@ -66,6 +68,7 @@ interface Turn {
 	 * replayed them would quietly ask the question again with no context at all.
 	 */
 	asked?: readonly string[];
+	named?: readonly string[];
 	/**
 	 * What did not fit in the budget. A file left out of an edit request is the whole difference
 	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
@@ -79,6 +82,7 @@ interface Turn {
 	 * was applied ten minutes ago.
 	 */
 	edits?: Record<number, { state: EditState | 'proposed'; because: string; loose?: boolean }>;
+	steps?: readonly Step[];
 	/** For an answer: which model gave it, and what it cost. */
 	model?: string;
 	stats?: CompletionStats;
@@ -108,13 +112,14 @@ type FromPanel =
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
 	| { type: 'browse' }
-	| { type: 'chat'; model: string; text: string; attachments: readonly string[] }
+	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[] }
 	| { type: 'stop' }
 	| { type: 'pick'; model: string }
 	| { type: 'insert'; text: string }
 	| { type: 'retry'; index: number }
 	| { type: 'mode'; id: string }
 	| { type: 'findFiles'; query: string }
+	| { type: 'icons'; paths: readonly string[] }
 	| { type: 'applyEdit'; index: number; block: number }
 	| { type: 'discardEdit'; index: number; block: number }
 	| { type: 'clear' };
@@ -129,7 +134,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private readonly disposables: vscode.Disposable[] = [];
 	private model = '';
 	/** Set while a reply is arriving, so the panel is told about it at a steady rate. */
-	private stream: { reply: string; blocks: readonly Block[]; timer?: NodeJS.Timeout } | undefined;
+	private stream: {
+		raw: string;
+		reply: string;
+		thought: string;
+		blocks: readonly Block[];
+		context?: Step;
+		askedAt: number;
+		timer?: NodeJS.Timeout;
+	} | undefined;
 	/**
 	 * The conversation as the panel should draw it. Kept here rather than in the webview because a
 	 * view is destroyed the moment the sidebar hides it: without this, hiding the panel while a
@@ -167,6 +180,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * everything past it - which is a file the model then quotes from memory.
 	 */
 	private installed: readonly ModelInfo[] = [];
+	private readonly icons = new FileIcons(() => this.sendIconFont());
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -180,9 +194,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
 		this.view = webviewView;
+		const setiIcons = this.icons.root;
 		webviewView.webview.options = {
 			enableScripts: true,
-			localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media')],
+			localResourceRoots: [
+				vscode.Uri.joinPath(this.context.extensionUri, 'media'),
+				// The icons a file gets here are the ones the file tree draws, read from the icon
+				// theme itself rather than drawn again by hand.
+				...(setiIcons ? [setiIcons] : []),
+			],
 		};
 		webviewView.webview.html = this.html(webviewView.webview);
 		this.disposables.push(webviewView.webview.onDidReceiveMessage((message: FromPanel) => this.receive(message)));
@@ -201,6 +221,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.sendAttachments();
 			}
 		}));
+		this.disposables.push(this.icons.watch());
 		this.disposables.push(...this.watchInstalls());
 		this.disposables.push(webviewView.onDidDispose(() => this.dispose()));
 	}
@@ -361,7 +382,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					// The table itself, not just which one is on: what a mode allows is decided in
 					// pure/modes.ts, and a second copy in the webview is a second answer to it.
 					modes: MODES,
+					expandThoughts: vscode.workspace.getConfiguration('nexusAi').get<boolean>('reasoning.expandWhileThinking', true),
 				});
+				this.sendIconFont();
 				this.sendHistory();
 				await this.sendStatusAndModels();
 				await this.sendAttachments();
@@ -379,7 +402,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				await vscode.commands.executeCommand('nexusAi.browseModels');
 				return;
 			case 'chat':
-				await this.chat(message.model, message.text, message.attachments);
+				await this.chat(message.model, message.text, message.attachments, message.named ?? []);
 				return;
 			case 'stop':
 				this.chatAbort?.abort();
@@ -395,8 +418,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			case 'retry':
 				await this.retry(message.index);
 				return;
-			case 'findFiles':
-				this.post({ type: 'files', query: message.query, files: await findMentionable(message.query) });
+			case 'findFiles': {
+				const found = await findMentionable(message.query);
+				this.post({ type: 'files', query: message.query, files: found.map(one => ({ ...one, icon: this.icons.of(one.path) })) });
+				return;
+			}
+			case 'icons':
+				this.post({ type: 'icons', icons: Object.fromEntries(message.paths.map(path => [path, this.icons.of(path)])) });
 				return;
 			case 'mode':
 				this.mode = modeOf(message.id).id;
@@ -442,11 +470,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 
 		const settled: NonNullable<Turn['edits']> = { ...turn.edits };
+		const retried: string[] = [];
 		for (const proposal of proposed) {
 			// A block that missed gets one more go, with the lines it was aiming at written out in
 			// front of it. Not a second guess at the edit: whatever comes back is held to exactly
 			// the same rules, and if that misses too the answer is still no.
 			const one = await this.oneMoreGo(proposal, turn.model);
+			if (one.edit !== proposal.edit) {
+				retried.push(one.edit.path);
+			}
 			const weighed = await this.edits.weigh(one.edit);
 			if (weighed.verdict === 'refuse') {
 				settled[one.at] = { state: 'refused', because: weighed.because };
@@ -471,6 +503,28 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		turn.edits = settled;
 		this.post({ type: 'edits', index, edits: settled });
+		const asked = retryStep(retried);
+		if (asked) {
+			this.sendSteps(index, [...(turn.steps ?? []).filter(one => one.kind !== 'retry'), asked]);
+		}
+		this.refreshEditStep(index);
+	}
+
+	private refreshEditStep(index: number): void {
+		const turn = this.turns[index];
+		if (!turn || turn.role !== 'assistant') {
+			return;
+		}
+		const outcomes: EditOutcome[] = [];
+		for (const one of editsIn(turn.text)) {
+			const weighed = turn.edits?.[one.at];
+			if (weighed) {
+				outcomes.push({ path: one.edit.path, state: weighed.state, because: weighed.because });
+			}
+		}
+		const step = editStep(outcomes);
+		const rest = (turn.steps ?? []).filter(one => one.kind !== 'edit');
+		this.sendSteps(index, step ? [...rest, step] : rest);
 	}
 
 	/**
@@ -543,6 +597,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		turn.edits = { ...turn.edits, [at]: what };
 		this.post({ type: 'edits', index, edits: turn.edits });
+		this.refreshEditStep(index);
 		this.remember();
 	}
 
@@ -589,6 +644,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/** What would go with the next message, named before it is sent rather than after. */
+	private sendIconFont(): void {
+		const font = this.icons.fontUri;
+		this.post({ type: 'iconFont', uri: font && this.view ? String(this.view.webview.asWebviewUri(font)) : undefined });
+	}
+
 	private async sendAttachments(): Promise<void> {
 		this.post({ type: 'attachments', parts: await previewContext() });
 	}
@@ -628,23 +688,66 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * text those blocks were made from - otherwise the next delta would splice into a drawing that
 	 * had never seen the blocks it is counted against, and the answer would silently come apart.
 	 */
-	private flush(): void {
+	private flush(): Reasoning {
 		if (!this.stream) {
-			return;
+			return { thinking: '', answer: '', open: false };
 		}
+		const split = splitReasoning(this.stream.raw);
+		this.stream.reply = split.answer;
 		const answer = this.turns[this.turns.length - 1];
 		if (answer?.role === 'assistant') {
-			answer.text = this.stream.reply;
+			answer.text = split.answer;
 		}
-		const next = blocksFrom(this.stream.reply);
+		const next = blocksFrom(split.answer);
 		const delta = deltaFrom(this.stream.blocks, next);
 		this.stream.blocks = next;
 		if (delta) {
 			this.post({ type: 'delta', ...delta });
 		}
+		this.sendSteps(this.turns.length - 1, this.stepsFor(split));
+		return split;
 	}
 
-	private async chat(model: string, text: string, attachments: readonly string[]): Promise<void> {
+	private stepsFor(split: Reasoning, ended?: { ms: number; error?: string; cancelled?: boolean }): Step[] {
+		const stream = this.stream;
+		const steps: Step[] = [];
+		if (stream?.context) {
+			steps.push(stream.context);
+		}
+		const thinking = [split.thinking, stream?.thought ?? ''].filter(Boolean).join('\n\n');
+		const wrote = split.answer.trim().length > 0;
+		steps.push(...thoughtSteps(thinking, !ended && !wrote));
+		if (ended) {
+			if (ended.error) {
+				steps.push(answerStep('failed', ended.ms, ended.error));
+			} else if (ended.cancelled) {
+				steps.push(stoppedStep(ended.ms));
+			} else if (wrote) {
+				steps.push(answerStep('done', ended.ms));
+			}
+		} else if (wrote || !thinking) {
+			steps.push(answerStep('running'));
+		}
+		return steps;
+	}
+
+	private sendSteps(index: number, steps: readonly Step[]): void {
+		const turn = this.turns[index];
+		if (!turn || turn.role !== 'assistant' || !this.showsReasoning()) {
+			return;
+		}
+		const delta = stepsDelta(turn.steps ?? [], steps);
+		turn.steps = steps;
+		if (delta) {
+			this.post({ type: 'steps', index, ...delta });
+		}
+	}
+
+	private showsReasoning(): boolean {
+		return vscode.workspace.getConfiguration('nexusAi').get<boolean>('reasoning.show', true);
+	}
+
+	private async chat(model: string, text: string, attachments: readonly string[], named: readonly string[] = []): Promise<void> {
 		this.chatAbort?.abort();
 		this.stopStream();
 		this.chatAbort = new AbortController();
@@ -656,21 +759,24 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// It is created here rather than optimistically in the panel so there is one author of what
 		// the conversation is: two transcripts agree until the first retry, and then disagree in a
 		// way nobody can see.
-		const question: Turn = { role: 'user', text, asked: attachments };
+		const question: Turn = { role: 'user', text, asked: attachments, named };
 		this.turns.push(question);
 		this.turns.push({ role: 'assistant', text: '', model });
 		this.nameView();
 		this.post({ type: 'begin', text, model });
-		this.stream = { reply: '', blocks: [] };
+		const askedAt = Date.now();
+		this.stream = { raw: '', reply: '', thought: '', blocks: [], askedAt };
+		const answerIndex = this.turns.length - 1;
+		this.sendSteps(answerIndex, [readingStep()]);
 
 		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 12000);
 		// Always asked, even with every chip dropped and nothing open: the question itself may name
 		// the file it is about, and that is not something the editor offered - it is something the
 		// reader wrote.
-		const context = await gatherContext(budget, attachments, text);
+		const context = await gatherContext(budget, attachments, text, named);
 		// In that moment the reader may have asked something else or started a new chat, and this
 		// question is no longer the question.
-		if (run !== this.run) {
+		if (run !== this.run || !this.stream) {
 			return;
 		}
 		// Said out loud rather than left to be guessed at: an assistant that quietly reads more than
@@ -678,6 +784,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		question.attached = context?.included ?? [];
 		question.left = context?.dropped ?? [];
 		this.post({ type: 'attached', included: question.attached, dropped: question.left });
+		this.stream.context = gatherStep({
+			included: question.attached,
+			dropped: question.left,
+			searched: context?.searched ?? 0,
+		}, Date.now() - askedAt);
+		this.sendSteps(answerIndex, this.stepsFor(splitReasoning(this.stream.raw)));
 
 		const messages: ChatMessage[] = [{ role: 'system', content: promptFor(this.mode) }, ...this.history];
 		const asked = context ? `${context.text}\n\n${text}` : text;
@@ -691,15 +803,24 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		try {
 			stats = await this.provider.chat(model, messages, token => {
 				if (this.stream) {
-					this.stream.reply += token;
+					this.stream.raw += token;
 				}
-			}, this.chatAbort.signal, { contextWindow: this.windowFor(model), maxTokens: MOST_REPLY_TOKENS });
+			}, this.chatAbort.signal, {
+				contextWindow: this.windowFor(model),
+				maxTokens: MOST_REPLY_TOKENS,
+				onThought: thought => {
+					if (this.stream) {
+						this.stream.thought += thought;
+					}
+				},
+			});
 		} catch (error) {
 			cancelled = this.chatAbort.signal.aborted;
 			failure = cancelled ? undefined : (error instanceof Error ? error.message : String(error));
 		}
 
-		const reply = this.stream?.reply ?? '';
+		const settledSplit = splitReasoning(this.stream?.raw ?? '', true);
+		const reply = settledSplit.answer;
 		// Somebody has since started a new chat or asked something else. This answer is nobody's
 		// any more: writing it anywhere now would put it under the wrong question.
 		if (run !== this.run) {
@@ -713,6 +834,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		if (last >= 0 && settled[last].kind === 'code' && !(settled[last] as { closed: boolean }).closed) {
 			this.post({ type: 'delta', kind: 'replace', from: last, blocks: [settled[last]] });
 		}
+		this.sendSteps(answerIndex, this.stepsFor(settledSplit, { ms: Date.now() - askedAt, error: failure, cancelled }));
 		this.stopStream();
 
 		if (reply.length > 0) {
@@ -746,7 +868,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.run++;
 		this.turns = this.turns.slice(0, index - 1);
 		this.post({ type: 'restore', turns: this.drawable(), working: false });
-		await this.chat(answer.model ?? this.model, question.text, question.asked ?? []);
+		await this.chat(answer.model ?? this.model, question.text, question.asked ?? [], question.named ?? []);
 	}
 
 	/**
@@ -774,7 +896,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private html(webview: vscode.Webview): string {
 		const media = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', name));
 		const nonce = generateNonce();
-		const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource}; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">`;
+		const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource}; style-src ${webview.cspSource}; font-src ${webview.cspSource}; script-src 'nonce-${nonce}';">`;
 
 		// The markup is a file rather than a string here so the design harness can render exactly
 		// what ships. A preview that has drifted from the panel is worse than no preview.

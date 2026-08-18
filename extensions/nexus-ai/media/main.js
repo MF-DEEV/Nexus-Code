@@ -22,7 +22,7 @@
 	const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 
 	const transcript = $('transcript');
-	const prompt = /** @type {HTMLTextAreaElement} */ ($('prompt'));
+	const prompt = $('prompt');
 	const composer = $('composer');
 	const attachmentsEl = $('attachments');
 	const statusEl = $('status');
@@ -80,6 +80,7 @@
 		blueprint: 'M2.2 3.4h4.2v3H2.2zM7.6 7.6h4.2v3H7.6zM4.3 6.4v2.7h3.3',
 		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
 		bug: 'M4.6 5.4a2.4 2.4 0 0 1 4.8 0v2.8a2.4 2.4 0 0 1-4.8 0zM4.6 6.6H2.4M9.4 6.6h2.2M4.6 8.8H2.6M9.4 8.8h2M5.4 4.4L4.4 3.2M8.6 4.4l1-1.2',
+		file: 'M3.4 1.9h4.3l3 3v7.2H3.4zM7.6 1.9v3.1h3',
 	};
 
 	/** Shapes that mean the thing itself are filled, as in the Blueprint's entry and throw glyphs. */
@@ -139,6 +140,7 @@
 	let current = saved.current || '';
 	/** @type {{ id: string, label: string, detail?: string, off?: boolean }[]} */
 	let attachments = [];
+
 	let working = false;
 	/** The element being streamed into, and the blocks already drawn in it. */
 	let live = null;
@@ -152,9 +154,140 @@
 	let mode = 'chat';
 	/** @type {{ id: string, label: string, detail: string, glyph: string }[]} */
 	let modes = [];
+	/** The icon theme's font, once the extension has said where it is. */
+	let iconFont = '';
+	/** Whether the step being thought through opens itself while it is still being thought. */
+	let expandThoughts = true;
 
 	function save() {
-		vscode.setState({ current, draft: prompt.value });
+		vscode.setState({ current, draft: promptParts() });
+	}
+
+	// What kind of file it is, drawn the way an icon theme draws it: the extension itself, which is
+	// the only mark that tells a reader apart at this size without inventing a picture per language.
+	// A name with no usable extension keeps the page glyph rather than an empty box.
+	function fileKind(name) {
+		const at = String(name || '').lastIndexOf('.');
+		const extension = at > 0 ? name.slice(at + 1) : '';
+		return /^[A-Za-z0-9]{1,4}$/.test(extension) ? extension.toUpperCase() : '';
+	}
+
+	// The icon the file tree draws for this file, when the editor has told us what it is: the icon
+	// theme's own glyph, in the icon theme's own colour. What it is is decided extension-side, where
+	// the theme lives; a file the theme has nothing for, or a font that has not loaded, keeps the
+	// letters of its extension rather than an empty box.
+	function kindMark(name, icon) {
+		if (icon && icon.char) {
+			const mark = text('file-icon', icon.char);
+			if (icon.color) {
+				mark.style.color = icon.color;
+			}
+			return mark;
+		}
+		const kind = fileKind(name);
+		return kind ? text('file-kind', kind) : glyph('file');
+	}
+
+	function loadIconFont(uri) {
+		if (!uri || iconFont === uri || !window.FontFace) {
+			return;
+		}
+		iconFont = uri;
+		const face = new FontFace('nexus-file-icons', `url("${uri}") format("woff")`);
+		face.load().then(loaded => {
+			document.fonts.add(loaded);
+			document.body.classList.add('has-file-icons');
+		}).catch(() => {
+			// No font, no icons. The letters of the extension are already what is drawn.
+		});
+	}
+
+	/** Icons for the files a draft still carries, asked for again whenever they could have changed. */
+	function refreshIcons() {
+		const paths = promptFiles();
+		if (paths.length) {
+			vscode.postMessage({ type: 'icons', paths });
+		}
+	}
+
+	function mentionElement(one) {
+		const pill = document.createElement('span');
+		pill.className = 'mention';
+		pill.contentEditable = 'false';
+		pill.dataset.path = one.path;
+		pill.dataset.name = one.name;
+		pill.title = one.path;
+		if (one.icon && one.icon.char) {
+			pill.dataset.icon = JSON.stringify(one.icon);
+		}
+		pill.append(kindMark(one.name, one.icon));
+		pill.append(text('mention-name', one.name));
+		return pill;
+	}
+
+	function promptParts() {
+		const parts = [];
+		const add = (written) => {
+			if (!written) {
+				return;
+			}
+			const last = parts[parts.length - 1];
+			if (last && last.kind === 'text') {
+				last.text += written;
+			} else {
+				parts.push({ kind: 'text', text: written });
+			}
+		};
+		const walk = (node) => {
+			for (const child of node.childNodes) {
+				if (child.nodeType === 3) {
+					add(child.nodeValue);
+				} else if (child instanceof HTMLElement && child.classList.contains('mention')) {
+					parts.push({ kind: 'file', path: child.dataset.path, name: child.dataset.name, icon: child.dataset.icon ? JSON.parse(child.dataset.icon) : undefined });
+				} else if (child instanceof HTMLElement) {
+					if (child.tagName === 'BR' || child.tagName === 'DIV' || child.tagName === 'P') {
+						add('\n');
+					}
+					walk(child);
+				}
+			}
+		};
+		walk(prompt);
+		return parts;
+	}
+
+	// A pill stands for its file in the sentence, so what the model reads is the name it was drawn
+	// with. Which file that is travels beside the message as an exact path; the name is only what
+	// makes the sentence read like one.
+	function promptText() {
+		return promptParts().map(one => one.kind === 'file' ? one.name : one.text).join('');
+	}
+
+	function promptFiles() {
+		const paths = [];
+		for (const one of promptParts()) {
+			if (one.kind === 'file' && one.path && !paths.includes(one.path)) {
+				paths.push(one.path);
+			}
+		}
+		return paths;
+	}
+
+	function setPrompt(parts) {
+		prompt.replaceChildren();
+		for (const one of parts || []) {
+			prompt.append(one.kind === 'file' ? mentionElement(one) : document.createTextNode(one.text));
+		}
+		refreshEmpty();
+	}
+
+	function clearPrompt() {
+		prompt.replaceChildren();
+		refreshEmpty();
+	}
+
+	function refreshEmpty() {
+		prompt.classList.toggle('is-blank', promptText().trim() === '' && promptFiles().length === 0);
 	}
 
 	function say(text, isError) {
@@ -417,6 +550,112 @@
 		setTimeout(() => button.classList.remove('is-done'), 1200);
 	}
 
+	// --- how the answer came about -----------------------------------------------------------------
+
+	function trailElement(steps) {
+		const trail = document.createElement('div');
+		trail.className = 'trail';
+		steps.forEach((step, at) => trail.appendChild(stepRow(step, at)));
+		return trail;
+	}
+
+	function detailOf(step) {
+		if (step.detail) {
+			return step.detail;
+		}
+		return step.items && step.items.length ? step.items.join('\n') : '';
+	}
+
+	function stepRow(step, at) {
+		const row = document.createElement('div');
+		row.className = `step step-${step.kind} is-${step.state}`;
+		row.dataset.step = String(at);
+
+		const body = detailOf(step);
+		const head = document.createElement(body ? 'button' : 'div');
+		head.className = 'step-head';
+		if (body) {
+			/** @type {HTMLButtonElement} */ (head).type = 'button';
+			head.setAttribute('aria-expanded', 'false');
+		}
+		head.append(dot());
+		head.append(text('step-label', step.label));
+		if (typeof step.ms === 'number') {
+			head.append(text('step-time', took(step.ms)));
+		}
+		if (body) {
+			head.append(glyph('chevron', 'step-chevron'));
+		}
+		row.append(head);
+
+		if (body) {
+			const detail = document.createElement('div');
+			detail.className = step.items && !step.detail ? 'step-detail is-list' : 'step-detail';
+			detail.textContent = body;
+			detail.hidden = true;
+			row.append(detail);
+			if (expandThoughts && step.state === 'running' && step.kind === 'thought') {
+				openStep(row, true);
+			}
+		}
+		return row;
+	}
+
+	function dot() {
+		const mark = document.createElement('span');
+		mark.className = 'step-dot';
+		mark.setAttribute('aria-hidden', 'true');
+		return mark;
+	}
+
+	function openStep(row, open) {
+		const head = row.querySelector('.step-head');
+		const detail = row.querySelector('.step-detail');
+		if (!head || !detail) {
+			return;
+		}
+		row.classList.toggle('is-open', open);
+		head.setAttribute('aria-expanded', String(open));
+		/** @type {HTMLElement} */ (detail).hidden = !open;
+	}
+
+	function took(ms) {
+		return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+	}
+
+	function drawSteps(host, from, steps) {
+		while (host.children.length > from) {
+			host.removeChild(host.lastChild);
+		}
+		steps.forEach((step, at) => host.appendChild(stepRow(step, from + at)));
+	}
+
+	function trailOf(index) {
+		const host = transcript.querySelector(`.message[data-index="${index}"]`);
+		if (!host) {
+			return null;
+		}
+		const existing = host.querySelector('.trail');
+		if (existing) {
+			return existing;
+		}
+		const trail = trailElement([]);
+		host.insertBefore(trail, host.firstChild);
+		return trail;
+	}
+
+	transcript.addEventListener('click', event => {
+		const target = event.target;
+		const head = target instanceof HTMLElement ? target.closest('.step-head') : null;
+		if (!(head instanceof HTMLElement) || head.tagName !== 'BUTTON') {
+			return;
+		}
+		const row = head.closest('.step');
+		if (row instanceof HTMLElement) {
+			openStep(row, !row.classList.contains('is-open'));
+		}
+	});
+
 	// --- messages ------------------------------------------------------------------------------------
 
 	function addMessage(entry, index) {
@@ -434,6 +673,9 @@
 				element.appendChild(contextNote(entry.attached || [], entry.left));
 			}
 		} else {
+			if (entry.steps && entry.steps.length) {
+				element.insertBefore(trailElement(entry.steps), body);
+			}
 			drawBlocks(body, 0, entry.blocks || [], false, entry.edits);
 			// Why an answer is short, or absent, is part of the answer. Drawn from what is stored
 			// rather than tacked on when it happens, so it is still there after the panel is rebuilt.
@@ -548,7 +790,7 @@
 	 * Sends the question. The exchange itself is not drawn here: the extension owns the transcript
 	 * and answers with `begin`, so there is only ever one account of what was asked.
 	 */
-	function ask(text, attachedOverride) {
+	function ask(text, attachedOverride, filesOverride) {
 		const trimmed = text.trim();
 		if (!trimmed || working || !current) {
 			if (!current) {
@@ -557,8 +799,8 @@
 			return;
 		}
 		const attached = attachedOverride || attachments.filter(one => !one.off).map(one => one.id);
-		prompt.value = '';
-		sizePrompt();
+		const files = filesOverride || promptFiles();
+		clearPrompt();
 		setWorking(true);
 		say('', false);
 		// Sending is a deliberate act: it means "show me the answer", so the view goes back to where
@@ -566,7 +808,7 @@
 		atBottom = true;
 		document.body.classList.remove('is-adrift');
 		save();
-		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached });
+		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files });
 	}
 
 	/**
@@ -623,12 +865,6 @@
 	/** True when the focus is inside this panel, or has been lost to the body by a redraw. */
 	function ours(element) {
 		return !element || element === document.body;
-	}
-
-	function sizePrompt() {
-		// field-sizing does the work where it is supported; this is the floor for where it is not.
-		prompt.style.height = 'auto';
-		prompt.style.height = `${Math.min(prompt.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
 	}
 
 	// --- staying at the bottom ---------------------------------------------------------------------------
@@ -770,10 +1006,65 @@
 	let fileMatches = [];
 	let fileAsk = 0;
 
+	function caretRange() {
+		const selection = window.getSelection();
+		if (!selection || selection.rangeCount === 0) {
+			return null;
+		}
+		const range = selection.getRangeAt(0);
+		return prompt.contains(range.startContainer) ? range : null;
+	}
+
+	// Everything written before the caret, pills included, as one string. The `@` run is the tail of
+	// it, and it is a run of plain text: a pill can never be inside one, because a pill is what
+	// choosing from the list replaces it with.
+	function textBeforeCaret() {
+		const range = caretRange();
+		if (!range) {
+			return null;
+		}
+		const upto = document.createRange();
+		upto.setStart(prompt, 0);
+		upto.setEnd(range.startContainer, range.startOffset);
+		return upto.toString();
+	}
+
 	function mentionUnderCaret() {
-		const upto = prompt.value.slice(0, prompt.selectionStart ?? 0);
+		const upto = textBeforeCaret();
+		if (upto === null) {
+			return null;
+		}
 		const found = /@([^\s@]*)$/.exec(upto);
-		return found ? { query: found[1], from: upto.length - found[0].length } : null;
+		return found ? { query: found[1], length: found[0].length } : null;
+	}
+
+	// Selection.modify walks characters the way the caret does - across text nodes, past a pill, and
+	// through whatever the browser left behind - which hand-counted offsets into one text node do
+	// not: an @ typed after an IME candidate, or after a pill, is not in the node the caret is in.
+	function eatBeforeCaret(count) {
+		const selection = window.getSelection();
+		if (!selection || !selection.rangeCount) {
+			return;
+		}
+		for (let step = 0; step < count; step++) {
+			selection.modify('extend', 'backward', 'character');
+		}
+		selection.deleteFromDocument();
+	}
+
+	function insertAtCaret(node) {
+		const range = caretRange();
+		if (!range) {
+			prompt.append(node);
+			return;
+		}
+		range.deleteContents();
+		range.insertNode(node);
+		range.setStartAfter(node);
+		range.collapse(true);
+		const selection = window.getSelection();
+		selection.removeAllRanges();
+		selection.addRange(range);
 	}
 
 	function updateFiles() {
@@ -801,7 +1092,7 @@
 			button.type = 'button';
 			button.setAttribute('role', 'option');
 			button.setAttribute('aria-selected', String(at === fileChoice));
-			button.append(text('file-name', one.name), text('file-path', one.path));
+			button.append(kindMark(one.name, one.icon), text('file-name', one.name), text('file-path', one.path));
 			button.addEventListener('click', () => chooseFile(at));
 			item.append(button);
 			filesList.append(item);
@@ -811,18 +1102,19 @@
 	}
 
 	/** Writes the path where the @ was. The path is what carries it; the @ has done its job. */
+	// The file goes where the `@` was typed, in place of it, as a pill rather than as its path: the
+	// path is what the panel sends, not what anybody should have to read in their own sentence.
 	function chooseFile(at) {
 		const one = fileMatches[at];
 		if (!one || !fileQuery) {
 			return;
 		}
-		const before = prompt.value.slice(0, fileQuery.from);
-		const after = prompt.value.slice((prompt.selectionStart ?? 0));
-		prompt.value = `${before}${one.path} ${after}`;
-		const caret = before.length + one.path.length + 1;
-		prompt.setSelectionRange(caret, caret);
-		closeFiles();
 		prompt.focus();
+		eatBeforeCaret(fileQuery.length);
+		const pill = mentionElement(one);
+		insertAtCaret(pill);
+		insertAtCaret(document.createTextNode(' '));
+		closeFiles();
 		prompt.dispatchEvent(new Event('input', { bubbles: true }));
 	}
 
@@ -836,7 +1128,7 @@
 
 	document.addEventListener('pointerdown', event => {
 		const target = /** @type {Node} */ (event.target);
-		if (!filesPanel.hidden && !filesPanel.contains(target) && target !== prompt) {
+		if (!filesPanel.hidden && !filesPanel.contains(target) && !prompt.contains(target)) {
 			closeFiles();
 		}
 	}, true);
@@ -1180,13 +1472,23 @@
 	toBottom.append(glyph('down'));
 
 	$('retry').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
-	sendButton.addEventListener('click', () => ask(prompt.value));
+	sendButton.addEventListener('click', () => ask(promptText()));
 	stopButton.addEventListener('click', () => vscode.postMessage({ type: 'stop' }));
 
 	prompt.addEventListener('input', () => {
-		sizePrompt();
+		refreshEmpty();
 		save();
 		updateFiles();
+	});
+
+	// A rich field takes whatever is dropped on it, styles and all. Only the words are wanted, and
+	// insertText rather than a node so that one Ctrl+Z takes it back out.
+	prompt.addEventListener('paste', event => {
+		event.preventDefault();
+		const written = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
+		if (written) {
+			document.execCommand('insertText', false, written);
+		}
 	});
 	prompt.addEventListener('blur', () => setTimeout(closeFiles, 120));
 
@@ -1215,7 +1517,13 @@
 		// there would post half a word in every language that needs one.
 		if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing && event.keyCode !== 229) {
 			event.preventDefault();
-			ask(prompt.value);
+			ask(promptText());
+		} else if (event.key === 'Enter' && event.shiftKey) {
+			// The browser would give a div here, and a div is a paragraph nobody asked for.
+			event.preventDefault();
+			document.execCommand('insertLineBreak');
+			refreshEmpty();
+			save();
 		} else if (event.key === 'Tab' && event.shiftKey && modes.length) {
 			// The one shortcut the chooser advertises. Taken from the composer only, so Shift+Tab
 			// still walks backwards out of every other control in the panel.
@@ -1277,6 +1585,24 @@
 	window.addEventListener('message', event => {
 		const message = event.data;
 		switch (message.type) {
+			case 'iconFont':
+				loadIconFont(message.uri);
+				refreshIcons();
+				break;
+
+			// The theme changed under a draft, or a pill was restored with an icon from a theme that
+			// is no longer the theme. Only the pills on screen are redrawn; the sentence around them
+			// is the reader's and is not touched.
+			case 'icons':
+				for (const pill of prompt.querySelectorAll('.mention')) {
+					const icon = message.icons && message.icons[pill.dataset.path];
+					if (icon && icon.char) {
+						pill.dataset.icon = JSON.stringify(icon);
+						pill.replaceChild(kindMark(pill.dataset.name, icon), pill.firstChild);
+					}
+				}
+				break;
+
 			case 'files':
 				// The query is carried back so a slow answer for an older prefix cannot draw itself
 				// over a newer one, and so a list that arrived after the @ was deleted is dropped.
@@ -1289,6 +1615,30 @@
 			case 'edits':
 				updateEdits(message.index, message.edits || {});
 				break;
+
+			case 'steps': {
+				const entry = messages[message.index];
+				const host = trailOf(message.index);
+				if (!entry || !host) {
+					break;
+				}
+				entry.steps = entry.steps || [];
+				if (message.kind === 'grow') {
+					const step = entry.steps[message.at];
+					if (step) {
+						step.detail = (step.detail || '') + message.text;
+						const detail = host.children[message.at] && host.children[message.at].querySelector('.step-detail');
+						if (detail) {
+							detail.appendChild(document.createTextNode(message.text));
+						}
+					}
+				} else {
+					entry.steps = entry.steps.slice(0, message.from).concat(message.steps);
+					drawSteps(host, message.from, message.steps);
+				}
+				stick();
+				break;
+			}
 
 			case 'restore': {
 				// This view was just built - which happens every time the sidebar shows it again -
@@ -1304,8 +1654,12 @@
 					stats: turn.stats,
 					error: turn.error,
 					edits: turn.edits,
+					steps: turn.steps,
 				}));
 				modes = message.modes || modes;
+				if (typeof message.expandThoughts === 'boolean') {
+					expandThoughts = message.expandThoughts;
+				}
 				mode = message.mode || mode;
 				drawMode();
 				render();
@@ -1504,8 +1858,7 @@
 	drawSuggestions();
 	drawChooser();
 	drawAttachments();
-	prompt.value = saved.draft || '';
+	setPrompt(Array.isArray(saved.draft) ? saved.draft : (saved.draft ? [{ kind: 'text', text: saved.draft }] : []));
 	render();
-	sizePrompt();
 	vscode.postMessage({ type: 'ready' });
 }());
