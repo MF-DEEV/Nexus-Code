@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import { blueprintsFromSource } from '../fromSource';
 import { Box, layoutBlueprint, nodeSize, pinOffset } from '../layout';
-import { Blueprint } from '../model';
+import { Blueprint, isValueNode } from '../model';
 
 function only(code: string): Blueprint {
 	return blueprintsFromSource('sample.ts', code)[0];
@@ -182,5 +182,52 @@ suite('Nexus Blueprint - arranging the canvas', () => {
 
 	test('arranging the same function twice gives the same arrangement', () => {
 		assert.deepStrictEqual(layoutBlueprint(only(NESTED)), layoutBlueprint(only(NESTED)));
+	});
+});
+
+suite('Nexus Blueprint - where a worked-out value sits', () => {
+
+	const CLUSTER = `
+		function ring(progress, items) {
+			const offset = CIRCUMFERENCE * (1 - progress);
+			send(offset, items.length);
+		}
+	`;
+
+	// Unreal puts what is worked out to the left of whatever reads it, so the eye follows the data
+	// rightwards into the node and the execution onwards from there. Laid out by span instead, an
+	// expression looks like a statement nested inside one and lands in a band underneath.
+	test('an expression is left of the node that reads it, never below it', () => {
+		const blueprint = only(CLUSTER);
+		const layout = layoutBlueprint(blueprint);
+		const at = new Map(layout.boxes.map(box => [box.id, box]));
+		const behind = blueprint.wires
+			.filter(wire => wire.kind === 'data' && blueprint.nodes.some(node => node.id === wire.from.node && isValueNode(node)))
+			.map(wire => `${wire.from.node}->${wire.to.node}`)
+			.filter(pair => {
+				const [from, to] = pair.split('->');
+				return at.get(from)!.x >= at.get(to)!.x;
+			});
+
+		assert.deepStrictEqual({ behind, everyNodePlaced: layout.boxes.length === blueprint.nodes.length }, {
+			behind: [],
+			everyNodePlaced: true,
+		});
+	});
+
+	test('expression nodes never land on top of anything', () => {
+		const drawings = [CLUSTER, NESTED, 'function f(a) {\n\tif (a.b > (a.c + 1) * 2) { go(a.d[0], { x: 1 }); }\n}'];
+
+		assert.deepStrictEqual(drawings.map(code => overlapping(layoutBlueprint(only(code)).boxes)), [[], [], []]);
+	});
+
+	// A statement's own box is what its body is indented under. Measuring from the cluster's left
+	// edge instead puts a nested body under the arithmetic feeding the branch, not under the branch.
+	test('a nested body is indented under the statement, not under what feeds it', () => {
+		const blueprint = only('function f(a) {\n\tif (a + 1 > 2) {\n\t\tgo();\n\t}\n}');
+		const layout = layoutBlueprint(blueprint);
+		const at = (title: string) => layout.boxes.find(box => box.id === blueprint.nodes.find(node => node.title === title)!.id)!;
+
+		assert.ok(at('go').x > at('branch').x, `expected go right of branch, got ${at('go').x} and ${at('branch').x}`);
 	});
 });

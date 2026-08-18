@@ -59,6 +59,69 @@ button {
 	border-bottom: 1px solid var(--vscode-panel-border);
 }
 
+/*
+ * Where the reader is once they have opened a callback. The picker cannot say it - a callback has
+ * no entry there - so without this there is nothing on screen naming the function being drawn, and
+ * no way back to the one it was written inside.
+ */
+#trail {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	min-width: 0;
+}
+
+#trail.is-empty {
+	display: none;
+}
+
+.trail-step {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	max-width: 190px;
+	padding: 2px 6px;
+	overflow: hidden;
+	color: var(--vscode-foreground);
+	font: inherit;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	background: none;
+	border: none;
+	border-radius: 3px;
+	cursor: pointer;
+}
+
+.trail-step:hover {
+	background: var(--vscode-toolbar-hoverBackground, transparent);
+}
+
+.trail-step:disabled {
+	color: var(--muted);
+	cursor: default;
+}
+
+.trail-arrow {
+	color: var(--muted);
+}
+
+/* A function written in place is a graph of its own, and the box says so before it is opened. */
+.node.opens .node-header {
+	cursor: alias;
+}
+
+.node.opens::after {
+	content: '';
+	position: absolute;
+	right: 7px;
+	bottom: 5px;
+	width: 8px;
+	height: 8px;
+	border-right: 1.5px solid var(--muted);
+	border-bottom: 1.5px solid var(--muted);
+	border-bottom-right-radius: 2px;
+}
+
 #functions {
 	height: 22px;
 	max-width: 240px;
@@ -132,6 +195,17 @@ button {
 	top: 0;
 	left: 0;
 	transform-origin: 0 0;
+}
+
+/*
+ * Promoted to a layer of its own only while the view is actually moving. A promoted layer is
+ * rasterised once and then scaled by the compositor, which is what makes panning a 377-node
+ * drawing cost 6ms a frame instead of 33 - and is also what makes every letter on it a resampled
+ * bitmap. Measured on that drawing: rmsLaplacian 28.8 promoted against 52.9 not, with more than
+ * twice the half-tone edges. So it is promoted while the picture is in motion, where nobody is
+ * reading it, and given back to the renderer the moment it settles, where everybody is.
+ */
+#viewport.is-moving {
 	will-change: transform;
 }
 
@@ -291,6 +365,21 @@ glance, it costs the title no contrast, and it works in a light theme. */
 	font-weight: 600;
 	overflow: hidden;
 	text-overflow: ellipsis;
+}
+
+.node-title.is-editable {
+	cursor: text;
+	text-decoration: underline dotted transparent;
+	text-underline-offset: 3px;
+}
+
+.node-header:hover .node-title.is-editable {
+	text-decoration-color: var(--muted);
+}
+
+.node-title-input {
+	font-weight: 600;
+	min-width: 40px;
 }
 
 .node-kind {
@@ -1002,4 +1091,91 @@ know which eighth you are looking at. */
 
 body.is-mapless #minimap {
 	display: none;
+}
+
+/*
+ * The list a node is chosen from. Until there was one, everything new had to be typed as code
+ * somewhere else, which is the difference between a graph editor and a picture of some code.
+ */
+#palette {
+	position: fixed;
+	z-index: 8;
+	display: none;
+	width: 320px;
+	max-width: calc(100vw - 16px);
+	padding: 6px;
+	background: var(--vscode-menu-background, var(--surface));
+	border: 1px solid var(--vscode-menu-border, var(--card-border));
+	border-radius: 5px;
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+}
+
+#palette-search {
+	width: 100%;
+	padding: 4px 6px;
+	color: var(--vscode-input-foreground);
+	font: inherit;
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 3px;
+}
+
+#palette-search:focus {
+	outline: 1px solid var(--accent);
+	outline-offset: -1px;
+}
+
+#palette-list {
+	max-height: 280px;
+	margin: 6px 0 0 0;
+	padding: 0;
+	overflow-y: auto;
+	list-style: none;
+}
+
+.palette-row {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 4px 6px;
+	border-radius: 3px;
+	cursor: pointer;
+}
+
+.palette-row.is-picked,
+.palette-row:hover {
+	background: var(--vscode-list-activeSelectionBackground, var(--accent));
+	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+}
+
+.palette-label {
+	flex: 0 0 auto;
+}
+
+/* What the choice will actually write, so the row cannot promise one thing and the file get another. */
+.palette-pattern {
+	flex: 1 1 auto;
+	overflow: hidden;
+	color: var(--muted);
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.88em;
+	white-space: nowrap;
+	text-align: right;
+	text-overflow: ellipsis;
+}
+
+.palette-row.is-picked .palette-pattern,
+.palette-row:hover .palette-pattern {
+	color: inherit;
+	opacity: 0.75;
+}
+
+.palette-empty {
+	padding: 6px;
+	color: var(--muted);
+}
+
+/* The same box, asking what to call something rather than what to add. */
+#palette.is-naming #palette-list {
+	max-height: none;
 }

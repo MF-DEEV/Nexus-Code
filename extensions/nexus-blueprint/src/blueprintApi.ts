@@ -13,8 +13,8 @@ import * as vscode from 'vscode';
 import { BlueprintChangeDto, BlueprintDto, BlueprintNodeDto, ChangeVerdictDto, NexusBlueprintApi } from './api/nexusBlueprint';
 import { CanvasPanel } from './canvasPanel';
 import { blueprintsFromSource } from './pure/fromSource';
-import { findByKey, nodeKey } from './pure/identity';
-import { Blueprint } from './pure/model';
+import { blueprintKey, findByKey, nodeKey } from './pure/identity';
+import { Blueprint, isValueNode } from './pure/model';
 import { applyEdits, BlueprintEdit, planEdit } from './pure/toEdits';
 
 export function createBlueprintApi(context: vscode.ExtensionContext): NexusBlueprintApi {
@@ -23,14 +23,14 @@ export function createBlueprintApi(context: vscode.ExtensionContext): NexusBluep
 
 		async read(uri) {
 			const { blueprints } = await open(uri);
-			return blueprints.map(toDto);
+			return blueprints.map(blueprint => toDto(blueprint, blueprints));
 		},
 
 		async plan(uri, fn, changes) {
 			// A dry run, so every change is measured against the file as it stands rather than
 			// against what the ones before it would have done to it.
 			const { document, blueprints } = await open(uri);
-			const blueprint = blueprints.find(candidate => candidate.name === fn);
+			const blueprint = lookUp(blueprints, fn);
 			if (!blueprint) {
 				return changes.map(change => refuse(change, `there is no function called ${fn} in this file`));
 			}
@@ -40,7 +40,7 @@ export function createBlueprintApi(context: vscode.ExtensionContext): NexusBluep
 
 		async apply(uri, fn, changes) {
 			const first = await open(uri);
-			const start = first.blueprints.find(candidate => candidate.name === fn);
+			const start = lookUp(first.blueprints, fn);
 			if (!start) {
 				return changes.map(change => refuse(change, `there is no function called ${fn} in this file`));
 			}
@@ -53,7 +53,7 @@ export function createBlueprintApi(context: vscode.ExtensionContext): NexusBluep
 
 			for (const { change, keys } of pinned) {
 				const current = await open(uri);
-				const blueprint = current.blueprints.find(candidate => candidate.name === fn);
+				const blueprint = lookUp(current.blueprints, fn);
 				if (!blueprint) {
 					verdicts.push(refuse(change, `${fn} is no longer in this file`));
 					continue;
@@ -93,7 +93,7 @@ export function createBlueprintApi(context: vscode.ExtensionContext): NexusBluep
 
 		async review(uri, fn, changes, label) {
 			const { document, blueprints } = await open(uri);
-			const blueprint = blueprints.find(candidate => candidate.name === fn);
+			const blueprint = lookUp(blueprints, fn);
 			if (!blueprint) {
 				throw new Error(`there is no function called ${fn} in this file`);
 			}
@@ -111,9 +111,20 @@ async function open(uri: string): Promise<{ document: vscode.TextDocument; bluep
 	return { document, blueprints: blueprintsFromSource(document.fileName, document.getText()) };
 }
 
-function toDto(blueprint: Blueprint): BlueprintDto {
+/**
+ * The function a caller means. Keys are what `read` hands out and what everything since should be
+ * saying; a bare name is still understood, and where a file holds several of that name it can only
+ * mean the first, which is what it meant before keys existed.
+ */
+function lookUp(blueprints: readonly Blueprint[], fn: string): Blueprint | undefined {
+	return blueprints.find(candidate => blueprintKey(blueprints, candidate) === fn)
+		?? blueprints.find(candidate => candidate.name === fn);
+}
+
+function toDto(blueprint: Blueprint, blueprints: readonly Blueprint[]): BlueprintDto {
 	return {
 		name: blueprint.name,
+		key: blueprintKey(blueprints, blueprint),
 		startLine: blueprint.span.startLine,
 		endLine: blueprint.span.endLine,
 		coverage: blueprint.coverage,
@@ -123,6 +134,7 @@ function toDto(blueprint: Blueprint): BlueprintDto {
 			title: node.title,
 			startLine: node.span.startLine,
 			endLine: node.span.endLine,
+			value: isValueNode(node),
 			note: node.note?.text,
 			values: node.inputs
 				.filter(pin => pin.kind === 'data' && pin.span && typeof pin.text === 'string')

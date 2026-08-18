@@ -28,6 +28,13 @@ export const HEADER_FAMILIES: Record<string, string> = {
 	yield: 'plain',
 	declare: 'set',
 	code: 'plain',
+	op: 'pure',
+	get: 'pure',
+	make: 'pure',
+	format: 'pure',
+	select: 'pure',
+	lambda: 'pure',
+	element: 'pure',
 };
 
 /**

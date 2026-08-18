@@ -12,7 +12,7 @@
 // reason rather than approximated.
 
 import * as ts from 'typescript';
-import { Blueprint, BlueprintNode, checksumOf, SourceSpan } from './model';
+import { Blueprint, BlueprintNode, checksumOf, isValueNode, SourceSpan } from './model';
 
 export interface TextEdit {
 	readonly start: number;
@@ -23,6 +23,10 @@ export interface TextEdit {
 export type BlueprintEdit =
 	/** Retype what a pin reads: an argument, a condition, the value being assigned. */
 	| { readonly op: 'setPin'; readonly node: string; readonly pin: string; readonly text: string }
+	/** Retype what a node does: the operator of `a * b`, the name in `user.name`, the function called. */
+	| { readonly op: 'setTitle'; readonly node: string; readonly text: string }
+	/** Give a worked-out value a name of its own, and read the name where it stood. */
+	| { readonly op: 'extract'; readonly node: string; readonly text: string }
 	/** Remove a node, and with it the statement it stands for. */
 	| { readonly op: 'remove'; readonly node: string }
 	/** Add a statement immediately after a node, indented to match it. */
@@ -291,8 +295,23 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 	if (!node) {
 		return { ok: false, reason: `no node ${edit.node} on this canvas` };
 	}
+	// A function with no statements in it has nothing to insert after, and the entry is the only
+	// node there is. Refusing that leaves an empty function as the one thing nothing can be added
+	// to, so it means "as the first statement of the body" instead.
+	if (node.kind === 'entry' && edit.op === 'insertAfter') {
+		return edit.text.trim() === ''
+			? { ok: false, reason: 'nothing to insert' }
+			: insertAtStartOfBody(blueprint, text, edit.text);
+	}
 	if (node.kind === 'entry') {
 		return { ok: false, reason: 'the entry node is the function signature, not a statement' };
+	}
+	// A value node stands for an expression written inside a statement, so its span is not a line.
+	// Removing it would take the expression out and leave the statement half-written; moving it
+	// would carry those bytes to another line. What it can take is having its pins retyped, which
+	// is a replacement of the operand's own span and nothing else.
+	if (isValueNode(node) && edit.op !== 'setPin' && edit.op !== 'setTitle' && edit.op !== 'extract') {
+		return { ok: false, reason: `${node.title} works out a value inside a statement, so there is no line here to ${edit.op === 'setNote' ? 'comment' : edit.op === 'remove' ? 'remove' : 'move'}` };
 	}
 
 	switch (edit.op) {
@@ -315,6 +334,53 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 				return { ok: false, reason: `${tooLate} does not exist yet at this point` };
 			}
 			return { ok: true, edits: [{ start: pin.span.start, end: pin.span.end, newText: edit.text }] };
+		}
+
+		case 'setTitle': {
+			// The title stands for bytes only where it is exactly the token written there. Where it
+			// is not - `await f`, `new X`, `branch` - there is nothing to replace, and saying so is
+			// the honest answer rather than rewriting whatever happens to be nearby.
+			if (!node.titleSpan) {
+				return { ok: false, reason: `${node.title} is not something written in the file that can be retyped` };
+			}
+			const written = edit.text.trim();
+			if (written === '') {
+				return { ok: false, reason: 'a node cannot be given an empty name' };
+			}
+			return { ok: true, edits: [{ start: node.titleSpan.start, end: node.titleSpan.end, newText: written }] };
+		}
+
+		case 'extract': {
+			// The gesture behind this is pulling a wire off something that works a value out. There
+			// is nothing to wire it to - an expression is written in one place and has no name - so
+			// the answer is to give it one, which is a statement above and a name where it stood.
+			if (!isValueNode(node)) {
+				return { ok: false, reason: `${node.title} is a step rather than a value, so it already has somewhere to be read from` };
+			}
+			const name = edit.text.trim();
+			if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
+				return { ok: false, reason: 'that is not a name a value can be given' };
+			}
+			if (laterProducer(blueprint, name, 0) || blueprint.nodes.some(candidate => candidate.outputs.some(pin => pin.name === name))) {
+				return { ok: false, reason: `${name} is already the name of something here` };
+			}
+			const statement = enclosingStatement(blueprint, node);
+			if (!statement) {
+				return { ok: false, reason: 'there is no statement here to put a name above' };
+			}
+			const context = contextOf(text, blueprint.fileName, statement.span);
+			if (context.braceless) {
+				return { ok: false, reason: 'that statement is the whole body of a branch written without braces' };
+			}
+			const lineStart = lineStartOf(text, statement.span.start);
+			const indent = indentOf(text, statement.span.start);
+			return {
+				ok: true,
+				edits: sortEdits([
+					{ start: lineStart, end: lineStart, newText: `${indent}const ${name} = ${text.slice(node.span.start, node.span.end)};${lineEndingOf(text)}` },
+					{ start: node.span.start, end: node.span.end, newText: name },
+				]),
+			};
 		}
 
 		case 'setNote': {
@@ -350,7 +416,8 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 				return { ok: false, reason: 'that statement is the whole body of a branch written without braces' };
 			}
 			const at = insertionPointAfter(text, node.span, context);
-			return { ok: true, edits: [{ start: at, end: at, newText: `${lineEndingOf(text)}${indentOf(text, node.span.start)}${edit.text}` }] };
+			const indent = indentOf(text, node.span.start);
+			return { ok: true, edits: [{ start: at, end: at, newText: `${lineEndingOf(text)}${indented(edit.text, indent, lineEndingOf(text))}` }] };
 		}
 
 		case 'move': {
@@ -360,6 +427,9 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			}
 			if (anchor.id === node.id) {
 				return { ok: false, reason: 'a node cannot be moved after itself' };
+			}
+			if (isValueNode(anchor)) {
+				return { ok: false, reason: `${anchor.title} is part of a statement, not a step to run after` };
 			}
 			const anchorContext = contextOf(text, blueprint.fileName, anchor.span);
 			if (anchorContext.braceless) {
@@ -390,6 +460,40 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			};
 		}
 	}
+}
+
+/**
+ * A statement over several lines has to arrive indented like the one it follows. Only the first
+ * line gets it for free from where it is inserted; without this the rest land at column zero and
+ * the file, while still parsing, reads as though it had been dropped.
+ */
+function indented(written: string, indent: string, lineEnding: string): string {
+	return written.split(/\r?\n/)
+		.map(line => (line === '' ? '' : indent + line))
+		.join(lineEnding);
+}
+
+/**
+ * Putting a statement at the top of a function's body, which is the only place there is when the
+ * body is empty. The opening brace is found from the entry node's span rather than by counting
+ * braces: the signature above it may hold any number of them in default values and type arguments.
+ */
+function insertAtStartOfBody(blueprint: Blueprint, text: string, written: string): EditPlan {
+	const open = text.indexOf('{', blueprint.span.start);
+	if (open < 0 || open >= blueprint.span.end) {
+		return { ok: false, reason: 'this function has no body to add anything to' };
+	}
+	const at = open + 1;
+	const indent = `${indentOf(text, blueprint.span.start)}	`;
+	return { ok: true, edits: [{ start: at, end: at, newText: `${lineEndingOf(text)}${indented(written, indent, lineEndingOf(text))}` }] };
+}
+
+/** The statement a worked-out value is written inside: the smallest step whose span covers it. */
+function enclosingStatement(blueprint: Blueprint, node: BlueprintNode): BlueprintNode | undefined {
+	return blueprint.nodes
+		.filter(candidate => candidate.kind !== 'entry' && !isValueNode(candidate)
+			&& candidate.span.start <= node.span.start && node.span.end <= candidate.span.end)
+		.sort((left, right) => (left.span.end - left.span.start) - (right.span.end - right.span.start))[0];
 }
 
 function sortEdits(edits: readonly TextEdit[]): TextEdit[] {

@@ -5,7 +5,7 @@
 
 import * as assert from 'assert';
 import { blueprintsFromSource } from '../fromSource';
-import { findByKey, nodeKey, PLACES_VERSION, placesFrom } from '../identity';
+import { blueprintKey, findByKey, nodeKey, PLACES_VERSION, placesFrom } from '../identity';
 
 const SAMPLE = 'function f(a) {\n\tsend(a);\n\tsend(a);\n\treturn a;\n}';
 
@@ -44,6 +44,28 @@ suite('Nexus Blueprint - naming a node so it survives the file changing', () => 
 			fromBeforeThereWasAVersion: {},
 			nonsense: [{}, {}, {}, {}],
 			halfAPoint: { c: { x: 1, y: 2 } },
+		});
+	});
+});
+
+suite('Nexus Blueprint - naming one function among many', () => {
+
+	// A file with several classes holds several functions called `constructor`. Keyed by name they
+	// would share one set of remembered positions, and changes meant for one would be planned
+	// against another - the same shape of bug, one silent and one not.
+	test('functions sharing a name are told apart by their order', () => {
+		const blueprints = blueprintsFromSource('sample.ts', [
+			'class A { constructor() { first(); } }',
+			'class B { constructor() { second(); } }',
+			'function plain() { third(); }',
+		].join('\n'));
+
+		assert.deepStrictEqual({
+			keys: blueprints.map(blueprint => blueprintKey(blueprints, blueprint)),
+			eachIsItsOwn: new Set(blueprints.map(blueprint => blueprintKey(blueprints, blueprint))).size === blueprints.length,
+		}, {
+			keys: ['constructor:0', 'constructor:1', 'plain:0'],
+			eachIsItsOwn: true,
 		});
 	});
 });

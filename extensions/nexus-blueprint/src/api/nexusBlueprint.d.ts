@@ -24,6 +24,11 @@ export interface BlueprintNodeDto {
 	readonly title: string;
 	readonly startLine: number;
 	readonly endLine: number;
+	/**
+	 * The node works a value out inside a statement rather than being one. It can have its pins
+	 * retyped, and it is not a line anything can comment on, remove or move after.
+	 */
+	readonly value: boolean;
 	/** The comment written against this statement, if there is one. */
 	readonly note?: string;
 	readonly values: readonly BlueprintValueDto[];
@@ -33,6 +38,12 @@ export interface BlueprintNodeDto {
 
 export interface BlueprintDto {
 	readonly name: string;
+	/**
+	 * Names this function among the ones the file holds, so a caller can say which it means. The
+	 * name alone cannot: a file with five classes holds five functions called `constructor`, and
+	 * changes meant for one of them would be planned against another.
+	 */
+	readonly key: string;
 	readonly startLine: number;
 	readonly endLine: number;
 	/** How much of the function has a pin-and-wire form, 0..1. */

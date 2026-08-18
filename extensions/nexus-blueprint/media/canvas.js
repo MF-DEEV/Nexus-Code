@@ -14,11 +14,15 @@
 	const wiresLayer = document.getElementById('wires');
 	const marquee = document.getElementById('marquee');
 	const picker = document.getElementById('functions');
+	const trail = document.getElementById('trail');
 	const status = document.getElementById('status');
 	const zoomLabel = document.getElementById('zoom');
 	const hint = document.getElementById('hint');
 	const empty = document.getElementById('empty');
 	const menu = document.getElementById('menu');
+	const palette = document.getElementById('palette');
+	const paletteSearch = document.getElementById('palette-search');
+	const paletteList = document.getElementById('palette-list');
 
 	const GRID = 20;
 	const MIN_SCALE = 0.2;
@@ -42,7 +46,16 @@
 	};
 
 	/** A node's colour is the colour of what it deals in, so the two sets never drift apart. */
-	const KINDS = { entry: 'string', call: 'object', set: 'number', choice: 'array', repeat: 'struct', guard: 'boolean', plain: 'unknown' };
+	const KINDS = { entry: 'string', call: 'object', set: 'number', choice: 'array', repeat: 'struct', guard: 'boolean', plain: 'unknown', pure: 'integer' };
+
+	// A node that works a value out rather than doing something. Unreal draws these apart from the
+	// nodes execution runs through, and so does this. What says so is the absence of execution
+	// pins rather than the kind: an argument that is itself a call is still a call.
+	function isValueNode(node) {
+		return node.kind !== 'entry'
+			&& !node.inputs.some(pin => pin.kind === 'exec')
+			&& !node.outputs.some(pin => pin.kind === 'exec');
+	}
 
 	function isLight(colour) {
 		const match = /rgba?\(([^)]+)\)/.exec(colour);
@@ -76,7 +89,22 @@
 
 	// --- the view -----------------------------------------------------------------------------
 
+	/**
+	 * How long after the last change to the view the drawing is considered still. Long enough that
+	 * the steps of one gesture count as one movement, short enough that letting go reads as instant.
+	 */
+	const SETTLE_MS = 180;
+	let settle;
+
+	/** Held in motion for as long as the view keeps changing, and crisp again once it stops. */
+	function moving() {
+		viewport.classList.add('is-moving');
+		clearTimeout(settle);
+		settle = setTimeout(() => viewport.classList.remove('is-moving'), SETTLE_MS);
+	}
+
 	function applyView() {
+		moving();
 		viewport.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
 		const step = GRID * view.scale;
 		surface.style.backgroundSize = `${step}px ${step}px`;
@@ -271,6 +299,21 @@
 			case 'placed':
 				moveTo(message.places);
 				break;
+			case 'previews': {
+				// Only for the drop still waiting on them; anything else is an answer to a gesture
+				// the reader has already moved on from.
+				const waiting = pendingPreviews;
+				if (!waiting || waiting.node !== message.node || waiting.pin !== message.pin) {
+					break;
+				}
+				pendingPreviews = undefined;
+				openPalette(waiting.x, waiting.y, message.entries, {
+					run: entry => vscode.postMessage({
+						type: 'wrapPin', template: entry.id, node: waiting.node, pin: waiting.pin,
+					}),
+				});
+				break;
+			}
 		}
 	});
 
@@ -285,14 +328,22 @@
 		current = message;
 		places = new Map(Object.entries(message.places || {}));
 
+		// A callback has no place in this list - one file of real code holds hundreds of them - so
+		// the picker is the named functions, and the trail beside it says where inside one of them
+		// the reader currently is.
 		picker.replaceChildren();
 		message.functions.forEach((entry, index) => {
+			if (entry.anonymous) {
+				return;
+			}
 			const option = document.createElement('option');
 			option.value = String(index);
 			option.textContent = `${entry.name}  (line ${entry.startLine})`;
 			picker.appendChild(option);
 		});
-		picker.value = String(message.active);
+		const named = (message.trail || []).filter(index => !message.functions[index].anonymous);
+		picker.value = String(named.length ? named[named.length - 1] : message.active);
+		drawTrail(message);
 
 		const opaque = message.blueprint.nodes.filter(node => node.kind === 'code').length;
 		say(opaque === 0 ? `${message.blueprint.nodes.length} nodes` : `${message.blueprint.nodes.length} nodes, ${opaque} shown as code`, false);
@@ -314,6 +365,46 @@
 		if (document.body.classList.contains('is-finding')) {
 			askFind();
 		}
+	}
+
+	/**
+	 * Where the reader is, once they have opened a callback. Only the part of the trail the picker
+	 * cannot say: the picker already shows the innermost named function, so this carries on from
+	 * there. Every step is a way back, because otherwise there is none.
+	 */
+	function drawTrail(message) {
+		// The bar is drawn by the extension and this file is read off disk beside it. A panel put up
+		// by one version against the markup of another finds this missing, and a decoration that
+		// cannot be drawn must not be the reason the drawing is not drawn either.
+		if (!trail) {
+			return;
+		}
+		trail.replaceChildren();
+		// Only once the reader is inside something. A function that is its own outermost is already
+		// named by the picker, and repeating it here would say nothing twice.
+		const steps = message.trail || [];
+		if (steps.length > 1) {
+			steps.forEach((index, at) => {
+				const here = at === steps.length - 1;
+				if (at > 0) {
+					const arrow = document.createElement('span');
+					arrow.className = 'trail-arrow';
+					arrow.textContent = '\u203a';
+					arrow.setAttribute('aria-hidden', 'true');
+					trail.appendChild(arrow);
+				}
+				const step = document.createElement('button');
+				step.className = 'trail-step';
+				step.textContent = message.functions[index].name;
+				step.disabled = here;
+				if (!here) {
+					step.title = 'Go back to this function';
+					step.addEventListener('click', () => vscode.postMessage({ type: 'climb', index }));
+				}
+				trail.appendChild(step);
+			});
+		}
+		trail.classList.toggle('is-empty', steps.length <= 1);
 	}
 
 	function placeOf(box) {
@@ -408,40 +499,56 @@
 	function renderNode(node, box) {
 		const at = placeOf(box);
 		const element = document.createElement('div');
-		element.className = `node kind-${node.kind}`;
+		element.className = `node kind-${node.kind}${node.kind === 'lambda' ? ' opens' : ''}`;
 		element.dataset.node = node.id;
 		element.style.left = `${at.x}px`;
 		element.style.top = `${at.y}px`;
 		element.style.width = `${box.width}px`;
-		element.style.setProperty('--kind', `var(--kind-${current.families[node.kind] || 'plain'})`);
+		element.style.setProperty('--kind', `var(--kind-${isValueNode(node) ? 'pure' : (current.families[node.kind] || 'plain')})`);
 
 		const header = document.createElement('div');
 		header.className = 'node-header';
-		header.appendChild(icon(node.kind));
+		// An operator's title is already its symbol, and an icon beside it reads as part of it: a
+		// plus-shaped glyph in front of a `-` node says `+ -`, which is not what the node does.
+		if (node.kind !== 'op') {
+			header.appendChild(icon(node.kind));
+		}
 
 		const title = document.createElement('span');
-		title.className = 'node-title';
+		title.className = `node-title${node.titleSpan ? ' is-editable' : ''}`;
 		title.textContent = node.title;
-		title.title = node.title;
+		// A title standing for exactly the bytes it was read from can be retyped: the operator of
+		// `a * b`, the name in `user.name`, the function a call calls.
+		title.title = node.titleSpan ? 'Double-click to change this' : node.title;
+		if (node.titleSpan) {
+			title.addEventListener('pointerdown', event => event.stopPropagation());
+			title.addEventListener('dblclick', event => {
+				event.stopPropagation();
+				editTitle(node, title);
+			});
+		}
 		header.appendChild(title);
 
-		if (node.kind !== 'call' && node.kind !== 'entry') {
+		if (node.kind !== 'call' && node.kind !== 'entry' && !isValueNode(node)) {
 			const kind = document.createElement('span');
 			kind.className = 'node-kind';
 			kind.textContent = node.kind;
 			header.appendChild(kind);
 		}
 
-		const add = document.createElement('button');
-		add.className = 'node-add';
-		add.textContent = '+';
-		add.title = 'Add a statement after this one';
-		add.addEventListener('pointerdown', event => event.stopPropagation());
-		add.addEventListener('click', event => {
-			event.stopPropagation();
-			insertAfter(node, element);
-		});
-		header.appendChild(add);
+		// Nothing runs after an expression, so there is nowhere for a statement to be inserted.
+		if (!isValueNode(node)) {
+			const add = document.createElement('button');
+			add.className = 'node-add';
+			add.textContent = '+';
+			add.title = 'Add a statement after this one';
+			add.addEventListener('pointerdown', event => event.stopPropagation());
+			add.addEventListener('click', event => {
+				event.stopPropagation();
+				insertAfter(node, element);
+			});
+			header.appendChild(add);
+		}
 		element.appendChild(header);
 
 		if (node.note) {
@@ -489,9 +596,13 @@
 
 		element.addEventListener('pointerdown', event => startDrag(event, node, element));
 		element.addEventListener('dblclick', event => {
-			if (!event.target.closest('.pin.is-editable')) {
-				vscode.postMessage({ type: 'reveal', node: node.id });
+			if (event.target.closest('.pin.is-editable')) {
+				return;
 			}
+			// A function written in place is a graph of its own, and opening it is what a reader
+			// wants from it far more often than seeing the text - which Alt still gives them.
+			const opens = node.kind === 'lambda' && !event.altKey;
+			vscode.postMessage(opens ? { type: 'drill', node: node.id } : { type: 'reveal', node: node.id });
 		});
 		element.addEventListener('mouseenter', () => lightWires(node.id, true));
 		element.addEventListener('mouseleave', () => lightWires(node.id, false));
@@ -522,6 +633,12 @@
 			yield: 'M2,7 L9,7 M6,4 L9,7 L6,10 M12,3 L12,11',
 			declare: 'M5,2.5 C3.5,2.5 4.5,6 2.5,7 C4.5,8 3.5,11.5 5,11.5 M9,2.5 C10.5,2.5 9.5,6 11.5,7 C9.5,8 10.5,11.5 9,11.5',
 			code: 'M5,3.5 L2,7 L5,10.5 M9,3.5 L12,7 L9,10.5',
+			get: 'M4,2.5 L9,7 L4,11.5 M11,2.5 L11,11.5',
+			make: 'M7,1.8 L12,4.6 L12,9.4 L7,12.2 L2,9.4 L2,4.6 Z',
+			format: 'M4.5,2.5 C3,2.5 3.5,6 2,7 C3.5,8 3,11.5 4.5,11.5 M9.5,2.5 C11,2.5 10.5,6 12,7 C10.5,8 11,11.5 9.5,11.5',
+			select: 'M2,3.5 L5.5,3.5 L11.5,10.5 M2,10.5 L5.5,10.5 L11.5,3.5 M9.5,3.5 L11.5,3.5 L11.5,5.5',
+			lambda: 'M3,2.5 L7,7 L3,11.5 M7,7 L11.5,11.5 M11.5,2.5 L8.6,5.4',
+			element: 'M5,3.5 L2,7 L5,10.5 M9,3.5 L12,7 L9,10.5 M8.2,2.5 L5.8,11.5',
 		};
 		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 		svg.setAttribute('class', 'node-icon');
@@ -576,10 +693,22 @@
 		knob.addEventListener('pointerdown', event => startWire(event, element));
 		element.appendChild(knob);
 
+		// A pin that is for something other than the value it holds says both, the way a Blueprint
+		// pin does: the name it is known by, and beside it the box holding what it is set to.
+		if (model.role && !connected) {
+			const role = document.createElement('span');
+			role.className = 'pin-label';
+			role.textContent = model.role;
+			element.appendChild(role);
+		}
+
 		const text = document.createElement('span');
 		// An input nobody wired into is showing a value, which is drawn as one.
 		text.className = editable && !connected ? 'pin-literal' : 'pin-label';
-		text.textContent = model.name || model.id;
+		// A data pin with no name is one whose node says everything already - the single output of
+		// an operator. Falling back to its id there writes "value" beside every one of them.
+		text.textContent = model.kind === 'exec' ? (model.name || model.id)
+			: (model.role && connected ? model.role : model.name);
 		text.title = model.text || model.name || model.id;
 		element.appendChild(text);
 
@@ -602,6 +731,16 @@
 	// means "read that instead of what you read now"; between two execution pins it means "run
 	// after that one". Both are edits the file can actually take, and both go through the same
 	// planning as anything else, so an impossible one comes back refused with a reason.
+	/** The pin a drawn pin element stands for, read back out of the drawing rather than the DOM. */
+	function pinModel(element) {
+		const node = current && current.blueprint.nodes.find(candidate => candidate.id === element.dataset.node);
+		if (!node) {
+			return undefined;
+		}
+		const pins = element.dataset.side === 'input' ? node.inputs : node.outputs;
+		return pins.find(pin => pin.id === element.dataset.pin);
+	}
+
 	function pairing(from, to) {
 		if (!to || from === to || from.dataset.pinKind !== to.dataset.pinKind) {
 			return undefined;
@@ -629,6 +768,10 @@
 		if (event.button !== 0) {
 			return;
 		}
+		// A wire says "read what that one hands out", and what it writes into the pin is the name.
+		// An expression node hands out no name - it is `a * b`, written in one place - so the only
+		// thing that could be written here is a second copy of it, which would run a call twice.
+		// Saying so beats a gesture that lights nothing up and then does nothing.
 		event.preventDefault();
 		event.stopPropagation();
 		capture(from, event.pointerId);
@@ -659,7 +802,7 @@
 			}
 		};
 
-		const up = () => {
+		const up = upEvent => {
 			from.removeEventListener('pointermove', move);
 			from.removeEventListener('pointerup', up);
 			path.remove();
@@ -669,10 +812,32 @@
 			const edit = over && pairing(from, over);
 			if (edit) {
 				vscode.postMessage({ type: 'edit', edit });
-			} else if (over === undefined) {
-				say('Drop a wire on a pin of the same kind facing the other way', false);
+				return;
 			}
-		};
+			// Let go over nothing, holding the end of a wire that reads a value: the gesture Unreal
+			// answers with a list of what could go there. It is the same question - "what should
+			// this read instead" - so the answer is built around what the pin reads now.
+			// The other end of the same gesture: let go over nothing while holding a wire from something
+		// that works a value out. There is no name to write into another pin, so the offer is to
+		// give it one - which is what the refusal used to only describe.
+		if (from.dataset.side === 'output' && from.dataset.pinKind === 'data' && !from.dataset.pinName) {
+			askForName(upEvent.clientX, upEvent.clientY, 'value', written =>
+				vscode.postMessage({ type: 'edit', edit: { op: 'extract', node: from.dataset.node, text: written } }));
+			return;
+		}
+		if (from.dataset.side === 'input' && from.dataset.pinKind === 'data') {
+			const model = pinModel(from);
+			if (model && typeof model.text === 'string') {
+				// The rows have to say what will actually be written, and working that out needs the
+				// rule about when an expression must be bracketed to keep its meaning. That rule lives
+				// with the templates, so the rows are asked for rather than guessed at here.
+				pendingPreviews = { node: from.dataset.node, pin: from.dataset.pin, x: upEvent.clientX, y: upEvent.clientY };
+				vscode.postMessage({ type: 'askPreviews', node: from.dataset.node, pin: from.dataset.pin });
+				return;
+			}
+		}
+		say('Drop a wire on a pin of the same kind facing the other way', false);
+	};
 
 		from.addEventListener('pointermove', move);
 		from.addEventListener('pointerup', up);
@@ -785,6 +950,37 @@
 
 		element.addEventListener('pointermove', move);
 		element.addEventListener('pointerup', up);
+	}
+
+	function editTitle(node, label) {
+		const source = node.title;
+		const field = document.createElement('input');
+		field.className = 'pin-input node-title-input';
+		field.value = source;
+		field.size = Math.max(4, source.length);
+		label.replaceWith(field);
+		field.focus();
+		field.select();
+
+		let done = false;
+		const finish = commit => {
+			if (done) {
+				return;
+			}
+			done = true;
+			field.replaceWith(label);
+			if (commit && field.value.trim() && field.value !== source) {
+				vscode.postMessage({ type: 'edit', edit: { op: 'setTitle', node: node.id, text: field.value } });
+			}
+		};
+
+		field.addEventListener('keydown', event => {
+			if (event.key === 'Enter') { finish(true); }
+			else if (event.key === 'Escape') { finish(false); }
+			event.stopPropagation();
+		});
+		field.addEventListener('pointerdown', event => event.stopPropagation());
+		field.addEventListener('blur', () => finish(true));
 	}
 
 	function editPin(node, model, text) {
@@ -910,6 +1106,11 @@
 
 	// --- the menu -----------------------------------------------------------------------------
 
+	function nodeIs(nodeId, kind) {
+		const node = current && current.blueprint.nodes.find(candidate => candidate.id === nodeId);
+		return !!node && node.kind === kind;
+	}
+
 	function nodeHas(nodeId, field) {
 		const node = current && current.blueprint.nodes.find(candidate => candidate.id === nodeId);
 		return !!(node && node[field]);
@@ -934,11 +1135,203 @@
 		];
 	}
 
+	// --- the palette ---------------------------------------------------------------------------
+
+	// What Unreal opens on a right-click, and the reason a graph editor is one: until there is a
+	// list to pick a node from, everything new has to be typed as code somewhere else. The list
+	// itself is sent from the extension, so what it says and what it writes are one string.
+
+	let paletteChoice;
+	let paletteEntries = [];
+	/** What to do with the name, while the box is asking for one. */
+	let naming;
+	/** The drop the canvas is waiting on previews for, so a stale answer opens nothing. */
+	let pendingPreviews;
+
+	function openPalette(clientX, clientY, entries, choose) {
+		if (!palette) {
+			return;
+		}
+		paletteEntries = entries || [];
+		paletteChoice = choose;
+		paletteSearch.value = '';
+		palette.style.display = 'block';
+		drawPalette();
+		const rect = palette.getBoundingClientRect();
+		palette.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
+		palette.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
+		paletteSearch.focus();
+	}
+
+	function closePalette() {
+		if (!palette) {
+			return;
+		}
+		palette.style.display = 'none';
+		palette.classList.remove('is-naming');
+		paletteChoice = undefined;
+	}
+
+	/**
+	 * Asking what to call something. Same box as the palette because it is the same moment - a wire
+	 * was let go over nothing and the question is what should be there - and one box that changes
+	 * its question beats two that look alike.
+	 */
+	function askForName(clientX, clientY, suggested, run) {
+		if (!palette) {
+			return;
+		}
+		paletteEntries = [];
+		paletteChoice = undefined;
+		palette.classList.add('is-naming');
+		palette.style.display = 'block';
+		paletteList.replaceChildren();
+		const hint = document.createElement('li');
+		hint.className = 'palette-empty';
+		hint.textContent = 'Name this value, and it is read by that name where it stood';
+		paletteList.appendChild(hint);
+		paletteSearch.value = suggested;
+		const rect = palette.getBoundingClientRect();
+		palette.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
+		palette.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
+		paletteSearch.focus();
+		paletteSearch.select();
+		naming = run;
+	}
+
+	function paletteMatches() {
+		const query = paletteSearch.value.trim().toLowerCase();
+		return paletteEntries.filter(entry => !query
+			|| entry.label.toLowerCase().includes(query)
+			|| (entry.preview !== undefined ? entry.preview : entry.pattern).toLowerCase().includes(query));
+	}
+
+	function drawPalette() {
+		if (!paletteList) {
+			return;
+		}
+		const matches = paletteMatches();
+		paletteList.replaceChildren();
+		matches.forEach((entry, index) => {
+			const row = document.createElement('li');
+			row.className = `palette-row${index === 0 ? ' is-picked' : ''}`;
+			row.setAttribute('role', 'option');
+			row.appendChild(icon(entry.kind));
+			const label = document.createElement('span');
+			label.className = 'palette-label';
+			label.textContent = entry.label;
+			row.appendChild(label);
+			const shows = document.createElement('span');
+			shows.className = 'palette-pattern';
+			// Written by whoever knows how: a statement template says what it is, and an expression
+			// template is expanded against the pin by the extension, which owns the bracketing rule.
+			shows.textContent = (entry.preview !== undefined ? entry.preview : entry.pattern).split('\n')[0];
+			row.appendChild(shows);
+			row.addEventListener('mousedown', event => {
+				event.preventDefault();
+				pickFromPalette(entry);
+			});
+			paletteList.appendChild(row);
+		});
+		if (!matches.length) {
+			const empty = document.createElement('li');
+			empty.className = 'palette-empty';
+			empty.textContent = 'Nothing here by that name';
+			paletteList.appendChild(empty);
+		}
+	}
+
+	function pickFromPalette(entry) {
+		const choose = paletteChoice;
+		closePalette();
+		if (choose) {
+			choose.run(entry);
+		}
+	}
+
+	function movePaletteChoice(by) {
+		const rows = [...paletteList.querySelectorAll('.palette-row')];
+		if (!rows.length) {
+			return;
+		}
+		const at = rows.findIndex(row => row.classList.contains('is-picked'));
+		const next = (at + by + rows.length) % rows.length;
+		rows.forEach((row, index) => row.classList.toggle('is-picked', index === next));
+		rows[next].scrollIntoView({ block: 'nearest' });
+	}
+
+	// Both belong to the palette, which the bar may not have: this file is read off disk beside
+	// markup the extension renders, and a panel put up across a version change finds it missing.
+	if (paletteSearch) {
+		paletteSearch.addEventListener('input', () => {
+			if (!palette.classList.contains('is-naming')) {
+				drawPalette();
+			}
+		});
+		paletteSearch.addEventListener('keydown', event => {
+			if (palette.classList.contains('is-naming')) {
+				if (event.key === 'Enter' && paletteSearch.value.trim()) {
+					const run = naming;
+					const written = paletteSearch.value.trim();
+					closePalette();
+					run(written);
+				} else if (event.key !== 'Escape') {
+					return;
+				} else {
+					closePalette();
+				}
+				event.preventDefault();
+				event.stopPropagation();
+				return;
+			}
+			if (event.key === 'Escape') { closePalette(); }
+			else if (event.key === 'ArrowDown') { movePaletteChoice(1); }
+			else if (event.key === 'ArrowUp') { movePaletteChoice(-1); }
+			else if (event.key === 'Enter') {
+				const picked = paletteList.querySelector('.palette-row.is-picked');
+				const at = [...paletteList.querySelectorAll('.palette-row')].indexOf(picked);
+				const entry = paletteMatches()[at];
+				if (entry) { pickFromPalette(entry); }
+			} else {
+				return;
+			}
+			event.preventDefault();
+			event.stopPropagation();
+		});
+	}
+
+	/** The statement a new one should follow: the one picked out, else the last one there is. */
+	function anchorForInsert() {
+		const nodes = current ? current.blueprint.nodes : [];
+		const steps = nodes.filter(node => node.kind === 'entry'
+			|| node.inputs.some(pin => pin.kind === 'exec') || node.outputs.some(pin => pin.kind === 'exec'));
+		const chosen = steps.filter(node => selection.has(node.id));
+		if (chosen.length === 1) {
+			return chosen[0].id;
+		}
+		// An empty function has only its entry, and the planner reads that as "first in the body".
+		return steps.length ? steps[steps.length - 1].id : undefined;
+	}
+
+	function openStatementPalette(clientX, clientY, after) {
+		const anchor = after || anchorForInsert();
+		if (!anchor) {
+			return;
+		}
+		openPalette(clientX, clientY, current && current.templates ? current.templates.statements : [], {
+			run: entry => vscode.postMessage({ type: 'insertTemplate', template: entry.id, after: anchor }),
+		});
+	}
+
 	function openMenu(clientX, clientY, nodeId) {
 		const items = nodeId
 			? [
-				{ label: 'Open in Code', shortcut: 'Double-click', run: () => vscode.postMessage({ type: 'reveal', node: nodeId }) },
-				{ label: 'Add Statement After', shortcut: '+', run: () => {
+				...(nodeIs(nodeId, 'lambda')
+					? [{ label: 'Open This Function', shortcut: 'Double-click', run: () => vscode.postMessage({ type: 'drill', node: nodeId }) }]
+					: []),
+				{ label: 'Open in Code', shortcut: nodeIs(nodeId, 'lambda') ? 'Alt+Double-click' : 'Double-click', run: () => vscode.postMessage({ type: 'reveal', node: nodeId }) },
+				{ label: 'Add Node After...', shortcut: '+', run: () => openStatementPalette(clientX, clientY, nodeId) },
+				{ label: 'Type a Statement After', run: () => {
 					const element = nodesLayer.querySelector(`.node[data-node="${nodeId}"]`);
 					const node = current.blueprint.nodes.find(candidate => candidate.id === nodeId);
 					if (element && node) { insertAfter(node, element); }
@@ -955,6 +1348,7 @@
 				{ label: 'Delete', shortcut: 'Del', run: removeSelected },
 			]
 			: [
+				{ label: 'Add Node...', shortcut: 'A', run: () => openStatementPalette(clientX, clientY) },
 				{ label: 'Ask AI to Change This Function...', run: askAi },
 				{ separator: true },
 				{ label: 'Find...', shortcut: 'Ctrl+F', run: openFind },
@@ -1578,6 +1972,9 @@
 		if (!menu.contains(event.target)) {
 			closeMenu();
 		}
+		if (!palette.contains(event.target)) {
+			closePalette();
+		}
 	}, true);
 
 	document.addEventListener('keydown', event => {
@@ -1595,6 +1992,13 @@
 			return;
 		}
 		if (event.target instanceof HTMLInputElement) {
+			return;
+		}
+		// The one key that opens the palette, in the spirit of every graph editor that has one.
+		if (event.code === 'KeyA' && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+			const at = surface.getBoundingClientRect();
+			event.preventDefault();
+			openStatementPalette(at.left + at.width / 2, at.top + at.height / 3);
 			return;
 		}
 		// Alignment is read from the physical key rather than the character, because shift and alt

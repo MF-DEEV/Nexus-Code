@@ -12,6 +12,16 @@
 
 import { Blueprint, BlueprintNode } from './model';
 
+/**
+ * Naming one function among the ones a file holds. The name alone is not enough: a file with five
+ * classes holds five functions called `constructor`, and keyed by name they would share one set of
+ * remembered positions and one answer to "which function were those changes about".
+ */
+export function blueprintKey(blueprints: readonly Blueprint[], blueprint: Blueprint): string {
+	const alike = blueprints.filter(candidate => candidate.name === blueprint.name);
+	return `${blueprint.name}:${alike.indexOf(blueprint)}`;
+}
+
 export function nodeKey(blueprint: Blueprint, node: BlueprintNode): string {
 	const alike = blueprint.nodes.filter(candidate => candidate.kind === node.kind && candidate.title === node.title);
 	return `${node.kind}:${node.title}:${alike.indexOf(node)}`;
@@ -37,7 +47,7 @@ export interface Point {
  * sit where an older arrangement put them while everything else is somewhere new, and the drawing
  * opens with boxes on top of each other and no wire visible between them.
  */
-export const PLACES_VERSION = 2;
+export const PLACES_VERSION = 3;
 
 /** What was remembered, if it was remembered by this arrangement. Anything else is not read. */
 export function placesFrom(stored: unknown): Record<string, Point> {

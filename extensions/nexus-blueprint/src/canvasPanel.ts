@@ -14,11 +14,12 @@ import { BlueprintChangeDto, ChangeVerdictDto } from './api/nexusBlueprint';
 import { ArrangeMode, arrangeNodes } from './pure/arrange';
 import { findInBlueprint } from './pure/find';
 import { blueprintsFromSource } from './pure/fromSource';
-import { nodeKey, PLACES_VERSION, placesFrom } from './pure/identity';
+import { blueprintKey, nodeKey, PLACES_VERSION, placesFrom } from './pure/identity';
 import { HEADER_HEIGHT, layoutBlueprint, PIN_PADDING, PIN_ROW_HEIGHT } from './pure/layout';
 import { Blueprint } from './pure/model';
 import { HEADER_FAMILIES, pinType } from './pure/palette';
 import { DrawingContext, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
+import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, templateById } from './pure/templates';
 import { applyEdits, planEdit } from './pure/toEdits';
 
 /** Once anyone has been shown the walkthrough, it stops opening itself. */
@@ -158,6 +159,7 @@ export class CanvasPanel {
 			name: entry.name,
 			startLine: entry.span.startLine,
 			coverage: entry.coverage,
+			anonymous: entry.anonymous,
 		}));
 		this.post({
 			type: 'render',
@@ -165,8 +167,45 @@ export class CanvasPanel {
 			layout: layoutBlueprint(blueprint),
 			functions,
 			active: this.active,
+			trail: this.trail(),
 			...this.contextFor(blueprint),
 		});
+	}
+
+	/**
+	 * The functions the one on screen is written inside, outermost first and ending with it. Read
+	 * off the spans: a callback is written within the span of whatever it was handed to. A callback
+	 * is nowhere in the picker, so without this there is nothing on screen saying where the reader
+	 * ended up and no way back out of it.
+	 */
+	private trail(): number[] {
+		const here = this.blueprints[this.active];
+		if (!here) {
+			return [];
+		}
+		return this.blueprints
+			.map((entry, index) => ({ entry, index }))
+			.filter(({ entry }) => entry.span.start <= here.span.start && here.span.end <= entry.span.end)
+			.sort((left, right) => left.entry.span.start - right.entry.span.start
+				|| right.entry.span.end - left.entry.span.end)
+			.map(({ index }) => index);
+	}
+
+	/** Opens the function a node stands for: the one written exactly where that node was read from. */
+	private drill(nodeId: string): void {
+		const blueprint = this.blueprints[this.active];
+		const node = blueprint?.nodes.find(candidate => candidate.id === nodeId);
+		if (!node) {
+			return;
+		}
+		const index = this.blueprints.findIndex(candidate =>
+			candidate !== blueprint && candidate.span.start === node.span.start && candidate.span.end === node.span.end);
+		if (index < 0) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('That node is not a function of its own.') });
+			return;
+		}
+		this.active = index;
+		this.render();
 	}
 
 	private contextFor(blueprint: Blueprint): DrawingContext {
@@ -213,6 +252,7 @@ export class CanvasPanel {
 			connected,
 			places,
 			showTour: !this.context.globalState.get(TOUR_SEEN, false),
+			templates: { statements: STATEMENT_TEMPLATES, expressions: EXPRESSION_TEMPLATES },
 		};
 	}
 
@@ -222,7 +262,7 @@ export class CanvasPanel {
 	 * refuse and why, and the reader decides what actually happens.
 	 */
 	private showReview(fn: string, verdicts: readonly ChangeVerdictDto[], label: string, apply: ApplyChanges): void {
-		const index = this.blueprints.findIndex(blueprint => blueprint.name === fn);
+		const index = this.blueprints.findIndex(blueprint => blueprintKey(this.blueprints, blueprint) === fn);
 		// Only redraw if the proposals are about some other function than the one on screen.
 		if (index >= 0 && index !== this.active) {
 			this.active = index;
@@ -257,7 +297,7 @@ export class CanvasPanel {
 		try {
 			await vscode.commands.executeCommand('nexusAi.changeFunction', {
 				uri: this.document.uri.toString(),
-				fn: blueprint.name,
+				fn: blueprintKey(this.blueprints, blueprint),
 			});
 		} catch {
 			this.post({ type: 'refused', reason: vscode.l10n.t('Nexus AI is not available.') });
@@ -282,7 +322,12 @@ export class CanvasPanel {
 	}
 
 	private storageKey(): string {
-		return `nexusBlueprint.places:${this.document.uri.toString()}:${this.blueprints[this.active]?.name ?? ''}`;
+		// Keyed by name and by which of that name it is. A file with five classes holds five
+		// functions called `constructor`, and by name alone all five would share one set of
+		// remembered positions - so moving a node in one would move it in the others.
+		const blueprint = this.blueprints[this.active];
+		const key = blueprint ? blueprintKey(this.blueprints, blueprint) : '';
+		return `nexusBlueprint.places:${this.document.uri.toString()}:${key}`;
 	}
 
 	private remembered(): Record<string, { x: number; y: number }> {
@@ -373,6 +418,24 @@ export class CanvasPanel {
 			case 'ask':
 				await this.ask();
 				return;
+			case 'insertTemplate':
+				await this.insertTemplate(message.template, message.after);
+				return;
+			case 'askPreviews':
+				this.sendPreviews(message.node, message.pin);
+				return;
+			case 'wrapPin':
+				await this.wrapPin(message.template, message.node, message.pin);
+				return;
+			case 'drill':
+				this.drill(message.node);
+				return;
+			case 'climb':
+				if (message.index >= 0 && message.index < this.blueprints.length) {
+					this.active = message.index;
+					this.render();
+				}
+				return;
 			case 'find':
 				this.find(message.query);
 				return;
@@ -383,6 +446,58 @@ export class CanvasPanel {
 				await this.apply(message.edit);
 				return;
 		}
+	}
+
+	/**
+	 * What each expression template would write on a pin. Worked out here because expanding a
+	 * template needs the rule about bracketing, and a palette that showed one sum while writing
+	 * another would be worse than one that showed nothing.
+	 */
+	private sendPreviews(nodeId: string, pinId: string): void {
+		const blueprint = this.blueprints[this.active];
+		const node = blueprint?.nodes.find(candidate => candidate.id === nodeId);
+		const pin = node?.inputs.find(candidate => candidate.id === pinId);
+		if (!pin || typeof pin.text !== 'string') {
+			return;
+		}
+		this.post({
+			type: 'previews',
+			node: nodeId,
+			pin: pinId,
+			entries: EXPRESSION_TEMPLATES.map(template => ({
+				id: template.id,
+				label: template.label,
+				kind: template.kind,
+				preview: expand(template, pin.text),
+			})),
+		});
+	}
+
+	/** Puts a statement from the palette into the file, as its template writes it. */
+	private async insertTemplate(id: string, after: string): Promise<void> {
+		const template = templateById(id);
+		if (!template) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('That is not something the palette can add.') });
+			return;
+		}
+		await this.apply({ op: 'insertAfter', node: after, text: expand(template) });
+	}
+
+	/**
+	 * Builds a template around what a pin already reads. The pin's own text is the starting point
+	 * rather than its label, which is only as much of it as fitted in the box - wrapping the label
+	 * would replace the expression with a shortened copy of itself.
+	 */
+	private async wrapPin(id: string, nodeId: string, pinId: string): Promise<void> {
+		const template = templateById(id);
+		const blueprint = this.blueprints[this.active];
+		const node = blueprint?.nodes.find(candidate => candidate.id === nodeId);
+		const pin = node?.inputs.find(candidate => candidate.id === pinId);
+		if (!template || !pin || typeof pin.text !== 'string') {
+			this.post({ type: 'refused', reason: vscode.l10n.t('There is nothing on that pin to build around.') });
+			return;
+		}
+		await this.apply({ op: 'setPin', node: nodeId, pin: pinId, text: expand(template, pin.text) });
 	}
 
 	private find(query: string): void {
@@ -482,6 +597,7 @@ export class CanvasPanel {
 <body>
 <header id="bar">
 <select id="functions" aria-label="Function"></select>
+<nav id="trail" aria-label="Enclosing functions"></nav>
 <button id="ask" class="bar-button is-primary" title="Describe a change and see what it would do before it happens">Ask AI...</button>
 <button id="rearrange" class="bar-button" title="Lay the function out again">Rearrange</button>
 <button id="help" class="bar-button" title="Show the walkthrough">?</button>
@@ -506,6 +622,10 @@ export class CanvasPanel {
 <ol id="find-list"></ol>
 </aside>
 <nav id="menu"></nav>
+<div id="palette" role="dialog" aria-label="Add a node">
+<input id="palette-search" type="text" autocomplete="off" spellcheck="false" aria-label="Search nodes">
+<ul id="palette-list" role="listbox"></ul>
+</div>
 <aside id="review">
 <header id="review-grip"><span id="review-badge">Proposed</span><span id="review-title"></span><button id="review-fold" title="Collapse">-</button></header>
 <div id="review-list"></div>

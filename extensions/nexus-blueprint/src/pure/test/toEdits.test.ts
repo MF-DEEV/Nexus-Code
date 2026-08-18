@@ -88,7 +88,8 @@ suite('Nexus Blueprint - writing an edit back', () => {
 			untouchedBefore: after.text.slice(0, edit.start) === SOURCE.slice(0, edit.start),
 			untouchedAfter: after.text.slice(edit.start + edit.newText.length) === SOURCE.slice(edit.end),
 			stillOneFunction: blueprintsFromSource('sample.ts', after.text).map(blueprint => blueprint.name),
-			nowReads: blueprintsFromSource('sample.ts', after.text)[0].nodes[1].inputs[1].name,
+			nowReads: blueprintsFromSource('sample.ts', after.text)[0].nodes
+				.find(node => node.title === 'sum')!.inputs.find(pin => pin.id === 'a0')!.text,
 		}, {
 			untouchedBefore: true,
 			untouchedAfter: true,
@@ -374,5 +375,160 @@ suite('Nexus Blueprint - writing an edit back', () => {
 			'\t}',
 			'}',
 		].join('\n'));
+	});
+});
+
+suite('Nexus Blueprint - editing an expression drawn as nodes', () => {
+
+	const RING = 'function ring(progress) {\n\tconst offset = SIZE * (1 - progress);\n\treturn offset;\n}';
+
+	/** The node whose box says this, in a given source. */
+	function node(title: string, source: string) {
+		const found = blueprintsFromSource('sample.ts', source)[0].nodes.find(candidate => candidate.title === title);
+		assert.ok(found, `no node titled ${title}`);
+		return found;
+	}
+
+	// The invariant that makes the write direction safe is untouched by drawing an expression as
+	// nodes: a pin still names exactly the bytes it reads, so retyping an operand replaces those
+	// bytes and leaves the rest of the line - including the operator around it - alone.
+	test('retyping an operand replaces that operand and nothing around it', () => {
+		assert.strictEqual(
+			edited({ op: 'setPin', node: node('*', RING).id, pin: 'a', text: 'RADIUS * 2' }, RING),
+			'function ring(progress) {\n\tconst offset = RADIUS * 2 * (1 - progress);\n\treturn offset;\n}');
+	});
+
+	test('retyping deep inside an expression reaches exactly that operand', () => {
+		assert.strictEqual(
+			edited({ op: 'setPin', node: node('-', RING).id, pin: 'b', text: 'eased' }, RING),
+			'function ring(progress) {\n\tconst offset = SIZE * (1 - eased);\n\treturn offset;\n}');
+	});
+
+	// An expression is not a line. Deleting one would leave the statement around it half-written,
+	// and moving one would carry those bytes onto another line entirely, so both are refused with
+	// a reason rather than approximated - the same rule as everything else here.
+	test('an expression node cannot be removed, moved, or commented on', () => {
+		const multiply = node('*', RING).id;
+
+		assert.deepStrictEqual([
+			edited({ op: 'remove', node: multiply }, RING),
+			edited({ op: 'move', node: multiply, after: node('return', RING).id }, RING),
+			edited({ op: 'setNote', node: multiply, text: 'why' }, RING),
+			edited({ op: 'move', node: node('return', RING).id, after: multiply }, RING),
+		], [
+			'refused: * works out a value inside a statement, so there is no line here to remove',
+			'refused: * works out a value inside a statement, so there is no line here to move',
+			'refused: * works out a value inside a statement, so there is no line here to comment',
+			'refused: * is part of a statement, not a step to run after',
+		]);
+	});
+
+	test('the file still parses, and the drawing of it still says the same thing', () => {
+		const after = edited({ op: 'setPin', node: node('-', RING).id, pin: 'a', text: '100' }, RING);
+
+		assert.deepStrictEqual({
+			text: after,
+			shape: blueprintsFromSource('sample.ts', after)[0].nodes.map(one => `${one.kind}:${one.title}`),
+		}, {
+			text: 'function ring(progress) {\n\tconst offset = SIZE * (100 - progress);\n\treturn offset;\n}',
+			shape: ['entry:ring', 'op:-', 'op:*', 'set:offset', 'return:return'],
+		});
+	});
+});
+
+suite('Nexus Blueprint - changing what a node does', () => {
+
+	const SOURCE_WITH_OPS = 'function ring(user, items) {\n\tconst size = items.length * 2;\n\tsend(user.name, size);\n}';
+
+	function node(title: string, source: string) {
+		const found = blueprintsFromSource('sample.ts', source)[0].nodes.find(candidate => candidate.title === title);
+		assert.ok(found, `no node titled ${title}`);
+		return found;
+	}
+
+	// The title of an operator, of a property being read and of a call all stand for exactly the
+	// bytes they were read from, so retyping one is a replacement of that token and nothing else.
+	test('an operator, a property and a call can all be retyped', () => {
+		assert.deepStrictEqual([
+			edited({ op: 'setTitle', node: node('*', SOURCE_WITH_OPS).id, text: '+' }, SOURCE_WITH_OPS),
+			edited({ op: 'setTitle', node: node('length', SOURCE_WITH_OPS).id, text: 'size' }, SOURCE_WITH_OPS),
+			edited({ op: 'setTitle', node: node('name', SOURCE_WITH_OPS).id, text: 'label' }, SOURCE_WITH_OPS),
+			edited({ op: 'setTitle', node: node('send', SOURCE_WITH_OPS).id, text: 'report' }, SOURCE_WITH_OPS),
+		], [
+			'function ring(user, items) {\n\tconst size = items.length + 2;\n\tsend(user.name, size);\n}',
+			'function ring(user, items) {\n\tconst size = items.size * 2;\n\tsend(user.name, size);\n}',
+			'function ring(user, items) {\n\tconst size = items.length * 2;\n\tsend(user.label, size);\n}',
+			'function ring(user, items) {\n\tconst size = items.length * 2;\n\treport(user.name, size);\n}',
+		]);
+	});
+
+	// A title that says more than the file does has nothing to replace. `await f` is two things and
+	// only one of them is written there, so retyping the whole of it would rewrite half of it.
+	test('a title that is not a token in the file is refused rather than half-written', () => {
+		const decorated = 'async function f(client) {\n\tconst row = await client.get(1);\n\tif (row) { go(); }\n}';
+
+		assert.deepStrictEqual([
+			edited({ op: 'setTitle', node: node('await get', decorated).id, text: 'fetch' }, decorated),
+			edited({ op: 'setTitle', node: node('branch', decorated).id, text: 'unless' }, decorated),
+			edited({ op: 'setTitle', node: node('*', SOURCE_WITH_OPS).id, text: '   ' }, SOURCE_WITH_OPS),
+		], [
+			'refused: await get is not something written in the file that can be retyped',
+			'refused: branch is not something written in the file that can be retyped',
+			'refused: a node cannot be given an empty name',
+		]);
+	});
+
+	test('a retyped title that would not parse is refused', () => {
+		assert.strictEqual(
+			edited({ op: 'setTitle', node: node('*', SOURCE_WITH_OPS).id, text: ')(' }, SOURCE_WITH_OPS),
+			'refused: that edit would not leave the file parsing');
+	});
+});
+
+suite('Nexus Blueprint - giving a worked-out value a name', () => {
+
+	const RING = 'function ring(items, factor) {\n\tconst size = items.length * factor;\n\treturn size;\n}';
+
+	function node(title: string, source: string) {
+		const found = blueprintsFromSource('sample.ts', source)[0].nodes.find(candidate => candidate.title === title);
+		assert.ok(found, `no node titled ${title}`);
+		return found;
+	}
+
+	// Pulling a wire off something that works a value out has nowhere to go: an expression is
+	// written in one place and has no name. Giving it one is the answer, and it is two edits - a
+	// statement above, and the name where the expression stood.
+	test('an expression becomes a const above the statement that read it', () => {
+		assert.strictEqual(
+			edited({ op: 'extract', node: node('length', RING).id, text: 'count' }, RING),
+			'function ring(items, factor) {\n\tconst count = items.length;\n\tconst size = count * factor;\n\treturn size;\n}');
+	});
+
+	test('the whole of a nested expression can be named, not only its innermost part', () => {
+		assert.strictEqual(
+			edited({ op: 'extract', node: node('*', RING).id, text: 'scaled' }, RING),
+			'function ring(items, factor) {\n\tconst scaled = items.length * factor;\n\tconst size = scaled;\n\treturn size;\n}');
+	});
+
+	test('a name that is taken, malformed, or on a step rather than a value is refused', () => {
+		assert.deepStrictEqual([
+			edited({ op: 'extract', node: node('*', RING).id, text: 'size' }, RING),
+			edited({ op: 'extract', node: node('*', RING).id, text: '2 things' }, RING),
+			edited({ op: 'extract', node: node('*', RING).id, text: '' }, RING),
+			edited({ op: 'extract', node: node('return', RING).id, text: 'whatever' }, RING),
+		], [
+			'refused: size is already the name of something here',
+			'refused: that is not a name a value can be given',
+			'refused: that is not a name a value can be given',
+			'refused: return is a step rather than a value, so it already has somewhere to be read from',
+		]);
+	});
+
+	test('what comes out still parses and draws the same way', () => {
+		const after = edited({ op: 'extract', node: node('length', RING).id, text: 'count' }, RING);
+
+		assert.deepStrictEqual(
+			blueprintsFromSource('sample.ts', after)[0].nodes.map(one => `${one.kind}:${one.title}`),
+			['entry:ring', 'get:length', 'set:count', 'op:*', 'set:size', 'return:return']);
 	});
 });

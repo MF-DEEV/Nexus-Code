@@ -14,7 +14,7 @@
 // are the words they will type. Every term has to appear somewhere on the node, so a second word
 // narrows the answer rather than widening it.
 
-import { Blueprint, BlueprintNode } from './model';
+import { Blueprint, BlueprintNode, isValueNode } from './model';
 
 /** Which part of a node a term was found in. Shown beside the hit so a match is never a mystery. */
 export type HitPart = 'title' | 'pin' | 'value' | 'comment' | 'code';
@@ -33,7 +33,7 @@ export interface Hit {
 const SNIPPET = 60;
 
 /** Everything written on a node that a reader could go looking for, most telling part first. */
-function parts(node: BlueprintNode): { part: HitPart; text: string }[] {
+function parts(node: BlueprintNode, wired: ReadonlySet<string>): { part: HitPart; text: string }[] {
 	const found: { part: HitPart; text: string }[] = [{ part: 'title', text: node.title }];
 	if (node.note) {
 		found.push({ part: 'comment', text: node.note.text });
@@ -42,7 +42,12 @@ function parts(node: BlueprintNode): { part: HitPart; text: string }[] {
 		// The expression comes first because the label is only an abbreviation of it: searching the
 		// label alone would miss whatever is past the cut, which is exactly where a distinguishing
 		// word tends to be, and reporting the label would show the reader less than they asked for.
-		if (pin.text) {
+		//
+		// Unless it is worked out by nodes of its own, in which case those nodes are where it is
+		// written on the canvas and this pin only names what it is for. Searching it here as well
+		// reports one expression once per level it nests, and points the reader at a pin that does
+		// not say what they searched for.
+		if (pin.text && !wired.has(`${node.id}:${pin.id}`)) {
 			found.push({ part: 'value', text: pin.text });
 		}
 		if (pin.name && pin.name !== pin.text) {
@@ -73,9 +78,48 @@ export function findInBlueprint(blueprint: Blueprint, query: string): Hit[] {
 		return [];
 	}
 
+	const byId = new Map(blueprint.nodes.map(node => [node.id, node]));
+	const values = new Set(blueprint.nodes.filter(isValueNode).map(node => node.id));
+	const wired = new Set(blueprint.wires
+		.filter(wire => wire.kind === 'data' && values.has(wire.from.node))
+		.map(wire => `${wire.to.node}:${wire.to.pin}`));
+	const feeders = new Map<string, string[]>();
+	for (const wire of blueprint.wires) {
+		if (wire.kind === 'data' && values.has(wire.from.node)) {
+			feeders.set(wire.to.node, [...(feeders.get(wire.to.node) ?? []), wire.from.node]);
+		}
+	}
+
+	/**
+	 * What is written on a node and on everything worked out to feed it. `out.write(total)` is one
+	 * statement to whoever is looking for it, however many nodes it now draws as, so searching the
+	 * node alone would answer nothing to a query naming the call and one of its arguments.
+	 */
+	const reach = (node: BlueprintNode): { part: HitPart; text: string }[] => {
+		const collected = parts(node, wired);
+		const queue = [...(feeders.get(node.id) ?? [])];
+		const seen = new Set(queue);
+		while (queue.length) {
+			const feeder = byId.get(queue.shift()!);
+			if (!feeder) {
+				continue;
+			}
+			// Written on a node this one reads from, not on this one. Reported as a value either
+			// way: a row saying the title of `write` is `formatTotal` names the wrong node.
+			collected.push(...parts(feeder, wired).map(one => ({ part: 'value' as HitPart, text: one.text })));
+			for (const next of feeders.get(feeder.id) ?? []) {
+				if (!seen.has(next)) {
+					seen.add(next);
+					queue.push(next);
+				}
+			}
+		}
+		return collected;
+	};
+
 	const hits: Hit[] = [];
 	for (const node of blueprint.nodes) {
-		const searchable = parts(node);
+		const searchable = reach(node);
 		const whole = searchable.map(one => one.text).join('\n').toLowerCase();
 		if (!terms.every(term => whole.includes(term))) {
 			continue;

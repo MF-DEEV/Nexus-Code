@@ -10,14 +10,15 @@ import { CHANGE_SCHEMA, numberedFunction, resolveChanges } from '../blueprintCha
 /** A stand-in for one function's drawing: three statements over lines 2, 3 and 4. */
 const DRAWING: BlueprintDto = {
 	name: 'report',
+	key: 'report:0',
 	startLine: 1,
 	endLine: 5,
 	coverage: 1,
 	nodes: [
-		{ id: 'entry1', kind: 'entry', title: 'report', startLine: 1, endLine: 5, values: [], produces: ['items'] },
-		{ id: 'n2', kind: 'call', title: 'sum', startLine: 2, endLine: 2, values: [{ pin: 'a0', name: 'items', text: 'items' }], produces: ['total'] },
-		{ id: 'n3', kind: 'call', title: 'log', startLine: 3, endLine: 3, values: [{ pin: 'a0', name: 'total', text: 'total' }, { pin: 'a1', name: '"eur"', text: '"eur"' }], produces: [] },
-		{ id: 'n4', kind: 'return', title: 'return', startLine: 4, endLine: 4, values: [{ pin: 'value', name: 'total', text: 'total' }], produces: [] },
+		{ id: 'entry1', kind: 'entry', title: 'report', startLine: 1, endLine: 5, value: false, values: [], produces: ['items'] },
+		{ id: 'n2', kind: 'call', title: 'sum', startLine: 2, endLine: 2, value: false, values: [{ pin: 'a0', name: 'items', text: 'items' }], produces: ['total'] },
+		{ id: 'n3', kind: 'call', title: 'log', startLine: 3, endLine: 3, value: false, values: [{ pin: 'a0', name: 'total', text: 'total' }, { pin: 'a1', name: '"eur"', text: '"eur"' }], produces: [] },
+		{ id: 'n4', kind: 'return', title: 'return', startLine: 4, endLine: 4, value: false, values: [{ pin: 'value', name: 'total', text: 'total' }], produces: [] },
 	],
 };
 
@@ -148,6 +149,63 @@ suite('Nexus AI - changes proposed on a Blueprint', () => {
 		}, {
 			numbered: ['7\tfunction f() {', '8\t\treturn 1;', '9\t}'],
 			cut: '7\tfunction f() {',
+		});
+	});
+});
+
+suite('Nexus AI - a change against a line an expression also covers', () => {
+
+	/** Line 2 holds a statement and, inside it, the operator node that works its value out. */
+	const WITH_EXPRESSION: BlueprintDto = {
+		name: 'ring',
+		key: 'ring:0',
+		startLine: 1,
+		endLine: 4,
+		coverage: 1,
+		nodes: [
+			{ id: 'entry1', kind: 'entry', title: 'ring', startLine: 1, endLine: 4, value: false, values: [], produces: ['progress'] },
+			{ id: 'v2', kind: 'op', title: '*', startLine: 2, endLine: 2, value: true, values: [{ pin: 'a', name: 'SIZE', text: 'SIZE' }, { pin: 'b', name: 'b', text: '1 - progress' }], produces: [] },
+			{ id: 'n3', kind: 'set', title: 'offset', startLine: 2, endLine: 2, value: false, values: [{ pin: 'value', name: 'value', text: 'SIZE * (1 - progress)' }], produces: ['offset'] },
+		],
+	};
+
+	function against(reply: unknown) {
+		const result = resolveChanges(typeof reply === 'string' ? reply : JSON.stringify(reply), WITH_EXPRESSION);
+		return { changes: result.changes, unresolved: result.unresolved.map(one => one.reason) };
+	}
+
+	// An expression is not a line: commenting on one, removing it or moving after it are all
+	// refused when the edit is planned, so resolving to one only loses the change silently.
+	test('a comment and a removal land on the statement, not on the expression inside it', () => {
+		assert.deepStrictEqual(against({
+			changes: [{ op: 'comment', line: 2, text: 'the sweep' }, { op: 'remove', line: 2 }],
+		}), {
+			changes: [{ op: 'setNote', node: 'n3', text: 'the sweep' }, { op: 'remove', node: 'n3' }],
+			unresolved: [],
+		});
+	});
+
+	// An operand belongs to the operator that reads it rather than to the statement that operator
+	// sits in, so the search runs innermost first and finds the pin actually holding those bytes.
+	test('a value is found on whichever node reads it, innermost first', () => {
+		assert.deepStrictEqual(against({
+			changes: [
+				{ op: 'setValue', line: 2, find: 'SIZE', text: 'RADIUS' },
+				{ op: 'setValue', line: 2, find: 'SIZE * (1 - progress)', text: '0' },
+			],
+		}), {
+			changes: [
+				{ op: 'setValue', node: 'v2', pin: 'a', text: 'RADIUS' },
+				{ op: 'setValue', node: 'n3', pin: 'value', text: '0' },
+			],
+			unresolved: [],
+		});
+	});
+
+	test('a value on no node of that line is refused, listing what the line does read', () => {
+		assert.deepStrictEqual(against({ changes: [{ op: 'setValue', line: 2, find: 'nothing', text: '1' }] }), {
+			changes: [],
+			unresolved: ['line 2 has no value "nothing"; it reads SIZE, 1 - progress, SIZE * (1 - progress)'],
 		});
 	});
 });

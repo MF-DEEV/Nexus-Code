@@ -1,0 +1,97 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// What a node palette can put on the canvas.
+//
+// This is the one place in the product where new code is written rather than read, so it is also
+// the one place that has to be paranoid. Two things make that safe. Every template is a fixed
+// string here rather than something assembled at the point of use, so the whole set can be - and
+// is - put through the edit planner by a test; and everything they produce still goes through
+// planEdit, which re-parses the result and refuses anything that would leave the file broken.
+//
+// A statement template stands alone. An expression template is built around what a pin already
+// reads, because that is the gesture it belongs to: pulling a wire off a pin and asking for
+// something to go between it and where it came from.
+
+import { NodeKind } from './model';
+
+/** What the reader sees before they choose, and what they get after. */
+export interface Template {
+	readonly id: string;
+	/** Shown in the palette. Not the code: `if` reads better than `if (condition) {}`. */
+	readonly label: string;
+	/** The kind of node it will become once the file has been read again, which picks its icon. */
+	readonly kind: NodeKind;
+	/**
+	 * The code, with `{0}` standing for what the pin reads now. Both sides use this one string -
+	 * the canvas to show what the choice would produce, this module to produce it - so a palette
+	 * that says one thing and writes another is not a state the two can get into.
+	 */
+	readonly pattern: string;
+}
+
+/** A statement stands on its own, so its pattern has nothing to build around. */
+export const STATEMENT_TEMPLATES: readonly Template[] = [
+	{ id: 'call', label: 'call', kind: 'call', pattern: 'doSomething();' },
+	{ id: 'const', label: 'const', kind: 'set', pattern: 'const value = 0;' },
+	{ id: 'assign', label: 'set a name', kind: 'set', pattern: 'value = 0;' },
+	{ id: 'if', label: 'if', kind: 'branch', pattern: 'if (condition) {\n}' },
+	{ id: 'ifElse', label: 'if else', kind: 'branch', pattern: 'if (condition) {\n} else {\n}' },
+	{ id: 'forEach', label: 'for each', kind: 'loop', pattern: 'for (const item of items) {\n}' },
+	{ id: 'while', label: 'while', kind: 'loop', pattern: 'while (condition) {\n}' },
+	{ id: 'return', label: 'return', kind: 'return', pattern: 'return value;' },
+	{ id: 'try', label: 'try catch', kind: 'try', pattern: 'try {\n} catch (error) {\n}' },
+	{ id: 'switch', label: 'switch', kind: 'switch', pattern: 'switch (value) {\n\tcase 0:\n\t\tbreak;\n}' },
+	{ id: 'throw', label: 'throw', kind: 'throw', pattern: 'throw new Error(\'went wrong\');' },
+	{ id: 'await', label: 'await', kind: 'call', pattern: 'await doSomething();' },
+];
+
+/**
+ * Built around what the pin reads now. Every one of these keeps `{0}` exactly once, so choosing
+ * one never loses what was already there - the gesture is "put something between this pin and what
+ * it reads", and a template that dropped it would be a delete wearing the wrong name.
+ */
+export const EXPRESSION_TEMPLATES: readonly Template[] = [
+	{ id: 'add', label: 'add', kind: 'op', pattern: '{0} + value' },
+	{ id: 'subtract', label: 'subtract', kind: 'op', pattern: '{0} - value' },
+	{ id: 'multiply', label: 'multiply', kind: 'op', pattern: '{0} * value' },
+	{ id: 'divide', label: 'divide', kind: 'op', pattern: '{0} / value' },
+	{ id: 'equals', label: 'is equal to', kind: 'op', pattern: '{0} === value' },
+	{ id: 'notEquals', label: 'is not equal to', kind: 'op', pattern: '{0} !== value' },
+	{ id: 'greater', label: 'is greater than', kind: 'op', pattern: '{0} > value' },
+	{ id: 'less', label: 'is less than', kind: 'op', pattern: '{0} < value' },
+	{ id: 'and', label: 'and', kind: 'op', pattern: '{0} && value' },
+	{ id: 'or', label: 'or', kind: 'op', pattern: '{0} || value' },
+	{ id: 'not', label: 'not', kind: 'op', pattern: '!{0}' },
+	{ id: 'select', label: 'choose between two', kind: 'select', pattern: 'condition ? {0} : value' },
+	{ id: 'field', label: 'read a field', kind: 'get', pattern: '{0}.field' },
+	{ id: 'index', label: 'read an item', kind: 'get', pattern: '{0}[0]' },
+	{ id: 'pass', label: 'pass to a call', kind: 'call', pattern: 'doSomething({0})' },
+	{ id: 'method', label: 'call a method on it', kind: 'call', pattern: '{0}.doSomething()' },
+	{ id: 'array', label: 'put in an array', kind: 'make', pattern: '[{0}]' },
+	{ id: 'object', label: 'put in an object', kind: 'make', pattern: '{ value: {0} }' },
+];
+
+export function templateById(id: string): Template | undefined {
+	return STATEMENT_TEMPLATES.find(one => one.id === id) ?? EXPRESSION_TEMPLATES.find(one => one.id === id);
+}
+
+/**
+ * The code a template produces. `current` is what the pin reads now and is wrapped in brackets
+ * where it is anything but a single name or number: `a + b` chosen for `multiply` has to become
+ * `(a + b) * value` and not `a + b * value`, which is a different sum that still parses.
+ */
+export function expand(template: Template, current = ''): string {
+	return template.pattern.replace('{0}', bracketed(current));
+}
+
+/** Whether an expression can sit inside another one without brackets changing what it means. */
+function bracketed(current: string): string {
+	const trimmed = current.trim();
+	if (trimmed === '' || /^[\w$.]+$/.test(trimmed) || /^[\w$.]+\(.*\)$/.test(trimmed)) {
+		return trimmed;
+	}
+	return `(${trimmed})`;
+}

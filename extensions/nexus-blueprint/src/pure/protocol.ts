@@ -14,12 +14,18 @@ import { Hit } from './find';
 import { BlueprintEdit } from './toEdits';
 import { Layout } from './layout';
 import { Blueprint } from './model';
+import { Template } from './templates';
 
 /** One entry in the function picker. */
 export interface FunctionEntry {
 	readonly name: string;
 	readonly startLine: number;
 	readonly coverage: number;
+	/**
+	 * Written where it is passed rather than named. Kept out of the picker - one file of real code
+	 * holds hundreds of them - and reached by opening the node that stands for it instead.
+	 */
+	readonly anonymous: boolean;
 }
 
 /** Everything the canvas needs to draw that is not in the blueprint itself. */
@@ -35,11 +41,26 @@ export interface DrawingContext {
 	readonly places: Record<string, { readonly x: number; readonly y: number }>;
 	/** True the first time anyone opens a canvas, when the walkthrough should introduce itself. */
 	readonly showTour: boolean;
+	/**
+	 * What the palette can put on the canvas. Sent from here rather than written into the webview,
+	 * so the code a template produces is decided in one place and the list the reader picks from
+	 * cannot describe something other than what they get.
+	 */
+	readonly templates: { readonly statements: readonly Template[]; readonly expressions: readonly Template[] };
 }
 
 export type ToCanvas =
 	/** Draw this function. Sent on open, on every text change, and after any accepted edit. */
-	| ({ readonly type: 'render'; readonly blueprint: Blueprint; readonly layout: Layout; readonly functions: readonly FunctionEntry[]; readonly active: number } & DrawingContext)
+	| ({
+		readonly type: 'render'; readonly blueprint: Blueprint; readonly layout: Layout;
+		readonly functions: readonly FunctionEntry[]; readonly active: number;
+		/**
+		 * The functions this one is written inside, outermost first, ending with the one drawn.
+		 * A callback has no place in the picker, so this is the only thing on screen saying where
+		 * the reader is and the only way back out.
+		 */
+		readonly trail: readonly number[];
+	} & DrawingContext)
 	/** The file holds nothing this canvas can draw. */
 	| { readonly type: 'empty'; readonly reason: string }
 	/** Mark the node the text cursor is inside, so the two views point at the same statement. */
@@ -52,10 +73,25 @@ export type ToCanvas =
 	| { readonly type: 'review'; readonly label: string; readonly items: readonly ReviewItem[] }
 	/** How the proposals turned out once they were applied. */
 	| { readonly type: 'reviewed'; readonly items: readonly ReviewItem[] }
+	/**
+	 * What each expression template would put on this pin, worked out here. The canvas asked for
+	 * these rather than building them, because building them needs the rule about when an
+	 * expression has to be bracketed to keep its meaning - and a palette that shows
+	 * `a + b * value` while writing `(a + b) * value` is showing a different sum.
+	 */
+	| { readonly type: 'previews'; readonly node: string; readonly pin: string; readonly entries: readonly TemplatePreview[] }
 	/** The statements that mention what was typed in the search box. */
 	| { readonly type: 'found'; readonly query: string; readonly hits: readonly Hit[] }
 	/** Where these nodes now sit, after a tidying gesture. Moves nothing in the file. */
 	| { readonly type: 'placed'; readonly places: Record<string, { readonly x: number; readonly y: number }> };
+
+/** One row of the expression palette, with the code it would actually write. */
+export interface TemplatePreview {
+	readonly id: string;
+	readonly label: string;
+	readonly kind: string;
+	readonly preview: string;
+}
 
 /** One proposed change, as the canvas needs to show it. */
 export interface ReviewItem {
@@ -93,6 +129,16 @@ export type FromCanvas =
 	| { readonly type: 'find'; readonly query: string }
 	/** Tidy these nodes up against each other. This moves nothing in the file. */
 	| { readonly type: 'arrange'; readonly mode: ArrangeMode; readonly nodes: readonly string[] }
+	/** Put a statement from the palette after this node. The entry node means "first in the body". */
+	| { readonly type: 'insertTemplate'; readonly template: string; readonly after: string }
+	/** What would each expression template write on this pin? Answered with `previews`. */
+	| { readonly type: 'askPreviews'; readonly node: string; readonly pin: string }
+	/** Build a template around what this pin already reads. */
+	| { readonly type: 'wrapPin'; readonly template: string; readonly node: string; readonly pin: string }
+	/** Draw the function this node stands for, which is written inside the one on screen. */
+	| { readonly type: 'drill'; readonly node: string }
+	/** Draw one of the functions named in the trail, on the way back out of a callback. */
+	| { readonly type: 'climb'; readonly index: number }
 	/** Change the file. */
 	| { readonly type: 'edit'; readonly edit: BlueprintEdit };
 
@@ -123,6 +169,22 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 				: undefined;
 		case 'ask':
 			return { type: 'ask' };
+		case 'insertTemplate':
+			return typeof message.template === 'string' && typeof message.after === 'string'
+				? { type: 'insertTemplate', template: message.template, after: message.after }
+				: undefined;
+		case 'askPreviews':
+			return typeof message.node === 'string' && typeof message.pin === 'string'
+				? { type: 'askPreviews', node: message.node, pin: message.pin }
+				: undefined;
+		case 'wrapPin':
+			return typeof message.template === 'string' && typeof message.node === 'string' && typeof message.pin === 'string'
+				? { type: 'wrapPin', template: message.template, node: message.node, pin: message.pin }
+				: undefined;
+		case 'drill':
+			return typeof message.node === 'string' ? { type: 'drill', node: message.node } : undefined;
+		case 'climb':
+			return Number.isInteger(message.index) ? { type: 'climb', index: message.index as number } : undefined;
 		case 'find':
 			return typeof message.query === 'string' ? { type: 'find', query: message.query } : undefined;
 		case 'arrange':
@@ -160,6 +222,10 @@ function parseEdit(raw: unknown): BlueprintEdit | undefined {
 			return typeof edit.pin === 'string' && typeof edit.text === 'string'
 				? { op: 'setPin', node, pin: edit.pin, text: edit.text }
 				: undefined;
+		case 'setTitle':
+			return typeof edit.text === 'string' ? { op: 'setTitle', node, text: edit.text } : undefined;
+		case 'extract':
+			return typeof edit.text === 'string' ? { op: 'extract', node, text: edit.text } : undefined;
 		case 'remove':
 			return { op: 'remove', node };
 		case 'insertAfter':

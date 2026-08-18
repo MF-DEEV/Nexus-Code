@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { Blueprint } from '../model';
+import { Blueprint, isValueNode } from '../model';
 import { blueprintsFromSource } from '../fromSource';
+import { pinText } from '../layout';
 
 function only(code: string): Blueprint {
 	const blueprints = blueprintsFromSource('sample.ts', code);
@@ -75,7 +76,7 @@ suite('Nexus Blueprint - reading a function', () => {
 			pins: blueprint.nodes.slice(1).map(node => node.inputs.map(pin => `${pin.id}=${pin.name}`).join(' ')),
 			data: wires(blueprint, 'data'),
 		}, {
-			pins: ['in= target=client a0=1', 'in= target=console a0=2'],
+			pins: ['in= target=target a0=1', 'in= target=console a0=2'],
 			data: ['f.client -> send.target'],
 		});
 	});
@@ -248,16 +249,16 @@ suite('Nexus Blueprint - reading a function', () => {
 			}
 		`);
 
-		// A call nested inside a value stays on the pin as text rather than becoming its own node:
-		// only statements are drawn, so the span of every node is a whole statement and an edit
-		// made on the canvas always maps back to a replaceable range.
+		// A call nested inside a value becomes a node of its own, sitting to the left of whatever
+		// reads it, and the pin it feeds is left saying only what it is for. A pin still showing an
+		// expression is one nothing worked out: `0` is written down, and stays written down.
 		assert.deepStrictEqual({
 			kinds: blueprint.nodes.map(node => `${node.kind}:${node.title}`),
 			valuePins: blueprint.nodes.filter(node => node.kind === 'set').map(node => node.inputs[1]?.name),
 			lastRead: wires(blueprint, 'data').filter(wire => wire.endsWith('return.value')),
 		}, {
-			kinds: ['entry:tally', 'set:total', 'set:index', 'set:total', 'set:index++', 'return:return'],
-			valuePins: ['0', '0', 'weight(index)', 'index'],
+			kinds: ['entry:tally', 'set:total', 'set:index', 'call:weight', 'set:total', 'set:index++', 'return:return'],
+			valuePins: ['0', '0', 'value', 'value'],
 			lastRead: ['total.total -> return.value'],
 		});
 	});
@@ -287,14 +288,14 @@ suite('Nexus Blueprint - reading a function', () => {
 	// The tail this used to be: every one of these was a verbatim code box before.
 	test('the statements that used to have no form now have one', () => {
 		const cases: [string, string[]][] = [
-			['delete a.b;', ['entry', 'call']],
+			['delete a.b;', ['entry', 'get', 'call']],
 			['void ping(a);', ['entry', 'call']],
 			['void a;', ['entry', 'set']],
 			['yield a;', ['entry', 'yield']],
 			['do { step(); } while (a);', ['entry', 'loop', 'call']],
 			['let x, y;', ['entry', 'set']],
 			['const p = 1, q = 2;', ['entry', 'set']],
-			['({ x: a } = read());', ['entry', 'set']],
+			['({ x: a } = read());', ['entry', 'call', 'set']],
 			['type T = number;', ['entry', 'declare']],
 			['interface I { a: number }', ['entry', 'declare']],
 			['enum E { a }', ['entry', 'declare']],
@@ -396,5 +397,195 @@ suite('Nexus Blueprint - reading a function', () => {
 		`);
 
 		assert.deepStrictEqual(blueprints.map(blueprint => blueprint.name), ['area']);
+	});
+});
+
+suite('Nexus Blueprint - an expression drawn as nodes', () => {
+
+	// The whole of the difference between a Blueprint and a picture of some code. Unreal has no
+	// node that holds an expression as text: `a * (1 - b)` is a multiply reading a subtract, the
+	// numbers written into the pins that read them, and the parameter wired in from where it
+	// arrives. Everything below is that, on the function this was first found wrong on.
+	test('arithmetic becomes operator nodes, with what is written down left on the pins', () => {
+		const blueprint = only(`
+			function ring(progress) {
+				const offset = CIRCUMFERENCE * (1 - progress);
+				return offset;
+			}
+		`);
+		const multiply = blueprint.nodes.find(node => node.title === '*')!;
+
+		assert.deepStrictEqual({
+			shape: shape(blueprint),
+			data: wires(blueprint, 'data'),
+			written: multiply.inputs.map(pin => `${pin.name}${pin.literal ? ' (typed in)' : ''}`),
+			noneHoldsCode: blueprint.nodes.every(node => node.kind !== 'code'),
+		}, {
+			shape: ['entry:ring', 'op:-', 'op:*', 'set:offset', 'return:return'],
+			data: [
+				'ring.progress -> -.b',
+				'-.value -> *.b',
+				'*.value -> offset.value',
+				'offset.offset -> return.value',
+			],
+			written: ['CIRCUMFERENCE (typed in)', 'b'],
+			noneHoldsCode: true,
+		});
+	});
+
+	// An expression node stands for its own bytes, so retyping one of its pins is still a span
+	// replacement and the invariant that makes the write direction safe is untouched.
+	test('every expression node points back at the expression it was read from', () => {
+		const source = 'function f(a) {\n\treturn a.b[0] + 1;\n}';
+		const blueprint = blueprintsFromSource('sample.ts', source)[0];
+
+		assert.deepStrictEqual(
+			blueprint.nodes
+				.filter(node => node.kind === 'op' || node.kind === 'get')
+				.map(node => `${node.title} = ${source.slice(node.span.start, node.span.end)}`),
+			['b = a.b', 'item = a.b[0]', '+ = a.b[0] + 1']);
+	});
+
+	test('markup, objects, arrays and templates all have a node form', () => {
+		const cases: [string, string[]][] = [
+			['return { id, size: 2 };', ['make:make object']],
+			['return [first, 2];', ['make:make array']],
+			['return `a ${first} b`;', ['format:format']],
+			['return first ? 1 : 2;', ['select:select']],
+			['return items.map(x => x);', ['lambda:function (x)', 'call:map']],
+			['return typeof first;', ['op:type of']],
+		];
+
+		// outer(), not only(): a callback written inline is now a function of its own, so the case
+		// with `map(x => x)` reads two of them out of the file.
+		assert.deepStrictEqual(
+			cases.map(([statement]) => outer(`function f(first, items) {\n\t${statement}\n}`)
+				.nodes.filter(node => node.kind !== 'entry' && node.kind !== 'return').map(node => `${node.kind}:${node.title}`)),
+			cases.map(([, expected]) => expected));
+	});
+
+	// A whole React component used to arrive as one pin reading `( <div className=...`, cut off at
+	// forty characters. It is markup built out of attributes and children, which is a node.
+	test('a JSX element is one node with a pin per attribute and per child', () => {
+		// Read as .tsx: in a .ts file the same characters are not markup at all.
+		const blueprint = blueprintsFromSource('sample.tsx', `
+			function Ring({ label, size }) {
+				return <div className="ring" title={label}><svg width={size} /></div>;
+			}
+		`)[0];
+		const div = blueprint.nodes.find(node => node.title === '<div>')!;
+
+		assert.deepStrictEqual({
+			shape: shape(blueprint),
+			pins: div.inputs.map(pin => pinText(pin)),
+			propsWiredFromWhereTheyArrive: wires(blueprint, 'data'),
+		}, {
+			shape: ['entry:Ring', 'element:<svg>', 'element:<div>', 'return:return'],
+			pins: ['className "ring"', 'title', 'child'],
+			propsWiredFromWhereTheyArrive: [
+				'Ring.label -> <div>.p1',
+				'Ring.size -> <svg>.p0',
+				'<svg>.value -> <div>.c0',
+				'<div>.value -> return.value',
+			],
+		});
+	});
+
+	// Taken apart on the way in, a parameter still names what the body reads. Left out of the entry
+	// node, every prop of a React component is a value nobody on the canvas produces, and the whole
+	// drawing arrives with its props written on the pins instead of wired from where they come in.
+	test('a parameter taken apart on the way in still hands out its names', () => {
+		const blueprint = only('function f({ a, b: [c] }, plain) {\n\tuse(a, c, plain);\n}');
+
+		assert.deepStrictEqual({
+			handsOut: blueprint.nodes[0].outputs.filter(pin => pin.kind === 'data').map(pin => pin.name),
+			allWired: wires(blueprint, 'data'),
+		}, {
+			handsOut: ['a', 'c', 'plain'],
+			allWired: ['f.a -> use.a0', 'f.c -> use.a1', 'f.plain -> use.a2'],
+		});
+	});
+
+	test('a value node carries no execution pin, which is what makes it one', () => {
+		const blueprint = only('function f(a) {\n\tsend(a + 1);\n}');
+
+		assert.deepStrictEqual(
+			blueprint.nodes.map(node => `${node.title}:${isValueNode(node) ? 'value' : 'step'}`),
+			['f:step', '+:value', 'send:step']);
+	});
+});
+
+suite('Nexus Blueprint - which functions there are to draw', () => {
+
+	/** Every function the file offers, as `name` or `name (anonymous)`. */
+	function offered(code: string): string[] {
+		return blueprintsFromSource('sample.ts', code).map(one => one.anonymous ? `${one.name} (anonymous)` : one.name);
+	}
+
+	// Taking only declarations and methods left 39% of the functions in this repository with no
+	// drawing at all - and in code where a component is `const Foo = () => {}`, most of it.
+	test('every kind of function with a body is there to be drawn', () => {
+		assert.deepStrictEqual(offered([
+			'function plain() { a(); }',
+			'const arrow = () => { b(); };',
+			'const concise = (x: number) => x + 1;',
+			'const expression = function named() { c(); };',
+			'export default () => { d(); };',
+			'const holder = { method() { e(); }, arrow: () => { f(); } };',
+			'class Thing {',
+			'\tconstructor() { g(); }',
+			'\tget size() { return 1; }',
+			'\tset size(v: number) { h(v); }',
+			'\tmethod() { i(); }',
+			'\tfield = () => { j(); };',
+			'}',
+		].join('\n')), [
+			'plain',
+			'arrow',
+			'concise',
+			'named',
+			'default',
+			'method',
+			'arrow',
+			'constructor',
+			'get size',
+			'set size',
+			'method',
+			'field',
+		]);
+	});
+
+	// A callback is a function somebody has to read, and the one written inline is the one they
+	// cannot open anywhere else. It is drawn - but named after where it was handed in, and kept out
+	// of the picker, because one file of real code holds hundreds of them.
+	test('a function written where it is passed is drawn, named after the call, and not listed', () => {
+		assert.deepStrictEqual(offered([
+			'function report(items) {',
+			'\titems.map(x => x * 2);',
+			'\tsetTimeout(function () { tick(); }, 10);',
+			'}',
+		].join('\n')), [
+			'report',
+			'map callback (anonymous)',
+			'setTimeout callback (anonymous)',
+		]);
+	});
+
+	// A body written without braces is one expression handed straight back. Rejected outright, it
+	// took a fifth of every function in this repository out of the drawing.
+	test('a body written without braces is a return', () => {
+		const concise = blueprintsFromSource('sample.ts', 'const twice = (x: number) => x * 2;')[0];
+
+		assert.deepStrictEqual({
+			shape: concise.nodes.map(node => `${node.kind}:${node.title}`),
+			wired: concise.wires.map(wire => `${wire.from.node}.${wire.from.pin} -> ${wire.to.node}.${wire.to.pin}`),
+		}, {
+			shape: ['entry:twice', 'op:*', 'return:return'],
+			wired: ['entry1.x -> v3.a', 'v3.value -> n2.value', 'entry1.out -> n2.in'],
+		});
+	});
+
+	test('a function with no body at all is not a drawing', () => {
+		assert.deepStrictEqual(offered('declare function missing(): void;\ninterface I { method(): void }'), []);
 	});
 });

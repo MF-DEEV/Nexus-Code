@@ -19,7 +19,7 @@
 // Both sides of the canvas ask this file where a pin is, so there is one answer rather than two
 // that drift apart.
 
-import { Blueprint, BlueprintNode } from './model';
+import { Blueprint, BlueprintNode, isValueNode } from './model';
 
 export interface Box {
 	readonly id: string;
@@ -60,6 +60,12 @@ export const PIN_PADDING = 8;
 const NOTE_LINE_HEIGHT = 15;
 const NOTE_PADDING = 9;
 const MIN_WIDTH = 170;
+/**
+ * A node that only works a value out is mostly operator and pin, and forcing it to the width of a
+ * statement box makes a run of arithmetic take several times the room it needs. This is the floor
+ * for those, and the wider of the two still wins wherever a title or a pin name asks for it.
+ */
+const MIN_VALUE_WIDTH = 96;
 const MAX_WIDTH = 420;
 const INDENT = 48;
 /**
@@ -74,10 +80,25 @@ const COLUMN_GAP = 120;
 const WRAP_WIDTH = 2400;
 const ROW_GAP = 60;
 const MARGIN = 24;
+/** Between one column of worked-out values and the next. Narrower than a statement channel: these
+ * wires run one box at most, where a statement's can run the length of the drawing. */
+const VALUE_GAP = 44;
+const VALUE_ROW_GAP = 14;
 
 /** Input and output pins face each other, so a box needs one row per facing pair. */
 export function pinRows(node: BlueprintNode): number {
 	return Math.max(node.inputs.length, node.outputs.length);
+}
+
+/**
+ * What a pin says on the canvas. A data pin with no name says nothing, and takes up nothing; one
+ * that is for something other than the value it shows says both, as a Blueprint pin does.
+ */
+export function pinText(pin: BlueprintNode['inputs'][number]): string {
+	if (pin.kind === 'exec') {
+		return pin.name || pin.id;
+	}
+	return pin.role ? `${pin.role} ${pin.name}` : pin.name;
 }
 
 export function nodeSize(node: BlueprintNode): { width: number; height: number } {
@@ -85,11 +106,12 @@ export function nodeSize(node: BlueprintNode): { width: number; height: number }
 	for (let index = 0; index < pinRows(node); index++) {
 		const left = node.inputs[index];
 		const right = node.outputs[index];
-		rows.push((left ? (left.name || left.id).length : 0) + (right ? (right.name || right.id).length : 0) + 6);
+		rows.push((left ? pinText(left).length : 0) + (right ? pinText(right).length : 0) + 6);
 	}
 
 	const widest = Math.max(...rows);
-	const width = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(widest * CHAR_WIDTH) + 40));
+	const floor = isValueNode(node) ? MIN_VALUE_WIDTH : MIN_WIDTH;
+	const width = Math.min(MAX_WIDTH, Math.max(floor, Math.round(widest * CHAR_WIDTH) + 40));
 	const codeLines = node.kind === 'code' && node.text ? node.text.split('\n').length : 0;
 	// The comment is drawn inside the box and wraps, so its height is part of the box's height:
 	// leaving it out puts every node below this one where it does not belong.
@@ -137,6 +159,12 @@ function tree(blueprint: Blueprint): Item[] {
 	const open: Item[] = [];
 
 	for (const node of blueprint.nodes) {
+		// A worked-out value is written inside the statement that reads it, so by span alone it
+		// looks like a statement nested in one. It is not a step, it has no place in this order,
+		// and it is laid out beside the node that reads it rather than under it.
+		if (isValueNode(node)) {
+			continue;
+		}
 		if (node.kind === 'entry') {
 			roots.push({ node, children: [] });
 			continue;
@@ -155,6 +183,86 @@ function tree(blueprint: Blueprint): Item[] {
 	return roots;
 }
 
+/** A statement together with everything worked out to feed it, placed relative to the cluster. */
+interface Cluster {
+	readonly parts: readonly { node: BlueprintNode; dx: number; dy: number }[];
+	readonly width: number;
+	readonly height: number;
+}
+
+/**
+ * Which value nodes wire into each node, in the order of the pins they arrive at. Reading them in
+ * pin order is what keeps a column beside a box in the same order as the rows it reaches.
+ */
+function feedersOf(blueprint: Blueprint): Map<string, BlueprintNode[]> {
+	const byId = new Map(blueprint.nodes.map(node => [node.id, node]));
+	const pinOrder = new Map<string, number>();
+	for (const node of blueprint.nodes) {
+		node.inputs.forEach((pin, index) => pinOrder.set(`${node.id}:${pin.id}`, index));
+	}
+
+	const feeders = new Map<string, { node: BlueprintNode; at: number }[]>();
+	for (const wire of blueprint.wires) {
+		const from = byId.get(wire.from.node);
+		if (wire.kind !== 'data' || !from || !isValueNode(from)) {
+			continue;
+		}
+		const into = feeders.get(wire.to.node) ?? [];
+		into.push({ node: from, at: pinOrder.get(`${wire.to.node}:${wire.to.pin}`) ?? 0 });
+		feeders.set(wire.to.node, into);
+	}
+	return new Map([...feeders].map(([id, into]) =>
+		[id, into.sort((left, right) => left.at - right.at).map(each => each.node)]));
+}
+
+/**
+ * A statement and the values feeding it, drawn as Unreal draws them: what is worked out sits to
+ * the left of whatever reads it, one column per step back, so the eye follows the data rightwards
+ * into the node and then the execution onwards. Each value node has exactly one reader - it stands
+ * for one expression written in one place - so no node can be claimed by two clusters.
+ */
+function clusterOf(node: BlueprintNode, feeders: Map<string, BlueprintNode[]>, taken: Set<string>): Cluster {
+	const columns: BlueprintNode[][] = [];
+	let frontier: BlueprintNode[] = [node];
+	for (; ;) {
+		const column: BlueprintNode[] = [];
+		for (const reader of frontier) {
+			for (const feeder of feeders.get(reader.id) ?? []) {
+				if (!taken.has(feeder.id)) {
+					taken.add(feeder.id);
+					column.push(feeder);
+				}
+			}
+		}
+		if (!column.length) {
+			break;
+		}
+		columns.push(column);
+		frontier = column;
+	}
+
+	const size = nodeSize(node);
+	const widths = columns.map(column => Math.max(...column.map(each => nodeSize(each).width)));
+	const dx = widths.reduce((total, width) => total + width + VALUE_GAP, 0);
+
+	const parts: { node: BlueprintNode; dx: number; dy: number }[] = [{ node, dx, dy: 0 }];
+	let tallest = size.height;
+	let right = dx;
+	for (let index = 0; index < columns.length; index++) {
+		right -= VALUE_GAP;
+		let y = 0;
+		for (const each of columns[index]) {
+			const part = nodeSize(each);
+			parts.push({ node: each, dx: right - part.width, dy: y });
+			y += part.height + VALUE_ROW_GAP;
+		}
+		tallest = Math.max(tallest, y - VALUE_ROW_GAP);
+		right -= widths[index];
+	}
+
+	return { parts, width: dx + size.width, height: tallest };
+}
+
 /**
  * A run of statements laid across, with whatever any of them contains given a band of its own
  * below, starting under the statement that opened it.
@@ -163,6 +271,9 @@ export function layoutBlueprint(blueprint: Blueprint): Layout {
 	const boxes: Box[] = [];
 	const pins: Record<string, Record<string, PinPlace>> = {};
 	let widest = 0;
+
+	const feeders = feedersOf(blueprint);
+	const taken = new Set<string>();
 
 	const place = (items: readonly Item[], left: number, top: number, depth: number): number => {
 		let x = left;
@@ -174,20 +285,35 @@ export function layoutBlueprint(blueprint: Blueprint): Layout {
 		// statements is thirty columns, which is how this reached 36915px at its worst.
 		const placed: { item: Item; x: number }[] = [];
 		for (const item of items) {
-			const size = nodeSize(item.node);
-			if (x > left && x + size.width > left + WRAP_WIDTH) {
+			const cluster = clusterOf(item.node, feeders, taken);
+			if (x > left && x + cluster.width > left + WRAP_WIDTH) {
 				x = left;
 				y = bandBottom + ROW_GAP;
 			}
-			boxes.push({ id: item.node.id, x, y, width: size.width, height: size.height, depth, note: noteHeight(item.node, size.width) });
-			pins[item.node.id] = Object.fromEntries([
-				...item.node.inputs.map(pin => [pin.id, pinOffset(item.node, pin.id, 'in')] as const),
-				...item.node.outputs.map(pin => [pin.id, pinOffset(item.node, pin.id, 'out')] as const),
-			]);
-			widest = Math.max(widest, x + size.width);
-			bandBottom = Math.max(bandBottom, y + size.height);
-			placed.push({ item, x });
-			x += size.width + COLUMN_GAP;
+			let statementX = x;
+			for (const part of cluster.parts) {
+				const size = nodeSize(part.node);
+				boxes.push({
+					id: part.node.id,
+					x: x + part.dx,
+					y: y + part.dy,
+					width: size.width,
+					height: size.height,
+					depth,
+					note: noteHeight(part.node, size.width),
+				});
+				pins[part.node.id] = Object.fromEntries([
+					...part.node.inputs.map(pin => [pin.id, pinOffset(part.node, pin.id, 'in')] as const),
+					...part.node.outputs.map(pin => [pin.id, pinOffset(part.node, pin.id, 'out')] as const),
+				]);
+				if (part.node === item.node) {
+					statementX = x + part.dx;
+				}
+			}
+			widest = Math.max(widest, x + cluster.width);
+			bandBottom = Math.max(bandBottom, y + cluster.height);
+			placed.push({ item, x: statementX });
+			x += cluster.width + COLUMN_GAP;
 		}
 
 		// Then whatever any of them contains, each under the statement that opened it and each in
