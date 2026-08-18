@@ -13,6 +13,7 @@
 
 import * as ts from 'typescript';
 import { Blueprint, BlueprintNode, checksumOf, isValueNode, SourceSpan } from './model';
+import { enclosingStatement, nameIntroducedAfter } from './scope';
 
 export interface TextEdit {
 	readonly start: number;
@@ -27,6 +28,10 @@ export type BlueprintEdit =
 	| { readonly op: 'setTitle'; readonly node: string; readonly text: string }
 	/** Give a worked-out value a name of its own, and read the name where it stood. */
 	| { readonly op: 'extract'; readonly node: string; readonly text: string }
+	/** Hand a call one more thing to work with. */
+	| { readonly op: 'addArgument'; readonly node: string }
+	/** Stop handing a call one of the things it is given. */
+	| { readonly op: 'removeArgument'; readonly node: string; readonly pin: string }
 	/** Remove a node, and with it the statement it stands for. */
 	| { readonly op: 'remove'; readonly node: string }
 	/** Add a statement immediately after a node, indented to match it. */
@@ -237,26 +242,6 @@ function scriptKindOf(fileName: string): ts.ScriptKind {
 	return ts.ScriptKind.TS;
 }
 
-/**
- * The name in an expression that some node further down the file is the one to hand out, if there
- * is one. Only names the graph itself introduces are considered: everything else - imports, fields,
- * whatever the file already had - is none of this canvas's business.
- */
-function laterProducer(blueprint: Blueprint, text: string, before: number): string | undefined {
-	const names = new Set(text.match(/[A-Za-z_$][\w$]*/g) ?? []);
-	for (const node of blueprint.nodes) {
-		if (node.kind === 'entry' || node.span.start < before) {
-			continue;
-		}
-		for (const pin of node.outputs) {
-			if (pin.kind === 'data' && pin.name && names.has(pin.name)) {
-				return pin.name;
-			}
-		}
-	}
-	return undefined;
-}
-
 /** Where a statement sits, as far as anything editing it needs to care. */
 interface StatementContext {
 	/** It is the entire body of an `if`, loop or `with` written without braces. */
@@ -310,7 +295,9 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 	// Removing it would take the expression out and leave the statement half-written; moving it
 	// would carry those bytes to another line. What it can take is having its pins retyped, which
 	// is a replacement of the operand's own span and nothing else.
-	if (isValueNode(node) && edit.op !== 'setPin' && edit.op !== 'setTitle' && edit.op !== 'extract') {
+	const onTheValueItself = edit.op === 'setPin' || edit.op === 'setTitle' || edit.op === 'extract'
+		|| edit.op === 'addArgument' || edit.op === 'removeArgument';
+	if (isValueNode(node) && !onTheValueItself) {
 		return { ok: false, reason: `${node.title} works out a value inside a statement, so there is no line here to ${edit.op === 'setNote' ? 'comment' : edit.op === 'remove' ? 'remove' : 'move'}` };
 	}
 
@@ -329,7 +316,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			// A name that is introduced further down the file parses perfectly well here and then
 			// fails the moment the line runs, which is exactly the kind of break the parser cannot
 			// see. The graph knows which node hands out which name, so it can say no.
-			const tooLate = laterProducer(blueprint, edit.text, node.span.start);
+			const tooLate = nameIntroducedAfter(blueprint, edit.text, node.span.start);
 			if (tooLate) {
 				return { ok: false, reason: `${tooLate} does not exist yet at this point` };
 			}
@@ -361,7 +348,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
 				return { ok: false, reason: 'that is not a name a value can be given' };
 			}
-			if (laterProducer(blueprint, name, 0) || blueprint.nodes.some(candidate => candidate.outputs.some(pin => pin.name === name))) {
+			if (nameIntroducedAfter(blueprint, name, 0) || blueprint.nodes.some(candidate => candidate.outputs.some(pin => pin.name === name))) {
 				return { ok: false, reason: `${name} is already the name of something here` };
 			}
 			const statement = enclosingStatement(blueprint, node);
@@ -380,6 +367,35 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 					{ start: lineStart, end: lineStart, newText: `${indent}const ${name} = ${text.slice(node.span.start, node.span.end)};${lineEndingOf(text)}` },
 					{ start: node.span.start, end: node.span.end, newText: name },
 				]),
+			};
+		}
+
+		case 'addArgument': {
+			if (!node.argumentsSpan) {
+				return { ok: false, reason: `${node.title} is not a call, so there is nothing to hand anything to` };
+			}
+			const given = node.inputs.filter(pin => /^a\d+$/.test(pin.id));
+			const at = node.argumentsSpan.end;
+			// A value written down rather than a name: a new argument nobody has filled in yet must
+			// not be a word that looks declared and is not.
+			return { ok: true, edits: [{ start: at, end: at, newText: given.length ? ', 0' : '0' }] };
+		}
+
+		case 'removeArgument': {
+			const pin = node.inputs.find(candidate => candidate.id === edit.pin);
+			if (!node.argumentsSpan || !pin?.span || !/^a\d+$/.test(pin.id)) {
+				return { ok: false, reason: 'that pin is not one of the things a call is given' };
+			}
+			// The comma goes with it: the one after where there is one, else the one before. Left
+			// behind, either would be a hole in the list - `f(, b)` or `f(a, )`.
+			const after = /^\s*,\s*/.exec(text.slice(pin.span.end, node.argumentsSpan.end));
+			if (after) {
+				return { ok: true, edits: [{ start: pin.span.start, end: pin.span.end + after[0].length, newText: '' }] };
+			}
+			const before = /,\s*$/.exec(text.slice(node.argumentsSpan.start, pin.span.start));
+			return {
+				ok: true,
+				edits: [{ start: pin.span.start - (before ? before[0].length : 0), end: pin.span.end, newText: '' }],
 			};
 		}
 
@@ -486,14 +502,6 @@ function insertAtStartOfBody(blueprint: Blueprint, text: string, written: string
 	const at = open + 1;
 	const indent = `${indentOf(text, blueprint.span.start)}	`;
 	return { ok: true, edits: [{ start: at, end: at, newText: `${lineEndingOf(text)}${indented(written, indent, lineEndingOf(text))}` }] };
-}
-
-/** The statement a worked-out value is written inside: the smallest step whose span covers it. */
-function enclosingStatement(blueprint: Blueprint, node: BlueprintNode): BlueprintNode | undefined {
-	return blueprint.nodes
-		.filter(candidate => candidate.kind !== 'entry' && !isValueNode(candidate)
-			&& candidate.span.start <= node.span.start && node.span.end <= candidate.span.end)
-		.sort((left, right) => (left.span.end - left.span.start) - (right.span.end - right.span.start))[0];
 }
 
 function sortEdits(edits: readonly TextEdit[]): TextEdit[] {

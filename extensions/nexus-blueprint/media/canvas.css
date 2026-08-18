@@ -1179,3 +1179,16 @@ body.is-mapless #minimap {
 #palette.is-naming #palette-list {
 	max-height: none;
 }
+
+/* A name from scope, offered above the templates because it leaves no placeholder behind. */
+.palette-heading {
+	padding: 5px 6px 2px 6px;
+	color: var(--muted);
+	font-size: 0.82em;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.palette-label.is-name {
+	font-family: var(--vscode-editor-font-family);
+}

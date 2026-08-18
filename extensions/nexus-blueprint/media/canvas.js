@@ -299,6 +299,9 @@
 			case 'placed':
 				moveTo(message.places);
 				break;
+			case 'focus':
+				openEditorOn(message.node, message.pin);
+				break;
 			case 'previews': {
 				// Only for the drop still waiting on them; anything else is an answer to a gesture
 				// the reader has already moved on from.
@@ -307,10 +310,10 @@
 					break;
 				}
 				pendingPreviews = undefined;
-				openPalette(waiting.x, waiting.y, message.entries, {
-					run: entry => vscode.postMessage({
-						type: 'wrapPin', template: entry.id, node: waiting.node, pin: waiting.pin,
-					}),
+				openPalette(waiting.x, waiting.y, [...message.names, ...message.entries], {
+					run: entry => vscode.postMessage(entry.name
+						? { type: 'edit', edit: { op: 'setPin', node: waiting.node, pin: waiting.pin, text: entry.name } }
+						: { type: 'wrapPin', template: entry.id, node: waiting.node, pin: waiting.pin }),
 				});
 				break;
 			}
@@ -496,6 +499,19 @@
 		}
 	}
 
+	/**
+	 * Keeps a click on a node's own furniture from starting a drag - but only the left button.
+	 * The right one is asking for the menu, and swallowing it there is what made an argument
+	 * impossible to take off: the menu never learned which pin the click was over.
+	 */
+	function holdLeftButton(element) {
+		element.addEventListener('pointerdown', event => {
+			if (event.button === 0) {
+				event.stopPropagation();
+			}
+		});
+	}
+
 	function renderNode(node, box) {
 		const at = placeOf(box);
 		const element = document.createElement('div');
@@ -521,7 +537,7 @@
 		// `a * b`, the name in `user.name`, the function a call calls.
 		title.title = node.titleSpan ? 'Double-click to change this' : node.title;
 		if (node.titleSpan) {
-			title.addEventListener('pointerdown', event => event.stopPropagation());
+			holdLeftButton(title);
 			title.addEventListener('dblclick', event => {
 				event.stopPropagation();
 				editTitle(node, title);
@@ -562,7 +578,7 @@
 			note.style.height = `${box.note}px`;
 			note.textContent = node.note.text;
 			note.title = 'Double-click to change this comment';
-			note.addEventListener('pointerdown', event => event.stopPropagation());
+			holdLeftButton(note);
 			note.addEventListener('dblclick', event => {
 				event.stopPropagation();
 				editNote(node, note);
@@ -718,7 +734,7 @@
 				event.stopPropagation();
 				editPin(node, model, text);
 			});
-			element.addEventListener('pointerdown', event => event.stopPropagation());
+			holdLeftButton(element);
 		} else if (model.kind === 'data' && model.span && side === 'input') {
 			element.title = 'Too long to edit here - double-click the node to open it in the text';
 		}
@@ -860,7 +876,10 @@
 				selection = new Set([node.id]);
 				paintSelection();
 			}
-			openMenu(event.clientX, event.clientY, node.id);
+			// Which pin, when the click landed on one: an argument can only be taken off a call by
+			// pointing at the argument, and the node alone does not say which was meant.
+			const pin = event.target.closest ? event.target.closest('.pin') : undefined;
+			openMenu(event.clientX, event.clientY, node.id, pin ? pin.dataset.pin : undefined);
 			return;
 		}
 		if (event.button !== 0 || event.target.classList.contains('node-add')) {
@@ -950,6 +969,31 @@
 
 		element.addEventListener('pointermove', move);
 		element.addEventListener('pointerup', up);
+	}
+
+	/**
+	 * Opens the editor the extension asked for, on a pin or on a title. The drawing has just been
+	 * replaced, so the elements are found by id rather than held from before.
+	 */
+	function openEditorOn(nodeId, pinId) {
+		const node = current && current.blueprint.nodes.find(candidate => candidate.id === nodeId);
+		const element = nodesLayer.querySelector(`.node[data-node="${nodeId}"]`);
+		if (!node || !element) {
+			return;
+		}
+		if (pinId) {
+			const model = node.inputs.find(pin => pin.id === pinId);
+			const pin = element.querySelector(`.pin.is-input[data-pin="${pinId}"]`);
+			const text = pin && pin.querySelector('.pin-literal, .pin-label');
+			if (model && text) {
+				editPin(node, model, text);
+			}
+			return;
+		}
+		const title = element.querySelector('.node-title.is-editable');
+		if (title) {
+			editTitle(node, title);
+		}
 	}
 
 	function editTitle(node, label) {
@@ -1106,6 +1150,16 @@
 
 	// --- the menu -----------------------------------------------------------------------------
 
+	/** A call can be handed one more thing, which nothing else on the canvas can. */
+	function nodeIsCall(nodeId) {
+		const node = current && current.blueprint.nodes.find(candidate => candidate.id === nodeId);
+		return !!node && !!node.argumentsSpan;
+	}
+
+	function isArgumentPin(nodeId, pinId) {
+		return nodeIsCall(nodeId) && !!pinId && /^a\d+$/.test(pinId);
+	}
+
 	function nodeIs(nodeId, kind) {
 		const node = current && current.blueprint.nodes.find(candidate => candidate.id === nodeId);
 		return !!node && node.kind === kind;
@@ -1201,9 +1255,15 @@
 
 	function paletteMatches() {
 		const query = paletteSearch.value.trim().toLowerCase();
-		return paletteEntries.filter(entry => !query
-			|| entry.label.toLowerCase().includes(query)
-			|| (entry.preview !== undefined ? entry.preview : entry.pattern).toLowerCase().includes(query));
+		return paletteEntries.filter(entry => {
+			if (!query) {
+				return true;
+			}
+			const said = entry.name
+				? `${entry.name} ${entry.from}`
+				: `${entry.label} ${entry.preview !== undefined ? entry.preview : entry.pattern}`;
+			return said.toLowerCase().includes(query);
+		});
 	}
 
 	function drawPalette() {
@@ -1212,20 +1272,34 @@
 		}
 		const matches = paletteMatches();
 		paletteList.replaceChildren();
+		// Reading something that is already there comes first: it is the commoner answer, and the
+		// only one that leaves no word behind for the reader to replace.
+		if (matches.some(entry => entry.name)) {
+			const heading = document.createElement('li');
+			heading.className = 'palette-heading';
+			heading.textContent = 'read a name';
+			paletteList.appendChild(heading);
+		}
 		matches.forEach((entry, index) => {
 			const row = document.createElement('li');
 			row.className = `palette-row${index === 0 ? ' is-picked' : ''}`;
 			row.setAttribute('role', 'option');
-			row.appendChild(icon(entry.kind));
+			// A name has no kind to draw and says everything in its own label, so it gets neither an
+			// icon nor a second column repeating itself.
+			if (!entry.name) {
+				row.appendChild(icon(entry.kind));
+			}
 			const label = document.createElement('span');
-			label.className = 'palette-label';
-			label.textContent = entry.label;
+			label.className = entry.name ? 'palette-label is-name' : 'palette-label';
+			label.textContent = entry.name || entry.label;
 			row.appendChild(label);
 			const shows = document.createElement('span');
 			shows.className = 'palette-pattern';
-			// Written by whoever knows how: a statement template says what it is, and an expression
-			// template is expanded against the pin by the extension, which owns the bracketing rule.
-			shows.textContent = (entry.preview !== undefined ? entry.preview : entry.pattern).split('\n')[0];
+			// A name says where it came from; a template says what it will write - expanded against the
+			// pin by the extension, which is where the bracketing rule lives.
+			shows.textContent = entry.name
+				? entry.from
+				: (entry.preview !== undefined ? entry.preview : entry.pattern).split('\n')[0];
 			row.appendChild(shows);
 			row.addEventListener('mousedown', event => {
 				event.preventDefault();
@@ -1323,13 +1397,19 @@
 		});
 	}
 
-	function openMenu(clientX, clientY, nodeId) {
+	function openMenu(clientX, clientY, nodeId, pinId) {
 		const items = nodeId
 			? [
 				...(nodeIs(nodeId, 'lambda')
 					? [{ label: 'Open This Function', shortcut: 'Double-click', run: () => vscode.postMessage({ type: 'drill', node: nodeId }) }]
 					: []),
 				{ label: 'Open in Code', shortcut: nodeIs(nodeId, 'lambda') ? 'Alt+Double-click' : 'Double-click', run: () => vscode.postMessage({ type: 'reveal', node: nodeId }) },
+				...(nodeIsCall(nodeId)
+					? [{ label: 'Add Argument', run: () => vscode.postMessage({ type: 'edit', edit: { op: 'addArgument', node: nodeId } }) }]
+					: []),
+				...(isArgumentPin(nodeId, pinId)
+					? [{ label: 'Remove This Argument', run: () => vscode.postMessage({ type: 'edit', edit: { op: 'removeArgument', node: nodeId, pin: pinId } }) }]
+					: []),
 				{ label: 'Add Node After...', shortcut: '+', run: () => openStatementPalette(clientX, clientY, nodeId) },
 				{ label: 'Type a Statement After', run: () => {
 					const element = nodesLayer.querySelector(`.node[data-node="${nodeId}"]`);
