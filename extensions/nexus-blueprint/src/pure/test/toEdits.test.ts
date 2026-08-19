@@ -1081,3 +1081,74 @@ suite('Nexus Blueprint - removing several nodes at once', () => {
 		});
 	});
 });
+
+suite('Nexus Blueprint - what a statement takes with it', () => {
+
+	const NOTED = ['function h(x) {', '\t// why this matters', '\tfirst(x);', '\tsecond(x);', '}'].join('\n');
+	const DIRECTIVE = ['function h(x) {', '\t// eslint-disable-next-line no-console', '\tconsole.log(x);', '\tsecond(x);', '}'].join('\n');
+
+	// A comment left behind does not merely linger, it reattaches. Measured on the sample below,
+	// removing `first(x)` left `// why this matters` sitting over `second(x)`, describing something
+	// it was never written for - which reads as a comment that has always been wrong.
+	test('removing a statement takes the comment written above it', () => {
+		assert.strictEqual(edited({ op: 'remove', node: id('first', NOTED) }, NOTED),
+			['function h(x) {', '\tsecond(x);', '}'].join('\n'));
+	});
+
+	// The same rule from the other end: what the removal takes, the move has to put back. Moving a
+	// console.log away from its eslint-disable-next-line deleted the directive outright and left
+	// the line running without the exemption it was given.
+	test('moving a statement carries its comment and its directives with it', () => {
+		assert.deepStrictEqual({
+			comment: edited({ op: 'move', node: id('first', NOTED), after: id('second', NOTED) }, NOTED),
+			directive: edited({ op: 'move', node: id('log', DIRECTIVE), after: id('second', DIRECTIVE) }, DIRECTIVE),
+		}, {
+			comment: ['function h(x) {', '\tsecond(x);', '\t// why this matters', '\tfirst(x);', '}'].join('\n'),
+			directive: ['function h(x) {', '\tsecond(x);', '\t// eslint-disable-next-line no-console', '\tconsole.log(x);', '}'].join('\n'),
+		});
+	});
+
+	test('a comment written after a statement, and one over several lines, go with it too', () => {
+		const trailing = ['function h(x) {', '\tfirst(x); // right here', '\tsecond(x);', '}'].join('\n');
+		const spread = ['function h(x) {', '\t// this one runs', '\t// over two lines', '\tfirst(x);', '\tsecond(x);', '}'].join('\n');
+
+		assert.deepStrictEqual({
+			trailing: edited({ op: 'remove', node: id('first', trailing) }, trailing),
+			spread: edited({ op: 'remove', node: id('first', spread) }, spread),
+			movedSpread: edited({ op: 'move', node: id('first', spread), after: id('second', spread) }, spread),
+		}, {
+			trailing: ['function h(x) {', '\tsecond(x);', '}'].join('\n'),
+			spread: ['function h(x) {', '\tsecond(x);', '}'].join('\n'),
+			movedSpread: ['function h(x) {', '\tsecond(x);', '\t// this one runs', '\t// over two lines', '\tfirst(x);', '}'].join('\n'),
+		});
+	});
+
+	// A comment belongs to the statement it touches. One with a blank line under it is about the
+	// block rather than the line, is not read as a note in the first place, and must stay put.
+	test('a comment separated by a blank line belongs to the block and is left alone', () => {
+		const detached = ['function h(x) {', '\t// about all of this', '', '\tfirst(x);', '\tsecond(x);', '}'].join('\n');
+
+		assert.strictEqual(edited({ op: 'remove', node: id('first', detached) }, detached),
+			['function h(x) {', '\t// about all of this', '', '\tsecond(x);', '}'].join('\n'));
+	});
+
+	test('removing several statements takes each of their comments', () => {
+		const many = [
+			'function h(x) {',
+			'\t// the first one',
+			'\tfirst(x);',
+			'\t// the second one',
+			'\tsecond(x);',
+			'\tthird(x);',
+			'}',
+		].join('\n');
+		const blueprint = blueprintsFromSource('sample.ts', many)[0];
+		const ids = ['first', 'second'].map(title => blueprint.nodes.find(node => node.title === title)!.id);
+		const plan = planRemovals(blueprint, many, ids);
+		assert.ok(plan.ok);
+		const applied = applyEdits(many, plan.edits);
+		assert.ok(applied.ok);
+
+		assert.strictEqual(applied.text, ['function h(x) {', '\tthird(x);', '}'].join('\n'));
+	});
+});

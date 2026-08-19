@@ -31,6 +31,12 @@ export interface BlueprintNodeDto {
 	readonly value: boolean;
 	/** The comment written against this statement, if there is one. */
 	readonly note?: string;
+	/**
+	 * For a branch, whether the file already writes an else for it. Absent on everything else. A
+	 * caller cannot see this from the drawing - the node always draws both execution pins - so
+	 * without it every proposal to add an else would be a guess at whether there is room for one.
+	 */
+	readonly hasElse?: boolean;
 	readonly values: readonly BlueprintValueDto[];
 	/** The names this node hands out, which anything below it may be wired to read. */
 	readonly produces: readonly string[];
@@ -60,7 +66,15 @@ export type BlueprintChangeDto =
 	| { readonly op: 'insertAfter'; readonly node: string; readonly text: string }
 	| { readonly op: 'remove'; readonly node: string }
 	| { readonly op: 'move'; readonly node: string; readonly after: string }
-	| { readonly op: 'setNote'; readonly node: string; readonly text: string };
+	| { readonly op: 'setNote'; readonly node: string; readonly text: string }
+	/** Give a branch that has none an empty else. Refused where the file already writes one. */
+	| { readonly op: 'addElse'; readonly node: string }
+	/**
+	 * Put a run of statements inside a new block. They have to be consecutive siblings: anything
+	 * between them would be wrapped too, and statements from different blocks have no one place
+	 * to go. Named in any order; what matters is which statements, not which was given first.
+	 */
+	| { readonly op: 'wrap'; readonly nodes: readonly string[]; readonly kind: 'if' | 'try' | 'forEach' | 'while' };
 
 /** What one change would do, worked out without doing it. */
 export interface ChangeVerdictDto {

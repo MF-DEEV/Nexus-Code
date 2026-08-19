@@ -106,17 +106,38 @@ function spanWithOwnLine(text: string, span: SourceSpan): { start: number; end: 
 }
 
 /**
- * Taking a statement out. A statement that is the entire body of a braceless `if` or loop cannot
- * simply be deleted: whatever follows would slide into its place and start running conditionally.
- * Such a body is replaced by an empty statement instead, which stays inside the node's own span.
- * A trailing comment on the same line goes with the statement it was written against.
+ * Taking a statement out, and with it everything written for that statement alone. A statement that
+ * is the entire body of a braceless `if` or loop cannot simply be deleted: whatever follows would
+ * slide into its place and start running conditionally. Such a body is replaced by an empty
+ * statement instead, which stays inside the node's own span.
+ *
+ * The comment above it goes too. Left behind it does not merely linger, it reattaches: measured on
+ * `// why this matters` written above `first(x)`, removing that statement left the comment sitting
+ * over `second(x)`, describing something it was never written for. A trailing comment on the same
+ * line goes with the statement it was written against, for the same reason.
  */
-function removalOf(text: string, fileName: string, span: SourceSpan): TextEdit {
+function removalOf(text: string, fileName: string, span: SourceSpan, note?: { readonly span: SourceSpan }): TextEdit {
 	if (contextOf(text, fileName, span).braceless) {
 		return { start: span.start, end: span.end, newText: ';' };
 	}
 	const line = spanWithOwnLine(text, { ...span, end: trailingCommentEnd(text, span.end) });
-	return { start: directiveStart(text, line.start), end: line.end, newText: '' };
+	return { start: removalStart(text, span, line.start, note), end: line.end, newText: '' };
+}
+
+/**
+ * Where taking a statement out begins: above its own comment where it has one written over it, and
+ * above the directives, which apply to the line below them rather than to the file.
+ */
+function removalStart(text: string, span: SourceSpan, lineStart: number, note?: { readonly span: SourceSpan }): number {
+	// A note written after the statement is on its line already and is covered by the line itself.
+	const above = note && note.span.start < span.start ? lineStartOf(text, note.span.start) : lineStart;
+	return directiveStart(text, above);
+}
+
+/** The offset the content of a line actually starts at, past whatever indents it. */
+function pastIndent(text: string, offset: number): number {
+	const match = /^[ \t]*/.exec(text.slice(offset));
+	return offset + (match ? match[0].length : 0);
 }
 
 /** The end of a `//` comment sitting after a statement on its own line, or the statement's end. */
@@ -350,7 +371,7 @@ export function planRemovals(blueprint: Blueprint, text: string, nodes: readonly
 		&& other.span.start <= node.span.start && node.span.end <= other.span.end));
 	const removing = picked.filter(node => !covered.includes(node));
 
-	const edits = removing.map(node => removalOf(text, blueprint.fileName, node.span));
+	const edits = removing.map(node => removalOf(text, blueprint.fileName, node.span, node.note));
 	const applied = applyEdits(text, edits);
 	if (!applied.ok) {
 		return { ok: false, reason: applied.reason };
@@ -698,7 +719,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 		}
 
 		case 'remove': {
-			return { ok: true, edits: [removalOf(text, blueprint.fileName, node.span)] };
+			return { ok: true, edits: [removalOf(text, blueprint.fileName, node.span, node.note)] };
 		}
 
 		case 'insertAfter': {
@@ -729,7 +750,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			if (anchorContext.braceless) {
 				return { ok: false, reason: 'the target is the whole body of a branch written without braces' };
 			}
-			const removal = removalOf(text, blueprint.fileName, node.span);
+			const removal = removalOf(text, blueprint.fileName, node.span, node.note);
 			const at = insertionPointAfter(text, anchor.span, anchorContext);
 			if (at >= removal.start && at <= removal.end) {
 				return { ok: false, reason: 'that would move a node inside itself' };
@@ -744,7 +765,14 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 				return { ok: false, reason: `that would put it above ${name}, which it reads from` };
 			}
 
-			const body = text.slice(node.span.start, node.span.end);
+			// What the removal takes is what the move has to carry. Measured before this was so: moving a
+			// console.log with an eslint-disable-next-line written above it deleted the directive
+			// outright and moved the line without its exemption, and the comment above a statement was
+			// left behind to reattach itself to whatever followed. Inner lines keep their own
+			// indentation, as a statement written over several lines always has.
+			const body = removal.newText === ';'
+				? text.slice(node.span.start, node.span.end)
+				: text.slice(pastIndent(text, removal.start), trailingCommentEnd(text, node.span.end));
 			return {
 				ok: true,
 				edits: sortEdits([
