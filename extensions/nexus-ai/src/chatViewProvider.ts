@@ -47,6 +47,7 @@ import { answerStep, commandStep, EditOutcome, editStep, gatherStep, readingStep
 import { describeRung } from './pure/index/retrieval';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
+import { PickerTab, pickerViews } from './pure/picker';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider, ToolCall } from './providers/modelProvider';
 import { addUsage, ModelSpend, NO_USAGE, Purse, report as usageReport, Thresholds, TurnLine, turnLine, UsageCounts, warningFor } from './pure/usage';
 import { PriceOverrides, priceFor } from './pure/prices';
@@ -192,7 +193,7 @@ type FromPanel =
 	| { type: 'refresh' }
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
-	| { type: 'browse' }
+	| { type: 'browse'; tab?: PickerTab }
 	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; pinned?: readonly Pinned[]; codebase?: boolean; terminal?: boolean; problems?: boolean; docs?: boolean; git?: boolean }
 	| { type: 'attachImage'; name: string; url: string }
 	| { type: 'dropImage'; id: string }
@@ -1271,7 +1272,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.installer.cancel();
 				return;
 			case 'browse':
-				await vscode.commands.executeCommand('nexusAi.browseModels');
+				// The picker's cloud half sends the tab, because the one thing worth doing there is
+				// connecting a service, and the library opens on its local half unless told.
+				await vscode.commands.executeCommand('nexusAi.browseModels', message.tab);
 				return;
 			case 'chat': {
 				const task = this.tasks?.taskForConversation(this.conversation);
@@ -1346,6 +1349,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// pick another one. Said only where something is attached; asked of the backend, so
 				// it rides the `/api/show` cache and costs nothing after the first time.
 				void this.sendDraftImages();
+				this.sendPicker();
 				return;
 			case 'insert':
 				await this.insert(message.text);
@@ -2570,7 +2574,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			this.model = defaultModel(faces, this.model) ?? '';
 			void this.context.globalState.update(CHOSEN_MODEL, this.model);
 			this.describeView();
-			this.post({ type: 'models', models: faces, current: this.model, popular: this.popular() });
+			this.post({ type: 'models', models: faces, picker: pickerViews(faces, this.model), current: this.model, popular: this.popular() });
 			// The list is where a published price arrives from, so the strip is worth redrawing on
 			// it: before the first list there is no price for an OpenRouter model and the same
 			// conversation would say it cost nothing knowable.
@@ -2615,6 +2619,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		void this.context.globalState.update(CHOSEN_MODEL, model);
 		this.describeView();
 		this.post({ type: 'picked', model });
+		this.sendPicker();
+	}
+
+	/**
+	 * The picker's two halves, rebuilt because the chosen model has changed.
+	 *
+	 * Which half the picker opens on is worked out from that model, so it goes stale the moment
+	 * somebody picks something without the list itself being re-sent - which is every pick, from
+	 * the panel and from the library both. Re-sending is a walk over a list of a few dozen names
+	 * and no I/O, and it is cheaper than a second copy of the rule living in the webview.
+	 */
+	private sendPicker(): void {
+		this.post({ type: 'picker', picker: pickerViews(facesOf(this.installed), this.model) });
 	}
 
 	get chosenModel(): string {

@@ -54,9 +54,14 @@
 	const filesList = $('files-list');
 	const filesEmpty = $('files-empty');
 	const picker = $('picker');
+	const pickerTabs = $('picker-tabs');
 	const pickerSearch = /** @type {HTMLInputElement} */ ($('picker-search'));
+	const pickerColumns = $('picker-columns');
 	const pickerList = $('picker-list');
 	const pickerEmpty = $('picker-empty');
+	const installPanel = $('install');
+	const installSuggestions = $('install-suggestions');
+	const connectPanel = $('connect');
 	const installName = /** @type {HTMLInputElement} */ ($('install-name'));
 	const installStart = $('install-start');
 	const installCancel = $('install-cancel');
@@ -140,6 +145,10 @@
 		// something outside the editor was asked, not that something was repaired.
 		tools: 'M5.2 2.2v3.1M8.8 2.2v3.1M3.6 5.3h6.8v2.1a3.4 3.4 0 0 1-3.4 3.4 3.4 3.4 0 0 1-3.4-3.4zM7 10.8v1.4',
 		window: 'M2 3.6a.8.8 0 0 1 .8-.8h8.4a.8.8 0 0 1 .8.8v6.8a.8.8 0 0 1-.8.8H2.8a.8.8 0 0 1-.8-.8zM2 5.8h10M3.8 4.5v.01M5.4 4.5v.01',
+		// The picker's two halves. A screen and a cloud, because at 170px the tab labels go and
+		// these are what is left to tell them apart.
+		machine: 'M2.4 3.2h9.2v5.6H2.4zM7 8.8v2.2M5 11.4h4',
+		cloud: 'M4.5 10.6h5.3a2.3 2.3 0 0 0 .2-4.6 3.3 3.3 0 0 0-6.3.5 2.2 2.2 0 0 0 .8 4.1z',
 	};
 
 	/** Shapes that mean the thing itself are filled, as in the Blueprint's entry and throw glyphs. */
@@ -196,6 +205,15 @@
 	let messages = [];
 	/** @type {any[]} */
 	let models = [];
+	/**
+	 * The picker's two halves, built in src/pure/picker.ts and pushed with the models: which tab a
+	 * model belongs on, how its rows group, what its cells hold and what an empty tab should say.
+	 * Null until the first list has arrived, which is not the same as two empty tabs.
+	 * @type {{ local: any, cloud: any, opening: string } | null}
+	 */
+	let pickerViews = null;
+	/** Which half is showing. Set from `opening` every time the picker is opened. */
+	let pickerTab = 'local';
 	let current = saved.current || '';
 	/** @type {{ id: string, label: string, detail?: string, off?: boolean }[]} */
 	let attachments = [];
@@ -2298,51 +2316,157 @@
 		return span;
 	}
 
-	function drawPicker() {
-		const query = pickerSearch.value.trim().toLowerCase();
-		const shown = models.filter(model => !query || model.name.toLowerCase().includes(query));
-		pickerList.replaceChildren();
+	/**
+	 * The two tabs. Their labels carry counts, so they are rebuilt rather than written in the
+	 * markup: seeing that there are four models on the other side is the whole reason the tab is
+	 * worth pressing, and a tab bar that never changes is one nobody presses.
+	 */
+	const TABS = [
+		{ id: 'local', label: 'On this machine', glyph: 'machine' },
+		{ id: 'cloud', label: 'Cloud', glyph: 'cloud' },
+	];
 
-		for (const model of shown) {
-			// The list carries the roles; the item is only where the button sits, so it says so.
-			const row = document.createElement('li');
-			row.setAttribute('role', 'presentation');
+	function drawPickerTabs() {
+		const counts = (pickerViews && pickerViews.local.counts) || { local: 0, cloud: 0 };
+		pickerTabs.replaceChildren();
+		for (const one of TABS) {
 			const button = document.createElement('button');
-			button.className = `model-row${model.name === current ? ' is-current' : ''}${model.chats ? '' : ' is-mute'}`;
+			button.className = `picker-tab${one.id === pickerTab ? ' is-on' : ''}`;
 			button.type = 'button';
-			button.setAttribute('role', 'option');
-			button.setAttribute('aria-selected', String(model.name === current));
-			button.append(familyGlyph(model));
+			button.setAttribute('role', 'tab');
+			button.setAttribute('aria-selected', String(one.id === pickerTab));
+			// Only the tab in view is a tab stop; the arrows move between them, which is what a
+			// tablist is for and what stops two extra stops appearing in front of the search box.
+			button.tabIndex = one.id === pickerTab ? 0 : -1;
+			button.dataset.tab = one.id;
+			// The title carries the label because at 170px the label itself is gone.
+			button.title = one.label;
+			button.append(glyph(one.glyph), text('picker-tab-name', one.label), text('picker-tab-count', String(counts[one.id])));
+			button.addEventListener('click', () => showTab(one.id));
+			pickerTabs.append(button);
+		}
+	}
 
-			const main = document.createElement('div');
-			main.className = 'model-main';
-			main.append(text('model-title', model.title + (model.tag && model.tag !== 'latest' ? `:${model.tag}` : '')));
-			// Where a model answers is said first and in full, never abbreviated to an icon: it is
-			// the one thing about a model that decides whether the question leaves this machine.
-			const meta = [model.remote ? model.via : (model.chats ? model.purpose : 'embeddings only'), model.parameters, model.quantisation, model.size, model.context && `${model.context} context`].filter(Boolean);
-			main.append(text('model-meta', meta.join(' · ')));
-			button.append(main);
+	/**
+	 * Moves between the halves, and drops whatever was typed on the way.
+	 *
+	 * The search box is shared and its text is not: a word that narrowed nine local models narrows
+	 * three hosted ones to nothing, and the other tab would open already empty for a reason nobody
+	 * can see. The library in the workbench drops its query on the same move, for the same reason.
+	 */
+	function showTab(tab) {
+		if (tab === pickerTab) {
+			return;
+		}
+		pickerTab = tab;
+		pickerSearch.value = '';
+		drawPicker();
+		pickerSearch.focus();
+	}
 
-			button.addEventListener('click', () => {
-				if (!model.chats) {
-					say(`${model.title} makes embeddings; it cannot answer a question`, true);
-					return;
-				}
-				current = model.name;
-				closePicker();
-				drawChooser();
-				save();
-				vscode.postMessage({ type: 'pick', model: current });
-				prompt.focus();
-			});
-			row.append(button);
-			pickerList.append(row);
+	pickerTabs.addEventListener('keydown', event => {
+		const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+		if (!step) {
+			return;
+		}
+		event.preventDefault();
+		const at = TABS.findIndex(one => one.id === pickerTab);
+		showTab(TABS[(at + step + TABS.length) % TABS.length].id);
+		/** @type {HTMLElement} */ (pickerTabs.querySelector('.picker-tab.is-on'))?.focus();
+	});
+
+	function drawPicker() {
+		const view = pickerViews ? pickerViews[pickerTab] : null;
+		drawPickerTabs();
+		// Installing belongs to the local tab alone; on the other one there is nothing to download.
+		// That is also what stops the footer outweighing the list: it is only ever half as tall.
+		installPanel.hidden = pickerTab !== 'local';
+		connectPanel.hidden = pickerTab !== 'cloud';
+
+		const typed = pickerSearch.value.trim();
+		const query = typed.toLowerCase();
+		// Narrowing is by the full backend name, which is what somebody typing `7b` or `coder`
+		// means. It is the one thing decided here rather than in src/pure: it changes on every
+		// keystroke, and a round trip per keystroke is a picker that lags behind the typing.
+		const groups = (view ? view.groups : [])
+			.map(group => ({
+				title: group.title,
+				note: group.note,
+				rows: query ? group.rows.filter(row => row.face.name.toLowerCase().includes(query)) : group.rows,
+			}))
+			.filter(group => group.rows.length > 0);
+		const shown = groups.reduce((count, group) => count + group.rows.length, 0);
+
+		pickerColumns.replaceChildren();
+		pickerColumns.hidden = shown === 0;
+		if (shown > 0 && view) {
+			pickerColumns.append(text('picker-column-name', 'Model'));
+			for (const head of view.columns) {
+				pickerColumns.append(text('picker-column', head));
+			}
 		}
 
-		pickerEmpty.hidden = shown.length > 0;
-		pickerEmpty.textContent = models.length === 0
-			? 'No models are installed on this machine yet. Install one below.'
-			: `Nothing matches "${pickerSearch.value.trim()}".`;
+		pickerList.replaceChildren();
+		for (const group of groups) {
+			// A heading is not an option, so the listbox never sees it; what it says reaches a
+			// screen reader through each row's own label instead.
+			if (group.title) {
+				const head = document.createElement('li');
+				head.className = 'model-group';
+				head.setAttribute('role', 'presentation');
+				head.append(text('model-group-name', group.title));
+				if (group.note) {
+					head.append(text('model-group-note', group.note));
+				}
+				pickerList.append(head);
+			}
+			for (const row of group.rows) {
+				pickerList.append(modelRow(row));
+			}
+		}
+
+		pickerEmpty.hidden = shown > 0;
+		pickerEmpty.textContent = shown > 0
+			? ''
+			: typed ? `Nothing matches "${typed}".` : (view ? view.empty : '');
+	}
+
+	function modelRow(row) {
+		const face = row.face;
+		const item = document.createElement('li');
+		item.setAttribute('role', 'presentation');
+
+		const button = document.createElement('button');
+		button.className = `model-row${face.name === current ? ' is-current' : ''}${face.chats ? '' : ' is-mute'}`;
+		button.type = 'button';
+		button.setAttribute('role', 'option');
+		button.setAttribute('aria-selected', String(face.name === current));
+		// The columns are drawn once and hidden from a screen reader, so the row says in words what
+		// its cells mean. Worked out in src/pure/picker.ts, never assembled here.
+		button.setAttribute('aria-label', row.spoken);
+		button.title = row.spoken;
+		button.append(familyGlyph(face));
+		button.append(text('model-title', face.title + (face.tag && face.tag !== 'latest' ? `:${face.tag}` : '')));
+		if (row.chip) {
+			button.append(text('model-chip', row.chip));
+		}
+		for (const cell of row.cells) {
+			button.append(text('model-cell', cell));
+		}
+		button.addEventListener('click', () => {
+			if (!face.chats) {
+				say(`${face.title} makes embeddings; it cannot answer a question`, true);
+				return;
+			}
+			current = face.name;
+			closePicker();
+			drawChooser();
+			save();
+			vscode.postMessage({ type: 'pick', model: current });
+			prompt.focus();
+		});
+		item.append(button);
+		return item;
 	}
 
 	// --- naming a file with @ ------------------------------------------------------------------------
@@ -3313,14 +3437,19 @@
 		picker.hidden = false;
 		modelButton.setAttribute('aria-expanded', 'true');
 		pickerSearch.value = '';
+		// On the half that holds the model about to answer, so opening the picker always shows the
+		// current choice instead of hiding it behind a tab nobody pressed. With nothing chosen this
+		// is the local one: nothing here connects a service for you, and a picker that opens on
+		// Cloud for somebody who has connected none is a picker advertising an upsell.
+		pickerTab = (pickerViews && pickerViews.opening) || 'local';
 		drawPicker();
 		// Ask again on the way in. A model pulled in a terminal, or Ollama started after the panel
 		// opened, is otherwise invisible until the view is reloaded - which is what a Refresh button
 		// in the title bar was for, and nobody should have to know that.
 		vscode.postMessage({ type: 'refresh' });
 		// With nothing installed there is nothing to filter; the field that matters is the one that
-		// installs something.
-		(models.length === 0 ? installName : pickerSearch).focus();
+		// installs something. Only on the tab where installing is a thing that can be done.
+		(pickerTab === 'local' && models.length === 0 ? installName : pickerSearch).focus();
 	}
 
 	function closePicker() {
@@ -3541,8 +3670,15 @@
 	let popular = [];
 
 	function drawSuggestions() {
-		const host = $('install-suggestions');
+		const host = installSuggestions;
 		host.replaceChildren();
+		// Only while there is nothing to choose from. With a list above them they are a second,
+		// worse copy of it - four models under a hundred - and they are most of the reason the
+		// footer used to be taller than the list it sat under.
+		host.hidden = models.length > 0;
+		if (host.hidden) {
+			return;
+		}
 		for (const one of popular) {
 			const held = models.some(model => model.name === one.model);
 			const button = document.createElement('button');
@@ -3593,6 +3729,12 @@
 	$('browse-models').addEventListener('click', () => {
 		closePicker();
 		vscode.postMessage({ type: 'browse' });
+	});
+	// The one thing worth doing on the cloud tab. It opens the library on its own Cloud half, where
+	// the card offering a service is how that service is connected.
+	$('connect-service').addEventListener('click', () => {
+		closePicker();
+		vscode.postMessage({ type: 'browse', tab: 'cloud' });
 	});
 	installName.addEventListener('keydown', event => {
 		if (event.key === 'Enter') {
@@ -4180,6 +4322,9 @@
 
 			case 'models':
 				models = message.models || [];
+				// Kept only where one arrived. A list that failed to build would otherwise take the
+				// tabs down to two zeroes while the models themselves are still on screen.
+				pickerViews = message.picker || pickerViews;
 				current = message.current || '';
 				popular = message.popular || popular;
 				listed = true;
@@ -4193,6 +4338,14 @@
 				say('', false);
 				break;
 
+			// The chosen model has changed, so which half the picker opens on has too. Nothing else
+			// about the list moves, so the list itself is not re-drawn unless it is on screen.
+			case 'picker':
+				pickerViews = message.picker || pickerViews;
+				if (!picker.hidden) {
+					drawPicker();
+				}
+				break;
 			case 'picked':
 				current = message.model || '';
 				save();

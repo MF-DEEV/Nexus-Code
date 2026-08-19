@@ -79,6 +79,12 @@ export interface ModelInfo {
 	readonly price?: ModelPrice;
 	/** When that price was read, as `YYYY-MM-DD`. A price about money is dated or it is a rumour. */
 	readonly priceReadOn?: string;
+	/**
+	 * How that service was connected, where it is one: `cli` answers on a subscription somebody is
+	 * already paying for, `key` bills an API account. The picker says which, because the difference
+	 * between the two is a second invoice and no name in the list says it.
+	 */
+	readonly kind?: 'cli' | 'key';
 }
 
 export interface PullProgress {

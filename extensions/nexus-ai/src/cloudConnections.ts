@@ -283,6 +283,7 @@ export class CloudConnections implements CloudBackends {
 					remote: true,
 					via: service.title,
 					...(price ? { price, priceReadOn: priced!.readOn } : {}),
+					kind: service.kind,
 				});
 			}
 		}

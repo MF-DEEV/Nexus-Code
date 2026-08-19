@@ -227,25 +227,46 @@
 		</div>
 
 		<!-- Everything about choosing and installing a model, in the place where you notice you need
-		to. It lives inside the composer's own box so it rises from the control that opened it. -->
+		to. It lives inside the composer's own box so it rises from the control that opened it.
+
+		The two tabs are the same split the model library in the workbench draws, and for the same
+		reason: whether a question leaves this machine is the one thing about a model that has to be
+		visible before it is asked. Said once at the top, each half is then homogeneous enough to be
+		drawn as columns rather than as a sentence of five facts that the panel's width cuts off.
+
+		The tabs themselves are built in the script, because their labels carry counts. What belongs
+		on which, what each column holds and what an empty tab should say is decided in
+		src/pure/picker.ts - this file is where the boxes are, not what goes in them. -->
 		<div id="picker" hidden role="dialog" aria-label="Models">
+		<div id="picker-tabs" role="tablist" aria-label="Where a model answers"></div>
 		<div id="picker-search-row">
 			<input id="picker-search" type="text" placeholder="Filter models" aria-label="Filter models" spellcheck="false">
 		</div>
-		<ul id="picker-list" role="listbox" aria-label="Installed models"></ul>
+		<!-- Drawn once, above the list, and hidden from a screen reader: a heading row inside a
+		listbox is not an option, and every row carries what its cells mean in its own aria-label. -->
+		<div id="picker-columns" aria-hidden="true"></div>
+		<ul id="picker-list" role="listbox" aria-label="Models"></ul>
 		<div id="picker-empty" class="quiet" hidden></div>
+		<!-- Installing belongs to the local tab alone: there is nothing to download for a model that
+		answers on somebody else's machine. The cloud tab gets the one thing that is worth doing
+		there instead. -->
 		<div id="install">
 			<div id="install-row">
 				<input id="install-name" placeholder="Install a model, e.g. qwen2.5-coder:7b" aria-label="Model to install" spellcheck="false">
 				<button id="install-start" class="filled">Install</button>
 				<button id="install-cancel" class="ghost" hidden>Cancel</button>
 			</div>
+			<!-- Only while nothing is installed. With a list to choose from they are a second, worse
+			copy of it under the one the reader is already looking at. -->
 			<div id="install-suggestions"></div>
 			<button id="browse-models" class="ghost" type="button">More models…</button>
 			<div id="install-progress" hidden>
 				<div id="install-bar"><div id="install-bar-fill"></div></div>
 				<span id="install-status"></span>
 			</div>
+		</div>
+		<div id="connect" hidden>
+			<button id="connect-service" class="ghost" type="button">Connect a service…</button>
 		</div>
 		</div>
 		</div>

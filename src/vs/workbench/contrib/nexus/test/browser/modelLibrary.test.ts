@@ -443,6 +443,29 @@ suite('Nexus - the model library', () => {
 		}, { label: 'Cloud', isTheCurrentTab: true, drawnAfresh: true });
 	});
 
+	// NEXUS PATCH: the panel's model picker has the same two halves, and its cloud half offers one
+	// thing - connecting a service - which lands here. Opening on the local tab and making somebody
+	// press Cloud themselves is the one place that offer could go wrong, so which half the window
+	// opens on is the extension's to say and is read off the state it answers with.
+	test('it opens on the half the extension names, and does not tell it what it just said', async () => {
+		commands.answer = state({ tab: 'cloud' });
+		await library.show();
+
+		assert.deepStrictEqual({
+			checked: container.querySelector('.nexus-library-tab.checked')?.textContent,
+			services: container.querySelectorAll('.nexus-library-service').length,
+			downloadCards: [...container.querySelectorAll<HTMLElement>('.nexus-library-card')].filter(one => one.hasAttribute('data-nexus-model')).length,
+			filtersHidden: container.querySelector('.nexus-library-filters')?.classList.contains('is-hidden'),
+			told: commands.calls.filter(one => one.id === 'nexusAi.library.tab').length,
+		}, {
+			checked: 'Cloud',
+			services: 2,
+			downloadCards: 0,
+			filtersHidden: true,
+			told: 0,
+		});
+	});
+
 	test('the Cloud tab draws one card per service and tells the extension where it is', async () => {
 		await toCloud();
 
