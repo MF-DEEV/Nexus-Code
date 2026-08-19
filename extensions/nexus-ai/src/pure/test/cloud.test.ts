@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { baseUrlFor, checkCredential, CLOUD_SERVICES, mergeModels, qualify, serviceOf, splitModel } from '../cloud';
+import { baseUrlFor, checkCredential, CLOUD_SERVICES, mergeModels, qualify, serviceOf, spawnable, splitModel } from '../cloud';
 import { faceOf, MAKERS } from '../models';
 
 function service(id: string) {
@@ -136,6 +136,48 @@ suite('Nexus AI - the services a question can be sent to', () => {
 			customWithoutAKey: '',
 			notAUrl: 'That address does not look like a URL.',
 		});
+	});
+
+	// A command service cannot be asked what it can answer with, so this list is the only one there
+	// is - and a model missing from it is one nobody using the panel finds out they are paying for,
+	// which is exactly what happened: a plan that includes Fable and the million-token runs offered
+	// three models and no way to reach the rest. The ids are the aliases `claude --model` accepts,
+	// read out of the tool itself, and pinned here so that shortening the list is a decision rather
+	// than an oversight.
+	test('the Claude Code list is every alias the tool accepts, at the window each one runs at', () => {
+		assert.deepStrictEqual(
+			service('claude-cli').models.map(one => `${one.id} ${one.contextTokens}`),
+			[
+				'opus 200000',
+				'opus[1m] 1000000',
+				'sonnet 200000',
+				'sonnet[1m] 1000000',
+				'fable 200000',
+				'fable[1m] 1000000',
+				'haiku 200000',
+			]);
+	});
+
+	// The list and the guard one layer below it have to agree, and they did not: `opus[1m]` was
+	// offered in the picker and then refused at the spawn as something that is not part of a
+	// command, so choosing it produced `claude could not be started` and nothing else. Nothing in
+	// either file could have said so - this test is the only thing that holds them together.
+	test('every word a command service would be spawned with survives the guard', () => {
+		const refused = CLOUD_SERVICES
+			.filter(one => one.kind === 'cli')
+			.flatMap(one => [one.command, ...one.models.map(model => model.id)])
+			.filter(word => !spawnable(word));
+
+		assert.deepStrictEqual(refused, []);
+	});
+
+	// It is a whitelist because on Windows these go through `cmd.exe`, where a metacharacter in an
+	// argument is a second command rather than a bad one. Square brackets are on it and everything
+	// that can start, end or join a command is not.
+	test('a word carrying anything a shell would act on is refused', () => {
+		const words = ['claude', 'opus[1m]', 'gpt-5.1-codex', 'gemini-2.5-pro', 'anthropic/claude-sonnet-4.5', '', 'two words', 'x&whoami', 'x|y', 'x>out', 'x;y', 'x^y', 'x"y', '$(x)', 'x`y`'];
+
+		assert.deepStrictEqual(words.filter(spawnable), ['claude', 'opus[1m]', 'gpt-5.1-codex', 'gemini-2.5-pro', 'anthropic/claude-sonnet-4.5', '']);
 	});
 
 	test('an address given by the reader wins, and a trailing slash never doubles one', () => {

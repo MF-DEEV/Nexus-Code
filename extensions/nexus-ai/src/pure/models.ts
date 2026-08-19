@@ -91,6 +91,18 @@ export const MAKERS: readonly string[] = FAMILIES.map(known => known.family);
 const QUANTISATION = /\b(q\d[_a-z0-9]*|iq\d[_a-z0-9]*|fp16|f16|bf16|fp32)\b/i;
 const PARAMETERS = /\b(\d+(?:\.\d+)?)\s*([bm])\b/i;
 
+/**
+ * A name with anything in square brackets taken out, before it is read for a parameter count.
+ *
+ * Claude Code names the larger-window run of a model `opus[1m]`, and that `1m` is a context
+ * window rather than a million parameters - which is exactly what the pattern above reads it
+ * as, drawing a `1M` size chip on a model whose size nobody has published. Nothing in an Ollama
+ * name uses brackets, so no real parameter count is lost by this.
+ */
+function unbracketed(text: string): string {
+	return text.replace(/\[[^\]]*\]/g, ' ');
+}
+
 /** Bytes as a person reads them. Ollama reports a model's weight on disk, which is what matters. */
 export function sizeLabel(bytes: number | undefined): string | undefined {
 	if (!bytes || bytes <= 0) {
@@ -167,7 +179,7 @@ export function faceOf(model: ModelInfo): ModelFace {
 
 	const quantisation = model.quantisation?.trim() || QUANTISATION.exec(tag)?.[1];
 	const declared = model.parameterSize?.trim();
-	const parsed = PARAMETERS.exec(tag) ?? PARAMETERS.exec(title);
+	const parsed = PARAMETERS.exec(unbracketed(tag)) ?? PARAMETERS.exec(unbracketed(title));
 	const parameters = declared && declared !== ''
 		? declared.toUpperCase().replace(/\s+/g, '')
 		: parsed ? `${Number(parsed[1])}${parsed[2].toUpperCase()}` : undefined;

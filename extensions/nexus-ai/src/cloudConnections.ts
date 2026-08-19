@@ -17,7 +17,7 @@
 
 import * as vscode from 'vscode';
 import { spawn } from 'child_process';
-import { baseUrlFor, CLOUD_SERVICES, CloudConnectionState, CloudModel, CloudService, mergeModels, qualify, serviceOf } from './pure/cloud';
+import { baseUrlFor, CLOUD_SERVICES, CloudConnectionState, CloudModel, CloudService, mergeModels, qualify, serviceOf, spawnable } from './pure/cloud';
 import { AnthropicProvider } from './providers/anthropicProvider';
 import { CliOutcome, CliProvider, RunCommand } from './providers/cliProvider';
 import { ModelInfo, ModelProvider } from './providers/modelProvider';
@@ -39,18 +39,10 @@ interface StoredConnection {
 	readonly models?: readonly string[];
 }
 
-/**
- * Everything that can be spawned must survive being spelled with a space, and nothing here ever is.
- * Enforced rather than assumed because a command service is reached through the platform shell on
- * Windows - a `.cmd` shim cannot be spawned without one - and an argument carrying a shell
- * metacharacter there is not a bad argument, it is a second command.
- */
-const SAFE_ARGUMENT = /^[\w.:@,+=/\\-]*$/;
-
 /** Runs a command and reports its output a line at a time. The one place a process is started. */
 export const runCommand: RunCommand = (command, args, stdin, signal, onLine) => {
 	return new Promise<CliOutcome>(resolve => {
-		if (!SAFE_ARGUMENT.test(command) || args.some(one => !SAFE_ARGUMENT.test(one))) {
+		if (!spawnable(command) || args.some(one => !spawnable(one))) {
 			resolve({ code: null, failed: 'that command was refused for containing something that is not part of a command' });
 			return;
 		}

@@ -85,9 +85,25 @@ export const CLOUD_SERVICES: readonly CloudService[] = [
 		keyHint: '',
 		keyUrl: 'https://claude.com/product/claude-code',
 		command: 'claude',
+		// Every alias `claude --model` accepts, read out of the tool itself rather than remembered:
+		// `sonnet opus haiku fable best sonnet[1m] opus[1m] fable[1m] opusplan`. The bracket is not
+		// decoration and not a parameter count - it is the same model run at a million tokens of
+		// context instead of two hundred thousand, which is a different thing to pick and therefore
+		// a different row. `best` and `opusplan` are left out on purpose: both resolve to whatever
+		// Claude Code decides at the moment they run, so a panel offering them cannot say what it
+		// would be asking, and `opusplan` means something only inside Claude Code's own plan mode.
+		//
+		// A plan that does not include one of these answers with the tool's own refusal the first
+		// time it is asked, which is the whole reason the list is not trimmed to a guess about what
+		// the reader is paying for: nothing here can see their plan, and a model omitted on a guess
+		// is one they never find out they had.
 		models: [
-			{ id: 'opus', title: 'Claude Opus', blurb: 'The most capable of the three, and the slowest.', contextTokens: 200000 },
+			{ id: 'opus', title: 'Claude Opus', blurb: 'The most capable, and the slowest.', contextTokens: 200000 },
+			{ id: 'opus[1m]', title: 'Claude Opus (1M context)', blurb: 'The same model with five times the room, for questions that carry a lot of the workspace.', contextTokens: 1000000 },
 			{ id: 'sonnet', title: 'Claude Sonnet', blurb: 'What Claude Code answers with unless told otherwise.', contextTokens: 200000 },
+			{ id: 'sonnet[1m]', title: 'Claude Sonnet (1M context)', blurb: 'The everyday one, with the larger window.', contextTokens: 1000000 },
+			{ id: 'fable', title: 'Claude Fable', blurb: 'The most capable of all, for the hardest and longest-running work. Draws on usage credits rather than plan limits, and wants a one-time yes in Claude Code itself before it will answer.', contextTokens: 200000 },
+			{ id: 'fable[1m]', title: 'Claude Fable (1M context)', blurb: 'The same, with the larger window.', contextTokens: 1000000 },
 			{ id: 'haiku', title: 'Claude Haiku', blurb: 'The fast one, for questions that do not need the others.', contextTokens: 200000 },
 		],
 	},
@@ -295,6 +311,25 @@ export interface CloudConnectionState {
 	readonly error: string;
 	readonly baseUrl: string;
 	readonly models: readonly CloudModel[];
+}
+
+/**
+ * Whether a word can be handed to a process without part of it being read as an instruction.
+ *
+ * A command service is spawned through the platform shell on Windows - a `.cmd` shim, which is
+ * what npm installs all three of these as, cannot be spawned without one - and there a shell
+ * metacharacter in an argument is not a bad argument, it is a second command. So this is a
+ * whitelist and it stays one.
+ *
+ * Square brackets are on it. `cmd.exe` gives them no meaning whatever - measured, an argument
+ * written `opus[1m]` arrives at the shim exactly as written - and Claude Code names the larger-
+ * window run of a model that way, so refusing them refuses a model the reader is paying for.
+ * Which is exactly what happened, and is why this lives next to the list rather than beside the
+ * spawn: the two have to agree, and one test now says so instead of one panel saying `claude
+ * could not be started` about a model that was offered a moment earlier.
+ */
+export function spawnable(word: string): boolean {
+	return /^[\w.:@,+=/\\[\]-]*$/.test(word);
 }
 
 export function serviceOf(id: string): CloudService | undefined {
