@@ -1479,7 +1479,13 @@ body.is-writing #mode {
 }
 
 /* Flush with the composer it rises from. The column is already inside the composer area's gutter,
-so insetting again would leave the popup visibly narrower than the box beneath it. */
+so insetting again would leave the popup visibly narrower than the box beneath it.
+
+The two tabs, and the columns under them, are the answer to what this popup used to be: one flat
+list in which every model said where it answered, what it was for, how big it was, how it was
+quantised and how much it could hold, all in one grey sentence that the panel's width then cut off.
+Where a question is answered is now a tab, said once; the rest is columns, which line up down the
+list and can be compared by eye. */
 #picker {
 	position: absolute;
 	left: 0;
@@ -1494,10 +1500,80 @@ so insetting again would leave the popup visibly narrower than the box beneath i
 	border-radius: var(--r-medium);
 	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
 	overflow: hidden;
+
+	/* One answer for both the column heads and the cells under them. They are separate elements in
+	separate rows, and a header that disagrees with its column by ten pixels is worse than none.
+
+	The widths are the wider of the head and what goes under it, measured rather than guessed: the
+	second column holds `32k` and `1M` and would take 36px, but the word above it needs 46, and a
+	flex item cannot shrink below its own text - so the head silently grew and pushed the first
+	column ten pixels out of line with the numbers beneath it. */
+	--cell-a: 44px;
+	--cell-b: 46px;
+	/* Where the name starts: the row's own padding, the maker's mark, and the gap after it. The
+	heading row has no mark, so it borrows this to line up with the names below. */
+	--row-indent: calc(var(--s-3) + 16px + var(--s-3));
 }
 
 #picker[hidden] {
 	display: none;
+}
+
+/* --- which machine answers ----------------------------------------------------------------------- */
+
+#picker-tabs {
+	display: flex;
+	flex: 0 0 auto;
+	padding: var(--s-2) var(--s-2) 0;
+	gap: var(--s-1);
+	border-bottom: 1px solid var(--hairline);
+}
+
+.picker-tab {
+	display: flex;
+	flex: 1 1 0;
+	align-items: center;
+	justify-content: center;
+	gap: var(--s-2);
+	min-width: 0;
+	height: 26px;
+	padding: 0 var(--s-2);
+	background: transparent;
+	border: none;
+	/* Under the border of the bar, so the chosen tab's own line replaces it rather than sitting
+	above it. */
+	margin-bottom: -1px;
+	border-bottom: 2px solid transparent;
+	color: var(--muted);
+	font-size: 0.9em;
+}
+
+.picker-tab:hover {
+	color: var(--vscode-foreground);
+}
+
+.picker-tab.is-on {
+	color: var(--vscode-foreground);
+	border-bottom-color: var(--accent);
+}
+
+.picker-tab .glyph {
+	width: 13px;
+	height: 13px;
+}
+
+.picker-tab-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* How many are on the other side, which is the only reason the other tab is worth pressing. */
+.picker-tab-count {
+	flex: 0 0 auto;
+	font-size: 0.85em;
+	opacity: 0.65;
+	font-variant-numeric: tabular-nums;
 }
 
 #picker-search-row {
@@ -1527,12 +1603,78 @@ theme the focus token and the field's own border are close enough that a reader 
 	outline-offset: 1px;
 }
 
+/* --- the list ------------------------------------------------------------------------------------ */
+
+/* Drawn once above the list rather than repeated in every row, which is the whole point: the fact
+is in the cell and what the fact means is up here. Hidden from a screen reader, because a heading
+inside a listbox is not an option; every row says in words what its own cells mean. */
+#picker-columns {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	gap: var(--s-3);
+	padding: 0 var(--s-5) var(--s-1) calc(var(--s-2) + var(--row-indent));
+	font-size: 0.75em;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--muted);
+	opacity: 0.8;
+}
+
+#picker-columns[hidden] {
+	display: none;
+}
+
+.picker-column-name {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.picker-column {
+	flex: 0 0 var(--cell-a);
+	text-align: right;
+}
+
+.picker-column ~ .picker-column {
+	flex: 0 0 var(--cell-b);
+}
+
 #picker-list {
 	flex: 1 1 auto;
 	margin: 0;
 	padding: 0 var(--s-2) var(--s-2);
 	list-style: none;
 	overflow-y: auto;
+}
+
+/* Which service these are reached through, on the cloud tab only. `Claude Code` does not fit in a
+column at this width, and shortening it to `CLI` answers a question nobody asked - two connected
+services can both be CLIs. What that shortening was really carrying, whether answering here costs a
+second invoice, is said in full beside it. */
+.model-group {
+	display: flex;
+	align-items: baseline;
+	gap: var(--s-2);
+	padding: var(--s-3) var(--s-3) var(--s-1);
+	font-size: 0.78em;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--muted);
+}
+
+.model-group-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--vscode-foreground);
+	opacity: 0.75;
+}
+
+.model-group-note {
+	flex: 0 0 auto;
+	opacity: 0.7;
+	text-transform: none;
+	letter-spacing: 0;
 }
 
 .model-row {
@@ -1547,46 +1689,64 @@ theme the focus token and the field's own border are close enough that a reader 
 	text-align: left;
 }
 
+/* The mark is 16px whether it is a maker's logo or the fallback shape, so every name in the list
+starts at the same place and the columns to the right of them line up. */
+.model-row > .glyph {
+	width: 16px;
+	height: 16px;
+}
+
 .model-row:hover {
 	background: var(--vscode-list-hoverBackground);
 }
 
+/* A rail and a wash, not a filled selection band. The band is list.activeSelectionBackground, and
+the maker's mark drawn on it comes back at about 1.7:1 - which is why the old rule had to repaint
+the glyph. An inset shadow also costs no width, so the cells stay where the header says they are. */
 .model-row.is-current {
-	background: var(--vscode-list-activeSelectionBackground, var(--raised-hover));
-	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
-}
-
-/* Load-bearing, not tidying: the mark is pinned to the panel foreground, and on a selection band
-painted list.activeSelectionBackground that is around 1.7:1. Taking the row's own colour puts it
-back over 6:1. Applies equally to the shape a model whose maker we cannot name falls back to. */
-.model-row.is-current .glyph {
-	color: inherit;
-}
-
-.model-main {
-	flex: 1 1 auto;
-	min-width: 0;
+	background: var(--raised-hover);
+	box-shadow: inset 2px 0 0 var(--accent);
+	color: var(--vscode-foreground);
 }
 
 .model-title {
-	display: block;
+	flex: 1 1 auto;
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.model-meta {
-	display: block;
-	font-size: 0.82em;
+/* What the model is for, where that is not what you would assume. There is no chip for a
+general-purpose one: `general` on two rows in three is a column of noise. */
+.model-chip {
+	flex: 0 0 auto;
+	padding: 0 var(--s-2);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-small);
+	font-size: 0.72em;
+	line-height: 15px;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
 	color: var(--muted);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }
 
-.model-row.is-current .model-meta {
+.model-cell {
+	flex: 0 0 var(--cell-a);
+	text-align: right;
+	font-size: 0.85em;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.model-cell ~ .model-cell {
+	flex: 0 0 var(--cell-b);
+}
+
+.model-row.is-current .model-cell,
+.model-row.is-current .model-chip {
 	color: inherit;
-	opacity: 0.75;
+	opacity: 0.8;
 }
 
 /* A model that cannot answer a question stays in the list, because knowing it is installed is
@@ -1609,12 +1769,46 @@ worth something, but it never looks like a choice. */
 	color: var(--muted);
 }
 
+/* --- connecting a service -------------------------------------------------------------------------- */
+
+/* What the local tab's install row is, for the half where there is nothing to install. It is one
+line rather than a panel: connecting is done on the service's own card in the library, and this is
+only the way to it. */
+#connect {
+	flex: 0 0 auto;
+	border-top: 1px solid var(--hairline);
+}
+
+#connect[hidden] {
+	display: none;
+}
+
+#connect-service {
+	width: 100%;
+	/* .ghost centres what is in it, which is right for a round icon button and wrong for a line of
+	text sitting under a list of left-aligned names. */
+	justify-content: flex-start;
+	padding: var(--s-3);
+	text-align: left;
+	color: var(--muted);
+}
+
+#connect-service:hover {
+	color: var(--vscode-foreground);
+	background: var(--vscode-list-hoverBackground);
+}
+
 /* --- installing a model -------------------------------------------------------------------------- */
 
 #install {
 	flex: 0 0 auto;
 	padding: var(--s-3);
 	border-top: 1px solid var(--hairline);
+}
+
+#install[hidden],
+#install-suggestions[hidden] {
+	display: none;
 }
 
 #install-row {
@@ -1873,6 +2067,16 @@ body.vscode-high-contrast #to-bottom {
 
 /* --- narrow -------------------------------------------------------------------------------------------- */
 
+/* What a row gives up, in the order it can afford to, measured on a real sidebar rather than
+guessed at: at 245px a row with its chip has 35px left for the name and reads `deepsee...`, and
+without it 81px. So the chip goes first - what a model is for is in its own name far more often
+than not - then the second column, and only at the floor the tab labels. */
+@container panel (max-width: 300px) {
+	.model-chip {
+		display: none;
+	}
+}
+
 /* The floor is 170px, which is AuxiliaryBarPart.minimumWidth. At that width the model's name is
 the first thing to go: what it is doing is worth more room than what it is called. */
 @container panel (max-width: 260px) {
@@ -1896,6 +2100,13 @@ the first thing to go: what it is doing is worth more room than what it is calle
 	.message-stats {
 		font-size: 0.8em;
 	}
+
+	/* The second column goes first. Between two models on this machine the size on disk is what
+	tells them apart; the window is the same for both far more often than not. */
+	.model-cell ~ .model-cell,
+	.picker-column ~ .picker-column {
+		display: none;
+	}
 }
 
 /* Not the model's name. A view whose container holds one view has its pane header merged away, so
@@ -1906,6 +2117,15 @@ never is: between two installed variants of one model the tag is the only part t
 	.chooser .model-name {
 		max-width: 84px;
 	}
+
+	/* At the floor the tab labels are gone and the glyph is the tab: a screen and a cloud, which is
+	why they are two silhouettes rather than two variations on one. The count stays - it is the
+	reason to press the other one - and the label survives on the tooltip and in the accessible
+	name. */
+	.picker-tab-name {
+		display: none;
+	}
+
 
 	#watermark {
 		display: none;

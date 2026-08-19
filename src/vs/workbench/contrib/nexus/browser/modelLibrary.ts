@@ -244,6 +244,10 @@ export class NexusModelLibrary extends Disposable {
 		this.build(container);
 		const state = await this.commandService.executeCommand<INexusLibraryState>('nexusAi.library.opened');
 		if (state && this.block) {
+			// NEXUS PATCH: which half the window opens on is the extension's to say - the panel's
+			// cloud tab asks for the cloud one, because the only thing worth doing there is
+			// connecting a service - so it is read off the state rather than assumed to be local.
+			this.applyTab(state.tab);
 			this.draw(state);
 		}
 	}
@@ -347,6 +351,20 @@ export class NexusModelLibrary extends Disposable {
 		if (tab === this.tab) {
 			return;
 		}
+		this.applyTab(tab);
+		void this.commandService.executeCommand('nexusAi.library.tab', tab);
+		this.searchNow();
+	}
+
+	/**
+	 * Everything a tab change does to this window, without telling the extension. Opening on a tab
+	 * the extension chose has already been decided there, and echoing it back would be this window
+	 * asking for what it was just handed.
+	 */
+	private applyTab(tab: string): void {
+		if (tab !== 'local' && tab !== 'cloud') {
+			return;
+		}
 		this.tab = tab;
 		if (this.search) {
 			this.search.value = '';
@@ -359,8 +377,6 @@ export class NexusModelLibrary extends Disposable {
 		// The filter chips belong to the catalogue, so leaving the local tab drops whatever was
 		// narrowed there; coming back starts from All, which is what the tab itself opens on.
 		this.filter = 'all';
-		void this.commandService.executeCommand('nexusAi.library.tab', tab);
-		this.searchNow();
 	}
 
 	private drawFilters(): void {

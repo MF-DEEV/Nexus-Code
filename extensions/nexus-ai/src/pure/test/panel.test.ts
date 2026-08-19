@@ -80,6 +80,40 @@ suite('Nexus AI - the panel\'s own chrome', () => {
 		});
 	});
 
+	// media/main.js is read off disk every time a view is built, while the markup around it is a
+	// template the extension fills in and caches. An element renamed on one side and not the other
+	// is therefore not a compile error and not a missing file: it is drawPicker() throwing partway,
+	// which reads as "the picker is broken" rather than as a typo. The same trap the Blueprint
+	// panel's own chrome test was written for.
+	test('every element the script reaches for is in the markup', () => {
+		const markup = read('media', 'panel.html');
+		const wanted = [...read('media', 'main.js').matchAll(/\$\('([a-z0-9-]+)'\)/g)].map(one => one[1]);
+		const missing = [...new Set(wanted)].filter(id => !markup.includes(`id="${id}"`));
+
+		assert.deepStrictEqual(missing, []);
+	});
+
+	// Choosing a model and installing one are two different jobs, and the popup used to draw two
+	// identical-looking fields for them one above the other. The tabs are what separate them now:
+	// installing belongs to the half where there is something to install, connecting to the other.
+	test('the picker has its two halves, and a footer for each', () => {
+		const markup = read('media', 'panel.html');
+		const script = read('media', 'main.js');
+
+		assert.deepStrictEqual({
+			inTheMarkup: ['id="picker-tabs"', 'id="picker-columns"', 'id="connect-service"', 'role="tablist"'].filter(one => markup.includes(one)),
+			bothFootersAreSwitched: script.includes(`installPanel.hidden = pickerTab !== 'local'`)
+				&& script.includes(`connectPanel.hidden = pickerTab !== 'cloud'`),
+			// Every decision about a model is made in src/pure/picker.ts and pushed over; the panel
+			// draws what it is given. A tab worked out here would be a second answer to the question.
+			drawnFromWhatWasSent: script.includes('pickerViews[pickerTab]'),
+		}, {
+			inTheMarkup: ['id="picker-tabs"', 'id="picker-columns"', 'id="connect-service"', 'role="tablist"'],
+			bothFootersAreSwitched: true,
+			drawnFromWhatWasSent: true,
+		});
+	});
+
 	// The panel's CSP is style-src ${cspSource} with no 'unsafe-inline', so a style attribute is
 	// dropped without a word. That is how the watermark shipped invisible once.
 	test('nothing in the markup carries a style attribute', () => {

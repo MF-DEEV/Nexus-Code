@@ -255,6 +255,7 @@ export class CloudConnections implements CloudBackends {
 					contextTokens: model.contextTokens,
 					remote: true,
 					via: service.title,
+					kind: service.kind,
 				});
 			}
 		}

@@ -28,6 +28,7 @@ import { Block, blocksFrom, deltaFrom } from './pure/markdown';
 import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps } from './pure/reasoning';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
+import { PickerTab, pickerViews } from './pure/picker';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider } from './providers/modelProvider';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
@@ -111,7 +112,7 @@ type FromPanel =
 	| { type: 'refresh' }
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
-	| { type: 'browse' }
+	| { type: 'browse'; tab?: PickerTab }
 	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[] }
 	| { type: 'stop' }
 	| { type: 'pick'; model: string }
@@ -399,7 +400,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.installer.cancel();
 				return;
 			case 'browse':
-				await vscode.commands.executeCommand('nexusAi.browseModels');
+				// The picker's cloud half sends the tab, because the one thing worth doing there is
+				// connecting a service, and the library opens on its local half unless told.
+				await vscode.commands.executeCommand('nexusAi.browseModels', message.tab);
 				return;
 			case 'chat':
 				await this.chat(message.model, message.text, message.attachments, message.named ?? []);
@@ -411,6 +414,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.model = message.model;
 				void this.context.globalState.update(CHOSEN_MODEL, message.model);
 				this.describeView();
+				this.sendPicker();
 				return;
 			case 'insert':
 				await this.insert(message.text);
@@ -635,7 +639,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			this.model = defaultModel(faces, this.model) ?? '';
 			void this.context.globalState.update(CHOSEN_MODEL, this.model);
 			this.describeView();
-			this.post({ type: 'models', models: faces, current: this.model, popular: this.popular() });
+			this.post({ type: 'models', models: faces, picker: pickerViews(faces, this.model), current: this.model, popular: this.popular() });
 		} catch (error) {
 			// One failed call is not news that every model has been uninstalled. Saying so would
 			// empty the picker and leave the composer unable to send anything.
@@ -676,6 +680,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		void this.context.globalState.update(CHOSEN_MODEL, model);
 		this.describeView();
 		this.post({ type: 'picked', model });
+		this.sendPicker();
+	}
+
+	/**
+	 * The picker's two halves, rebuilt because the chosen model has changed.
+	 *
+	 * Which half the picker opens on is worked out from that model, so it goes stale the moment
+	 * somebody picks something without the list itself being re-sent - which is every pick, from
+	 * the panel and from the library both. Re-sending is a walk over a list of a few dozen names
+	 * and no I/O, and it is cheaper than a second copy of the rule living in the webview.
+	 */
+	private sendPicker(): void {
+		this.post({ type: 'picker', picker: pickerViews(facesOf(this.installed), this.model) });
 	}
 
 	get chosenModel(): string {

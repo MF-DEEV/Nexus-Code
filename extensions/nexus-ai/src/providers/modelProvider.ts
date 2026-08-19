@@ -29,6 +29,12 @@ export interface ModelInfo {
 	readonly remote?: boolean;
 	/** What answers it, as the reader connected it: `Anthropic`, `Claude Code CLI`. */
 	readonly via?: string;
+	/**
+	 * How that service was connected, where it is one: `cli` answers on a subscription somebody is
+	 * already paying for, `key` bills an API account. The picker says which, because the difference
+	 * between the two is a second invoice and no name in the list says it.
+	 */
+	readonly kind?: 'cli' | 'key';
 }
 
 export interface PullProgress {
