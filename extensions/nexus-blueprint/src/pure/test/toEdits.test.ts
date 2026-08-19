@@ -5,7 +5,8 @@
 
 import * as assert from 'assert';
 import { blueprintsFromSource } from '../fromSource';
-import { applyEdits, BlueprintEdit, planEdit } from '../toEdits';
+import { applyEdits, BlueprintEdit, planEdit, planRemovals } from '../toEdits';
+import { WrapKind } from '../templates';
 
 const SOURCE = [
 	'function report(user, items) {',
@@ -695,5 +696,388 @@ suite('Nexus Blueprint - giving a name a different one', () => {
 			'refused: that is not a name a value can be given',
 			'refused: it is already called total',
 		]);
+	});
+});
+
+suite('Nexus Blueprint - giving a branch an else', () => {
+
+	/** The branch nodes of a sample, in the order they are written. */
+	function branches(source: string): string[] {
+		return blueprintsFromSource('sample.ts', source).flatMap(blueprint => blueprint.nodes)
+			.filter(node => node.kind === 'branch')
+			.map(node => node.id);
+	}
+
+	/** Adds an else to the nth branch written in a sample, and returns the file or the refusal. */
+	function elsed(source: string, which = 0): string {
+		const node = branches(source)[which];
+		assert.ok(node, `no branch #${which}`);
+		return edited({ op: 'addElse', node }, source);
+	}
+
+	/** `a * b` is written inside a statement, so it is a value node rather than a line. */
+	const TIMES = 'function h(a, b) {\n\tuse(a * b);\n}';
+
+	const BRACED = ['function h(x) {', '\tif (x) {', '\t\tgo();', '\t}', '}'].join('\n');
+
+	test('a branch with no else is given an empty one, indented to match it', () => {
+		assert.strictEqual(elsed(BRACED), [
+			'function h(x) {',
+			'\tif (x) {',
+			'\t\tgo();',
+			'\t} else {',
+			'\t}',
+			'}',
+		].join('\n'));
+	});
+
+	// `if (a) {} else if (b) {}` parses as an if nested inside the outer one's else. Asked for on the
+	// outer branch it has to refuse, and asked for on the inner one it has to land there - by node,
+	// not by which `if` reads first in the file.
+	test('an else if is two branches, and only the inner one can be given an else', () => {
+		const chain = ['function h(a, b) {', '\tif (a) {', '\t\tp();', '\t} else if (b) {', '\t\tq();', '\t}', '}'].join('\n');
+
+		assert.deepStrictEqual({
+			howMany: branches(chain).length,
+			outer: elsed(chain, 0),
+			inner: elsed(chain, 1),
+		}, {
+			howMany: 2,
+			outer: 'refused: this branch already has an else',
+			inner: ['function h(a, b) {', '\tif (a) {', '\t\tp();', '\t} else if (b) {',
+				'\t\tq();', '\t} else {', '\t}', '}'].join('\n'),
+		});
+	});
+
+	// Tested rather than assumed, because the two read the same on the canvas. Written with a
+	// semicolon the else is legal; written without one there is nothing to end the branch it runs,
+	// and planEdit would refuse it as unparseable without saying why.
+	test('a branch written without braces needs a semicolon before an else can follow it', () => {
+		assert.deepStrictEqual({
+			withSemicolon: elsed('function h(x) {\n\tif (x) go();\n}'),
+			without: elsed('function h(x) {\n\tif (x) go()\n}'),
+		}, {
+			withSemicolon: 'function h(x) {\n\tif (x) go(); else {\n\t}\n}',
+			without: 'refused: the branch it runs is written without braces or a semicolon to end it',
+		});
+	});
+
+	test('what is not a branch, and what already has an else, are refused with a reason', () => {
+		const already = ['function h(x) {', '\tif (x) {', '\t\tgo();', '\t} else {', '\t\tstop();', '\t}', '}'].join('\n');
+
+		assert.deepStrictEqual({
+			already: elsed(already),
+			aStatement: edited({ op: 'addElse', node: id('log') }),
+			anExpression: edited({ op: 'addElse', node: id('*', TIMES) }, TIMES),
+			theEntry: edited({ op: 'addElse', node: blueprintsFromSource('sample.ts', SOURCE)[0].nodes[0].id }),
+		}, {
+			already: 'refused: this branch already has an else',
+			aStatement: 'refused: log is not a branch, so there is no else to add',
+			anExpression: 'refused: * works out a value inside a statement, so there is no line here to add an else to',
+			theEntry: 'refused: the entry node is the function signature, not a statement',
+		});
+	});
+
+	test('a file written with CRLF gets an else with CRLF', () => {
+		const crlf = BRACED.replace(/\n/g, '\r\n');
+
+		assert.deepStrictEqual({
+			sameAsLf: elsed(crlf).replace(/\r\n/g, '\n') === elsed(BRACED),
+			noBareNewline: !/[^\r]\n/.test(elsed(crlf)),
+		}, {
+			sameAsLf: true,
+			noBareNewline: true,
+		});
+	});
+});
+
+suite('Nexus Blueprint - putting statements inside a block', () => {
+
+	const RUN = [
+		'function h(items) {',
+		'\tconst a = one(items);',
+		'\tconst b = two(a);',
+		'\tsend(b);',
+		'\treturn b;',
+		'}',
+	].join('\n');
+
+	/** The ids of the nodes whose boxes say these things, in the order they are written. */
+	function nodes(titles: readonly string[], source: string): string[] {
+		const blueprint = blueprintsFromSource('sample.ts', source)[0];
+		return titles.map(title => {
+			const found = blueprint.nodes
+				.filter(node => node.title === title)
+				.sort((left, right) => left.span.start - right.span.start)[0];
+			assert.ok(found, `no node titled ${title}`);
+			return found.id;
+		});
+	}
+
+	/** Wraps the nodes whose boxes say these things, and returns the file or the refusal. */
+	function wrapped(titles: readonly string[], kind: WrapKind, source = RUN): string {
+		return edited({ op: 'wrap', nodes: nodes(titles, source), kind }, source);
+	}
+
+	test('a run of statements goes inside the block, indented by one tab', () => {
+		assert.strictEqual(wrapped(['one', 'two', 'send'], 'if'), [
+			'function h(items) {',
+			'\tif (condition) {',
+			'\t\tconst a = one(items);',
+			'\t\tconst b = two(a);',
+			'\t\tsend(b);',
+			'\t}',
+			'\treturn b;',
+			'}',
+		].join('\n'));
+	});
+
+	test('one statement is a run of one, and a try closes with a whole catch clause', () => {
+		assert.strictEqual(wrapped(['send'], 'try'), [
+			'function h(items) {',
+			'\tconst a = one(items);',
+			'\tconst b = two(a);',
+			'\ttry {',
+			'\t\tsend(b);',
+			'\t} catch (error) {',
+			'\t}',
+			'\treturn b;',
+			'}',
+		].join('\n'));
+	});
+
+	// The reason this is not done by looking for nodes written between the ones picked out. Between
+	// the end of `b()` and the start of `c()` there is no node at all, yet they are in different
+	// blocks - and wrapping them by span produces balanced braces that parse perfectly well and put
+	// `c()` inside the `if`, which is a different program arrived at silently.
+	test('statements from different blocks are refused rather than quietly reparented', () => {
+		const across = ['function h(x) {', '\tif (x) {', '\t\tb();', '\t}', '\tc();', '}'].join('\n');
+
+		assert.strictEqual(wrapped(['b', 'c'], 'if', across),
+			'refused: these statements are not in the same block, so there is no one place to put them');
+	});
+
+	test('what is not a run of consecutive statements is refused with the reason', () => {
+		const braceless = 'function h(x) {\n\tif (x) go();\n}';
+		const shared = 'function h() {\n\tp(); q();\n\tr();\n}';
+		const value = 'function h(a, b) {\n\tuse(a * b);\n}';
+		const blueprint = blueprintsFromSource('sample.ts', RUN)[0];
+
+		assert.deepStrictEqual({
+			skipping: wrapped(['one', 'send'], 'if'),
+			braceless: wrapped(['go'], 'if', braceless),
+			sharingALine: wrapped(['q'], 'if', shared),
+			anExpression: wrapped(['*'], 'if', value),
+			theEntry: edited({ op: 'wrap', nodes: [blueprint.nodes[0].id], kind: 'if' }),
+			nothing: edited({ op: 'wrap', nodes: [], kind: 'if' }),
+			unknown: edited({ op: 'wrap', nodes: ['nope'], kind: 'if' }),
+		}, {
+			skipping: 'refused: these statements do not follow one another, and what is between them would be wrapped too',
+			braceless: 'refused: that statement is the whole body of a branch written without braces',
+			sharingALine: 'refused: these statements share their lines with other code',
+			anExpression: 'refused: * works out a value inside a statement, so there is no line here to wrap',
+			// The entry node's span is the whole function declaration, which is a statement on a
+			// statement list - so without saying so here, wrapping it wraps the function in itself.
+			theEntry: 'refused: the entry node is the function signature, not a statement',
+			nothing: 'refused: nothing to wrap',
+			unknown: 'refused: no node nope on this canvas',
+		});
+	});
+
+	// A comment belongs to the line below it, so it goes inside with that line. Directives most of
+	// all: left above the header, an eslint-disable-next-line would start applying to the `if`.
+	test('comments and directives written above the first statement go inside with it', () => {
+		const noted = [
+			'function h(x) {',
+			'\t// why this happens',
+			'\t// eslint-disable-next-line no-console',
+			'\tconsole.log(x);',
+			'\tnext();',
+			'}',
+		].join('\n');
+
+		assert.strictEqual(wrapped(['log', 'next'], 'if', noted), [
+			'function h(x) {',
+			'\tif (condition) {',
+			'\t\t// why this happens',
+			'\t\t// eslint-disable-next-line no-console',
+			'\t\tconsole.log(x);',
+			'\t\tnext();',
+			'\t}',
+			'}',
+		].join('\n'));
+	});
+
+	test('a comment written after the last statement goes inside with it', () => {
+		const trailing = ['function h() {', '\tp();', '\tq(); // why', '\tr();', '}'].join('\n');
+
+		assert.strictEqual(wrapped(['p', 'q'], 'if', trailing), [
+			'function h() {',
+			'\tif (condition) {',
+			'\t\tp();',
+			'\t\tq(); // why',
+			'\t}',
+			'\tr();',
+			'}',
+		].join('\n'));
+	});
+
+	// Indenting works a line at a time, which inside a string that runs over several lines means
+	// putting a tab into the string. The file still parses, so the guard at the end of planEdit
+	// would wave it through - which is the one failure this module exists to make impossible.
+	test('lines holding a string that runs over more than one line are refused, not indented', () => {
+		const multiline = ['function h() {', '\tconst m = `hello', 'world`;', '\tsend(m);', '}'].join('\n');
+
+		assert.strictEqual(wrapped(['m', 'send'], 'if', multiline),
+			'refused: a string in these lines runs over more than one line, so they cannot be indented');
+	});
+
+	// `for (const item of items)` written round lines that already read an `item` rebinds it: legal
+	// code, different program. Refused only where the name is read here, so wrapping lines that
+	// merely sit in a function mentioning `item` elsewhere still works.
+	test('a header declaring a name the lines already read is refused', () => {
+		const reads = ['function h(item) {', '\tuse(item);', '\tlog(item);', '}'].join('\n');
+		const doesNot = ['function h(item) {', '\tuse(1);', '\tlog(2);', '}'].join('\n');
+
+		assert.deepStrictEqual({
+			shadowing: wrapped(['use', 'log'], 'forEach', reads),
+			clear: wrapped(['use', 'log'], 'forEach', doesNot),
+		}, {
+			shadowing: 'refused: these lines read item, and for each would give that name a different meaning',
+			clear: ['function h(item) {', '\tfor (const item of items) {', '\t\tuse(1);', '\t\tlog(2);', '\t}', '}'].join('\n'),
+		});
+	});
+
+	// A return partway through a wrapped run changes what runs after it, which is what the reader
+	// asked for. It still parses and still means something, so it is not this module's to refuse.
+	test('a run holding a return, and a branch with its own body, are wrapped whole', () => {
+		const branching = ['function h(x) {', '\tp();', '\tif (x) {', '\t\treturn 1;', '\t}', '\tq();', '}'].join('\n');
+
+		assert.strictEqual(wrapped(['p', 'branch', 'q'], 'try', branching), [
+			'function h(x) {',
+			'\ttry {',
+			'\t\tp();',
+			'\t\tif (x) {',
+			'\t\t\treturn 1;',
+			'\t\t}',
+			'\t\tq();',
+			'\t} catch (error) {',
+			'\t}',
+			'}',
+		].join('\n'));
+	});
+
+	test('a file written with CRLF is wrapped the same way, and keeps its line endings', () => {
+		const crlf = RUN.replace(/\n/g, '\r\n');
+
+		assert.deepStrictEqual({
+			sameAsLf: wrapped(['one', 'two', 'send'], 'if', crlf).replace(/\r\n/g, '\n') === wrapped(['one', 'two', 'send'], 'if'),
+			noBareNewline: !/[^\r]\n/.test(wrapped(['one', 'two', 'send'], 'if', crlf)),
+		}, {
+			sameAsLf: true,
+			noBareNewline: true,
+		});
+	});
+});
+
+suite('Nexus Blueprint - removing several nodes at once', () => {
+
+	/** Removes the nodes whose boxes say these things, and returns the file or the refusal. */
+	function removed(titles: readonly string[], source = SOURCE): string {
+		const blueprint = blueprintsFromSource('sample.ts', source)[0];
+		const ids = titles.map(title => {
+			const found = blueprint.nodes
+				.filter(node => node.title === title)
+				.sort((left, right) => left.span.start - right.span.start)[0];
+			assert.ok(found, `no node titled ${title}`);
+			return found.id;
+		});
+		const plan = planRemovals(blueprint, source, ids);
+		if (!plan.ok) {
+			return `refused: ${plan.reason}`;
+		}
+		const applied = applyEdits(source, plan.edits);
+		return applied.ok ? applied.text : `refused: ${applied.reason}`;
+	}
+
+	test('every statement picked out goes, in one set of edits', () => {
+		assert.strictEqual(removed(['sum', 'log']), 'function report(user, items) {\n\treturn total;\n}');
+	});
+
+	// A branch takes its own body with it, so a statement inside another one that is going was
+	// never going to survive. Planned one at a time this was a removal against a stale span; planned
+	// together it is simply left to the removal that already covers it.
+	test('a statement inside a branch that is also going is left to it rather than removed twice', () => {
+		const nested = ['function h(x) {', '\tif (x) {', '\t\tinside();', '\t}', '\tafter();', '}'].join('\n');
+		const blueprint = blueprintsFromSource('sample.ts', nested)[0];
+		const ids = ['branch', 'inside'].map(title => blueprint.nodes.find(node => node.title === title)!.id);
+		const plan = planRemovals(blueprint, nested, ids);
+		assert.ok(plan.ok);
+
+		assert.deepStrictEqual({
+			text: applyEdits(nested, plan.edits).ok ? (applyEdits(nested, plan.edits) as { text: string }).text : 'overlap',
+			removed: plan.removed,
+			nested: plan.nested,
+		}, {
+			text: 'function h(x) {\n\tafter();\n}',
+			removed: 1,
+			nested: 1,
+		});
+	});
+
+	// Select-all reaches for every node there is, so it always holds the entry and every expression.
+	// Refusing the set would turn the most obvious gesture on the canvas into a hard no.
+	test('the entry and the expressions are dropped from the set rather than refusing it', () => {
+		const blueprint = blueprintsFromSource('sample.ts', SOURCE)[0];
+		const everything = blueprint.nodes.map(node => node.id);
+		const plan = planRemovals(blueprint, SOURCE, everything);
+		assert.ok(plan.ok);
+
+		assert.strictEqual(applyEdits(SOURCE, plan.edits).ok
+			? (applyEdits(SOURCE, plan.edits) as { text: string }).text
+			: 'overlap', 'function report(user, items) {\n}');
+	});
+
+	test('a set with nothing removable in it is refused with the reason that one node would give', () => {
+		const value = 'function h(a, b) {\n\tuse(a * b);\n}';
+		const blueprint = blueprintsFromSource('sample.ts', SOURCE)[0];
+
+		assert.deepStrictEqual({
+			onlyAnExpression: removed(['*'], value),
+			onlyTheEntry: (() => {
+				const plan = planRemovals(blueprint, SOURCE, [blueprint.nodes[0].id]);
+				return plan.ok ? 'allowed' : plan.reason;
+			})(),
+			nothingAtAll: (() => {
+				const plan = planRemovals(blueprint, SOURCE, []);
+				return plan.ok ? 'allowed' : plan.reason;
+			})(),
+			unknown: (() => {
+				const plan = planRemovals(blueprint, SOURCE, ['nope']);
+				return plan.ok ? 'allowed' : plan.reason;
+			})(),
+			movedOn: (() => {
+				const plan = planRemovals(blueprint, `${SOURCE}\n`, [blueprint.nodes[1].id]);
+				return plan.ok ? 'allowed' : plan.reason;
+			})(),
+		}, {
+			onlyAnExpression: 'refused: * works out a value inside a statement, so there is no line here to remove',
+			onlyTheEntry: 'the entry node is the function signature, not a statement',
+			nothingAtAll: 'nothing to remove',
+			unknown: 'no node nope on this canvas',
+			movedOn: 'the file changed since this drawing was made',
+		});
+	});
+
+	test('a file written with CRLF is left with CRLF after several removals', () => {
+		const crlf = SOURCE.replace(/\n/g, '\r\n');
+
+		assert.deepStrictEqual({
+			sameAsLf: removed(['sum', 'log'], crlf).replace(/\r\n/g, '\n') === removed(['sum', 'log']),
+			noBareNewline: !/[^\r]\n/.test(removed(['sum', 'log'], crlf)),
+		}, {
+			sameAsLf: true,
+			noBareNewline: true,
+		});
 	});
 });

@@ -588,4 +588,25 @@ suite('Nexus Blueprint - which functions there are to draw', () => {
 	test('a function with no body at all is not a drawing', () => {
 		assert.deepStrictEqual(offered('declare function missing(): void;\ninterface I { method(): void }'), []);
 	});
+
+	// There were three copies of the extension-to-language rule and they disagreed: this module read
+	// `.jsx` as TypeScript while toEdits read it as JSX. Measured on the sample below, the TS reading
+	// has 4 parse errors, so the return came apart into `return <div className`, `total` and
+	// `>{total}</div>;` - and a `remove` on the middle one was accepted, because the parse guard read
+	// the file as JSX and saw no errors either side of writing `className={}` into it.
+	test('a file is read as the language its name says, so JSX is markup rather than wreckage', () => {
+		const jsx = 'function host(total) {\n\treturn <div className={total}>{total}</div>;\n}\n';
+
+		assert.deepStrictEqual({
+			asJsx: shape(blueprintsFromSource('f.jsx', jsx)[0]),
+			asTsx: shape(blueprintsFromSource('f.tsx', jsx)[0]),
+			opaque: blueprintsFromSource('f.jsx', jsx)[0].nodes.filter(node => node.kind === 'code').length,
+			plainJs: shape(blueprintsFromSource('f.js', 'function host(total) {\n\treturn total;\n}\n')[0]),
+		}, {
+			asJsx: ['entry:host', 'element:<div>', 'return:return'],
+			asTsx: ['entry:host', 'element:<div>', 'return:return'],
+			opaque: 0,
+			plainJs: ['entry:host', 'return:return'],
+		});
+	});
 });

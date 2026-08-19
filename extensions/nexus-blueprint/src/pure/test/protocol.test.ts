@@ -34,6 +34,9 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'paste', after: 'n2' }),
 			parseFromCanvas({ type: 'group', at: -1, title: 'reading', nodes: ['n1', 'n2'] }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'rename', node: 'n2', pin: 'total', text: 'sum' } }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'addElse', node: 'n1' } }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'wrap', nodes: ['n1', 'n2'], kind: 'try' } }),
+			parseFromCanvas({ type: 'removeNodes', nodes: ['n1', 'n2'] }),
 		], [
 			{ type: 'ready' },
 			{ type: 'pick', index: 2 },
@@ -59,6 +62,9 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			{ type: 'paste', after: 'n2' },
 			{ type: 'group', at: -1, title: 'reading', nodes: ['n1', 'n2'] },
 			{ type: 'edit', edit: { op: 'rename', node: 'n2', pin: 'total', text: 'sum' } },
+			{ type: 'edit', edit: { op: 'addElse', node: 'n1' } },
+			{ type: 'edit', edit: { op: 'wrap', nodes: ['n1', 'n2'], kind: 'try' } },
+			{ type: 'removeNodes', nodes: ['n1', 'n2'] },
 		]);
 	});
 
@@ -87,6 +93,14 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'paste' }),
 			parseFromCanvas({ type: 'group', at: 0, title: 'x' }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'rename', node: 'n2', pin: 'total' } }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'addElse' } }),
+			// A kind the templates do not have would otherwise reach planEdit and be refused there, with
+			// a sentence about the file rather than about the thing that was never a way to wrap anything.
+			parseFromCanvas({ type: 'edit', edit: { op: 'wrap', nodes: ['n1'], kind: 'sideways' } }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'wrap', kind: 'if' } }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'wrap', nodes: ['n1', 7], kind: 'if' } }),
+			parseFromCanvas({ type: 'removeNodes' }),
+			parseFromCanvas({ type: 'removeNodes', nodes: ['n1', 7] }),
 			parseFromCanvas({ type: 'edit' }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'setPin', node: 'n1', pin: 'a0' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'remove' } }),
@@ -99,6 +113,6 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'arrange', mode: 'sideways', nodes: ['n1'] }),
 			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: 'n1' }),
 			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: [1, 2] }),
-		], new Array(33).fill(undefined));
+		], new Array(39).fill(undefined));
 	});
 });

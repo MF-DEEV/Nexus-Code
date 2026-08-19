@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import * as ts from 'typescript';
 import { blueprintsFromSource } from '../fromSource';
-import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, Template, templateById } from '../templates';
+import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, Template, templateById, WRAP_TEMPLATES } from '../templates';
 import { applyEdits, planEdit } from '../toEdits';
 
 const HOST = [
@@ -155,19 +155,30 @@ suite('Nexus Blueprint - no template writes a name nobody declared', () => {
 		return read.filter(name => !declared.has(name));
 	}
 
+	/**
+	 * Every template, reduced to the one thing these rules care about: the code it writes. A wrap
+	 * writes a header and a footer with the reader's own statements between them, and what it can
+	 * leave behind is decided by those two alone - so they are read as the block they will become.
+	 */
+	function everyTemplate(): { id: string; placeholder?: string; written: string; asExpression: boolean }[] {
+		return [
+			...STATEMENT_TEMPLATES.map(template => ({ id: template.id, placeholder: template.placeholder, written: expand(template, 'here'), asExpression: false })),
+			...EXPRESSION_TEMPLATES.map(template => ({ id: template.id, placeholder: template.placeholder, written: expand(template, 'here'), asExpression: true })),
+			...WRAP_TEMPLATES.map(template => ({ id: template.id, placeholder: template.placeholder, written: `${template.header}\n${template.footer}`, asExpression: false })),
+		];
+	}
+
 	// The rule this suite exists for. A template that writes `factor * value` leaves behind a name
 	// nobody declared: the file parses, so planEdit lets it through, and it will not compile. Either
 	// the second operand is a value written down, or the template says which word is a placeholder
 	// and the editor opens on it the moment it lands.
 	test('every name a template reads is a global, in scope, or a declared placeholder', () => {
 		const offenders: string[] = [];
-		for (const [templates, asExpression] of [[STATEMENT_TEMPLATES, false], [EXPRESSION_TEMPLATES, true]] as const) {
-			for (const template of templates) {
-			for (const name of namesRead(expand(template, 'here'), asExpression)) {
+		for (const template of everyTemplate()) {
+			for (const name of namesRead(template.written, template.asExpression)) {
 				if (!ALWAYS_THERE.has(name) && name !== template.placeholder) {
 					offenders.push(`${template.id}: ${name}`);
 				}
-			}
 			}
 		}
 
@@ -178,8 +189,23 @@ suite('Nexus Blueprint - no template writes a name nobody declared', () => {
 	// on nothing, leaving the reader with a word they were told they would be asked about.
 	test('every declared placeholder is a word the template really writes', () => {
 		assert.deepStrictEqual(
-			[...STATEMENT_TEMPLATES, ...EXPRESSION_TEMPLATES]
-				.filter(template => template.placeholder && !expand(template, 'here').includes(template.placeholder))
+			everyTemplate()
+				.filter(template => template.placeholder && !template.written.includes(template.placeholder))
+				.map(template => template.id),
+			[]);
+	});
+
+	// namesRead only tells the truth about code the parser understood. A header and a footer are
+	// halves of one block and neither parses alone, so a wrap whose two halves do not close each
+	// other would sail through the rule above by having nothing readable in it at all.
+	test('the two halves of a wrap close each other, so what the rule reads is a real block', () => {
+		assert.deepStrictEqual(
+			WRAP_TEMPLATES
+				.filter(template => {
+					const source = ts.createSourceFile('t.ts', `function wrapper() {\n${template.header}\n${template.footer}\n}`, ts.ScriptTarget.Latest, true);
+					const errors = (source as ts.SourceFile & { parseDiagnostics?: readonly unknown[] }).parseDiagnostics;
+					return (errors?.length ?? 0) > 0;
+				})
 				.map(template => template.id),
 			[]);
 	});

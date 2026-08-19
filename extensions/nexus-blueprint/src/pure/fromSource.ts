@@ -14,6 +14,7 @@
 
 import * as ts from 'typescript';
 import { Blueprint, BlueprintNode, checksumOf, computeCoverage, dataPin, execPin, Pin, SourceSpan, Wire } from './model';
+import { scriptKindOf } from './scriptKind';
 
 /** Pin labels are drawn in a box, so the source they show is cut to something that fits. */
 const PIN_LABEL_LENGTH = 40;
@@ -732,6 +733,8 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				inputs: [execPin('in'), builder.input('condition', 'condition', statement.expression, id)],
 				outputs: [execPin('then', 'then'), execPin('else', 'else')],
 				span: builder.spanOf(statement),
+				thenSpan: builder.spanOf(statement.thenStatement),
+				elseSpan: builder.spanOfMaybe(statement.elseStatement),
 			});
 			const branch = statement;
 			expand = () => [
@@ -1084,13 +1087,4 @@ export function blueprintsFromSource(fileName: string, text: string): Blueprint[
 	ts.forEachChild(source, visit);
 
 	return blueprints;
-}
-
-/**
- * `.tsx` and `.ts` are not the same language: the same characters are markup in one and a type
- * assertion in the other. Left to infer it from the extension this is right, but saying it means a
- * caller passing text with no real file name behind it still gets the language it meant.
- */
-function scriptKindOf(fileName: string): ts.ScriptKind {
-	return /\.tsx$/i.test(fileName) ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
 }

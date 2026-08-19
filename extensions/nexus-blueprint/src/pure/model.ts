@@ -121,6 +121,14 @@ export interface BlueprintNode {
 	 * at from where the last one ended, and a call with none has no last one to measure from.
 	 */
 	readonly argumentsSpan?: SourceSpan;
+	/**
+	 * What an `if` runs when its condition holds, and what it runs otherwise. Set only on a branch
+	 * node, where both stand for exactly those bytes. `elseSpan` is absent when there is no else,
+	 * which is the only way to tell: the node always draws both execution pins, and the one with
+	 * nothing wired to it is how following statements rejoin.
+	 */
+	readonly thenSpan?: SourceSpan;
+	readonly elseSpan?: SourceSpan;
 	readonly inputs: readonly Pin[];
 	readonly outputs: readonly Pin[];
 	readonly span: SourceSpan;
