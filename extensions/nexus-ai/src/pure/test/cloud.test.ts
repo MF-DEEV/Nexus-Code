@@ -141,13 +141,21 @@ suite('Nexus AI - the services a question can be sent to', () => {
 	// A command service cannot be asked what it can answer with, so this list is the only one there
 	// is - and a model missing from it is one nobody using the panel finds out they are paying for,
 	// which is exactly what happened: a plan that includes Fable and the million-token runs offered
-	// three models and no way to reach the rest. The ids are the aliases `claude --model` accepts,
-	// read out of the tool itself, and pinned here so that shortening the list is a decision rather
-	// than an oversight.
-	test('the Claude Code list is every alias the tool accepts, at the window each one runs at', () => {
-		assert.deepStrictEqual(
-			service('claude-cli').models.map(one => `${one.id} ${one.contextTokens}`),
-			[
+	// three models and no way to reach the rest. Every id here was read out of the tool itself, and
+	// they are pinned so that shortening a list is a decision rather than an oversight.
+	test('a command service offers what its tool accepts, at the window each one runs at', () => {
+		const listed = (id: string) => service(id).models.map(one => `${one.id} ${one.contextTokens}`);
+
+		assert.deepStrictEqual({
+			// `claude --model`, less `best` and `opusplan`, which are resolved when they run.
+			claude: listed('claude-cli'),
+			// Codex's own model table, less `codex-auto-review`, which reviews approvals.
+			codex: listed('codex-cli'),
+			// Gemini's own aliases, less `auto`, which is resolved when it runs. Never the concrete
+			// names behind them: `gemini-3-pro-preview` was shut down in March 2026.
+			gemini: listed('gemini-cli'),
+		}, {
+			claude: [
 				'opus 200000',
 				'opus[1m] 1000000',
 				'sonnet 200000',
@@ -155,7 +163,20 @@ suite('Nexus AI - the services a question can be sent to', () => {
 				'fable 200000',
 				'fable[1m] 1000000',
 				'haiku 200000',
-			]);
+			],
+			codex: [
+				'gpt-5.5 272000',
+				'gpt-5.4 272000',
+				'gpt-5.4-mini 272000',
+				'gpt-5.3-codex 272000',
+				'gpt-5.2 272000',
+			],
+			gemini: [
+				'pro 1048576',
+				'flash 1048576',
+				'flash-lite 1048576',
+			],
+		});
 	});
 
 	// The list and the guard one layer below it have to agree, and they did not: `opus[1m]` was
