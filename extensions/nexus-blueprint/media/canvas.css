@@ -1192,31 +1192,3 @@ body.is-mapless #minimap {
 .palette-label.is-name {
 	font-family: var(--vscode-editor-font-family);
 }
-
-/*
- * A wire that reaches further than a screen is drawn as two stubs naming each other. Measured over
- * the 128 drawings here with 60 nodes or more, those wires are a third of them and are in 96% of
- * every crossing; cut, 94% of the crossings go with them. The tag is the only thing left saying
- * where the wire went, so it is clickable - a connection you can read but not follow is half a one.
- */
-.wire.is-stub {
-	opacity: 0.9;
-	stroke-dasharray: 5 3;
-}
-
-.stub-tag {
-	fill: currentColor;
-	font-family: var(--vscode-font-family);
-	font-size: 10px;
-	dominant-baseline: middle;
-	pointer-events: auto;
-	cursor: pointer;
-	paint-order: stroke;
-	stroke: var(--surface);
-	stroke-width: 3px;
-	stroke-linejoin: round;
-}
-
-.stub-tag:hover {
-	text-decoration: underline;
-}
