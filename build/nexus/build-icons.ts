@@ -23,6 +23,17 @@ const INK_WHITE_POINT = 240;
  */
 const INK_LIFT = 0.3;
 
+/**
+ * The mark the workbench paints where it has 16px to paint it in - the title bar. The one in
+ * code-icon.svg is 256px, which is right for the 148px it is drawn at on the welcome page and wrong
+ * for the title bar: the browser averages that artwork down to 16 the same way this script used to,
+ * and the strokes come back at 147 of 255 with a mean of 22. Rendered here instead, through the
+ * same ink lift the shell icons get, they come back at full ink. It is written at twice the size it
+ * is drawn at so a display that asks for two device pixels per css pixel gets them; that downscale
+ * costs a third of the ink and still leaves three times what the 256px artwork arrives with.
+ */
+const SMALL_MARK = 32;
+
 const ICO_SIZES = [16, 24, 32, 48, 64, 128, 256];
 const ICNS_ENTRIES: [string, number][] = [
 	['ic11', 32], ['ic12', 64], ['ic07', 128], ['ic13', 256],
@@ -318,6 +329,7 @@ function main(): void {
 	write('resources/server/code-512.png', pngFor(512));
 	write('resources/darwin/code.icns', encodeIcns(ICNS_ENTRIES.map(([type, size]) => ({ type, png: pngFor(size) }))));
 	write('src/vs/workbench/browser/parts/editor/media/nexus-letterpress.svg', Buffer.from(markAsSvg(512, pngFor(512)), 'utf8'));
+	write('src/vs/workbench/browser/media/code-icon-small.svg', Buffer.from(markAsSvg(SMALL_MARK, pngFor(SMALL_MARK)), 'utf8'));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

@@ -38,6 +38,7 @@ const REQUIRED_ASSETS = [
 	'resources/darwin/code.icns',
 	'resources/nexus/nexus-logo-source.png',
 	'src/vs/workbench/browser/media/code-icon.svg',
+	'src/vs/workbench/browser/media/code-icon-small.svg',
 ];
 
 export interface IIcoEntry {
@@ -126,6 +127,12 @@ export function findWashedOutInk(png: Buffer): string | undefined {
 	return peak === 255 ? undefined : `has no fully opaque pixel (the strongest is ${peak} of 255), so the line work is washed out`;
 }
 
+/** The raster an svg wraps, where it wraps one. These marks are line work, not paths. */
+export function findEmbeddedPng(svg: string): Buffer | undefined {
+	const encoded = /href\s*=\s*["']data:image\/png;base64,([A-Za-z0-9+/=]+)["']/.exec(svg);
+	return encoded ? Buffer.from(encoded[1], 'base64') : undefined;
+}
+
 /** The in-app icon must not paint its own ground: it sits on the workbench background. */
 export function findOpaqueBackground(svg: string): string | undefined {
 	const backgroundRect = /<rect\b[^>]*>/i.exec(svg);
@@ -210,16 +217,38 @@ function validate(): string[] {
 		}
 	}
 
-	const iconPath = path.join(REPO_ROOT, 'src/vs/workbench/browser/media/code-icon.svg');
-	if (fs.existsSync(iconPath)) {
+	for (const asset of ['src/vs/workbench/browser/media/code-icon.svg', 'src/vs/workbench/browser/media/code-icon-small.svg']) {
+		const iconPath = path.join(REPO_ROOT, asset);
+		if (!fs.existsSync(iconPath)) {
+			continue;
+		}
 		const svg = fs.readFileSync(iconPath, 'utf8');
 		const background = findOpaqueBackground(svg);
 		if (background) {
-			problems.push(`src/vs/workbench/browser/media/code-icon.svg: ${background}`);
+			problems.push(`${asset}: ${background}`);
 		}
 		if (/microsoft|visual studio code/i.test(svg)) {
-			problems.push('src/vs/workbench/browser/media/code-icon.svg: still carries upstream branding');
+			problems.push(`${asset}: still carries upstream branding`);
 		}
+		// The small mark is the one drawn at 16px, which is where averaged line work stops being
+		// line work. It is written at the size it is drawn at for that reason, so the ink it
+		// carries is the ink the title bar gets and there is nothing downstream to make up for it.
+		const embedded = findEmbeddedPng(svg);
+		if (embedded) {
+			const washedOut = findWashedOutInk(embedded);
+			if (washedOut) {
+				problems.push(`${asset}: ${washedOut}`);
+			}
+		}
+	}
+
+	// The title bar has 16px to draw the mark in, which is where averaged line work stops being
+	// line work, so it is drawn from the small mark rather than from the 256px one the welcome page
+	// needs. Nothing type-checks a url in a stylesheet: pointed back at the big one, the mark goes
+	// faint again and only somebody looking at the corner would know.
+	const titleBar = path.join(REPO_ROOT, 'src/vs/workbench/browser/parts/titlebar/media/titlebarpart.css');
+	if (fs.existsSync(titleBar) && !fs.readFileSync(titleBar, 'utf8').includes('code-icon-small.svg')) {
+		problems.push('src/vs/workbench/browser/parts/titlebar/media/titlebarpart.css: the window icon no longer draws the small mark');
 	}
 
 	return problems;

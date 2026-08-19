@@ -2135,6 +2135,8 @@
 		at: 0,
 	};
 
+	const tourRoot = document.getElementById('tour');
+
 	const firstNode = () => nodesLayer.querySelector('.node');
 	const nodeWithPin = () => nodesLayer.querySelector('.node:has(.pin.is-editable)') || firstNode();
 
@@ -2207,7 +2209,11 @@
 	function startTour() {
 		tour.at = 0;
 		document.body.classList.add('is-touring');
+		// The card and the ring travel between steps; the first one has nowhere to travel from, so
+		// this one placement is made with the transitions off and they are given back a frame later.
+		tourRoot.classList.add('is-placing');
 		showStep();
+		requestAnimationFrame(() => requestAnimationFrame(() => tourRoot.classList.remove('is-placing')));
 	}
 
 	function endTour() {
@@ -2231,20 +2237,41 @@
 			tour.dots.appendChild(dot);
 		});
 
+		turnCard();
+
 		const target = step.target && step.target();
 		if (target) {
 			const rect = target.getBoundingClientRect();
-			tour.spot.style.display = 'block';
-			tour.spot.style.left = `${rect.left - 4}px`;
-			tour.spot.style.top = `${rect.top - 4}px`;
+			// The ring keeps its box while it is out of sight, so a step that brings it back travels
+			// from wherever it last was rather than appearing out of the top left corner.
+			tour.spot.classList.add('is-on');
+			moveTo(tour.spot, rect.left - 4, rect.top - 4);
 			tour.spot.style.width = `${rect.width + 8}px`;
 			tour.spot.style.height = `${rect.height + 8}px`;
 			place(tour.card, rect);
 		} else {
-			tour.spot.style.display = 'none';
-			tour.card.style.left = `${Math.max(16, (window.innerWidth - 330) / 2)}px`;
-			tour.card.style.top = `${Math.max(16, (window.innerHeight - 220) / 2)}px`;
+			tour.spot.classList.remove('is-on');
+			moveTo(tour.card, Math.max(16, (window.innerWidth - 330) / 2), Math.max(16, (window.innerHeight - 220) / 2));
 		}
+	}
+
+	/**
+	 * Where an element sits, as a transform. Left and top animate too, but they animate the layout
+	 * rather than the compositor: the card is laid out again on every frame of a move it is making
+	 * alongside the ring, and the two come apart.
+	 */
+	function moveTo(element, left, top) {
+		element.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+	}
+
+	/**
+	 * Restarts the arrival of the words. Taking the class off and reading a layout value back is
+	 * what makes the animation begin again rather than be left already finished.
+	 */
+	function turnCard() {
+		tour.card.classList.remove('is-turning');
+		void tour.card.offsetWidth;
+		tour.card.classList.add('is-turning');
 	}
 
 	/** Puts the card beside what it is talking about, and inside the window. */
@@ -2253,8 +2280,7 @@
 		const height = card.offsetHeight || 220;
 		const below = rect.bottom + 14;
 		const top = below + height < window.innerHeight ? below : Math.max(12, rect.top - height - 14);
-		card.style.left = `${Math.min(Math.max(12, rect.left), window.innerWidth - width - 12)}px`;
-		card.style.top = `${top}px`;
+		moveTo(card, Math.min(Math.max(12, rect.left), window.innerWidth - width - 12), top);
 	}
 
 	tour.next.addEventListener('click', () => {

@@ -80,3 +80,17 @@
 .style-override-nexus .monaco-workbench .part.statusbar > .items-container > .statusbar-item a {
 	border-radius: var(--vscode-cornerRadius-small);
 }
+
+/*
+ * NEXUS PATCH: the editor's top edge fade is for content that has scrolled underneath it. At the
+ * top of a file there is nothing underneath, and the gradient - which starts at the full editor
+ * background - paints over the whole of the first line: 24px of it against a 19px line. So it is
+ * drawn only while the editor says it is scrolled, which is the same thing the built-in scroll
+ * decoration is asking (the class is on that element whenever scrollTop is past zero, and off it
+ * otherwise). The bottom fade is left alone: scrolling past the last line is on by default, so the
+ * bottom edge sits over empty space rather than over a line of code.
+ */
+.style-override-nexus.style-override-scrollShadows .part.editor .monaco-editor .overflow-guard:not(:has(> .scroll-decoration)) > .editor-scrollable::before,
+.style-override-nexus.style-override-scrollShadows .part.panel .monaco-editor .overflow-guard:not(:has(> .scroll-decoration)) > .editor-scrollable::before {
+	display: none;
+}
