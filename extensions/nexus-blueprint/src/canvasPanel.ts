@@ -63,6 +63,10 @@ function summarise(change: BlueprintChangeDto): string {
 			return 'move this statement';
 		case 'setNote':
 			return change.text.trim() === '' ? 'clear the comment' : `comment: ${change.text}`;
+		case 'addElse':
+			return 'give this branch an else';
+		case 'wrap':
+			return `put ${change.nodes.length === 1 ? 'this statement' : `these ${change.nodes.length} statements`} inside a ${change.kind === 'forEach' ? 'for each' : change.kind}`;
 	}
 }
 
@@ -333,7 +337,9 @@ export class CanvasPanel {
 	private toItem(verdict: ChangeVerdictDto, index: number, done?: 'applied' | 'refused'): ReviewItem {
 		return {
 			index,
-			node: verdict.change.node,
+			// A wrap names a set rather than one node, so the canvas is pointed at the first of them -
+			// which is where the block it writes begins.
+			node: verdict.change.op === 'wrap' ? verdict.change.nodes[0] : verdict.change.node,
 			summary: summarise(verdict.change),
 			accepted: verdict.accepted,
 			reason: verdict.reason,

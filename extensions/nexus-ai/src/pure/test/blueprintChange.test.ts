@@ -5,7 +5,9 @@
 
 import * as assert from 'assert';
 import { BlueprintDto } from '../../api/nexusBlueprint';
-import { CHANGE_SCHEMA, numberedFunction, resolveChanges } from '../blueprintChange';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { CHANGE_SCHEMA, numberedFunction, resolveChanges, WRAP_KINDS } from '../blueprintChange';
 
 /** A stand-in for one function's drawing: three statements over lines 2, 3 and 4. */
 const DRAWING: BlueprintDto = {
@@ -135,8 +137,8 @@ suite('Nexus AI - changes proposed on a Blueprint', () => {
 			required: CHANGE_SCHEMA.properties.changes.items.required,
 			noIdsAsked: Object.keys(properties).every(field => !/id|node|pin/i.test(field)),
 		}, {
-			ops: ['setValue', 'comment', 'insertAfter', 'remove', 'moveAfter'],
-			fields: ['op', 'line', 'find', 'text', 'afterLine'],
+			ops: ['setValue', 'comment', 'insertAfter', 'remove', 'moveAfter', 'addElse', 'wrap'],
+			fields: ['op', 'line', 'find', 'text', 'afterLine', 'toLine', 'kind'],
 			required: ['op', 'line'],
 			noIdsAsked: true,
 		});
@@ -207,5 +209,126 @@ suite('Nexus AI - a change against a line an expression also covers', () => {
 			changes: [],
 			unresolved: ['line 2 has no value "nothing"; it reads SIZE, 1 - progress, SIZE * (1 - progress)'],
 		});
+	});
+});
+
+suite('Nexus AI - restructuring a function from a sentence', () => {
+
+	/**
+	 * A drawing shaped like the real thing: a run of statements, then a branch with a body. Line
+	 * numbers are what the model answers in, so they are what these cases are written against.
+	 */
+	const DRAWING: BlueprintDto = {
+		name: 'checkout',
+		key: 'checkout:0',
+		startLine: 1,
+		endLine: 9,
+		coverage: 1,
+		nodes: [
+			{ id: 'entry1', kind: 'entry', title: 'checkout', startLine: 1, endLine: 9, value: false, values: [], produces: ['cart', 'user'] },
+			{ id: 'n2', kind: 'call', title: 'collect', startLine: 2, endLine: 2, value: false, values: [{ pin: 'a0', name: 'cart', text: 'cart' }], produces: ['items'] },
+			{ id: 'n3', kind: 'call', title: 'price', startLine: 3, endLine: 3, value: false, values: [{ pin: 'a0', name: 'items', text: 'items' }], produces: ['total'] },
+			{ id: 'n4', kind: 'branch', title: 'branch', startLine: 4, endLine: 6, value: false, hasElse: false, values: [{ pin: 'condition', name: 'condition', text: 'user' }], produces: [] },
+			{ id: 'n5', kind: 'call', title: 'notify', startLine: 5, endLine: 5, value: false, values: [{ pin: 'a0', name: 'user', text: 'user' }], produces: [] },
+			{ id: 'n6', kind: 'return', title: 'return', startLine: 7, endLine: 7, value: false, values: [{ pin: 'value', name: 'total', text: 'total' }], produces: [] },
+		],
+	};
+
+	const withElse: BlueprintDto = {
+		...DRAWING,
+		nodes: DRAWING.nodes.map(node => (node.id === 'n4' ? { ...node, hasElse: true } : node)),
+	};
+
+	function resolve(changes: unknown, drawing = DRAWING) {
+		const result = resolveChanges(JSON.stringify({ changes }), drawing);
+		return { changes: result.changes, missed: result.unresolved.map(one => one.reason) };
+	}
+
+	test('a range of consecutive statements becomes one wrap naming each of them', () => {
+		assert.deepStrictEqual(resolve([{ op: 'wrap', line: 2, toLine: 3, kind: 'try' }]), {
+			changes: [{ op: 'wrap', nodes: ['n2', 'n3'], kind: 'try' }],
+			missed: [],
+		});
+	});
+
+	// A branch and the statements in its body are one statement as far as wrapping goes. Naming
+	// both would name the same lines twice, and the planner would refuse the pair as overlapping.
+	test('a range covering a branch names the branch, not the statements inside it', () => {
+		assert.deepStrictEqual(resolve([{ op: 'wrap', line: 4, toLine: 6, kind: 'if' }]), {
+			changes: [{ op: 'wrap', nodes: ['n4'], kind: 'if' }],
+			missed: [],
+		});
+	});
+
+	// Wrapping what is left of a statement is a different change from the one asked for, so a range
+	// ending halfway through one is reported rather than quietly trimmed to fit.
+	test('a range cutting through a statement is refused with what it cut', () => {
+		assert.deepStrictEqual(resolve([{ op: 'wrap', line: 3, toLine: 5, kind: 'if' }]), {
+			changes: [],
+			missed: ['lines 3 to 5 cut through the branch on line 4'],
+		});
+	});
+
+	test('a wrap with no kind, a backwards range, and a range holding nothing are each reported', () => {
+		assert.deepStrictEqual(resolve([
+			{ op: 'wrap', line: 2, toLine: 3 },
+			{ op: 'wrap', line: 2, toLine: 3, kind: 'switch' },
+			{ op: 'wrap', line: 3, toLine: 2, kind: 'if' },
+		]), {
+			changes: [],
+			missed: [
+				'that is not a block statements can be put inside',
+				'switch is not a block statements can be put inside',
+				'line 2 comes before line 3',
+			],
+		});
+	});
+
+	test('one line is a range of one, and toLine may simply be left out', () => {
+		assert.deepStrictEqual(resolve([{ op: 'wrap', line: 3, kind: 'while' }]), {
+			changes: [{ op: 'wrap', nodes: ['n3'], kind: 'while' }],
+			missed: [],
+		});
+	});
+
+	// Whether a branch has room for an else is not something the drawing shows - it draws both
+	// execution pins either way - so it travels on the node, and asking for one it already has is
+	// answered here rather than by the planner refusing it with a sentence about the file.
+	test('an else is added where there is room and reported where there is not', () => {
+		assert.deepStrictEqual({
+			room: resolve([{ op: 'addElse', line: 4 }]),
+			taken: resolve([{ op: 'addElse', line: 4 }], withElse),
+			notABranch: resolve([{ op: 'addElse', line: 2 }]),
+		}, {
+			room: { changes: [{ op: 'addElse', node: 'n4' }], missed: [] },
+			taken: { changes: [], missed: ['the branch on line 4 already has an else'] },
+			notABranch: { changes: [], missed: ['line 2 is not a branch, so there is no else to add'] },
+		});
+	});
+
+	// The line holds the branch and the call in its body at once; the innermost is the call, and
+	// the branch is what was asked about.
+	test('an else asked for on a line holding more than the branch still finds the branch', () => {
+		const oneLiner: BlueprintDto = {
+			...DRAWING,
+			nodes: DRAWING.nodes.map(node => (node.id === 'n5' ? { ...node, startLine: 4, endLine: 4 } : node)),
+		};
+
+		assert.deepStrictEqual(resolve([{ op: 'addElse', line: 4 }], oneLiner), {
+			changes: [{ op: 'addElse', node: 'n4' }],
+			missed: [],
+		});
+	});
+
+	// The two sides name the same four blocks and neither type-checks the other, so a kind added
+	// on one side and not the other would be a proposal refused for a reason nobody can act on.
+	test('the blocks this offers are the blocks the blueprint accepts', () => {
+		const api = readFileSync(join(__dirname, '..', '..', '..', 'src', 'api', 'nexusBlueprint.d.ts'), 'utf8');
+		const declared = /readonly kind: ((?:'[a-zA-Z]+'(?: \| )?)+)/.exec(api);
+		assert.ok(declared, 'the wrap kinds are no longer declared as a union of string literals');
+
+		assert.deepStrictEqual(
+			declared[1].split('|').map(one => one.trim().replace(/'/g, '')).sort(),
+			[...WRAP_KINDS].sort());
 	});
 });

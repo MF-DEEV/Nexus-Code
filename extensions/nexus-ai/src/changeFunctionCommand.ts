@@ -34,6 +34,8 @@ The operations are:
 - insertAfter: add a statement after a line. "text" is the whole statement, ending in a semicolon.
 - remove: delete the statement on a line.
 - moveAfter: move the statement on "line" to sit after "afterLine".
+- addElse: give the branch on a line an empty else. Only where the line is listed as having no else yet.
+- wrap: put the statements from "line" to "toLine" inside a new block. "kind" is one of if, try, forEach, while.
 
 Rules:
 - Only use line numbers shown in the function. Never invent one.
@@ -41,6 +43,7 @@ Rules:
 - Asked to explain, describe, document or comment anything, use "comment" - never setValue.
 - Write comments in the same language the request was written in.
 - Change as little as possible. If nothing needs changing, answer with an empty list.
+- For wrap, "line" and "toLine" must be whole statements, never half of one; a range covering a branch covers its body too.
 - Never rewrite the whole function, and never explain yourself outside the JSON.
 
 Worked examples, for a function whose lines were listed as:
@@ -57,7 +60,13 @@ line 5: return, values: \`total\`
 {"changes":[{"op":"setValue","line":4,"find":"total","text":"discounted"}]}
 
 "drop the return" ->
-{"changes":[{"op":"remove","line":5}]}`;
+{"changes":[{"op":"remove","line":5}]}
+
+"only charge when there is something to charge" ->
+{"changes":[{"op":"wrap","line":4,"toLine":4,"kind":"if"}]}
+
+"guard those two lines against a failure" ->
+{"changes":[{"op":"wrap","line":4,"toLine":5,"kind":"try"}]}`;
 
 /** The function the cursor is in, as the Blueprint sees it. */
 function functionAt(blueprints: readonly BlueprintDto[], line: number): BlueprintDto | undefined {
@@ -80,7 +89,10 @@ function describeDrawing(blueprint: BlueprintDto): string {
 			const gives = node.produces.join(', ');
 			return `line ${node.startLine}: ${what}`
 				+ (values ? `, values: ${values}` : ', no values to change')
-				+ (gives ? `, gives: ${gives}` : '');
+				+ (gives ? `, gives: ${gives}` : '')
+				// Said out loud because the drawing cannot show it: a branch draws both execution
+				// pins whether or not the file writes an else, so without this the model guesses.
+				+ (node.hasElse === false ? ', no else yet' : '');
 		})
 		.join('\n');
 }

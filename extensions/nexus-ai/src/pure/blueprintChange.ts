@@ -13,6 +13,10 @@
 
 import { BlueprintChangeDto, BlueprintDto, BlueprintNodeDto } from '../api/nexusBlueprint';
 
+/** The blocks a run of statements can be put inside. Held against the blueprint API by a test. */
+export type WrapKind = 'if' | 'try' | 'forEach' | 'while';
+export const WRAP_KINDS: readonly WrapKind[] = ['if', 'try', 'forEach', 'while'];
+
 /** More than this and it is rewriting the function rather than changing it. */
 const MAX_CHANGES = 12;
 const MAX_TEXT = 200;
@@ -27,11 +31,13 @@ export const CHANGE_SCHEMA = {
 				type: 'object',
 				required: ['op', 'line'],
 				properties: {
-					op: { type: 'string', enum: ['setValue', 'comment', 'insertAfter', 'remove', 'moveAfter'] },
+					op: { type: 'string', enum: ['setValue', 'comment', 'insertAfter', 'remove', 'moveAfter', 'addElse', 'wrap'] },
 					line: { type: 'integer' },
 					find: { type: 'string' },
 					text: { type: 'string' },
 					afterLine: { type: 'integer' },
+					toLine: { type: 'integer' },
+					kind: { type: 'string', enum: ['if', 'try', 'forEach', 'while'] },
 				},
 			},
 		},
@@ -90,6 +96,11 @@ function nodesAt(blueprint: BlueprintDto, line: number): BlueprintNodeDto[] {
  */
 function nodeAt(blueprint: BlueprintDto, line: number): BlueprintNodeDto | undefined {
 	return nodesAt(blueprint, line).find(node => !node.value);
+}
+
+/** The nodes that stand for a line of the file, which are the only ones any of this can name. */
+function statements(blueprint: BlueprintDto): BlueprintNodeDto[] {
+	return blueprint.nodes.filter(node => node.kind !== 'entry' && !node.value);
 }
 
 /**
@@ -194,6 +205,60 @@ export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution
 					break;
 				}
 				changes.push({ op: 'move', node: node.id, after: after.id });
+				break;
+			}
+			case 'addElse': {
+				// Whether there is room for an else is not something the drawing shows - a branch
+				// draws both execution pins either way - so it travels on the node and is checked
+				// here. Without it the model would be guessing, and half its proposals refused
+				// down in the planner with a sentence about the file rather than about the ask.
+				// Looked for among every node on the line rather than taking the innermost: written
+				// `if (x) { go(); }` on one line, the innermost is the call, and the branch is what
+				// was meant.
+				const branch = nodesAt(blueprint, line).find(candidate => candidate.kind === 'branch');
+				if (!branch) {
+					complain(`line ${line} is not a branch, so there is no else to add`);
+					break;
+				}
+				if (branch.hasElse) {
+					complain(`the branch on line ${line} already has an else`);
+					break;
+				}
+				changes.push({ op: 'addElse', node: branch.id });
+				break;
+			}
+			case 'wrap': {
+				const kind = typeof entry.kind === 'string' ? entry.kind : '';
+				if (!WRAP_KINDS.includes(kind as WrapKind)) {
+					complain(`${kind || 'that'} is not a block statements can be put inside`);
+					break;
+				}
+				const toLine = Number.isInteger(entry.toLine) ? entry.toLine as number : line;
+				if (toLine < line) {
+					complain(`line ${toLine} comes before line ${line}`);
+					break;
+				}
+				// A range that ends halfway through a statement is not a run of statements. Wrapping
+				// what is left of one would be a different change from the one asked for, so it is
+				// reported rather than trimmed to fit.
+				const cut = statements(blueprint).find(candidate =>
+					(candidate.startLine < line && line <= candidate.endLine && candidate.endLine < toLine)
+					|| (line <= candidate.startLine && candidate.startLine <= toLine && candidate.endLine > toLine));
+				if (cut) {
+					complain(`lines ${line} to ${toLine} cut through the ${cut.title} on line ${cut.startLine}`);
+					break;
+				}
+				// Only the outermost: a branch and the statements in its body are one statement as
+				// far as wrapping goes, and naming both would be naming the same lines twice.
+				const inside = statements(blueprint).filter(candidate =>
+					candidate.startLine >= line && candidate.endLine <= toLine);
+				const outermost = inside.filter(candidate => !inside.some(other => other !== candidate
+					&& other.startLine <= candidate.startLine && candidate.endLine <= other.endLine));
+				if (!outermost.length) {
+					complain(`no statements on lines ${line} to ${toLine}`);
+					break;
+				}
+				changes.push({ op: 'wrap', nodes: outermost.map(candidate => candidate.id), kind: kind as WrapKind });
 				break;
 			}
 			default:
