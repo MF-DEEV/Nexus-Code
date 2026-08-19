@@ -600,3 +600,100 @@ suite('Nexus Blueprint - how many things a call is given', () => {
 		]);
 	});
 });
+
+suite('Nexus Blueprint - giving a name a different one', () => {
+
+	const TALLY = [
+		'function tally(items) {',
+		'\tconst total = items.length;',
+		'\tif (total > 0) {',
+		'\t\treport(total, { total });',
+		'\t}',
+		'\treturn total;',
+		'}',
+	].join('\n');
+
+	function producer(name: string, source: string) {
+		const blueprint = blueprintsFromSource('sample.ts', source)[0];
+		for (const node of blueprint.nodes) {
+			const pin = node.outputs.find(candidate => candidate.name === name);
+			if (pin) {
+				return { node: node.id, pin: pin.id };
+			}
+		}
+		throw new Error(`nothing hands out ${name}`);
+	}
+
+	// A pin carries the whole expression it reads, so a name inside one has no span of its own on
+	// the canvas. The occurrences are read out of the file instead.
+	test('a name is changed everywhere the function reads it', () => {
+		const where = producer('total', TALLY);
+
+		assert.strictEqual(edited({ op: 'rename', node: where.node, pin: where.pin, text: 'sum' }, TALLY), [
+			'function tally(items) {',
+			'\tconst sum = items.length;',
+			'\tif (sum > 0) {',
+			'\t\treport(sum, { total: sum });',
+			'\t}',
+			'\treturn sum;',
+			'}',
+		].join('\n'));
+	});
+
+	// `{ total }` is both a read and a key. Renaming only the identifier would quietly change what
+	// the object is called from the outside.
+	test('a shorthand property keeps its key and reads the new name', () => {
+		const where = producer('total', TALLY);
+
+		assert.ok(edited({ op: 'rename', node: where.node, pin: where.pin, text: 'sum' }, TALLY).includes('{ total: sum }'));
+	});
+
+	// There is no type checker here, so the one thing a checker would be needed for is done by hand:
+	// a function that declares the name again is about a different value from top to bottom.
+	test('a name declared again inside a callback is left alone', () => {
+		const shadowed = [
+			'function outer(rows) {',
+			'\tconst total = rows.length;',
+			'\trows.forEach(row => {',
+			'\t\tconst total = row.size;',
+			'\t\tuse(total);',
+			'\t});',
+			'\treturn total;',
+			'}',
+		].join('\n');
+		const where = producer('total', shadowed);
+
+		assert.strictEqual(edited({ op: 'rename', node: where.node, pin: where.pin, text: 'sum' }, shadowed), [
+			'function outer(rows) {',
+			'\tconst sum = rows.length;',
+			'\trows.forEach(row => {',
+			'\t\tconst total = row.size;',
+			'\t\tuse(total);',
+			'\t});',
+			'\treturn sum;',
+			'}',
+		].join('\n'));
+	});
+
+	test('a field that happens to share the spelling is not a reading of it', () => {
+		const field = 'function f(user) {\n\tconst total = 1;\n\tsend(user.total, total);\n}';
+		const where = producer('total', field);
+
+		assert.strictEqual(edited({ op: 'rename', node: where.node, pin: where.pin, text: 'sum' }, field),
+			'function f(user) {\n\tconst sum = 1;\n\tsend(user.total, sum);\n}');
+	});
+
+	test('a name already taken, a name that is not one, and the name it already has are refused', () => {
+		const where = producer('total', TALLY);
+
+		assert.deepStrictEqual([
+			edited({ op: 'rename', node: where.node, pin: where.pin, text: 'items' }, TALLY),
+			edited({ op: 'rename', node: where.node, pin: where.pin, text: '2 things' }, TALLY),
+			edited({ op: 'rename', node: where.node, pin: where.pin, text: 'total' }, TALLY),
+		], [
+			'refused: items is already the name of something here',
+			'refused: that is not a name a value can be given',
+			'refused: it is already called total',
+		]);
+	});
+});

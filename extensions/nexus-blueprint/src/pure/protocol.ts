@@ -40,6 +40,11 @@ export interface DrawingContext {
 	readonly connected: Record<string, true>;
 	/** Where the reader last put each node, for the nodes they have moved. */
 	readonly places: Record<string, { readonly x: number; readonly y: number }>;
+	/**
+	 * The rings drawn round groups of nodes, by node id for this reading. Not in the file and never
+	 * will be - a note about the shape of a function rather than about any line of it.
+	 */
+	readonly groups: readonly { readonly title: string; readonly members: readonly string[] }[];
 	/** True the first time anyone opens a canvas, when the walkthrough should introduce itself. */
 	readonly showTour: boolean;
 	/**
@@ -74,6 +79,8 @@ export type ToCanvas =
 	 * file, is only acceptable if whoever put it there is asked about it immediately.
 	 */
 	| { readonly type: 'focus'; readonly node: string; readonly pin?: string }
+	/** So many statements are now on the clipboard, which is the only sign a copy happened. */
+	| { readonly type: 'copied'; readonly count: number }
 	/** Run the walkthrough, because someone asked for it. */
 	| { readonly type: 'tour' }
 	/** Somebody is proposing changes to this function. Nothing has been done to the file yet. */
@@ -151,6 +158,12 @@ export type FromCanvas =
 	| { readonly type: 'askPreviews'; readonly node: string; readonly pin: string }
 	/** Build a template around what this pin already reads. */
 	| { readonly type: 'wrapPin'; readonly template: string; readonly node: string; readonly pin: string }
+	/** Draw a ring round these nodes, or take one away by giving it no members. */
+	| { readonly type: 'group'; readonly at: number; readonly title: string; readonly nodes: readonly string[] }
+	/** Put the source of these statements on the clipboard. */
+	| { readonly type: 'copy'; readonly nodes: readonly string[] }
+	/** Put whatever is on the clipboard into the file after this node. */
+	| { readonly type: 'paste'; readonly after: string }
 	/** Draw the function this node stands for, which is written inside the one on screen. */
 	| { readonly type: 'drill'; readonly node: string }
 	/** Draw one of the functions named in the trail, on the way back out of a callback. */
@@ -197,6 +210,17 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 			return typeof message.template === 'string' && typeof message.node === 'string' && typeof message.pin === 'string'
 				? { type: 'wrapPin', template: message.template, node: message.node, pin: message.pin }
 				: undefined;
+		case 'group':
+			return Number.isInteger(message.at) && typeof message.title === 'string'
+				&& Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
+				? { type: 'group', at: message.at as number, title: message.title, nodes: message.nodes as string[] }
+				: undefined;
+		case 'copy':
+			return Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
+				? { type: 'copy', nodes: message.nodes as string[] }
+				: undefined;
+		case 'paste':
+			return typeof message.after === 'string' ? { type: 'paste', after: message.after } : undefined;
 		case 'drill':
 			return typeof message.node === 'string' ? { type: 'drill', node: message.node } : undefined;
 		case 'climb':
@@ -237,6 +261,10 @@ function parseEdit(raw: unknown): BlueprintEdit | undefined {
 		case 'setPin':
 			return typeof edit.pin === 'string' && typeof edit.text === 'string'
 				? { op: 'setPin', node, pin: edit.pin, text: edit.text }
+				: undefined;
+		case 'rename':
+			return typeof edit.pin === 'string' && typeof edit.text === 'string'
+				? { op: 'rename', node, pin: edit.pin, text: edit.text }
 				: undefined;
 		case 'setTitle':
 			return typeof edit.text === 'string' ? { op: 'setTitle', node, text: edit.text } : undefined;

@@ -15,6 +15,7 @@
 // scope by a point, and what is introduced after it. They share one answer here so they cannot
 // drift into disagreeing about what a name is.
 
+import * as ts from 'typescript';
 import { Blueprint, BlueprintNode, isValueNode } from './model';
 
 export interface AvailableName {
@@ -99,4 +100,92 @@ export function enclosingStatement(blueprint: Blueprint, node: BlueprintNode): B
 		.filter(candidate => candidate.kind !== 'entry' && !isValueNode(candidate)
 			&& candidate.span.start <= node.span.start && node.span.end <= candidate.span.end)
 		.sort((left, right) => (left.span.end - left.span.start) - (right.span.end - right.span.start))[0];
+}
+
+/** One place a name is written, and how it has to be written when the name changes. */
+export interface Occurrence {
+	readonly start: number;
+	readonly end: number;
+	/** What goes there instead. Usually the new name; a shorthand property needs both halves. */
+	readonly replacement: (name: string) => string;
+}
+
+/**
+ * Every place inside a function where a name is read or declared. There is no type checker behind
+ * this, so the walk does the one thing a checker would be needed for and does it by hand: a nested
+ * function that declares the same name again shadows it, and everything inside that function is
+ * about a different value and must be left alone.
+ *
+ * Property names are not occurrences - `user.total` is a field that happens to share the spelling.
+ * A shorthand property is both at once: `{ total }` reads the name and names the key, so renaming
+ * it has to write `{ total: renamed }` or the object quietly changes shape.
+ */
+export function occurrencesOf(source: ts.SourceFile, within: { start: number; end: number }, name: string): Occurrence[] {
+	const found: Occurrence[] = [];
+
+	const declaresItAgain = (node: ts.Node): boolean => {
+		if (!ts.isFunctionDeclaration(node) && !ts.isFunctionExpression(node) && !ts.isArrowFunction(node)
+			&& !ts.isMethodDeclaration(node) && !ts.isConstructorDeclaration(node)) {
+			return false;
+		}
+		if (node.parameters.some(parameter => declaredNames(parameter.name).includes(name))) {
+			return true;
+		}
+		let shadows = false;
+		const look = (child: ts.Node): void => {
+			if (shadows) {
+				return;
+			}
+			if (ts.isVariableDeclaration(child) && declaredNames(child.name).includes(name)) {
+				shadows = true;
+				return;
+			}
+			// Only this function's own body, not one nested inside it - that one shadows its own.
+			if (child !== node && (ts.isFunctionDeclaration(child) || ts.isFunctionExpression(child) || ts.isArrowFunction(child))) {
+				return;
+			}
+			ts.forEachChild(child, look);
+		};
+		ts.forEachChild(node, look);
+		return shadows;
+	};
+
+	const visit = (node: ts.Node): void => {
+		if (node.getEnd() < within.start || node.getStart(source) > within.end) {
+			return;
+		}
+		if (node.getStart(source) > within.start && declaresItAgain(node)) {
+			return;
+		}
+		if (ts.isIdentifier(node) && node.text === name
+			&& node.getStart(source) >= within.start && node.getEnd() <= within.end) {
+			const parent = node.parent;
+			const isProperty = (ts.isPropertyAccessExpression(parent) && parent.name === node)
+				|| (ts.isPropertyAssignment(parent) && parent.name === node)
+				|| (ts.isPropertySignature(parent) && parent.name === node)
+				|| (ts.isBindingElement(parent) && parent.propertyName === node);
+			if (ts.isShorthandPropertyAssignment(parent)) {
+				found.push({ start: node.getStart(source), end: node.getEnd(), replacement: written => `${name}: ${written}` });
+			} else if (!isProperty) {
+				found.push({ start: node.getStart(source), end: node.getEnd(), replacement: written => written });
+			}
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(source);
+	return found.sort((left, right) => left.start - right.start);
+}
+
+/** The plain names a binding introduces, patterns walked. */
+function declaredNames(name: ts.BindingName): string[] {
+	if (ts.isIdentifier(name)) {
+		return [name.text];
+	}
+	const names: string[] = [];
+	for (const element of name.elements) {
+		if (ts.isBindingElement(element)) {
+			names.push(...declaredNames(element.name));
+		}
+	}
+	return names;
 }

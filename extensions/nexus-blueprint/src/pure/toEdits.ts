@@ -13,7 +13,7 @@
 
 import * as ts from 'typescript';
 import { Blueprint, BlueprintNode, checksumOf, isValueNode, SourceSpan } from './model';
-import { enclosingStatement, nameIntroducedAfter } from './scope';
+import { enclosingStatement, nameIntroducedAfter, namesInScopeAt, occurrencesOf } from './scope';
 
 export interface TextEdit {
 	readonly start: number;
@@ -28,6 +28,8 @@ export type BlueprintEdit =
 	| { readonly op: 'setTitle'; readonly node: string; readonly text: string }
 	/** Give a worked-out value a name of its own, and read the name where it stood. */
 	| { readonly op: 'extract'; readonly node: string; readonly text: string }
+	/** Give a name the graph hands out a different one, everywhere inside this function. */
+	| { readonly op: 'rename'; readonly node: string; readonly pin: string; readonly text: string }
 	/** Hand a call one more thing to work with. */
 	| { readonly op: 'addArgument'; readonly node: string }
 	/** Stop handing a call one of the things it is given. */
@@ -296,7 +298,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 	// would carry those bytes to another line. What it can take is having its pins retyped, which
 	// is a replacement of the operand's own span and nothing else.
 	const onTheValueItself = edit.op === 'setPin' || edit.op === 'setTitle' || edit.op === 'extract'
-		|| edit.op === 'addArgument' || edit.op === 'removeArgument';
+		|| edit.op === 'addArgument' || edit.op === 'removeArgument' || edit.op === 'rename';
 	if (isValueNode(node) && !onTheValueItself) {
 		return { ok: false, reason: `${node.title} works out a value inside a statement, so there is no line here to ${edit.op === 'setNote' ? 'comment' : edit.op === 'remove' ? 'remove' : 'move'}` };
 	}
@@ -368,6 +370,31 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 					{ start: node.span.start, end: node.span.end, newText: name },
 				]),
 			};
+		}
+
+		case 'rename': {
+			const pin = node.outputs.find(candidate => candidate.id === edit.pin);
+			if (!pin || pin.kind !== 'data' || !pin.name) {
+				return { ok: false, reason: 'that pin does not hand out a name' };
+			}
+			const written = edit.text.trim();
+			if (!/^[A-Za-z_$][\w$]*$/.test(written)) {
+				return { ok: false, reason: 'that is not a name a value can be given' };
+			}
+			if (written === pin.name) {
+				return { ok: false, reason: `it is already called ${written}` };
+			}
+			if (namesInScopeAt(blueprint, blueprint.span.end).some(available => available.name === written)) {
+				return { ok: false, reason: `${written} is already the name of something here` };
+			}
+			// Read from the file rather than from the drawing: a pin carries the whole expression it
+			// reads, and a name inside one of those has no span of its own on the canvas.
+			const source = ts.createSourceFile(blueprint.fileName, text, ts.ScriptTarget.Latest, true, scriptKind(blueprint.fileName));
+			const places = occurrencesOf(source, blueprint.span, pin.name);
+			if (!places.length) {
+				return { ok: false, reason: `nothing here reads ${pin.name}` };
+			}
+			return { ok: true, edits: places.map(place => ({ start: place.start, end: place.end, newText: place.replacement(written) })) };
 		}
 
 		case 'addArgument': {
@@ -502,6 +529,11 @@ function insertAtStartOfBody(blueprint: Blueprint, text: string, written: string
 	const at = open + 1;
 	const indent = `${indentOf(text, blueprint.span.start)}	`;
 	return { ok: true, edits: [{ start: at, end: at, newText: `${lineEndingOf(text)}${indented(written, indent, lineEndingOf(text))}` }] };
+}
+
+/** `.tsx` and `.ts` are not the same language, and a rename has to read the file as what it is. */
+function scriptKind(fileName: string): ts.ScriptKind {
+	return /\.tsx$/i.test(fileName) ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
 }
 
 function sortEdits(edits: readonly TextEdit[]): TextEdit[] {

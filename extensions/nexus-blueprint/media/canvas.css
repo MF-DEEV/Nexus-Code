@@ -1192,3 +1192,41 @@ body.is-mapless #minimap {
 .palette-label.is-name {
 	font-family: var(--vscode-editor-font-family);
 }
+
+/*
+ * A ring round a few nodes with a name on it. The one thing on this canvas that is not in the file
+ * and never will be: a note about the shape of a function rather than about any line of it. Its
+ * rectangle is worked out from what it holds every time it is drawn, so it cannot come loose.
+ */
+.group {
+	position: absolute;
+	border: 1px solid var(--card-border);
+	border-radius: 8px;
+	background: var(--vscode-textBlockQuote-background, rgba(127, 127, 127, 0.06));
+	pointer-events: none;
+}
+
+.group-title {
+	position: absolute;
+	top: 3px;
+	left: 10px;
+	max-width: calc(100% - 20px);
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 0.88em;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	pointer-events: auto;
+	cursor: move;
+}
+
+.group-title:hover {
+	color: var(--vscode-foreground);
+}
+
+.group-title-input {
+	position: absolute;
+	top: 2px;
+	left: 8px;
+	width: calc(100% - 18px);
+}

@@ -299,6 +299,9 @@
 			case 'placed':
 				moveTo(message.places);
 				break;
+			case 'copied':
+				say(message.count === 1 ? '1 statement copied' : `${message.count} statements copied`, false);
+				break;
 			case 'focus':
 				openEditorOn(message.node, message.pin);
 				break;
@@ -425,6 +428,13 @@
 		}
 
 		nodesLayer.replaceChildren();
+		// The rings first, so every node is drawn on top of the one it belongs to.
+		for (const [at, group] of (current.groups || []).entries()) {
+			const ring = renderGroup(group, at);
+			if (ring) {
+				nodesLayer.appendChild(ring);
+			}
+		}
 		for (const box of layout.boxes) {
 			const node = byId.get(box.id);
 			if (node) {
@@ -514,6 +524,125 @@
 				event.stopPropagation();
 			}
 		});
+	}
+
+	/** How much room a ring leaves round what it holds, and how tall its name sits above them. */
+	const GROUP_PADDING = 18;
+	const GROUP_TITLE = 22;
+
+	/**
+	 * A ring round a few nodes with a name on it. Its shape is worked out from what it holds every
+	 * time, so it cannot come loose from them - there is nothing to resize and nothing to drag off
+	 * its contents. Dragging the name moves everything inside, which is what the ring is for.
+	 */
+	function renderGroup(group, at) {
+		const boxes = group.members.map(id => geometry.get(id)).filter(Boolean);
+		if (boxes.length < 2) {
+			return undefined;
+		}
+		const left = Math.min(...boxes.map(b => b.x)) - GROUP_PADDING;
+		const top = Math.min(...boxes.map(b => b.y)) - GROUP_PADDING - GROUP_TITLE;
+		const right = Math.max(...boxes.map(b => b.x + b.width)) + GROUP_PADDING;
+		const bottom = Math.max(...boxes.map(b => b.y + b.height)) + GROUP_PADDING;
+
+		const element = document.createElement('div');
+		element.className = 'group';
+		element.style.left = `${left}px`;
+		element.style.top = `${top}px`;
+		element.style.width = `${right - left}px`;
+		element.style.height = `${bottom - top}px`;
+
+		const title = document.createElement('div');
+		title.className = 'group-title';
+		title.textContent = group.title || 'group';
+		title.title = 'Drag to move everything inside. Double-click to rename.';
+		title.addEventListener('pointerdown', event => startGroupDrag(event, group));
+		title.addEventListener('dblclick', event => {
+			event.stopPropagation();
+			renameGroup(group, at, title);
+		});
+		element.appendChild(title);
+		return element;
+	}
+
+	/** Moving a ring moves what it holds; the ring itself is only where those nodes happen to be. */
+	function startGroupDrag(event, group) {
+		if (event.button !== 0) {
+			return;
+		}
+		event.preventDefault();
+		event.stopPropagation();
+		capture(event.target, event.pointerId);
+		const start = { x: event.clientX, y: event.clientY };
+		const from = new Map(group.members.map(id => [id, { ...geometry.get(id) }]));
+
+		const move = moveEvent => {
+			const dx = (moveEvent.clientX - start.x) / view.scale;
+			const dy = (moveEvent.clientY - start.y) / view.scale;
+			for (const [id, at] of from) {
+				if (!at) { continue; }
+				const element = nodesLayer.querySelector(`.node[data-node="${id}"]`);
+				const place = { x: at.x + dx, y: at.y + dy };
+				places.set(id, place);
+				geometry.set(id, { ...geometry.get(id), x: place.x, y: place.y });
+				if (element) {
+					element.style.left = `${place.x}px`;
+					element.style.top = `${place.y}px`;
+				}
+			}
+			repaintWires(new Set(from.keys()));
+		};
+		const up = () => {
+			event.target.removeEventListener('pointermove', move);
+			event.target.removeEventListener('pointerup', up);
+			for (const id of from.keys()) {
+				const place = places.get(id);
+				if (place) {
+					vscode.postMessage({ type: 'place', node: id, x: place.x, y: place.y });
+				}
+			}
+			render();
+		};
+		event.target.addEventListener('pointermove', move);
+		event.target.addEventListener('pointerup', up);
+	}
+
+	function renameGroup(group, at, label) {
+		const field = document.createElement('input');
+		field.className = 'pin-input group-title-input';
+		field.value = group.title;
+		label.replaceWith(field);
+		field.focus();
+		field.select();
+		let done = false;
+		const finish = commit => {
+			if (done) { return; }
+			done = true;
+			field.replaceWith(label);
+			if (commit) {
+				vscode.postMessage({ type: 'group', at, title: field.value.trim(), nodes: group.members });
+			}
+		};
+		field.addEventListener('keydown', event => {
+			if (event.key === 'Enter') { finish(true); }
+			else if (event.key === 'Escape') { finish(false); }
+			event.stopPropagation();
+		});
+		field.addEventListener('pointerdown', event => event.stopPropagation());
+		field.addEventListener('blur', () => finish(true));
+	}
+
+	function groupSelected() {
+		if (selection.size < 2) {
+			say('Pick out two or more nodes to ring them together', true);
+			return;
+		}
+		vscode.postMessage({ type: 'group', at: -1, title: '', nodes: [...selection] });
+	}
+
+	/** The ring a node belongs to, if it is in one, so it can be taken away from the node's menu. */
+	function groupOf(nodeId) {
+		return (current.groups || []).findIndex(group => group.members.includes(nodeId));
 	}
 
 	function renderNode(node, box) {
@@ -706,7 +835,10 @@
 		// flattening a template literal changes what the program prints. Those go to the text.
 		const editable = model.kind === 'data' && !!model.span && side === 'input'
 			&& typeof model.text === 'string' && !/[\r\n]/.test(model.text);
-		element.className = `pin is-${side} is-${model.kind}${connected ? ' is-connected' : ''}${editable ? ' is-editable' : ''}`;
+		// A name handed out can be given a different one everywhere the function reads it, which is
+		// a different edit from retyping what a pin reads and belongs to the pin that hands it out.
+		const renamable = model.kind === 'data' && side === 'output' && !!model.name;
+		element.className = `pin is-${side} is-${model.kind}${connected ? ' is-connected' : ''}${editable || renamable ? ' is-editable' : ''}`;
 		element.style.setProperty('--pin', `var(--family-${current.types[`${node.id}:${model.id}`] || 'unknown'})`);
 
 		const knob = model.kind === 'exec' ? arrow(connected) : dot();
@@ -732,7 +864,16 @@
 		text.title = model.text || model.name || model.id;
 		element.appendChild(text);
 
-		if (editable) {
+		// A name handed out can be given a different one, everywhere the function reads it. That is a
+		// different edit from retyping what a pin reads, and it belongs to the pin that hands it out.
+		if (renamable) {
+			element.title = 'Double-click to rename this everywhere';
+			element.addEventListener('dblclick', event => {
+				event.stopPropagation();
+				editName(node, model, text);
+			});
+			holdLeftButton(element);
+		} else if (editable) {
 			element.title = 'Double-click to change this value';
 			element.addEventListener('dblclick', event => {
 				event.stopPropagation();
@@ -1031,6 +1172,34 @@
 		field.addEventListener('blur', () => finish(true));
 	}
 
+	/** Renaming what a pin hands out, which is an edit to every line that reads it. */
+	function editName(node, model, label) {
+		const source = model.name;
+		const field = document.createElement('input');
+		field.className = 'pin-input';
+		field.value = source;
+		field.size = Math.max(6, source.length);
+		label.replaceWith(field);
+		field.focus();
+		field.select();
+		let done = false;
+		const finish = commit => {
+			if (done) { return; }
+			done = true;
+			field.replaceWith(label);
+			if (commit && field.value.trim() && field.value !== source) {
+				vscode.postMessage({ type: 'edit', edit: { op: 'rename', node: node.id, pin: model.id, text: field.value } });
+			}
+		};
+		field.addEventListener('keydown', event => {
+			if (event.key === 'Enter') { finish(true); }
+			else if (event.key === 'Escape') { finish(false); }
+			event.stopPropagation();
+		});
+		field.addEventListener('pointerdown', event => event.stopPropagation());
+		field.addEventListener('blur', () => finish(true));
+	}
+
 	function editPin(node, model, text) {
 		// Seeded with the source, never with the label: the label is an abbreviation, and writing
 		// an abbreviation back would replace the expression with a shortened copy of itself.
@@ -1137,6 +1306,25 @@
 		}
 		hint.textContent = selection.size > 1 ? `${selection.size} selected` : '';
 		drawMinimap();
+	}
+
+	/**
+	 * The statements picked out, onto the clipboard. The extension reads their source out of the
+	 * file - the canvas is drawn from a blueprint and has never held the text they were made from.
+	 */
+	function copySelected() {
+		if (selection.size === 0) {
+			say('Pick out a statement to copy', true);
+			return;
+		}
+		vscode.postMessage({ type: 'copy', nodes: [...selection] });
+	}
+
+	function pasteAfter(nodeId) {
+		const after = nodeId || anchorForInsert();
+		if (after) {
+			vscode.postMessage({ type: 'paste', after });
+		}
 	}
 
 	function removeSelected() {
@@ -1429,6 +1617,12 @@
 				} },
 				...alignmentItems(),
 				{ separator: true },
+				{ label: 'Ring These Together', run: groupSelected },
+				...(groupOf(nodeId) >= 0
+					? [{ label: 'Take the Ring Away', run: () => vscode.postMessage({ type: 'group', at: groupOf(nodeId), title: '', nodes: [] }) }]
+					: []),
+				{ label: 'Copy', shortcut: 'Ctrl+C', run: copySelected },
+				{ label: 'Paste After', shortcut: 'Ctrl+V', run: () => pasteAfter(nodeId) },
 				{ label: 'Delete', shortcut: 'Del', run: removeSelected },
 			]
 			: [
@@ -2076,6 +2270,11 @@
 			return;
 		}
 		if (event.target instanceof HTMLInputElement) {
+			return;
+		}
+		if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.code === 'KeyC' || event.code === 'KeyV')) {
+			event.preventDefault();
+			if (event.code === 'KeyC') { copySelected(); } else { pasteAfter(); }
 			return;
 		}
 		// The one key that opens the palette, in the spirit of every graph editor that has one.
