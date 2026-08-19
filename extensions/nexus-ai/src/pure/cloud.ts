@@ -68,9 +68,12 @@ export interface CloudService {
  * here that has since been retired therefore costs nothing, which is deliberate - the alternative
  * is a list that has to be right forever and silently offers dead models when it is not.
  *
- * A command service cannot be asked, so its list is the only one there is. That is why those are
- * the vendors' stable aliases (`sonnet`, `opus`) wherever they publish them: an alias outlives the
- * model it points at, which is exactly the property needed here.
+ * A command service cannot be asked, so its list is the only one there is - and every id in one of
+ * those was read out of the tool itself rather than remembered. Where the vendor publishes stable
+ * aliases they are what is offered (`sonnet`, `opus`, `pro`, `flash`): an alias outlives the model
+ * it points at, which is exactly the property needed here, and a concrete name pinned in its place
+ * ages into an error. Where the tool ships its own model table instead, as Codex does, that table
+ * is the list.
  */
 export const CLOUD_SERVICES: readonly CloudService[] = [
 	{
@@ -85,9 +88,25 @@ export const CLOUD_SERVICES: readonly CloudService[] = [
 		keyHint: '',
 		keyUrl: 'https://claude.com/product/claude-code',
 		command: 'claude',
+		// Every alias `claude --model` accepts, read out of the tool itself rather than remembered:
+		// `sonnet opus haiku fable best sonnet[1m] opus[1m] fable[1m] opusplan`. The bracket is not
+		// decoration and not a parameter count - it is the same model run at a million tokens of
+		// context instead of two hundred thousand, which is a different thing to pick and therefore
+		// a different row. `best` and `opusplan` are left out on purpose: both resolve to whatever
+		// Claude Code decides at the moment they run, so a panel offering them cannot say what it
+		// would be asking, and `opusplan` means something only inside Claude Code's own plan mode.
+		//
+		// A plan that does not include one of these answers with the tool's own refusal the first
+		// time it is asked, which is the whole reason the list is not trimmed to a guess about what
+		// the reader is paying for: nothing here can see their plan, and a model omitted on a guess
+		// is one they never find out they had.
 		models: [
-			{ id: 'opus', title: 'Claude Opus', blurb: 'The most capable of the three, and the slowest.', contextTokens: 200000 },
+			{ id: 'opus', title: 'Claude Opus', blurb: 'The most capable, and the slowest.', contextTokens: 200000 },
+			{ id: 'opus[1m]', title: 'Claude Opus (1M context)', blurb: 'The same model with five times the room, for questions that carry a lot of the workspace.', contextTokens: 1000000 },
 			{ id: 'sonnet', title: 'Claude Sonnet', blurb: 'What Claude Code answers with unless told otherwise.', contextTokens: 200000 },
+			{ id: 'sonnet[1m]', title: 'Claude Sonnet (1M context)', blurb: 'The everyday one, with the larger window.', contextTokens: 1000000 },
+			{ id: 'fable', title: 'Claude Fable', blurb: 'The most capable of all, for the hardest and longest-running work. Draws on usage credits rather than plan limits, and wants a one-time yes in Claude Code itself before it will answer.', contextTokens: 200000 },
+			{ id: 'fable[1m]', title: 'Claude Fable (1M context)', blurb: 'The same, with the larger window.', contextTokens: 1000000 },
 			{ id: 'haiku', title: 'Claude Haiku', blurb: 'The fast one, for questions that do not need the others.', contextTokens: 200000 },
 		],
 	},
@@ -103,9 +122,16 @@ export const CLOUD_SERVICES: readonly CloudService[] = [
 		keyHint: '',
 		keyUrl: 'https://developers.openai.com/codex/cli',
 		command: 'codex',
+		// Codex carries its own model table and this is it, read out of the binary rather than
+		// remembered: slug, description and the 272000-token window each one runs at. `codex-auto-
+		// review` is in there too and is not offered - it is the model Codex reviews its own
+		// approvals with, not one to hold a conversation with.
 		models: [
-			{ id: 'gpt-5.1-codex', title: 'GPT-5.1 Codex', blurb: 'What Codex answers with unless told otherwise.', contextTokens: 272000 },
-			{ id: 'gpt-5.1-codex-mini', title: 'GPT-5.1 Codex Mini', blurb: 'Cheaper and faster, for smaller changes.', contextTokens: 272000 },
+			{ id: 'gpt-5.5', title: 'GPT-5.5', blurb: 'Frontier model for complex coding, research and real-world work.', contextTokens: 272000 },
+			{ id: 'gpt-5.4', title: 'GPT-5.4', blurb: 'Strong model for everyday coding.', contextTokens: 272000 },
+			{ id: 'gpt-5.4-mini', title: 'GPT-5.4 Mini', blurb: 'Small, fast and cost-efficient, for the simpler tasks.', contextTokens: 272000 },
+			{ id: 'gpt-5.3-codex', title: 'GPT-5.3 Codex', blurb: 'Tuned for code, and for the tools around it.', contextTokens: 272000 },
+			{ id: 'gpt-5.2', title: 'GPT-5.2', blurb: 'Optimized for professional work and long-running agents.', contextTokens: 272000 },
 		],
 	},
 	{
@@ -120,9 +146,16 @@ export const CLOUD_SERVICES: readonly CloudService[] = [
 		keyHint: '',
 		keyUrl: 'https://google-gemini.github.io/gemini-cli',
 		command: 'gemini',
+		// The aliases the tool resolves for itself (`auto pro flash flash-lite`, from its own
+		// `resolveModel`), and not the concrete names behind them: `pro` is 2.5 Pro, 3 Pro Preview or
+		// 3.1 Pro Preview depending on what the sign-in can reach, and a concrete name pinned here
+		// ages into an error - `gemini-3-pro-preview`, which the docs still show, was shut down in
+		// March 2026. `auto` is left out for the reason `best` is: it is chosen at the moment it
+		// runs, so a panel offering it cannot say what it would be asking.
 		models: [
-			{ id: 'gemini-2.5-pro', title: 'Gemini 2.5 Pro', blurb: 'The careful one, with a very large window.', contextTokens: 1048576 },
-			{ id: 'gemini-2.5-flash', title: 'Gemini 2.5 Flash', blurb: 'The fast one, at the same window.', contextTokens: 1048576 },
+			{ id: 'pro', title: 'Gemini Pro', blurb: 'The careful one, with a very large window. Whichever Pro the sign-in can reach.', contextTokens: 1048576 },
+			{ id: 'flash', title: 'Gemini Flash', blurb: 'The fast one, at the same window.', contextTokens: 1048576 },
+			{ id: 'flash-lite', title: 'Gemini Flash-Lite', blurb: 'Cheaper and faster still, for the simplest work.', contextTokens: 1048576 },
 		],
 	},
 	{
@@ -137,10 +170,13 @@ export const CLOUD_SERVICES: readonly CloudService[] = [
 		keyHint: 'sk-ant-…',
 		keyUrl: 'https://console.anthropic.com/settings/keys',
 		command: '',
+		// A window here is not decoration: it survives `mergeModels` and is what the chooser draws
+		// under the name, so 200000 against a model that holds a million is a number the reader is
+		// shown and believes. These four are 1M but for Haiku.
 		models: [
-			{ id: 'claude-opus-5', title: 'Claude Opus 5', blurb: 'The most capable Claude.', contextTokens: 200000 },
-			{ id: 'claude-sonnet-5', title: 'Claude Sonnet 5', blurb: 'The everyday one: quick, and strong at code.', contextTokens: 200000 },
-			{ id: 'claude-fable-5', title: 'Claude Fable 5', blurb: 'Tuned for writing rather than for code.', contextTokens: 200000 },
+			{ id: 'claude-opus-5', title: 'Claude Opus 5', blurb: 'The everyday Claude here: strong at code, and quick for what it is.', contextTokens: 1000000 },
+			{ id: 'claude-sonnet-5', title: 'Claude Sonnet 5', blurb: 'Cheaper, and still strong at code.', contextTokens: 1000000 },
+			{ id: 'claude-fable-5', title: 'Claude Fable 5', blurb: 'The most capable, for the hardest and longest-running work.', contextTokens: 1000000 },
 			{ id: 'claude-haiku-4-5', title: 'Claude Haiku 4.5', blurb: 'The cheapest and the fastest.', contextTokens: 200000 },
 		],
 	},
@@ -157,9 +193,9 @@ export const CLOUD_SERVICES: readonly CloudService[] = [
 		keyUrl: 'https://platform.openai.com/api-keys',
 		command: '',
 		models: [
-			{ id: 'gpt-5.1', title: 'GPT-5.1', blurb: 'The general one.', contextTokens: 400000 },
-			{ id: 'gpt-5.1-codex', title: 'GPT-5.1 Codex', blurb: 'The same model tuned for writing code.', contextTokens: 400000 },
-			{ id: 'gpt-5-mini', title: 'GPT-5 Mini', blurb: 'Cheaper, for the questions that do not need the big one.', contextTokens: 400000 },
+			{ id: 'gpt-5.6-sol', title: 'GPT-5.6 Sol', blurb: 'The frontier one, for complex professional work.', contextTokens: 1048576 },
+			{ id: 'gpt-5.6-terra', title: 'GPT-5.6 Terra', blurb: 'Balances what it can do against what it costs.', contextTokens: 1048576 },
+			{ id: 'gpt-5.6-luna', title: 'GPT-5.6 Luna', blurb: 'The cheap one, for high volumes of simple work.', contextTokens: 1048576 },
 		],
 	},
 	{
@@ -175,7 +211,8 @@ export const CLOUD_SERVICES: readonly CloudService[] = [
 		keyUrl: 'https://aistudio.google.com/apikey',
 		command: '',
 		models: [
-			{ id: 'gemini-2.5-pro', title: 'Gemini 2.5 Pro', blurb: 'The careful one, with a very large window.', contextTokens: 1048576 },
+			{ id: 'gemini-3.1-pro-preview', title: 'Gemini 3.1 Pro', blurb: 'The current careful one, with a very large window.', contextTokens: 1048576 },
+			{ id: 'gemini-2.5-pro', title: 'Gemini 2.5 Pro', blurb: 'The one before it, at the same window.', contextTokens: 1048576 },
 			{ id: 'gemini-2.5-flash', title: 'Gemini 2.5 Flash', blurb: 'The fast one, at the same window.', contextTokens: 1048576 },
 		],
 	},
@@ -295,6 +332,25 @@ export interface CloudConnectionState {
 	readonly error: string;
 	readonly baseUrl: string;
 	readonly models: readonly CloudModel[];
+}
+
+/**
+ * Whether a word can be handed to a process without part of it being read as an instruction.
+ *
+ * A command service is spawned through the platform shell on Windows - a `.cmd` shim, which is
+ * what npm installs all three of these as, cannot be spawned without one - and there a shell
+ * metacharacter in an argument is not a bad argument, it is a second command. So this is a
+ * whitelist and it stays one.
+ *
+ * Square brackets are on it. `cmd.exe` gives them no meaning whatever - measured, an argument
+ * written `opus[1m]` arrives at the shim exactly as written - and Claude Code names the larger-
+ * window run of a model that way, so refusing them refuses a model the reader is paying for.
+ * Which is exactly what happened, and is why this lives next to the list rather than beside the
+ * spawn: the two have to agree, and one test now says so instead of one panel saying `claude
+ * could not be started` about a model that was offered a moment earlier.
+ */
+export function spawnable(word: string): boolean {
+	return /^[\w.:@,+=/\\[\]-]*$/.test(word);
 }
 
 export function serviceOf(id: string): CloudService | undefined {

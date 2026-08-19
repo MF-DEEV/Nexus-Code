@@ -88,6 +88,21 @@ suite('Nexus AI - reading what a local model is', () => {
 			['200k', '400k', '272k', '256k', '1M', '2M']);
 	});
 
+	// Claude Code names the larger-window run of a model `opus[1m]`, and the parameter pattern reads
+	// that `1m` as a million parameters - so the row for a hosted model whose size nobody publishes
+	// came out claiming one, next to a context chip saying the same thing twice.
+	test('a bracketed context marker is not read as a parameter count', () => {
+		const larger = faceOf({ name: 'claude-cli/opus[1m]', family: 'anthropic', contextTokens: 1000000, remote: true, via: 'Claude Code' });
+		const smaller = faceOf({ name: 'claude-cli/opus', family: 'anthropic', contextTokens: 200000, remote: true, via: 'Claude Code' });
+
+		assert.deepStrictEqual(
+			[larger, smaller].map(face => [face.title, face.family, face.parameters ?? '-', face.context].join(' | ')),
+			[
+				'opus[1m] | anthropic | - | 1M',
+				'opus | anthropic | - | 200k',
+			]);
+	});
+
 	test('a size is written the way a person would say it', () => {
 		assert.deepStrictEqual(
 			[sizeLabel(986_000_000), sizeLabel(4_700_000_000), sizeLabel(19_000_000_000), sizeLabel(0), sizeLabel(undefined)],
