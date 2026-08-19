@@ -21,8 +21,8 @@ import { Blueprint, isValueNode, SourceSpan } from './pure/model';
 import { HEADER_FAMILIES, pinType } from './pure/palette';
 import { DrawingContext, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
 import { AvailableName, enclosingStatement, namesInScopeAt } from './pure/scope';
-import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, Template, templateById } from './pure/templates';
-import { applyEdits, planEdit } from './pure/toEdits';
+import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, templateById, wrapById, WRAP_TEMPLATES } from './pure/templates';
+import { applyEdits, planEdit, planRemovals, TextEdit } from './pure/toEdits';
 
 /**
  * How many names the palette will offer at once. The editor's own completions run to hundreds at a
@@ -310,7 +310,7 @@ export class CanvasPanel {
 			places,
 			showTour: !this.context.globalState.get(TOUR_SEEN, false),
 			groups: this.groupsFor(blueprint),
-			templates: { statements: STATEMENT_TEMPLATES, expressions: EXPRESSION_TEMPLATES },
+			templates: { statements: STATEMENT_TEMPLATES, expressions: EXPRESSION_TEMPLATES, wraps: WRAP_TEMPLATES },
 		};
 	}
 
@@ -533,6 +533,9 @@ export class CanvasPanel {
 			case 'copy':
 				await this.copy(message.nodes);
 				return;
+			case 'removeNodes':
+				await this.removeNodes(message.nodes);
+				return;
 			case 'paste':
 				await this.paste(message.after);
 				return;
@@ -552,6 +555,12 @@ export class CanvasPanel {
 				this.arrange(message.mode, message.nodes);
 				return;
 			case 'edit':
+				// A wrap writes a header holding a word nobody declared, so it goes the way the palette does
+				// and the editor opens on that word the moment the drawing comes back.
+				if (message.edit.op === 'wrap') {
+					await this.applyTemplate(wrapById(message.edit.kind) ?? {}, message.edit);
+					return;
+				}
 				await this.apply(message.edit);
 				return;
 		}
@@ -670,6 +679,50 @@ export class CanvasPanel {
 	 */
 	private pendingFocus: { readonly placeholder: string; readonly from: number; readonly to: number } | undefined;
 
+	/**
+	 * Takes several nodes out at once. Planned all together against one reading of the file rather
+	 * than one at a time, so nothing goes stale between them and one undo takes the whole gesture
+	 * back - see planRemovals for why the read-between-each version is both slower and wrong.
+	 */
+	private async removeNodes(nodes: readonly string[]): Promise<void> {
+		const blueprint = this.blueprints[this.active];
+		if (!blueprint) {
+			return;
+		}
+		const plan = planRemovals(blueprint, this.document.getText(), nodes);
+		if (!plan.ok) {
+			this.post({ type: 'refused', reason: plan.reason });
+			return;
+		}
+		if (!await this.write(plan.edits)) {
+			return;
+		}
+		// A statement inside a branch that is going too was never going to survive, so saying so is
+		// the difference between "that worked" and the reader counting what is left and wondering.
+		if (plan.nested > 0) {
+			this.post({
+				type: 'refused',
+				reason: vscode.l10n.t('Removed {0}; {1} of them went with a branch that already took it.', plan.removed, plan.nested),
+			});
+		}
+	}
+
+	/** One workspace edit, so the whole gesture is a single undo step whatever it took to work out. */
+	private async write(edits: readonly TextEdit[]): Promise<boolean> {
+		const workspaceEdit = new vscode.WorkspaceEdit();
+		for (const change of edits) {
+			workspaceEdit.replace(
+				this.document.uri,
+				new vscode.Range(this.document.positionAt(change.start), this.document.positionAt(change.end)),
+				change.newText,
+			);
+		}
+		if (await vscode.workspace.applyEdit(workspaceEdit)) {
+			return true;
+		}
+		this.post({ type: 'refused', reason: vscode.l10n.t('The editor would not accept that change.') });
+		return false;
+	}
 	private async apply(edit: Parameters<typeof planEdit>[2]): Promise<boolean> {
 		const blueprint = this.blueprints[this.active];
 		if (!blueprint) {
@@ -684,17 +737,7 @@ export class CanvasPanel {
 
 		// Applied as one workspace edit so the whole gesture is a single undo step, and so it goes
 		// through the same path as typing rather than around it.
-		const workspaceEdit = new vscode.WorkspaceEdit();
-		for (const change of plan.edits) {
-			workspaceEdit.replace(
-				this.document.uri,
-				new vscode.Range(this.document.positionAt(change.start), this.document.positionAt(change.end)),
-				change.newText,
-			);
-		}
-		const applied = await vscode.workspace.applyEdit(workspaceEdit);
-		if (!applied) {
-			this.post({ type: 'refused', reason: vscode.l10n.t('The editor would not accept that change.') });
+		if (!await this.write(plan.edits)) {
 			return false;
 		}
 		// applyEdits is what the plan was checked against; if the document now disagrees with it the
@@ -737,10 +780,11 @@ export class CanvasPanel {
 	}
 
 	/**
-	 * Writes a template, and where it left a word for the reader to replace, remembers where that
-	 * word landed so the next drawing can be opened on it.
+	 * Writes a template and, where it left a word for the reader to replace, remembers where that
+	 * word landed. Takes only the placeholder rather than a Template: a wrap is written as a header
+	 * and a footer round statements that are already there, and has no pattern to speak of.
 	 */
-	private async applyTemplate(template: Template, edit: Parameters<typeof planEdit>[2]): Promise<void> {
+	private async applyTemplate(template: { readonly placeholder?: string }, edit: Parameters<typeof planEdit>[2]): Promise<void> {
 		const blueprint = this.blueprints[this.active];
 		const text = this.document.getText();
 		const plan = blueprint ? planEdit(blueprint, text, edit) : undefined;

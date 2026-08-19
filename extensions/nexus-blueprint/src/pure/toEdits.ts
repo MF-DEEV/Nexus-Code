@@ -14,6 +14,8 @@
 import * as ts from 'typescript';
 import { Blueprint, BlueprintNode, checksumOf, isValueNode, SourceSpan } from './model';
 import { enclosingStatement, nameIntroducedAfter, namesInScopeAt, occurrencesOf } from './scope';
+import { scriptKindOf } from './scriptKind';
+import { WrapKind, wrapById } from './templates';
 
 export interface TextEdit {
 	readonly start: number;
@@ -41,7 +43,11 @@ export type BlueprintEdit =
 	/** Move a node to sit immediately after another one. */
 	| { readonly op: 'move'; readonly node: string; readonly after: string }
 	/** Write the comment on a statement, or clear it by giving nothing. */
-	| { readonly op: 'setNote'; readonly node: string; readonly text: string };
+	| { readonly op: 'setNote'; readonly node: string; readonly text: string }
+	/** Give a branch that has no else one, empty and ready to be filled. */
+	| { readonly op: 'addElse'; readonly node: string }
+	/** Put a run of consecutive statements inside a new block. */
+	| { readonly op: 'wrap'; readonly nodes: readonly string[]; readonly kind: WrapKind };
 
 export type EditPlan =
 	| { readonly ok: true; readonly edits: readonly TextEdit[] }
@@ -71,21 +77,32 @@ function indentOf(text: string, offset: number): string {
 }
 
 /**
+ * Whether a statement has its line to itself at each end. Asked separately from spanWithOwnLine
+ * because that one answers by returning the narrow span, which for a statement in column zero is
+ * indistinguishable from the wide one - and wrap has to refuse what it cannot widen rather than
+ * quietly swallow the neighbour sharing the line.
+ */
+function aloneOnItsLine(text: string, span: SourceSpan): { before: boolean; after: boolean } {
+	const lineEnd = text.indexOf('\n', span.end);
+	return {
+		before: /^[ \t]*$/.test(text.slice(lineStartOf(text, span.start), span.start)),
+		// The carriage return of a CRLF file is part of the line ending, not content sharing the line.
+		after: /^[ \t\r]*$/.test(lineEnd < 0 ? text.slice(span.end) : text.slice(span.end, lineEnd)),
+	};
+}
+
+/**
  * A statement plus the line it sits on, when it has that line to itself. Deleting only the
  * statement would leave its indentation and an empty line behind, which is not what removing a
  * node from the canvas means.
  */
 function spanWithOwnLine(text: string, span: SourceSpan): { start: number; end: number } {
-	const lineStart = lineStartOf(text, span.start);
-	const aloneBefore = /^[ \t]*$/.test(text.slice(lineStart, span.start));
-	const lineEnd = text.indexOf('\n', span.end);
-	// The carriage return of a CRLF file is part of the line ending, not content sharing the line.
-	const aloneAfter = /^[ \t\r]*$/.test(lineEnd < 0 ? text.slice(span.end) : text.slice(span.end, lineEnd));
-
-	if (!aloneBefore || !aloneAfter) {
+	const alone = aloneOnItsLine(text, span);
+	if (!alone.before || !alone.after) {
 		return { start: span.start, end: span.end };
 	}
-	return { start: lineStart, end: lineEnd < 0 ? text.length : lineEnd + 1 };
+	const lineEnd = text.indexOf('\n', span.end);
+	return { start: lineStartOf(text, span.start), end: lineEnd < 0 ? text.length : lineEnd + 1 };
 }
 
 /**
@@ -237,13 +254,6 @@ function syntaxErrors(text: string, fileName: string): number {
 	return (source as ts.SourceFile & { parseDiagnostics?: readonly unknown[] }).parseDiagnostics?.length ?? 0;
 }
 
-function scriptKindOf(fileName: string): ts.ScriptKind {
-	if (fileName.endsWith('.tsx')) { return ts.ScriptKind.TSX; }
-	if (fileName.endsWith('.jsx')) { return ts.ScriptKind.JSX; }
-	if (fileName.endsWith('.js') || fileName.endsWith('.mjs') || fileName.endsWith('.cjs')) { return ts.ScriptKind.JS; }
-	return ts.ScriptKind.TS;
-}
-
 /** Where a statement sits, as far as anything editing it needs to care. */
 interface StatementContext {
 	/** It is the entire body of an `if`, loop or `with` written without braces. */
@@ -277,7 +287,223 @@ function contextOf(text: string, fileName: string, span: SourceSpan): StatementC
 	return found;
 }
 
+/**
+ * What a statement operation would be doing to a line, for the refusal a value node gets. Written
+ * out rather than inferred: a chain of ternaries silently answered `move` for every operation
+ * added after it was written, so `addElse` on an expression said there was no line here to move.
+ */
+const STATEMENT_VERBS: Record<string, string> = {
+	setNote: 'comment',
+	remove: 'remove',
+	move: 'move',
+	insertAfter: 'add anything after',
+	addElse: 'add an else to',
+};
+
+/** What removing a set of nodes came to, beyond the edits themselves. */
+export type RemovalPlan =
+	| {
+		readonly ok: true; readonly edits: readonly TextEdit[];
+		/** How many statements this takes out. */
+		readonly removed: number;
+		/** How many were left to the removal that already takes them, so the reader can be told. */
+		readonly nested: number;
+	}
+	| { readonly ok: false; readonly reason: string };
+
+/**
+ * Removing several nodes at once. Not an operation of its own: it is the same `removalOf` the single
+ * one uses, asked for every statement against the same text and handed over as one set of edits.
+ *
+ * The obvious way round - remove one, read the file again, remove the next - is what makes the spans
+ * of the rest stale, and it costs a full parse and rebuild of every function in the file per node.
+ * Planned all at once against one text there is nothing to go stale: removals of sibling statements
+ * do not overlap, applyEdits sorts them and refuses any pair that does, and one WorkspaceEdit means
+ * one undo takes the whole gesture back.
+ */
+export function planRemovals(blueprint: Blueprint, text: string, nodes: readonly string[]): RemovalPlan {
+	if (checksumOf(text) !== blueprint.checksum) {
+		return { ok: false, reason: 'the file changed since this drawing was made' };
+	}
+	const named: BlueprintNode[] = [];
+	for (const id of new Set(nodes)) {
+		const node = findNode(blueprint, id);
+		if (!node) {
+			return { ok: false, reason: `no node ${id} on this canvas` };
+		}
+		named.push(node);
+	}
+	if (!named.length) {
+		return { ok: false, reason: 'nothing to remove' };
+	}
+	// Dropped rather than refused. Select-all reaches for every node there is, so it always holds the
+	// entry and every expression; refusing the set would turn the most obvious gesture on the canvas
+	// into a hard no. What each of those would be refused for is still said when nothing else is left.
+	const picked = named.filter(node => node.kind !== 'entry' && !isValueNode(node));
+	if (!picked.length) {
+		const first = planWithoutChecking(blueprint, text, { op: 'remove', node: named[0].id });
+		return { ok: false, reason: first.ok ? 'nothing here can be removed' : first.reason };
+	}
+	// A branch takes its own body with it, so a statement inside another picked one is already gone.
+	// That is an answer rather than an error: what the reader asked for is what they get.
+	const covered = picked.filter(node => picked.some(other => other !== node
+		&& other.span.start <= node.span.start && node.span.end <= other.span.end));
+	const removing = picked.filter(node => !covered.includes(node));
+
+	const edits = removing.map(node => removalOf(text, blueprint.fileName, node.span));
+	const applied = applyEdits(text, edits);
+	if (!applied.ok) {
+		return { ok: false, reason: applied.reason };
+	}
+	if (syntaxErrors(applied.text, blueprint.fileName) > syntaxErrors(text, blueprint.fileName)) {
+		return { ok: false, reason: 'removing all of those would not leave the file parsing' };
+	}
+	return { ok: true, edits, removed: removing.length, nested: covered.length };
+}
+
+/**
+ * Where a statement sits among its siblings. Wrapping needs this rather than the gaps between
+ * spans: given `if (x) { b(); }` followed by `c();` there is no node written between b and c, yet
+ * they belong to different blocks. Wrapping the two by span produces balanced braces that parse
+ * perfectly and quietly move `c()` inside the `if` - so the parent is asked for, never inferred.
+ */
+function statementLists(source: ts.SourceFile): Map<string, { list: readonly ts.Statement[]; index: number }> {
+	const found = new Map<string, { list: readonly ts.Statement[]; index: number }>();
+	const visit = (node: ts.Node): void => {
+		// A source file holds statements too, and is deliberately not one of these: the only statement
+		// of a blueprint that is a direct child of one is the entry node's own function declaration.
+		if (ts.isBlock(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+			node.statements.forEach((statement, index) =>
+				found.set(`${statement.getStart(source)}:${statement.getEnd()}`, { list: node.statements, index }));
+		}
+		ts.forEachChild(node, visit);
+	};
+	ts.forEachChild(source, visit);
+	return found;
+}
+
+/**
+ * Puts a run of statements inside a new block. The statements themselves are never reprinted: the
+ * header goes above them, the footer below, and the only thing that happens to what is between them
+ * is one tab of indentation.
+ */
+function planWrap(blueprint: Blueprint, text: string, edit: { readonly nodes: readonly string[]; readonly kind: WrapKind }): EditPlan {
+	const template = wrapById(edit.kind);
+	if (!template) {
+		return { ok: false, reason: `there is no way to wrap statements in ${edit.kind}` };
+	}
+	const picked: BlueprintNode[] = [];
+	for (const id of new Set(edit.nodes)) {
+		const node = findNode(blueprint, id);
+		if (!node) {
+			return { ok: false, reason: `no node ${id} on this canvas` };
+		}
+		// This answers before the guards every single-node operation shares, so it repeats them. The
+		// entry node matters most: its span is the whole function declaration, which is a statement on
+		// a statement list, so the run check below would pass it and wrap the function inside itself.
+		if (node.kind === 'entry') {
+			return { ok: false, reason: 'the entry node is the function signature, not a statement' };
+		}
+		if (isValueNode(node)) {
+			return { ok: false, reason: `${node.title} works out a value inside a statement, so there is no line here to wrap` };
+		}
+		picked.push(node);
+	}
+	if (!picked.length) {
+		return { ok: false, reason: 'nothing to wrap' };
+	}
+	picked.sort((left, right) => left.span.start - right.span.start);
+
+	const source = ts.createSourceFile(blueprint.fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(blueprint.fileName));
+	const lists = statementLists(source);
+	const places = picked.map(node => lists.get(`${node.span.start}:${node.span.end}`));
+	if (places.some(place => !place)) {
+		// The shape that reaches here is a statement that is the entire body of a branch or a loop
+		// written without braces: its parent is the `if` itself rather than a list of statements.
+		return { ok: false, reason: 'that statement is the whole body of a branch written without braces' };
+	}
+	const found = places as { list: readonly ts.Statement[]; index: number }[];
+	if (found.some(place => place.list !== found[0].list)) {
+		return { ok: false, reason: 'these statements are not in the same block, so there is no one place to put them' };
+	}
+	if (found[found.length - 1].index - found[0].index !== found.length - 1) {
+		return { ok: false, reason: 'these statements do not follow one another, and what is between them would be wrapped too' };
+	}
+
+	const first = picked[0];
+	const last = picked[picked.length - 1];
+	// A comment written after the last statement goes with the statement it was written against.
+	const lastWithComment = { ...last.span, end: trailingCommentEnd(text, last.span.end) };
+	if (!aloneOnItsLine(text, first.span).before || !aloneOnItsLine(text, lastWithComment).after) {
+		return { ok: false, reason: 'these statements share their lines with other code' };
+	}
+
+	// Comments written above the first statement belong to it, so they go inside the block with it.
+	// Directives most of all: left above the header, `// eslint-disable-next-line` would silently
+	// start applying to the `if` this writes rather than to the line it was written for.
+	const above = first.note && first.note.span.start < first.span.start
+		? lineStartOf(text, first.note.span.start)
+		: lineStartOf(text, first.span.start);
+	const regionStart = directiveStart(text, above);
+	const lineEnd = text.indexOf('\n', lastWithComment.end);
+	const regionEnd = lineEnd < 0 ? text.length : lineEnd + 1;
+
+	// Indenting is the one thing here that touches bytes the reader wrote, and it works a line at a
+	// time - which inside a template literal running over several lines means putting a tab into the
+	// string. The file still parses, so the guard at the end would wave it through; measured on a
+	// two-line template, the string silently gained a tab. Refused instead.
+	let straddles = false;
+	const scan = (node: ts.Node): void => {
+		if (straddles || node.getEnd() <= regionStart || node.getStart(source) >= regionEnd) {
+			return;
+		}
+		if ((ts.isStringLiteralLike(node) || ts.isTemplateExpression(node))
+			&& /\r?\n/.test(text.slice(node.getStart(source), node.getEnd()))) {
+			straddles = true;
+			return;
+		}
+		ts.forEachChild(node, scan);
+	};
+	ts.forEachChild(source, scan);
+	if (straddles) {
+		return { ok: false, reason: 'a string in these lines runs over more than one line, so they cannot be indented' };
+	}
+
+	const body = text.slice(regionStart, regionEnd);
+	// `for (const item of items)` written around lines that already read an `item` rebinds it: a
+	// different program that parses. Refused only where the name is both in scope and read here -
+	// refusing every wrap in a function that mentions `item` anywhere refuses the useful ones too.
+	if (template.declares) {
+		const reads = new Set(body.match(/[A-Za-z_$][\w$]*/g) ?? []);
+		if (reads.has(template.declares) && namesInScopeAt(blueprint, first.span.start).some(available => available.name === template.declares)) {
+			return { ok: false, reason: `these lines read ${template.declares}, and ${template.label} would give that name a different meaning` };
+		}
+	}
+
+	const lineEnding = lineEndingOf(text);
+	const indent = indentOf(text, first.span.start);
+	// One edit rather than three. A header inserted at the region start and a replacement of the
+	// region begin at the same offset: applyEdits allows that pair and a WorkspaceEdit does not
+	// define their order, so the two paths could disagree about what the file now says.
+	return {
+		ok: true,
+		edits: [{
+			start: regionStart,
+			end: regionEnd,
+			newText: `${indent}${template.header}${lineEnding}`
+				+ indented(body, '\t', lineEnding)
+				+ (/\n$/.test(body) ? '' : lineEnding)
+				+ indented(template.footer, indent, lineEnding) + lineEnding,
+		}],
+	};
+}
+
 function planWithoutChecking(blueprint: Blueprint, text: string, edit: BlueprintEdit): EditPlan {
+	// Wrapping names a set of nodes rather than one, so it answers before the lookup and the guards
+	// below, every one of which reads a single `edit.node` that it does not have.
+	if (edit.op === 'wrap') {
+		return planWrap(blueprint, text, edit);
+	}
 	const node = findNode(blueprint, edit.node);
 	if (!node) {
 		return { ok: false, reason: `no node ${edit.node} on this canvas` };
@@ -300,7 +526,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 	const onTheValueItself = edit.op === 'setPin' || edit.op === 'setTitle' || edit.op === 'extract'
 		|| edit.op === 'addArgument' || edit.op === 'removeArgument' || edit.op === 'rename';
 	if (isValueNode(node) && !onTheValueItself) {
-		return { ok: false, reason: `${node.title} works out a value inside a statement, so there is no line here to ${edit.op === 'setNote' ? 'comment' : edit.op === 'remove' ? 'remove' : 'move'}` };
+		return { ok: false, reason: `${node.title} works out a value inside a statement, so there is no line here to ${STATEMENT_VERBS[edit.op]}` };
 	}
 
 	switch (edit.op) {
@@ -389,7 +615,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			}
 			// Read from the file rather than from the drawing: a pin carries the whole expression it
 			// reads, and a name inside one of those has no span of its own on the canvas.
-			const source = ts.createSourceFile(blueprint.fileName, text, ts.ScriptTarget.Latest, true, scriptKind(blueprint.fileName));
+			const source = ts.createSourceFile(blueprint.fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(blueprint.fileName));
 			const places = occurrencesOf(source, blueprint.span, pin.name);
 			if (!places.length) {
 				return { ok: false, reason: `nothing here reads ${pin.name}` };
@@ -444,6 +670,31 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			const lineStart = lineStartOf(text, node.span.start);
 			const indent = indentOf(text, node.span.start);
 			return { ok: true, edits: [{ start: lineStart, end: lineStart, newText: `${indent}// ${written}${lineEndingOf(text)}` }] };
+		}
+
+		case 'addElse': {
+			// Both spans come from the drawing, which was read from this same text, so there is nothing to
+			// re-parse: `elseSpan` is set exactly when the file already writes an else. `if (a) {} else if
+			// (b) {}` parses as an if nested in the outer one's else, so the outer node carries an elseSpan
+			// and refuses, and the inner one is a branch of its own that this lands on.
+			if (node.kind !== 'branch') {
+				return { ok: false, reason: `${node.title} is not a branch, so there is no else to add` };
+			}
+			if (node.elseSpan) {
+				return { ok: false, reason: 'this branch already has an else' };
+			}
+			if (!node.thenSpan) {
+				return { ok: false, reason: 'there is nothing here for an else to follow' };
+			}
+			// `if (x) doIt()` has no semicolon to end the branch it runs, so an else written after it is a
+			// parse error. planEdit would refuse it anyway, but only with `that edit would not leave the
+			// file parsing`, which tells the reader nothing about what to do. Written `if (x) doIt();` it
+			// is legal, and this lets it through - measured both ways rather than assumed.
+			if (!/[;}]\s*$/.test(text.slice(node.thenSpan.start, node.thenSpan.end))) {
+				return { ok: false, reason: 'the branch it runs is written without braces or a semicolon to end it' };
+			}
+			const at = node.thenSpan.end;
+			return { ok: true, edits: [{ start: at, end: at, newText: ` else {${lineEndingOf(text)}${indentOf(text, node.span.start)}}` }] };
 		}
 
 		case 'remove': {
@@ -529,11 +780,6 @@ function insertAtStartOfBody(blueprint: Blueprint, text: string, written: string
 	const at = open + 1;
 	const indent = `${indentOf(text, blueprint.span.start)}	`;
 	return { ok: true, edits: [{ start: at, end: at, newText: `${lineEndingOf(text)}${indented(written, indent, lineEndingOf(text))}` }] };
-}
-
-/** `.tsx` and `.ts` are not the same language, and a rename has to read the file as what it is. */
-function scriptKind(fileName: string): ts.ScriptKind {
-	return /\.tsx$/i.test(fileName) ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
 }
 
 function sortEdits(edits: readonly TextEdit[]): TextEdit[] {

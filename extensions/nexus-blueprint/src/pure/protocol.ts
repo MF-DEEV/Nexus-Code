@@ -15,7 +15,7 @@ import { BlueprintEdit } from './toEdits';
 import { Layout } from './layout';
 import { Blueprint } from './model';
 import { AvailableName } from './scope';
-import { Template } from './templates';
+import { Template, WRAP_TEMPLATES, WrapKind, WrapTemplate } from './templates';
 
 /** One entry in the function picker. */
 export interface FunctionEntry {
@@ -52,7 +52,12 @@ export interface DrawingContext {
 	 * so the code a template produces is decided in one place and the list the reader picks from
 	 * cannot describe something other than what they get.
 	 */
-	readonly templates: { readonly statements: readonly Template[]; readonly expressions: readonly Template[] };
+	readonly templates: {
+		readonly statements: readonly Template[];
+		readonly expressions: readonly Template[];
+		/** The blocks a run of statements can be put inside. Sent for the same reason as the rest. */
+		readonly wraps: readonly WrapTemplate[];
+	};
 }
 
 export type ToCanvas =
@@ -162,6 +167,11 @@ export type FromCanvas =
 	| { readonly type: 'group'; readonly at: number; readonly title: string; readonly nodes: readonly string[] }
 	/** Put the source of these statements on the clipboard. */
 	| { readonly type: 'copy'; readonly nodes: readonly string[] }
+	/**
+	 * Take these statements out of the file. Not an edit like the rest: several removals have to be
+	 * worked out together against one reading, which the canvas has no way to do for itself.
+	 */
+	| { readonly type: 'removeNodes'; readonly nodes: readonly string[] }
 	/** Put whatever is on the clipboard into the file after this node. */
 	| { readonly type: 'paste'; readonly after: string }
 	/** Draw the function this node stands for, which is written inside the one on screen. */
@@ -219,6 +229,10 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 			return Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
 				? { type: 'copy', nodes: message.nodes as string[] }
 				: undefined;
+		case 'removeNodes':
+			return Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
+				? { type: 'removeNodes', nodes: message.nodes as string[] }
+				: undefined;
 		case 'paste':
 			return typeof message.after === 'string' ? { type: 'paste', after: message.after } : undefined;
 		case 'drill':
@@ -253,6 +267,15 @@ function parseEdit(raw: unknown): BlueprintEdit | undefined {
 		return undefined;
 	}
 	const edit = raw as Record<string, unknown>;
+	// Wrapping names a set of nodes rather than one, so it is read before the guard that every other
+	// operation depends on. Its kind is checked against the templates, not merely against a string:
+	// an unknown one would otherwise reach planEdit and be refused there by a less useful sentence.
+	if (edit.op === 'wrap') {
+		return Array.isArray(edit.nodes) && edit.nodes.every(node => typeof node === 'string')
+			&& WRAP_TEMPLATES.some(template => template.id === edit.kind)
+			? { op: 'wrap', nodes: edit.nodes as string[], kind: edit.kind as WrapKind }
+			: undefined;
+	}
 	const node = edit.node;
 	if (typeof node !== 'string') {
 		return undefined;
@@ -276,6 +299,8 @@ function parseEdit(raw: unknown): BlueprintEdit | undefined {
 			return typeof edit.pin === 'string' ? { op: 'removeArgument', node, pin: edit.pin } : undefined;
 		case 'remove':
 			return { op: 'remove', node };
+		case 'addElse':
+			return { op: 'addElse', node };
 		case 'insertAfter':
 			return typeof edit.text === 'string' ? { op: 'insertAfter', node, text: edit.text } : undefined;
 		case 'move':

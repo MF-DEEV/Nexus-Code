@@ -1331,13 +1331,11 @@
 		if (selection.size === 0) {
 			return;
 		}
-		if (selection.size > 1) {
-			// Each removal is planned against the file as it is, so they have to be asked for one
-			// at a time rather than guessed at in a batch.
-			say('Delete removes one node at a time', true);
-			return;
-		}
-		vscode.postMessage({ type: 'edit', edit: { op: 'remove', node: [...selection][0] } });
+		// One message however many are picked out. This used to refuse anything past the first,
+		// because each removal was planned against the file as it stood and the rest went stale;
+		// planned together against one reading there is nothing to go stale, and one undo takes
+		// the whole gesture back.
+		vscode.postMessage({ type: 'removeNodes', nodes: [...selection] });
 	}
 
 	// --- the menu -----------------------------------------------------------------------------
@@ -1360,6 +1358,37 @@
 	function nodeHas(nodeId, field) {
 		const node = current && current.blueprint.nodes.find(candidate => candidate.id === nodeId);
 		return !!(node && node[field]);
+	}
+
+	/**
+	 * The nodes picked out that stand for a line of the file. Value nodes and the entry are dropped
+	 * rather than refused: select-all reaches for every node there is, and a gesture meant for
+	 * statements should act on the statements rather than say no because an expression came with them.
+	 */
+	function statementSelection() {
+		const nodes = current ? current.blueprint.nodes : [];
+		return nodes
+			.filter(node => selection.has(node.id) && node.kind !== 'entry'
+				&& (node.inputs.some(pin => pin.kind === 'exec') || node.outputs.some(pin => pin.kind === 'exec')))
+			.map(node => node.id);
+	}
+
+	/**
+	 * One entry per block a run of statements can go inside. Built from what the extension sent, not
+	 * from a list written here: the label a reader picks and the code it writes have to be one thing.
+	 */
+	function wrapItems(nodeId) {
+		const wraps = current && current.templates ? current.templates.wraps || [] : [];
+		const picked = statementSelection();
+		const nodes = picked.length ? picked : (nodeId ? [nodeId] : []);
+		if (!nodes.length || !wraps.length) {
+			return [];
+		}
+		const many = nodes.length > 1 ? ` (${nodes.length})` : '';
+		return wraps.map(template => ({
+			label: `Wrap in ${template.label}${many}`,
+			run: () => vscode.postMessage({ type: 'edit', edit: { op: 'wrap', nodes, kind: template.id } }),
+		}));
 	}
 
 	/** The tidying gestures, which only mean anything once there are two nodes to tidy against. */
@@ -1615,6 +1644,10 @@
 					const existing = element.querySelector('.node-note');
 					existing ? editNote(node, existing) : addNote(node, element);
 				} },
+				...(nodeIs(nodeId, 'branch') && nodeHas(nodeId, 'thenSpan') && !nodeHas(nodeId, 'elseSpan')
+					? [{ label: 'Add Else', run: () => vscode.postMessage({ type: 'edit', edit: { op: 'addElse', node: nodeId } }) }]
+					: []),
+				...wrapItems(nodeId),
 				...alignmentItems(),
 				{ separator: true },
 				{ label: 'Ring These Together', run: groupSelected },
@@ -1628,6 +1661,7 @@
 			: [
 				{ label: 'Add Node...', shortcut: 'A', run: () => openStatementPalette(clientX, clientY) },
 				{ label: 'Ask AI to Change This Function...', run: askAi },
+				...wrapItems(undefined),
 				{ separator: true },
 				{ label: 'Find...', shortcut: 'Ctrl+F', run: openFind },
 				{ label: 'Frame All', shortcut: 'F', run: frameAll },

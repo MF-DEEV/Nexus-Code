@@ -78,6 +78,41 @@ export const EXPRESSION_TEMPLATES: readonly Template[] = [
 	{ id: 'object', label: 'put in an object', kind: 'make', pattern: '{ value: {0} }' },
 ];
 
+/** The kinds of block a set of statements can be put inside. */
+export type WrapKind = 'if' | 'try' | 'forEach' | 'while';
+
+/**
+ * A block written around statements that are already there. Split into a header and a footer
+ * because the statements go between them and are never reprinted - the file keeps its own bytes,
+ * and the only thing that changes about them is one tab of indentation.
+ */
+export interface WrapTemplate {
+	readonly id: WrapKind;
+	readonly label: string;
+	/** The line written above, ending in the brace the statements are now inside. */
+	readonly header: string;
+	/** What closes it, which for `try` is a whole catch clause rather than a brace. */
+	readonly footer: string;
+	/** The one word the reader has to replace, so the editor can open on it. */
+	readonly placeholder?: string;
+	/**
+	 * A name the header itself introduces. Wrapping statements that already read that name would
+	 * silently rebind it to the header's one - which parses, and is a different program.
+	 */
+	readonly declares?: string;
+}
+
+export const WRAP_TEMPLATES: readonly WrapTemplate[] = [
+	{ id: 'if', label: 'if', header: 'if (condition) {', footer: '}', placeholder: 'condition' },
+	{ id: 'while', label: 'while', header: 'while (condition) {', footer: '}', placeholder: 'condition' },
+	{ id: 'forEach', label: 'for each', header: 'for (const item of items) {', footer: '}', placeholder: 'items', declares: 'item' },
+	{ id: 'try', label: 'try catch', header: 'try {', footer: '} catch (error) {\n}', declares: 'error' },
+];
+
+export function wrapById(id: string): WrapTemplate | undefined {
+	return WRAP_TEMPLATES.find(one => one.id === id);
+}
+
 export function templateById(id: string): Template | undefined {
 	return STATEMENT_TEMPLATES.find(one => one.id === id) ?? EXPRESSION_TEMPLATES.find(one => one.id === id);
 }
