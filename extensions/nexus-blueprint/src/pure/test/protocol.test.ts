@@ -30,6 +30,10 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'askPreviews', node: 'n2', pin: 'a0' }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'addArgument', node: 'n2' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'removeArgument', node: 'n2', pin: 'a1' } }),
+			parseFromCanvas({ type: 'copy', nodes: ['n1', 'n2'] }),
+			parseFromCanvas({ type: 'paste', after: 'n2' }),
+			parseFromCanvas({ type: 'group', at: -1, title: 'reading', nodes: ['n1', 'n2'] }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'rename', node: 'n2', pin: 'total', text: 'sum' } }),
 		], [
 			{ type: 'ready' },
 			{ type: 'pick', index: 2 },
@@ -51,6 +55,10 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			{ type: 'askPreviews', node: 'n2', pin: 'a0' },
 			{ type: 'edit', edit: { op: 'addArgument', node: 'n2' } },
 			{ type: 'edit', edit: { op: 'removeArgument', node: 'n2', pin: 'a1' } },
+			{ type: 'copy', nodes: ['n1', 'n2'] },
+			{ type: 'paste', after: 'n2' },
+			{ type: 'group', at: -1, title: 'reading', nodes: ['n1', 'n2'] },
+			{ type: 'edit', edit: { op: 'rename', node: 'n2', pin: 'total', text: 'sum' } },
 		]);
 	});
 
@@ -75,6 +83,10 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'wrapPin', template: 'multiply', node: 'n2' }),
 			parseFromCanvas({ type: 'askPreviews', node: 'n2' }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'removeArgument', node: 'n2' } }),
+			parseFromCanvas({ type: 'copy', nodes: ['n1', 7] }),
+			parseFromCanvas({ type: 'paste' }),
+			parseFromCanvas({ type: 'group', at: 0, title: 'x' }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'rename', node: 'n2', pin: 'total' } }),
 			parseFromCanvas({ type: 'edit' }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'setPin', node: 'n1', pin: 'a0' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'remove' } }),
@@ -87,6 +99,6 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'arrange', mode: 'sideways', nodes: ['n1'] }),
 			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: 'n1' }),
 			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: [1, 2] }),
-		], new Array(29).fill(undefined));
+		], new Array(33).fill(undefined));
 	});
 });

@@ -299,6 +299,9 @@
 			case 'placed':
 				moveTo(message.places);
 				break;
+			case 'copied':
+				say(message.count === 1 ? '1 statement copied' : `${message.count} statements copied`, false);
+				break;
 			case 'focus':
 				openEditorOn(message.node, message.pin);
 				break;
@@ -425,6 +428,13 @@
 		}
 
 		nodesLayer.replaceChildren();
+		// The rings first, so every node is drawn on top of the one it belongs to.
+		for (const [at, group] of (current.groups || []).entries()) {
+			const ring = renderGroup(group, at);
+			if (ring) {
+				nodesLayer.appendChild(ring);
+			}
+		}
 		for (const box of layout.boxes) {
 			const node = byId.get(box.id);
 			if (node) {
@@ -434,28 +444,16 @@
 
 		wiresLayer.replaceChildren();
 		blueprint.wires.forEach((wire, index) => {
-			// A wire that reaches further than a screen is drawn as two stubs naming each other.
-			// Left whole it is the thing that makes a big drawing unreadable: those wires are a
-			// third of them and are in 96% of every crossing on the canvas.
-			for (const end of isLong(wire) ? ['from', 'to'] : [undefined]) {
-				const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-				path.setAttribute('class', end ? 'wire is-stub' : 'wire');
-				path.dataset.wire = String(index);
-				path.dataset.from = wire.from.node;
-				path.dataset.to = wire.to.node;
-				if (end) { path.dataset.end = end; }
-				path.style.color = wireColor(wire);
-				path.setAttribute('stroke', 'currentColor');
-				path.setAttribute('stroke-width', wire.kind === 'exec' ? '2.2' : '1.6');
-				path.setAttribute('d', end ? stubFor(wire, end) : pathFor(wire));
-				wiresLayer.appendChild(path);
-				// Named only where the value arrives. That is the end a reader asks about - "where does
-				// this come from" - and naming both ends put two tags in the same channel: measured
-				// on this drawing, 198 of 464 tags overlapped another, against 24 of 232 this way.
-				if (end === 'to') {
-					wiresLayer.appendChild(stubTag(wire, index, end));
-				}
-			}
+			const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+			path.setAttribute('class', 'wire');
+			path.dataset.wire = String(index);
+			path.dataset.from = wire.from.node;
+			path.dataset.to = wire.to.node;
+			path.style.color = wireColor(wire);
+			path.setAttribute('stroke', 'currentColor');
+			path.setAttribute('stroke-width', wire.kind === 'exec' ? '2.2' : '1.6');
+			path.setAttribute('d', pathFor(wire));
+			wiresLayer.appendChild(path);
 		});
 
 		paintSelection();
@@ -483,64 +481,13 @@
 		return { x: box.x + place.x, y: box.y + place.y, axis: place.axis };
 	}
 
-	/**
-	 * How far a wire may reach before it stops being drawn as one. Measured over the 128 drawings
-	 * here with 60 nodes or more: a third of the wires are longer than this, and they are in 96% of
-	 * all the crossings. Cutting them at 1200px leaves 6% of the crossings and turns 29% of the
-	 * wires into stubs; cutting shorter buys steadily less for steadily more of the drawing lost.
-	 * The number is a reading width - a wire whose two ends cannot be on screen together is not
-	 * doing a wire's job anyway, it is a line passing through everything else.
-	 */
-	const LONG_WIRE = 1200;
-	/** How far a stub reaches out of its pin before it is labelled. */
-	const STUB_REACH = 34;
-
 	function endsOf(wire) {
 		return { from: anchor(wire.from.node, wire.from.pin), to: anchor(wire.to.node, wire.to.pin) };
-	}
-
-	function isLong(wire) {
-		const { from, to } = endsOf(wire);
-		return Math.hypot(to.x - from.x, to.y - from.y) > LONG_WIRE;
 	}
 
 	function pathFor(wire) {
 		const { from, to } = endsOf(wire);
 		return spline(from, to, from.axis);
-	}
-
-	/** The short piece a long wire leaves behind at one of its ends. */
-	function stubFor(wire, end) {
-		const { from, to } = endsOf(wire);
-		const at = end === 'from' ? from : to;
-		const away = end === 'from' ? STUB_REACH : -STUB_REACH;
-		const tip = { x: at.x + away, y: at.y, axis: at.axis };
-		return end === 'from' ? spline(at, tip, at.axis) : spline(tip, at, at.axis);
-	}
-
-	function stubTip(wire, end) {
-		const { from, to } = endsOf(wire);
-		const at = end === 'from' ? from : to;
-		return { x: at.x + (end === 'from' ? STUB_REACH + 4 : -(STUB_REACH + 4)), y: at.y };
-	}
-
-	/** What the tag on a stub says: where the wire goes, or where it came from. */
-	/**
-	 * What the tag on a stub says. Cut to what fits the channel between two boxes: that gap is 120px
-	 * and the stub already spends 34 of it, so a longer name runs across whatever box comes next and
-	 * two of them land on top of each other. The whole name is on the tag's own tooltip.
-	 */
-	const STUB_LABEL_LENGTH = 11;
-
-	function stubLabel(wire, end) {
-		const other = end === 'from' ? wire.to.node : wire.from.node;
-		const node = current.blueprint.nodes.find(candidate => candidate.id === other);
-		return node ? node.title : other;
-	}
-
-	function shortStubLabel(wire, end) {
-		const full = stubLabel(wire, end);
-		return full.length > STUB_LABEL_LENGTH ? `${full.slice(0, STUB_LABEL_LENGTH - 1)}\u2026` : full;
 	}
 
 	// The tangent grows with the distance the wire has to cover and pulls harder still when it has
@@ -559,50 +506,11 @@
 	}
 
 	function repaintWires(ids) {
-		for (const element of wiresLayer.querySelectorAll('.wire, .stub-tag')) {
-			if (!ids.has(element.dataset.from) && !ids.has(element.dataset.to)) {
-				continue;
-			}
-			const wire = current.blueprint.wires[Number(element.dataset.wire)];
-			const end = element.dataset.end;
-			if (element.classList.contains('stub-tag')) {
-				const tip = stubTip(wire, end);
-				element.setAttribute('x', String(tip.x));
-				element.setAttribute('y', String(tip.y));
-			} else {
-				element.setAttribute('d', end ? stubFor(wire, end) : pathFor(wire));
+		for (const path of wiresLayer.querySelectorAll('.wire')) {
+			if (ids.has(path.dataset.from) || ids.has(path.dataset.to)) {
+				path.setAttribute('d', pathFor(current.blueprint.wires[Number(path.dataset.wire)]));
 			}
 		}
-	}
-
-	/**
-	 * The name on the end of a stub, which is the only thing saying where the wire went. Clicking it
-	 * goes there, because a connection you can read but not follow is half a connection.
-	 */
-	function stubTag(wire, index, end) {
-		const tip = stubTip(wire, end);
-		const other = end === 'from' ? wire.to.node : wire.from.node;
-		const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-		text.setAttribute('class', 'stub-tag');
-		text.dataset.wire = String(index);
-		text.dataset.from = wire.from.node;
-		text.dataset.to = wire.to.node;
-		text.dataset.end = end;
-		text.setAttribute('x', String(tip.x));
-		text.setAttribute('y', String(tip.y));
-		text.setAttribute('text-anchor', end === 'from' ? 'start' : 'end');
-		text.style.color = wireColor(wire);
-		text.textContent = shortStubLabel(wire, end);
-		const full = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-		full.textContent = stubLabel(wire, end);
-		text.appendChild(full);
-		text.addEventListener('click', event => {
-			event.stopPropagation();
-			bringIntoView(other);
-		});
-		text.addEventListener('mouseenter', () => lightWires(other, true));
-		text.addEventListener('mouseleave', () => lightWires(other, false));
-		return text;
 	}
 
 	/**
@@ -616,6 +524,125 @@
 				event.stopPropagation();
 			}
 		});
+	}
+
+	/** How much room a ring leaves round what it holds, and how tall its name sits above them. */
+	const GROUP_PADDING = 18;
+	const GROUP_TITLE = 22;
+
+	/**
+	 * A ring round a few nodes with a name on it. Its shape is worked out from what it holds every
+	 * time, so it cannot come loose from them - there is nothing to resize and nothing to drag off
+	 * its contents. Dragging the name moves everything inside, which is what the ring is for.
+	 */
+	function renderGroup(group, at) {
+		const boxes = group.members.map(id => geometry.get(id)).filter(Boolean);
+		if (boxes.length < 2) {
+			return undefined;
+		}
+		const left = Math.min(...boxes.map(b => b.x)) - GROUP_PADDING;
+		const top = Math.min(...boxes.map(b => b.y)) - GROUP_PADDING - GROUP_TITLE;
+		const right = Math.max(...boxes.map(b => b.x + b.width)) + GROUP_PADDING;
+		const bottom = Math.max(...boxes.map(b => b.y + b.height)) + GROUP_PADDING;
+
+		const element = document.createElement('div');
+		element.className = 'group';
+		element.style.left = `${left}px`;
+		element.style.top = `${top}px`;
+		element.style.width = `${right - left}px`;
+		element.style.height = `${bottom - top}px`;
+
+		const title = document.createElement('div');
+		title.className = 'group-title';
+		title.textContent = group.title || 'group';
+		title.title = 'Drag to move everything inside. Double-click to rename.';
+		title.addEventListener('pointerdown', event => startGroupDrag(event, group));
+		title.addEventListener('dblclick', event => {
+			event.stopPropagation();
+			renameGroup(group, at, title);
+		});
+		element.appendChild(title);
+		return element;
+	}
+
+	/** Moving a ring moves what it holds; the ring itself is only where those nodes happen to be. */
+	function startGroupDrag(event, group) {
+		if (event.button !== 0) {
+			return;
+		}
+		event.preventDefault();
+		event.stopPropagation();
+		capture(event.target, event.pointerId);
+		const start = { x: event.clientX, y: event.clientY };
+		const from = new Map(group.members.map(id => [id, { ...geometry.get(id) }]));
+
+		const move = moveEvent => {
+			const dx = (moveEvent.clientX - start.x) / view.scale;
+			const dy = (moveEvent.clientY - start.y) / view.scale;
+			for (const [id, at] of from) {
+				if (!at) { continue; }
+				const element = nodesLayer.querySelector(`.node[data-node="${id}"]`);
+				const place = { x: at.x + dx, y: at.y + dy };
+				places.set(id, place);
+				geometry.set(id, { ...geometry.get(id), x: place.x, y: place.y });
+				if (element) {
+					element.style.left = `${place.x}px`;
+					element.style.top = `${place.y}px`;
+				}
+			}
+			repaintWires(new Set(from.keys()));
+		};
+		const up = () => {
+			event.target.removeEventListener('pointermove', move);
+			event.target.removeEventListener('pointerup', up);
+			for (const id of from.keys()) {
+				const place = places.get(id);
+				if (place) {
+					vscode.postMessage({ type: 'place', node: id, x: place.x, y: place.y });
+				}
+			}
+			render();
+		};
+		event.target.addEventListener('pointermove', move);
+		event.target.addEventListener('pointerup', up);
+	}
+
+	function renameGroup(group, at, label) {
+		const field = document.createElement('input');
+		field.className = 'pin-input group-title-input';
+		field.value = group.title;
+		label.replaceWith(field);
+		field.focus();
+		field.select();
+		let done = false;
+		const finish = commit => {
+			if (done) { return; }
+			done = true;
+			field.replaceWith(label);
+			if (commit) {
+				vscode.postMessage({ type: 'group', at, title: field.value.trim(), nodes: group.members });
+			}
+		};
+		field.addEventListener('keydown', event => {
+			if (event.key === 'Enter') { finish(true); }
+			else if (event.key === 'Escape') { finish(false); }
+			event.stopPropagation();
+		});
+		field.addEventListener('pointerdown', event => event.stopPropagation());
+		field.addEventListener('blur', () => finish(true));
+	}
+
+	function groupSelected() {
+		if (selection.size < 2) {
+			say('Pick out two or more nodes to ring them together', true);
+			return;
+		}
+		vscode.postMessage({ type: 'group', at: -1, title: '', nodes: [...selection] });
+	}
+
+	/** The ring a node belongs to, if it is in one, so it can be taken away from the node's menu. */
+	function groupOf(nodeId) {
+		return (current.groups || []).findIndex(group => group.members.includes(nodeId));
 	}
 
 	function renderNode(node, box) {
@@ -808,7 +835,10 @@
 		// flattening a template literal changes what the program prints. Those go to the text.
 		const editable = model.kind === 'data' && !!model.span && side === 'input'
 			&& typeof model.text === 'string' && !/[\r\n]/.test(model.text);
-		element.className = `pin is-${side} is-${model.kind}${connected ? ' is-connected' : ''}${editable ? ' is-editable' : ''}`;
+		// A name handed out can be given a different one everywhere the function reads it, which is
+		// a different edit from retyping what a pin reads and belongs to the pin that hands it out.
+		const renamable = model.kind === 'data' && side === 'output' && !!model.name;
+		element.className = `pin is-${side} is-${model.kind}${connected ? ' is-connected' : ''}${editable || renamable ? ' is-editable' : ''}`;
 		element.style.setProperty('--pin', `var(--family-${current.types[`${node.id}:${model.id}`] || 'unknown'})`);
 
 		const knob = model.kind === 'exec' ? arrow(connected) : dot();
@@ -834,7 +864,16 @@
 		text.title = model.text || model.name || model.id;
 		element.appendChild(text);
 
-		if (editable) {
+		// A name handed out can be given a different one, everywhere the function reads it. That is a
+		// different edit from retyping what a pin reads, and it belongs to the pin that hands it out.
+		if (renamable) {
+			element.title = 'Double-click to rename this everywhere';
+			element.addEventListener('dblclick', event => {
+				event.stopPropagation();
+				editName(node, model, text);
+			});
+			holdLeftButton(element);
+		} else if (editable) {
 			element.title = 'Double-click to change this value';
 			element.addEventListener('dblclick', event => {
 				event.stopPropagation();
@@ -1133,6 +1172,34 @@
 		field.addEventListener('blur', () => finish(true));
 	}
 
+	/** Renaming what a pin hands out, which is an edit to every line that reads it. */
+	function editName(node, model, label) {
+		const source = model.name;
+		const field = document.createElement('input');
+		field.className = 'pin-input';
+		field.value = source;
+		field.size = Math.max(6, source.length);
+		label.replaceWith(field);
+		field.focus();
+		field.select();
+		let done = false;
+		const finish = commit => {
+			if (done) { return; }
+			done = true;
+			field.replaceWith(label);
+			if (commit && field.value.trim() && field.value !== source) {
+				vscode.postMessage({ type: 'edit', edit: { op: 'rename', node: node.id, pin: model.id, text: field.value } });
+			}
+		};
+		field.addEventListener('keydown', event => {
+			if (event.key === 'Enter') { finish(true); }
+			else if (event.key === 'Escape') { finish(false); }
+			event.stopPropagation();
+		});
+		field.addEventListener('pointerdown', event => event.stopPropagation());
+		field.addEventListener('blur', () => finish(true));
+	}
+
 	function editPin(node, model, text) {
 		// Seeded with the source, never with the label: the label is an abbreviation, and writing
 		// an abbreviation back would replace the expression with a shortened copy of itself.
@@ -1239,6 +1306,25 @@
 		}
 		hint.textContent = selection.size > 1 ? `${selection.size} selected` : '';
 		drawMinimap();
+	}
+
+	/**
+	 * The statements picked out, onto the clipboard. The extension reads their source out of the
+	 * file - the canvas is drawn from a blueprint and has never held the text they were made from.
+	 */
+	function copySelected() {
+		if (selection.size === 0) {
+			say('Pick out a statement to copy', true);
+			return;
+		}
+		vscode.postMessage({ type: 'copy', nodes: [...selection] });
+	}
+
+	function pasteAfter(nodeId) {
+		const after = nodeId || anchorForInsert();
+		if (after) {
+			vscode.postMessage({ type: 'paste', after });
+		}
 	}
 
 	function removeSelected() {
@@ -1531,6 +1617,12 @@
 				} },
 				...alignmentItems(),
 				{ separator: true },
+				{ label: 'Ring These Together', run: groupSelected },
+				...(groupOf(nodeId) >= 0
+					? [{ label: 'Take the Ring Away', run: () => vscode.postMessage({ type: 'group', at: groupOf(nodeId), title: '', nodes: [] }) }]
+					: []),
+				{ label: 'Copy', shortcut: 'Ctrl+C', run: copySelected },
+				{ label: 'Paste After', shortcut: 'Ctrl+V', run: () => pasteAfter(nodeId) },
 				{ label: 'Delete', shortcut: 'Del', run: removeSelected },
 			]
 			: [
@@ -2178,6 +2270,11 @@
 			return;
 		}
 		if (event.target instanceof HTMLInputElement) {
+			return;
+		}
+		if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.code === 'KeyC' || event.code === 'KeyV')) {
+			event.preventDefault();
+			if (event.code === 'KeyC') { copySelected(); } else { pasteAfter(); }
 			return;
 		}
 		// The one key that opens the palette, in the spirit of every graph editor that has one.

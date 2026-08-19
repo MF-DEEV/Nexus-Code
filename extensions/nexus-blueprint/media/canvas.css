@@ -1194,29 +1194,39 @@ body.is-mapless #minimap {
 }
 
 /*
- * A wire that reaches further than a screen is drawn as two stubs naming each other. Measured over
- * the 128 drawings here with 60 nodes or more, those wires are a third of them and are in 96% of
- * every crossing; cut, 94% of the crossings go with them. The tag is the only thing left saying
- * where the wire went, so it is clickable - a connection you can read but not follow is half a one.
+ * A ring round a few nodes with a name on it. The one thing on this canvas that is not in the file
+ * and never will be: a note about the shape of a function rather than about any line of it. Its
+ * rectangle is worked out from what it holds every time it is drawn, so it cannot come loose.
  */
-.wire.is-stub {
-	opacity: 0.9;
-	stroke-dasharray: 5 3;
+.group {
+	position: absolute;
+	border: 1px solid var(--card-border);
+	border-radius: 8px;
+	background: var(--vscode-textBlockQuote-background, rgba(127, 127, 127, 0.06));
+	pointer-events: none;
 }
 
-.stub-tag {
-	fill: currentColor;
-	font-family: var(--vscode-font-family);
-	font-size: 10px;
-	dominant-baseline: middle;
+.group-title {
+	position: absolute;
+	top: 3px;
+	left: 10px;
+	max-width: calc(100% - 20px);
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 0.88em;
+	white-space: nowrap;
+	text-overflow: ellipsis;
 	pointer-events: auto;
-	cursor: pointer;
-	paint-order: stroke;
-	stroke: var(--surface);
-	stroke-width: 3px;
-	stroke-linejoin: round;
+	cursor: move;
 }
 
-.stub-tag:hover {
-	text-decoration: underline;
+.group-title:hover {
+	color: var(--vscode-foreground);
+}
+
+.group-title-input {
+	position: absolute;
+	top: 2px;
+	left: 8px;
+	width: calc(100% - 18px);
 }

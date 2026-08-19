@@ -14,14 +14,35 @@ import { BlueprintChangeDto, ChangeVerdictDto } from './api/nexusBlueprint';
 import { ArrangeMode, arrangeNodes } from './pure/arrange';
 import { findInBlueprint } from './pure/find';
 import { blueprintsFromSource } from './pure/fromSource';
+import { GROUPS_VERSION, Group, groupsFrom, prune } from './pure/groups';
 import { blueprintKey, nodeKey, PLACES_VERSION, placesFrom } from './pure/identity';
 import { HEADER_HEIGHT, layoutBlueprint, PIN_PADDING, PIN_ROW_HEIGHT } from './pure/layout';
-import { Blueprint } from './pure/model';
+import { Blueprint, isValueNode, SourceSpan } from './pure/model';
 import { HEADER_FAMILIES, pinType } from './pure/palette';
 import { DrawingContext, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
-import { enclosingStatement, namesInScopeAt } from './pure/scope';
+import { AvailableName, enclosingStatement, namesInScopeAt } from './pure/scope';
 import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, Template, templateById } from './pure/templates';
 import { applyEdits, planEdit } from './pure/toEdits';
+
+/**
+ * How many names the palette will offer at once. The editor's own completions run to hundreds at a
+ * value position - every global there is - and a list nobody can read is a list nobody uses. The
+ * ones this function made come first, so what is cut is always the least likely.
+ */
+const NAMES_OFFERED = 60;
+
+/** The kinds worth offering as something to read. A keyword or a snippet is not a value. */
+const WORTH_OFFERING: ReadonlySet<vscode.CompletionItemKind> = new Set([
+	vscode.CompletionItemKind.Variable,
+	vscode.CompletionItemKind.Constant,
+	vscode.CompletionItemKind.Function,
+	vscode.CompletionItemKind.Field,
+	vscode.CompletionItemKind.Property,
+	vscode.CompletionItemKind.Method,
+	vscode.CompletionItemKind.Class,
+	vscode.CompletionItemKind.Enum,
+	vscode.CompletionItemKind.EnumMember,
+]);
 
 /** Once anyone has been shown the walkthrough, it stops opening itself. */
 const TOUR_SEEN = 'nexusBlueprint.walkthroughSeen';
@@ -193,6 +214,40 @@ export class CanvasPanel {
 			.map(({ index }) => index);
 	}
 
+	/**
+	 * The source of the statements picked out, on the system clipboard rather than in a buffer of
+	 * this panel's own. The same statements can then be pasted into the text, and something copied
+	 * from the text can be pasted here - which a private buffer would have made two clipboards that
+	 * look like one.
+	 */
+	private async copy(nodes: readonly string[]): Promise<void> {
+		const blueprint = this.blueprints[this.active];
+		if (!blueprint) {
+			return;
+		}
+		const text = this.document.getText();
+		const picked = blueprint.nodes
+			.filter(node => nodes.includes(node.id) && node.kind !== 'entry' && !isValueNode(node))
+			.sort((left, right) => left.span.start - right.span.start);
+		if (!picked.length) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('Only statements can be copied; an expression is part of one.') });
+			return;
+		}
+		const written = picked.map(node => text.slice(node.span.start, node.span.end)).join('\n');
+		await vscode.env.clipboard.writeText(written);
+		this.post({ type: 'copied', count: picked.length });
+	}
+
+	/** Whatever is on the clipboard, put after a statement - and refused if it does not belong there. */
+	private async paste(after: string): Promise<void> {
+		const written = (await vscode.env.clipboard.readText()).trim();
+		if (!written) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('There is nothing on the clipboard.') });
+			return;
+		}
+		await this.apply({ op: 'insertAfter', node: after, text: written });
+	}
+
 	/** Opens the function a node stands for: the one written exactly where that node was read from. */
 	private drill(nodeId: string): void {
 		const blueprint = this.blueprints[this.active];
@@ -254,6 +309,7 @@ export class CanvasPanel {
 			connected,
 			places,
 			showTour: !this.context.globalState.get(TOUR_SEEN, false),
+			groups: this.groupsFor(blueprint),
 			templates: { statements: STATEMENT_TEMPLATES, expressions: EXPRESSION_TEMPLATES },
 		};
 	}
@@ -321,6 +377,48 @@ export class CanvasPanel {
 				return this.toItem(result ?? verdict, index, result ? (result.accepted ? 'applied' : 'refused') : undefined);
 			}),
 		});
+	}
+
+	/**
+	 * The rings drawn round this function's nodes, as ids for the reading on screen. Kept by node
+	 * key rather than by id, like the positions, so an edit that renumbers every node leaves them
+	 * where they were; and a ring left holding fewer than two nodes is dropped rather than kept as
+	 * a ring round nothing.
+	 */
+	private groupsFor(blueprint: Blueprint): { title: string; members: string[] }[] {
+		const byKey = new Map(blueprint.nodes.map(node => [nodeKey(blueprint, node), node.id]));
+		return prune(groupsFrom(this.context.workspaceState.get(this.groupsKey())), new Set(byKey.keys()))
+			.map(group => ({ title: group.title, members: group.members.map(key => byKey.get(key)!) }));
+	}
+
+	/** Writes one ring, or takes it away when it is given no nodes. */
+	private keepGroup(at: number, title: string, nodes: readonly string[]): void {
+		const blueprint = this.blueprints[this.active];
+		if (!blueprint) {
+			return;
+		}
+		const byId = new Map(blueprint.nodes.map(node => [node.id, nodeKey(blueprint, node)]));
+		const stored = prune(groupsFrom(this.context.workspaceState.get(this.groupsKey())),
+			new Set(blueprint.nodes.map(node => nodeKey(blueprint, node))));
+		const written: Group[] = [...stored];
+		const members = nodes.map(id => byId.get(id)).filter((key): key is string => !!key);
+		if (at >= 0 && at < written.length) {
+			if (members.length) {
+				written[at] = { title, members };
+			} else {
+				written.splice(at, 1);
+			}
+		} else if (members.length > 1) {
+			written.push({ title, members });
+		}
+		void this.context.workspaceState.update(this.groupsKey(), { version: GROUPS_VERSION, groups: written });
+		this.render();
+	}
+
+	private groupsKey(): string {
+		const blueprint = this.blueprints[this.active];
+		const key = blueprint ? blueprintKey(this.blueprints, blueprint) : '';
+		return `nexusBlueprint.groups:${this.document.uri.toString()}:${key}`;
 	}
 
 	private storageKey(): string {
@@ -424,10 +522,19 @@ export class CanvasPanel {
 				await this.insertTemplate(message.template, message.after);
 				return;
 			case 'askPreviews':
-				this.sendPreviews(message.node, message.pin);
+				await this.sendPreviews(message.node, message.pin);
 				return;
 			case 'wrapPin':
 				await this.wrapPin(message.template, message.node, message.pin);
+				return;
+			case 'group':
+				this.keepGroup(message.at, message.title, message.nodes);
+				return;
+			case 'copy':
+				await this.copy(message.nodes);
+				return;
+			case 'paste':
+				await this.paste(message.after);
 				return;
 			case 'drill':
 				this.drill(message.node);
@@ -455,7 +562,7 @@ export class CanvasPanel {
 	 * template needs the rule about bracketing, and a palette that showed one sum while writing
 	 * another would be worse than one that showed nothing.
 	 */
-	private sendPreviews(nodeId: string, pinId: string): void {
+	private async sendPreviews(nodeId: string, pinId: string): Promise<void> {
 		const blueprint = this.blueprints[this.active];
 		const node = blueprint?.nodes.find(candidate => candidate.id === nodeId);
 		const pin = node?.inputs.find(candidate => candidate.id === pinId);
@@ -466,11 +573,12 @@ export class CanvasPanel {
 		// name `size` is not yet a thing that can be read, and offering it would offer a value that
 		// does not exist until the line it is on has finished running.
 		const statement = enclosingStatement(blueprint, node) ?? node;
+		const offered = await this.namesAt(pin.span, namesInScopeAt(blueprint, statement.span.start));
 		this.post({
 			type: 'previews',
 			node: nodeId,
 			pin: pinId,
-			names: namesInScopeAt(blueprint, statement.span.start),
+			names: offered,
 			entries: EXPRESSION_TEMPLATES.map(template => ({
 				id: template.id,
 				label: template.label,
@@ -593,6 +701,39 @@ export class CanvasPanel {
 		// file moved under us, and the redraw on the change event is what puts the canvas right.
 		void applyEdits;
 		return true;
+	}
+
+	/**
+	 * What could be read at a pin. The graph's own names come first and always: they are the ones
+	 * this function made, they are few, and they are right. Behind them come whatever the editor's
+	 * own language features know at that point - imports, fields, anything typed - which is the one
+	 * thing the drawing cannot work out for itself. Asked for rather than built here: the editor is
+	 * already running a language server over this file and a second answer would only disagree.
+	 */
+	private async namesAt(span: SourceSpan | undefined, own: readonly AvailableName[]): Promise<AvailableName[]> {
+		if (!span) {
+			return [...own];
+		}
+		const seen = new Set(own.map(one => one.name));
+		const found = [...own];
+		try {
+			const list = await vscode.commands.executeCommand<vscode.CompletionList>(
+				'vscode.executeCompletionItemProvider', this.document.uri, this.document.positionAt(span.start));
+			for (const item of list?.items ?? []) {
+				if (found.length >= NAMES_OFFERED) {
+					break;
+				}
+				const label = typeof item.label === 'string' ? item.label : item.label.label;
+				if (!WORTH_OFFERING.has(item.kind ?? vscode.CompletionItemKind.Text) || seen.has(label) || !/^[A-Za-z_$][\w$]*$/.test(label)) {
+					continue;
+				}
+				seen.add(label);
+				found.push({ name: label, from: typeof item.detail === 'string' && item.detail ? item.detail : 'from the file' });
+			}
+		} catch {
+			// No language features for this file, or none that answer. The graph's own names stand.
+		}
+		return found;
 	}
 
 	/**
