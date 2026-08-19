@@ -289,11 +289,30 @@
 	order: 1;
 }
 
+/*
+ * NEXUS PATCH: the mark is white line work, and code-icon.svg carries it at 256px because the
+ * welcome page draws it at 148. Left to the browser, averaging that down to the 16px this corner
+ * has washes the strokes out to a peak of 147 of 255 - the same thing that once shipped a dashed
+ * goose in the task bar - so the title bar takes a mark rendered at the size it is drawn at. It
+ * takes it as a mask painted in the title bar's own foreground rather than as an image: white line
+ * work is invisible on a light title bar, and what colour a monochrome mark is belongs to the
+ * theme.
+ */
 .monaco-workbench .part.titlebar > .titlebar-container > .titlebar-left > .window-appicon:not(.codicon) {
-	background-image: url('../../../media/code-icon.svg');
-	background-repeat: no-repeat;
-	background-position: center center;
-	background-size: 16px;
+	background-color: var(--vscode-titleBar-activeForeground);
+	-webkit-mask-image: url('../../../media/code-icon-small.svg');
+	mask-image: url('../../../media/code-icon-small.svg');
+	-webkit-mask-repeat: no-repeat;
+	mask-repeat: no-repeat;
+	-webkit-mask-position: center center;
+	mask-position: center center;
+	-webkit-mask-size: 16px;
+	mask-size: 16px;
+}
+
+/* NEXUS PATCH */
+.monaco-workbench .part.titlebar.inactive > .titlebar-container > .titlebar-left > .window-appicon:not(.codicon) {
+	background-color: var(--vscode-titleBar-inactiveForeground);
 }
 
 .monaco-workbench .part.titlebar > .titlebar-container > .titlebar-left > .window-appicon.codicon {
