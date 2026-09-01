@@ -27,8 +27,7 @@
 // It is also the only shape that works at all on a small local model, where the whole window is
 // smaller than a large server's tool list.
 
-import { ToolDefinition } from './toolWire';
-import { toOpenAiTools } from './toolWire';
+import { toOpenAiTools, ToolDefinition } from './toolWire';
 
 /**
  * Roughly how many tokens a piece of text costs.

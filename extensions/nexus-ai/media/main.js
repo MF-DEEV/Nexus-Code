@@ -81,6 +81,9 @@
 		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
 		bug: 'M4.6 5.4a2.4 2.4 0 0 1 4.8 0v2.8a2.4 2.4 0 0 1-4.8 0zM4.6 6.6H2.4M9.4 6.6h2.2M4.6 8.8H2.6M9.4 8.8h2M5.4 4.4L4.4 3.2M8.6 4.4l1-1.2',
 		file: 'M3.4 1.9h4.3l3 3v7.2H3.4zM7.6 1.9v3.1h3',
+		// A tool the assistant reached for. A plug rather than a spanner: what this means is that
+		// something outside the editor was asked, not that something was repaired.
+		tools: 'M5.2 2.2v3.1M8.8 2.2v3.1M3.6 5.3h6.8v2.1a3.4 3.4 0 0 1-3.4 3.4 3.4 3.4 0 0 1-3.4-3.4zM7 10.8v1.4',
 	};
 
 	/** Shapes that mean the thing itself are filled, as in the Blueprint's entry and throw glyphs. */
@@ -426,6 +429,121 @@
 		return card;
 	}
 
+	/**
+	 * One tool call, from the question to the answer.
+	 *
+	 * The arguments are shown in full and never behind a disclosure while the decision is pending.
+	 * That is the whole point of the card: the protocol says a client should show a tool's inputs
+	 * before it runs, and a truncated argument is exactly how a path somebody slipped into a
+	 * description gets approved. Long ones scroll; they are not shortened.
+	 */
+	function toolCard(call) {
+		const card = document.createElement('div');
+		card.className = `block-tool is-${call.state}`;
+		card.dataset.call = call.id;
+
+		const head = document.createElement('div');
+		head.className = 'tool-head';
+		head.append(glyph('tools'), text('tool-name', call.tool || call.name));
+		if (call.serverName) {
+			head.append(text('tool-server', call.serverName));
+		}
+		head.append(text('tool-state', toolWord(call.state)));
+		card.append(head);
+
+		if (call.state === 'awaiting' || call.state === 'running') {
+			const args = document.createElement('pre');
+			args.className = 'tool-args';
+			args.textContent = call.inputText || '{}';
+			card.append(args);
+		}
+
+		if (call.rug) {
+			const band = document.createElement('div');
+			band.className = 'tool-rug';
+			band.append(glyph('close'), document.createTextNode(`This tool is not what you allowed: ${call.rug}`));
+			card.append(band);
+		}
+
+		card.append(toolFoot(call));
+		return card;
+	}
+
+	function toolWord(state) {
+		return {
+			awaiting: 'waiting for you',
+			running: 'running',
+			done: 'answered',
+			failed: 'failed',
+			denied: 'not allowed',
+			cancelled: 'stopped',
+			stale: 'out of date',
+		}[state] || state;
+	}
+
+	/** What is left to decide about this call, or what came of it. */
+	function toolFoot(call) {
+		const foot = document.createElement('div');
+		foot.className = 'tool-foot';
+
+		if (call.state === 'awaiting') {
+			const allow = document.createElement('button');
+			allow.className = 'filled';
+			allow.type = 'button';
+			allow.textContent = 'Allow';
+			allow.dataset.tool = 'allow';
+			const always = document.createElement('button');
+			always.className = 'ghost';
+			always.type = 'button';
+			always.textContent = 'Always allow';
+			always.dataset.tool = 'always';
+			const deny = document.createElement('button');
+			deny.className = 'ghost';
+			deny.type = 'button';
+			deny.textContent = 'Deny';
+			deny.dataset.tool = 'deny';
+			foot.append(allow, always, deny);
+			if (call.because) {
+				foot.append(text('tool-why', call.because));
+			}
+			return foot;
+		}
+
+		if (call.state === 'running') {
+			foot.append(text('tool-why', call.because || 'Working...'));
+			return foot;
+		}
+
+		foot.append(glyph(call.state === 'done' ? 'check' : 'close', 'tool-mark'), text('tool-said', toolWord(call.state)));
+		if (call.because) {
+			foot.append(text('tool-why', call.because));
+		}
+		// What the tool said, and - where they differ - what the model was actually given. A reader
+		// debugging a wrong answer must not be reading text the model never had.
+		if (call.output) {
+			const details = document.createElement('details');
+			details.className = 'tool-result';
+			const summary = document.createElement('summary');
+			summary.textContent = call.because || 'What it said';
+			const body = document.createElement('pre');
+			body.className = 'tool-output';
+			body.textContent = call.output;
+			details.append(summary, body);
+			foot.append(details);
+		}
+		return foot;
+	}
+
+	/** The calls an answer made, drawn under it in the order they happened. */
+	function toolStrip(calls) {
+		const strip = document.createElement('div');
+		strip.className = 'tool-strip';
+		for (const call of calls) {
+			strip.append(toolCard(call));
+		}
+		return strip;
+	}
+
 	/** The sign in a gutter of its own, so the code keeps the indentation it has in the file. */
 	function diffLine(kind, line) {
 		const row = document.createElement('span');
@@ -685,6 +803,9 @@
 				body.appendChild(quietLine('Stopped before it said anything.'));
 			} else if (!entry.text && entry.done) {
 				body.appendChild(quietLine('The model returned nothing.'));
+			}
+			if (entry.calls && entry.calls.length) {
+				element.appendChild(toolStrip(entry.calls));
 			}
 			// A reply still arriving has nothing worth copying and nothing to say about itself yet.
 			if (entry.text || entry.error || entry.done) {
@@ -1266,6 +1387,25 @@
 		});
 	});
 
+	// Allow, Always allow and Deny, delegated for the same reason the edit buttons are: a card is
+	// redrawn every time its state changes.
+	transcript.addEventListener('click', event => {
+		const target = event.target;
+		const button = target instanceof HTMLElement ? target.closest('[data-tool]') : null;
+		if (!(button instanceof HTMLElement)) {
+			return;
+		}
+		const card = button.closest('.block-tool');
+		if (!(card instanceof HTMLElement)) {
+			return;
+		}
+		for (const one of card.querySelectorAll('button')) {
+			/** @type {HTMLButtonElement} */ (one).disabled = true;
+		}
+		card.classList.add('is-busy');
+		vscode.postMessage({ type: 'toolDecision', call: card.dataset.call, decision: button.dataset.tool });
+	});
+
 	function openPicker() {
 		picker.hidden = false;
 		modelButton.setAttribute('aria-expanded', 'true');
@@ -1640,6 +1780,33 @@
 				break;
 			}
 
+			case 'tool': {
+				const entry = messages[message.index];
+				if (!entry) {
+					break;
+				}
+				const calls = (entry.calls || []).filter(one => one.id !== message.call.id);
+				entry.calls = [...calls, message.call];
+				const host = transcript.querySelector(`.message[data-index="${message.index}"]`);
+				if (host instanceof HTMLElement) {
+					const strip = host.querySelector('.tool-strip');
+					const drawn = toolStrip(entry.calls);
+					if (strip) {
+						strip.replaceWith(drawn);
+					} else {
+						const before = host.querySelector('.message-foot');
+						host.insertBefore(drawn, before);
+					}
+				}
+				if (message.call.state === 'awaiting') {
+					// Said once, when it happens. The transcript itself is not a live region: a
+					// streaming reply is redrawn many times a second and would be read out each time.
+					announce(`${message.call.tool || message.call.name} is waiting for you to allow it`);
+				}
+				save();
+				break;
+			}
+
 			case 'restore': {
 				// This view was just built - which happens every time the sidebar shows it again -
 				// and the extension is telling it what the conversation actually is. That is the
@@ -1655,6 +1822,7 @@
 					error: turn.error,
 					edits: turn.edits,
 					steps: turn.steps,
+					calls: turn.calls,
 				}));
 				modes = message.modes || modes;
 				if (typeof message.expandThoughts === 'boolean') {

@@ -95,6 +95,51 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 			matches(read(STATE), /case '(\w+)':/g).filter(one => one !== 'unknown'));
 	});
 
+	// The panel and the extension are one compilation and one file each, but the messages between
+	// them are strings on both sides. A name typed differently in one place is a button that does
+	// nothing at all, silently.
+	test('the messages the panel sends are the messages the extension handles', () => {
+		const view = read('extensions/nexus-ai/src/chatViewProvider.ts');
+		const panel = read('extensions/nexus-ai/media/main.js');
+
+		assert.deepStrictEqual({
+			sentByThePanel: matches(panel, /postMessage\(\{ type: '(tool\w*)'/g),
+			sentByTheExtension: matches(view, /this\.post\(\{ type: '(tool)'/g),
+		}, {
+			sentByThePanel: matches(view, /case '(toolDecision)':/g),
+			sentByTheExtension: matches(panel, /case '(tool)': \{/g),
+		});
+	});
+
+	test('the panel draws every state a call can be in', () => {
+		const panel = read('extensions/nexus-ai/media/main.js');
+		const states = matches(read('extensions/nexus-ai/src/pure/toolTurns.ts'), /'(awaiting|running|done|failed|denied|cancelled|stale)'/g);
+
+		assert.strictEqual(states.length, 7);
+		assert.deepStrictEqual(states.filter(one => !new RegExp(`\\b${one}:`).test(panel)), []);
+	});
+
+	test('every mcp setting the extension reads is declared, and every declared one is read', () => {
+		const manifest: { contributes: { configuration: { properties: Record<string, unknown> } } } = JSON.parse(read('extensions/nexus-ai/package.json'));
+		const declared = Object.keys(manifest.contributes.configuration.properties)
+			.filter(one => one.startsWith('nexusAi.mcp.'))
+			.map(one => one.slice('nexusAi.mcp.'.length))
+			.sort();
+		const runtime = read('extensions/nexus-ai/src/toolRuntime.ts');
+		const read_ = matches(runtime, /config\.get<[^>]+>\('([\w.]+)'/g);
+
+		assert.deepStrictEqual(read_, declared);
+	});
+
+	// The card exists to show what a tool is about to be given. Behind a disclosure it shows nothing.
+	test('the arguments are drawn in full while the decision is pending', () => {
+		const panel = read('extensions/nexus-ai/media/main.js');
+		const card = panel.slice(panel.indexOf('function toolCard('), panel.indexOf('function toolWord('));
+
+		assert.ok(/args\.textContent = call\.inputText/.test(card), 'the arguments are not drawn from the call');
+		assert.ok(!/details/.test(card), 'the arguments were put behind a disclosure');
+	});
+
 	// These four drive the approval policy. A typo would make everything look harmless.
 	test('the hints the panel reads are the hints the protocol defines', () => {
 		const protocol = read('src/vs/platform/mcp/common/modelContextProtocol.ts');

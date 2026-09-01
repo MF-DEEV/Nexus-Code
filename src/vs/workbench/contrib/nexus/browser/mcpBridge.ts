@@ -151,10 +151,15 @@ export function contentOf(block: MCP.ContentBlock): INexusMcpContent {
 				mimeType: block.mimeType ?? '',
 			};
 		case 'resource': {
-			const resource = block.resource;
-			const text = 'text' in resource ? resource.text : '';
-			const data = 'blob' in resource ? resource.blob : '';
-			return { ...EMPTY_CONTENT, type: 'resource', uri: resource.uri, mimeType: resource.mimeType ?? '', text, data };
+			const resource = block.resource as MCP.TextResourceContents & MCP.BlobResourceContents;
+			return {
+				...EMPTY_CONTENT,
+				type: 'resource',
+				uri: resource.uri,
+				mimeType: resource.mimeType ?? '',
+				text: resource.text ?? '',
+				data: resource.blob ?? '',
+			};
 		}
 		default:
 			return { ...EMPTY_CONTENT, type: 'text', text: JSON.stringify(block) };

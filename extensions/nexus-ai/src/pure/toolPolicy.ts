@@ -122,13 +122,13 @@ export function argumentsFit(schema: Record<string, unknown> | undefined, input:
 		: undefined;
 	const required = Array.isArray(schema.required) ? schema.required as string[] : [];
 	for (const key of required) {
-		if (!(key in input)) {
+		if (input[key] === undefined) {
 			return false;
 		}
 	}
 	if (properties && schema.additionalProperties === false) {
 		for (const key of Object.keys(input)) {
-			if (!(key in properties)) {
+			if (properties[key] === undefined) {
 				return false;
 			}
 		}

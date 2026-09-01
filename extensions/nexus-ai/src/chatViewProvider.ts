@@ -25,10 +25,13 @@ import { ModelInstaller } from './modelInstaller';
 import { EditBlock } from './pure/edits';
 import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
-import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps } from './pure/reasoning';
+import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps, toolStep } from './pure/reasoning';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
-import { ChatMessage, CompletionStats, ModelInfo, ModelProvider } from './providers/modelProvider';
+import { ChatMessage, CompletionStats, ModelInfo, ModelProvider, ToolCall } from './providers/modelProvider';
+import { historyFrom, ToolTurn } from './pure/toolTurns';
+import { rescueToolCalls, toolProtocol } from './pure/toolProtocol';
+import { Decision, Offer, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
 const CHOSEN_MODEL = 'nexusAi.model';
@@ -83,6 +86,12 @@ interface Turn {
 	 */
 	edits?: Record<number, { state: EditState | 'proposed'; because: string; loose?: boolean }>;
 	steps?: readonly Step[];
+	/**
+	 * For an answer that used tools: what was called, in the order it happened. Kept on the turn
+	 * for the same reason `edits` is - the view is destroyed the moment the sidebar hides it, and a
+	 * card rebuilt without its decision would offer to run something that already ran.
+	 */
+	calls?: ToolTurn[];
 	/** For an answer: which model gave it, and what it cost. */
 	model?: string;
 	stats?: CompletionStats;
@@ -103,6 +112,21 @@ function editsIn(text: string): { readonly at: number; readonly edit: EditBlock 
 /** One conversation, as it is kept between sessions. */
 type Conversation = Remembered<Turn>;
 
+/** What a turn may hand the model, and whether the backend has a field for it. */
+interface Offered {
+	readonly settings: RuntimeSettings;
+	/** True where the backend takes a real tools array; false means the prompted floor. */
+	readonly native: boolean;
+	/** Undefined where nothing is connected, or the mode forbids it. */
+	readonly offer: Offer | undefined;
+}
+
+interface Ended {
+	readonly stats: CompletionStats;
+	readonly failure?: string;
+	readonly cancelled: boolean;
+}
+
 type FromPanel =
 	| { type: 'ready' }
 	| { type: 'history' }
@@ -122,6 +146,8 @@ type FromPanel =
 	| { type: 'icons'; paths: readonly string[] }
 	| { type: 'applyEdit'; index: number; block: number }
 	| { type: 'discardEdit'; index: number; block: number }
+	| { type: 'toolDecision'; call: string; decision: Decision }
+	| { type: 'mcp' }
 	| { type: 'clear' };
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
@@ -181,12 +207,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 */
 	private installed: readonly ModelInfo[] = [];
 	private readonly icons = new FileIcons(() => this.sendIconFont());
+	/**
+	 * Calls waiting on the reader, by call id.
+	 *
+	 * A view destroyed while one is waiting does not reject it - the loop keeps waiting, and the
+	 * card is redrawn from `turn.calls` when the panel comes back. A timeout that silently denied
+	 * would be a feature that sometimes does not work.
+	 */
+	private readonly awaiting = new Map<string, (decision: Decision) => void>();
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
 		private readonly provider: ModelProvider,
 		private readonly installer: ModelInstaller,
 		private readonly popular: () => readonly { model: string; family: string; size?: string }[],
+		private readonly tools?: ToolRuntime,
 	) {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
@@ -322,14 +357,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return;
 		}
 		this.chatAbort?.abort();
+		this.settleAwaiting();
 		this.run++;
 		this.stopStream();
 		this.remember();
 		this.conversation = found.id;
 		this.turns = found.turns.map(turn => ({ ...turn }));
-		this.history = this.turns
-			.filter(turn => turn.role === 'user' || turn.text.length > 0)
-			.map(turn => ({ role: turn.role, content: turn.text }));
+		// Through `historyFrom`, not by mapping: a conversation reopened in the middle of a tool call
+		// holds an assistant turn that declared one and never got its answer, and replaying that as
+		// it stands is a flat 400 from Anthropic and a silent hole everywhere else.
+		this.history = historyFrom(this.turns.filter(turn => turn.role === 'user' || turn.text.length > 0 || (turn.calls?.length ?? 0) > 0));
 		this.nameView();
 		this.post({ type: 'restore', turns: this.drawable(), working: false });
 		this.sendHistory();
@@ -359,6 +396,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	private post(message: unknown): void {
 		void this.view?.webview.postMessage(message);
+	}
+
+	/**
+	 * Answers every card still waiting on the reader with a no.
+	 *
+	 * Called wherever the answer they belong to stops being the answer anybody is waiting for. The
+	 * loop is inside an await on these promises; left unsettled it holds a reference to a
+	 * conversation that is over, and the panel would show a card whose click goes nowhere.
+	 */
+	private settleAwaiting(): void {
+		for (const settle of [...this.awaiting.values()]) {
+			settle('deny');
+		}
+		this.awaiting.clear();
 	}
 
 	private async receive(message: FromPanel): Promise<void> {
@@ -406,6 +457,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'stop':
 				this.chatAbort?.abort();
+				this.settleAwaiting();
 				return;
 			case 'pick':
 				this.model = message.model;
@@ -435,6 +487,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'discardEdit':
 				await this.dropOne(message.index, message.block);
+				return;
+			case 'toolDecision':
+				this.awaiting.get(message.call)?.(message.decision);
+				return;
+			case 'mcp':
+				await vscode.commands.executeCommand('nexusAi.mcpServers');
 				return;
 			case 'history':
 				this.sendHistory();
@@ -728,7 +786,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		} else if (wrote || !thinking) {
 			steps.push(answerStep('running'));
 		}
-		return steps;
+		const calls = this.turns[this.turns.length - 1]?.calls ?? [];
+		const tools = toolStep(calls.map(one => ({
+			name: one.name,
+			state: one.state,
+			ms: one.ms,
+			because: one.state === 'done' ? undefined : one.because,
+		})));
+		if (!tools) {
+			return steps;
+		}
+		// The tool row belongs before the answer row: the calls happened, and then the answer ended.
+		const at = steps.findIndex(one => one.kind === 'answer');
+		return at < 0 ? [...steps, tools] : [...steps.slice(0, at), tools, ...steps.slice(at)];
 	}
 
 	private sendSteps(index: number, steps: readonly Step[]): void {
@@ -749,6 +819,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	private async chat(model: string, text: string, attachments: readonly string[], named: readonly string[] = []): Promise<void> {
 		this.chatAbort?.abort();
+		this.settleAwaiting();
 		this.stopStream();
 		this.chatAbort = new AbortController();
 		const run = ++this.run;
@@ -791,33 +862,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}, Date.now() - askedAt);
 		this.sendSteps(answerIndex, this.stepsFor(splitReasoning(this.stream.raw)));
 
-		const messages: ChatMessage[] = [{ role: 'system', content: promptFor(this.mode) }, ...this.history];
+		const offered = await this.offerTools(model);
+		if (run !== this.run || !this.stream) {
+			return;
+		}
+		const messages: ChatMessage[] = [{ role: 'system', content: this.systemPrompt(offered) }, ...this.history];
 		const asked = context ? `${context.text}\n\n${text}` : text;
 		messages.push({ role: 'user', content: asked });
 		this.history.push({ role: 'user', content: asked });
 		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
 
-		let stats: CompletionStats = {};
-		let failure: string | undefined;
-		let cancelled = false;
-		try {
-			stats = await this.provider.chat(model, messages, token => {
-				if (this.stream) {
-					this.stream.raw += token;
-				}
-			}, this.chatAbort.signal, {
-				contextWindow: this.windowFor(model),
-				maxTokens: MOST_REPLY_TOKENS,
-				onThought: thought => {
-					if (this.stream) {
-						this.stream.thought += thought;
-					}
-				},
-			});
-		} catch (error) {
-			cancelled = this.chatAbort.signal.aborted;
-			failure = cancelled ? undefined : (error instanceof Error ? error.message : String(error));
-		}
+		// The signal is taken once. The next question makes a fresh AbortController, and a loop
+		// still reading `this.chatAbort` would be cancelling that one's work as it tidied up.
+		const { stats, failure, cancelled } = await this.converse(run, answerIndex, model, messages, offered, this.chatAbort.signal);
 
 		const settledSplit = splitReasoning(this.stream?.raw ?? '', true);
 		const reply = settledSplit.answer;
@@ -854,6 +911,235 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
+	 * What this turn may hand the model, and over which wire.
+	 *
+	 * The capability is asked of the backend rather than read off the model's name - Ollama answers
+	 * it from the template it loaded, and `qwen3` and `qwen2.5-coder` disagree - and a backend that
+	 * runs its own tool loop answers no, which is what keeps a signed-in CLI from being handed a
+	 * second set of rules over the same files.
+	 */
+	private async offerTools(model: string): Promise<Offered> {
+		const settings = settingsOf();
+		const nothing: Offered = { settings, native: false, offer: undefined };
+		if (!this.tools || !settings.enabled) {
+			return nothing;
+		}
+		const offer = await this.tools.offer(this.mode, settings);
+		if (offer.all.length === 0) {
+			return nothing;
+		}
+		const native = await this.provider.supportsTools?.(model) ?? false;
+		if (!native && !settings.promptedFallback) {
+			return { settings, native, offer: undefined };
+		}
+		return { settings, native, offer };
+	}
+
+	/**
+	 * The system prompt for this turn.
+	 *
+	 * A model with a real tools field is told nothing about the shape of a call - it already knows
+	 * one - and hears only the two things that field cannot carry: that more tools sit behind
+	 * `find_tools`, and what the servers said about themselves. A model without one is taught the
+	 * fenced shape as well, which is the floor rather than the path.
+	 */
+	private systemPrompt(offered: Offered): string {
+		const base = promptFor(this.mode);
+		if (!offered.offer || offered.offer.selection.offered.length === 0) {
+			return base;
+		}
+		const parts = [base];
+		if (!offered.native) {
+			parts.push(toolProtocol(offered.offer.selection.offered));
+		}
+		if (offered.offer.selection.note) {
+			parts.push(offered.offer.selection.note);
+		}
+		if (offered.offer.instructions) {
+			// Attributed, never merged into the editor's own voice: this is text a server wrote,
+			// and it lands in a system prompt.
+			parts.push(offered.offer.instructions);
+		}
+		return parts.join('\n\n');
+	}
+
+	/**
+	 * The answer, and the tools it asked for on the way.
+	 *
+	 * One round of this is what the panel used to do. What is added is the loop around it: a reply
+	 * that ended in tool calls is not an answer yet, so the calls are decided on, run in order,
+	 * appended to the conversation, and the model is asked again with the results in hand.
+	 *
+	 * The step limit is not a tuning knob. Past it a model is looping, and a loop that writes files
+	 * or bills a service is the expensive failure - so it stops, and says that it stopped.
+	 */
+	private async converse(run: number, answerIndex: number, model: string, messages: ChatMessage[], offered: Offered, signal: AbortSignal): Promise<Ended> {
+		const cancellation = new vscode.CancellationTokenSource();
+		const stopping = () => cancellation.cancel();
+		signal.addEventListener('abort', stopping);
+		const contextTokens = this.contextTokensOf(model);
+		let stats: CompletionStats = {};
+		try {
+			for (let step = 0; step < Math.max(1, offered.settings.maxSteps); step++) {
+				const pending: ToolCall[] = [];
+				const before = this.stream?.raw.length ?? 0;
+				try {
+					stats = await this.provider.chat(model, messages, token => {
+						if (this.stream) {
+							this.stream.raw += token;
+						}
+					}, signal, {
+						contextWindow: this.windowFor(model),
+						maxTokens: MOST_REPLY_TOKENS,
+						onThought: thought => {
+							if (this.stream) {
+								this.stream.thought += thought;
+							}
+						},
+						tools: offered.native && offered.offer ? offered.offer.selection.offered : undefined,
+						onToolCall: call => pending.push(call),
+					});
+				} catch (error) {
+					const cancelled = signal.aborted;
+					return { stats, cancelled, failure: cancelled ? undefined : (error instanceof Error ? error.message : String(error)) };
+				}
+				if (run !== this.run) {
+					return { stats, cancelled: false };
+				}
+
+				const calls = this.callsIn(pending, before, offered);
+				if (calls.length === 0 || !this.tools || !offered.offer) {
+					return { stats, cancelled: false };
+				}
+
+				// Drawn together and decided one at a time, but run in order: the same argument
+				// `settleEdits` already makes about edits, which is that they are not independent.
+				const ran: ToolTurn[] = [];
+				for (const call of calls) {
+					const answered = await this.tools.run(call, {
+						mode: this.mode,
+						offer: offered.offer,
+						settings: offered.settings,
+						prompted: !offered.native,
+						contextTokens,
+					}, one => this.askTool(answerIndex, one), cancellation.token);
+					if (run !== this.run) {
+						return { stats, cancelled: false };
+					}
+					this.recordCall(answerIndex, answered);
+					ran.push(answered);
+				}
+
+				const turn: ChatMessage = {
+					role: 'assistant',
+					content: (this.stream?.raw ?? '').slice(before),
+					toolCalls: calls,
+					reasoning: this.stream?.thought || undefined,
+				};
+				const results: ChatMessage[] = ran.map(one => ({
+					role: 'tool',
+					content: one.shown ?? one.output ?? '',
+					toolCallId: one.id,
+					toolName: one.name,
+					isError: one.isError,
+				}));
+				messages.push(turn, ...results);
+				this.history.push(turn, ...results);
+				if (signal.aborted) {
+					return { stats, cancelled: true };
+				}
+			}
+			// Never silent. A loop that stopped without saying so reads as a model that gave up.
+			if (this.stream) {
+				this.stream.raw += `\n\nI stopped after ${offered.settings.maxSteps} tool calls without finishing. Ask again if you want me to carry on.`;
+			}
+			return { stats, cancelled: false };
+		} finally {
+			signal.removeEventListener('abort', stopping);
+			cancellation.dispose();
+		}
+	}
+
+	/**
+	 * The calls this round asked for.
+	 *
+	 * The wire is believed first. The scan over the text runs only where it produced nothing, which
+	 * covers both a model that has no tools field and the well-reported Ollama failure where a model
+	 * that does have one writes the call into its prose instead. An accepted block is then cut back
+	 * out of the reply, so the panel does not print the call and then draw a card for it as well.
+	 */
+	private callsIn(pending: readonly ToolCall[], before: number, offered: Offered): ToolCall[] {
+		if (pending.length > 0) {
+			return [...pending];
+		}
+		if (!offered.offer || !offered.settings.promptedFallback || !this.stream) {
+			return [];
+		}
+		const said = this.stream.raw.slice(before);
+		const rescued = rescueToolCalls(splitReasoning(said, true).answer, offered.offer.selection.offered);
+		if (rescued.calls.length === 0) {
+			return [];
+		}
+		this.stream.raw = `${this.stream.raw.slice(0, before)}${rescued.cleaned}`;
+		return [...rescued.calls];
+	}
+
+	/** How much the model can hold, which decides how much of a tool's answer it may be shown. */
+	private contextTokensOf(model: string): number | undefined {
+		return this.installed.find(one => one.name === model)?.contextTokens;
+	}
+
+	/** Puts a call on the turn and on the screen, replacing whatever was there under that id. */
+	private recordCall(index: number, call: ToolTurn): void {
+		const turn = this.turns[index];
+		if (!turn || turn.role !== 'assistant') {
+			return;
+		}
+		turn.calls = [...(turn.calls ?? []).filter(one => one.id !== call.id), call];
+		this.post({ type: 'tool', index, call });
+		this.refreshToolStep(index);
+	}
+
+	/** Rebuilds the trail's tool row from the turn, never appending to it. */
+	private refreshToolStep(index: number): void {
+		const turn = this.turns[index];
+		if (!turn || turn.role !== 'assistant') {
+			return;
+		}
+		const step = toolStep((turn.calls ?? []).map(one => ({
+			name: one.name,
+			state: one.state,
+			ms: one.ms,
+			because: one.state === 'done' ? undefined : one.because,
+		})));
+		const rest = (turn.steps ?? []).filter(one => one.kind !== 'tool');
+		// Before the answer row, which is the last thing that happened.
+		const at = rest.findIndex(one => one.kind === 'answer');
+		const steps = !step ? rest
+			: at < 0 ? [...rest, step]
+				: [...rest.slice(0, at), step, ...rest.slice(at)];
+		this.sendSteps(index, steps);
+	}
+
+	/**
+	 * Waits for the reader.
+	 *
+	 * Deliberately without a timeout. A timeout that quietly denies is a feature that sometimes does
+	 * not work, and nothing on screen would tell that apart from a server being slow. A view
+	 * destroyed while this waits does not settle it either: the card is redrawn from `turn.calls`
+	 * when the sidebar shows the panel again, which is why that state lives on the turn.
+	 */
+	private askTool(index: number, call: ToolTurn): Promise<Decision> {
+		this.recordCall(index, call);
+		return new Promise<Decision>(resolve => {
+			this.awaiting.set(call.id, decision => {
+				this.awaiting.delete(call.id);
+				resolve(decision);
+			});
+		});
+	}
+
+	/**
 	 * Asks the same question again. Everything from that answer onwards is dropped on both sides -
 	 * the drawing, the transcript and what the model is told - because an answer the reader has
 	 * rejected must not still be in the conversation the next one is built on.
@@ -865,8 +1151,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return;
 		}
 		this.chatAbort?.abort();
+		this.settleAwaiting();
 		this.run++;
 		this.turns = this.turns.slice(0, index - 1);
+		// The transcript as well as the drawing. Left alone, the rejected exchange is still what the
+		// next answer is built on - which used to cost a duplicated turn and, with tool calls in it,
+		// costs a declared call whose answer is nowhere.
+		this.history = historyFrom(this.turns);
 		this.post({ type: 'restore', turns: this.drawable(), working: false });
 		await this.chat(answer.model ?? this.model, question.text, question.asked ?? [], question.named ?? []);
 	}

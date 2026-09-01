@@ -100,7 +100,7 @@ suite('Nexus AI - tools over the three wires', () => {
 	test('a turn with no tools carries no tools field at all, since an empty one changes the answer', async () => {
 		const { fetch, asked } = answering('{"done":true}\n');
 		await new OllamaProvider(() => UNROUTABLE, fetch).chat('m', [{ role: 'user', content: 'hi' }], () => { }, new AbortController().signal, { tools: [] });
-		assert.strictEqual('tools' in asked[0].body, false);
+		assert.strictEqual(asked[0].body.tools, undefined);
 	});
 
 	test('Ollama is sent a result by name and never an id, which its wire does not have', async () => {
