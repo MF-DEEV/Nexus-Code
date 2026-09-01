@@ -89,6 +89,148 @@ suite('Nexus AI - Ollama provider', () => {
 		})();
 	});
 
+	/**
+	 * The request shape, pinned.
+	 *
+	 * `/api/generate` rather than `/api/chat`, both halves of the file as their own fields rather
+	 * than markers written by hand, and the knobs where Ollama expects them. The two halves are the
+	 * part worth pinning: Ollama decides between filling a hole and holding a conversation by
+	 * testing whether both are non-empty, so an empty one silently turns a code completion into a
+	 * chat answer. Measured against a real model, an empty suffix returned a JSON object describing
+	 * the function instead of the code to go in it - and a cursor at the end of a file is the
+	 * ordinary way to arrive there.
+	 */
+	test('filling a hole asks /api/generate, and neither half is ever empty', () => {
+		const cases: Record<string, unknown> = {};
+		const run = async (label: string, prefix: string, suffix: string) => {
+			const { fetch, requests } = recordingFetch([ndjsonResponse(['{"response":"x","done":true}\n'])]);
+			await new OllamaProvider(UNROUTABLE, fetch).infill('m', prefix, suffix, () => { }, new AbortController().signal, {
+				maxTokens: 128, contextWindow: 4096, temperature: 0.1, topP: 0.9, keepAlive: '30m', stop: ['<|fim_pad|>'],
+			});
+			cases[label] = { url: requests[0].url, body: requests[0].body };
+		};
+
+		return (async () => {
+			await run('both halves', 'before', 'after');
+			await run('cursor at the end of the file', 'before', '');
+			await run('cursor at the start of the file', '', 'after');
+
+			assert.deepStrictEqual(cases, {
+				'both halves': {
+					url: 'http://127.0.0.1:1/api/generate',
+					body: {
+						model: 'm', prompt: 'before', suffix: 'after', stream: true, keep_alive: '30m',
+						options: { temperature: 0.1, num_predict: 128, num_ctx: 4096, top_p: 0.9, stop: ['<|fim_pad|>'] },
+					},
+				},
+				'cursor at the end of the file': {
+					url: 'http://127.0.0.1:1/api/generate',
+					body: {
+						model: 'm', prompt: 'before', suffix: '\n', stream: true, keep_alive: '30m',
+						options: { temperature: 0.1, num_predict: 128, num_ctx: 4096, top_p: 0.9, stop: ['<|fim_pad|>'] },
+					},
+				},
+				'cursor at the start of the file': {
+					url: 'http://127.0.0.1:1/api/generate',
+					body: {
+						model: 'm', prompt: '\n', suffix: 'after', stream: true, keep_alive: '30m',
+						options: { temperature: 0.1, num_predict: 128, num_ctx: 4096, top_p: 0.9, stop: ['<|fim_pad|>'] },
+					},
+				},
+			});
+		})();
+	});
+
+	test('what the model writes arrives a piece at a time, and the measurements come back with it', async () => {
+		const { fetch } = recordingFetch([ndjsonResponse([
+			'{"response":"return "}\n{"response":"1;"}\n',
+			'{"done":true,"done_reason":"stop","prompt_eval_count":1200,"eval_count":4,"eval_duration":8000000,"total_duration":300000000}\n',
+		])]);
+		const written: string[] = [];
+		const stats = await new OllamaProvider(UNROUTABLE, fetch)
+			.infill('m', 'a', 'b', token => written.push(token), new AbortController().signal);
+		assert.deepStrictEqual({ written, stats }, {
+			written: ['return ', '1;'],
+			stats: { promptTokens: 1200, replyTokens: 4, replyMs: 8, totalMs: 300, loadMs: undefined },
+		});
+	});
+
+	test('a stream stopped part way through keeps what had already arrived', async () => {
+		const abort = new AbortController();
+		const { fetch } = recordingFetch([abortAwareResponse(
+			['{"response":"one"}\n', '{"response":"two"}\n', '{"response":"three"}\n'], abort.signal)]);
+		const written: string[] = [];
+		await assert.rejects(new OllamaProvider(UNROUTABLE, fetch).infill('m', 'a', 'b', token => {
+			written.push(token);
+			if (written.length === 2) { abort.abort(); }
+		}, abort.signal));
+		assert.ok(written.length >= 2 && written[0] === 'one', 'what had arrived before the abort is kept');
+	});
+
+	/**
+	 * Capability is asked of the server once per model and remembered. It sits on the path a
+	 * keystroke takes, so asking again per character would be a request per character.
+	 */
+	test('whether a model can fill a hole is asked once and remembered', async () => {
+		const { fetch, requests } = recordingFetch([
+			new Response(JSON.stringify({ capabilities: ['completion', 'insert'], model_info: { 'qwen2.context_length': 32768 } }), { status: 200 }),
+		]);
+		const provider = new OllamaProvider(UNROUTABLE, fetch);
+		const answers = [await provider.canInfill('m'), await provider.canInfill('m'), await provider.contextLimit('m')];
+		assert.deepStrictEqual({ answers, calls: requests.length, url: requests[0].url, body: requests[0].body }, {
+			answers: [true, true, 32768],
+			calls: 1,
+			url: 'http://127.0.0.1:1/api/show',
+			body: { model: 'm' },
+		});
+	});
+
+	test('a server that will not answer means the model cannot fill holes, rather than an error', async () => {
+		const { fetch } = recordingFetch([new Response('nope', { status: 500 })]);
+		const provider = new OllamaProvider(UNROUTABLE, fetch);
+		assert.strictEqual(await provider.canInfill('m'), false);
+		assert.strictEqual(await provider.contextLimit('m'), undefined);
+	});
+
+	/**
+	 * A server that could not be reached has not said a model cannot fill holes - it has said
+	 * nothing. Remembering that as "no" would leave every model on the machine marked incapable for
+	 * the rest of the session, so restarting Ollama would not bring completions back and there would
+	 * be nothing on screen explaining why. Found by stopping Ollama under a running editor.
+	 */
+	test('a server that could not be reached is asked again, unlike one that answered', async () => {
+		const unreachable = (async () => { throw new Error('connect ECONNREFUSED'); }) as unknown as typeof fetch;
+		let calls = 0;
+		const recovering = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+			calls++;
+			void input; void init;
+			return new Response(JSON.stringify({ capabilities: ['insert'] }), { status: 200 });
+		}) as typeof fetch;
+
+		const down = new OllamaProvider(UNROUTABLE, unreachable);
+		assert.strictEqual(await down.canInfill('m'), false);
+
+		const up = new OllamaProvider(UNROUTABLE, recovering);
+		assert.strictEqual(await up.canInfill('m'), true);
+		assert.strictEqual(await up.canInfill('m'), true);
+		assert.strictEqual(calls, 1, 'an answer is remembered');
+
+		// A model the server does not have is a real answer, and is remembered as one.
+		let missing = 0;
+		const notFound = (async () => { missing++; return new Response('not found', { status: 404 }); }) as typeof fetch;
+		const provider = new OllamaProvider(UNROUTABLE, notFound);
+		assert.strictEqual(await provider.canInfill('gone'), false);
+		assert.strictEqual(await provider.canInfill('gone'), false);
+		assert.strictEqual(missing, 1, 'a refusal is an answer and is remembered');
+	});
+
+	test('a refusal from the server is carried up with what it said', async () => {
+		const { fetch } = recordingFetch([new Response(JSON.stringify({ error: 'model "m" does not support insert' }), { status: 400 })]);
+		await assert.rejects(
+			new OllamaProvider(UNROUTABLE, fetch).infill('m', 'a', 'b', () => { }, new AbortController().signal),
+			/does not support insert/);
+	});
+
 	test('a failure carries the server explanation, not just a status code', async () => {
 		const { fetch } = recordingFetch([new Response(JSON.stringify({ error: 'invalid format: "true"' }), { status: 500 })]);
 		const provider = new OllamaProvider(UNROUTABLE, fetch);
