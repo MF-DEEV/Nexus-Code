@@ -22,6 +22,7 @@ import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextke
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INexusLibraryProgress, INexusLibraryState, NexusModelLibrary } from './modelLibrary.js';
 import './nodeCodeCommands.js';
+import './mcpBridge.js';
 
 class TurnSelectionIntoNodeAction extends EditorAction {
 
