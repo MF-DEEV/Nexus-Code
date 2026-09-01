@@ -12,20 +12,14 @@
 
 import * as vscode from 'vscode';
 import { McpBridge } from './mcpBridge';
+import { McpWindow } from './mcpWindow';
 import { McpServerView, stateOf } from './pure/mcpState';
 
-const OPEN_WINDOW = 'nexus.mcpServers.open';
-
-export async function showMcpServers(bridge: McpBridge): Promise<void> {
-	await bridge.refreshState();
-	try {
-		const opened = await vscode.commands.executeCommand<boolean>(OPEN_WINDOW);
-		if (opened) {
-			return;
-		}
-	} catch {
-		// No window in this build. The quick pick below is the whole feature, not a placeholder.
+export async function showMcpServers(bridge: McpBridge, window: McpWindow): Promise<void> {
+	if (await window.show()) {
+		return;
 	}
+	// No window in this build. The quick pick below is the whole feature, not a placeholder.
 	await pickServer(bridge);
 }
 

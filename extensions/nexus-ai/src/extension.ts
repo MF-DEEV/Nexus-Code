@@ -9,6 +9,7 @@ import * as vscode from 'vscode';
 import { ChatViewProvider } from './chatViewProvider';
 import { McpBridge } from './mcpBridge';
 import { showMcpServers } from './mcpServers';
+import { McpWindow } from './mcpWindow';
 import { ToolRuntime } from './toolRuntime';
 import { CompletionContext } from './completionContext';
 import { NexusInlineCompletionProvider } from './inlineCompletionProvider';
@@ -48,6 +49,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	void mcp.refreshState();
 
 	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), tools);
+	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode);
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
 		choose: model => chatView.chooseModel(model),
@@ -73,6 +75,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
 	context.subscriptions.push(
 		mcp,
+		mcpWindow,
 		installer,
 		connections,
 		completions,
@@ -98,7 +101,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.window.registerWebviewViewProvider(ChatViewProvider.viewType, chatView),
 		vscode.commands.registerCommand('nexusAi.refreshModels', () => chatView.refreshModels()),
 		vscode.commands.registerCommand('nexusAi.newChat', () => chatView.newChat()),
-		vscode.commands.registerCommand('nexusAi.mcpServers', () => showMcpServers(mcp)),
+		vscode.commands.registerCommand('nexusAi.mcpServers', () => showMcpServers(mcp, mcpWindow)),
 		vscode.commands.registerCommand('nexusAi.showHistory', () => chatView.toggleHistory()),
 		vscode.commands.registerCommand('nexusAi.filterGraph', () => filterGraphFromDescription(provider)),
 		vscode.commands.registerCommand('nexusAi.mapFileIntoNodes', () => mapFileIntoNodes(provider, () => resolveModel(provider))),

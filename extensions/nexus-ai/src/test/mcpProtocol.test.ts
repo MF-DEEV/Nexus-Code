@@ -140,6 +140,35 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 		assert.ok(!/details/.test(card), 'the arguments were put behind a disclosure');
 	});
 
+	test('the window the editor draws is the window the panel describes', () => {
+		const core = read('src/vs/workbench/contrib/nexus/browser/mcpWindow.ts');
+		const panel = read('extensions/nexus-ai/src/mcpWindow.ts');
+
+		assert.deepStrictEqual({
+			state: fieldsOf(core, 'INexusMcpWindowState'),
+			server: fieldsOf(core, 'INexusMcpWindowServer'),
+			tool: fieldsOf(core, 'INexusMcpWindowTool'),
+		}, {
+			state: fieldsOf(panel, 'McpWindowState'),
+			server: fieldsOf(panel, 'McpWindowServer'),
+			tool: fieldsOf(panel, 'McpWindowTool'),
+		});
+	});
+
+	test('every window command one side calls, the other registers', () => {
+		const core = read('src/vs/workbench/contrib/nexus/browser/mcpWindow.ts')
+			+ read('src/vs/workbench/contrib/nexus/browser/nexus.contribution.ts');
+		const panel = read('extensions/nexus-ai/src/mcpWindow.ts');
+
+		assert.deepStrictEqual({
+			calledByTheEditor: matches(core, /executeCommand<?[^(]*\(\s*`?'?(nexusAi\.mcpWindow\.[\w.]+)'?/g),
+			calledByThePanel: matches(panel, /^const \w+ = '(nexus\.mcpServers\.[\w.]+)';$/gm),
+		}, {
+			calledByTheEditor: matches(panel, /registerCommand\('(nexusAi\.mcpWindow\.[\w.]+)'/g),
+			calledByThePanel: matches(core, /registerCommand\('(nexus\.mcpServers\.[\w.]+)'/g),
+		});
+	});
+
 	// These four drive the approval policy. A typo would make everything look harmless.
 	test('the hints the panel reads are the hints the protocol defines', () => {
 		const protocol = read('src/vs/platform/mcp/common/modelContextProtocol.ts');

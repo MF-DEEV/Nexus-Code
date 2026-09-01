@@ -227,6 +227,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
 	}
 
+	/** What the panel may do with an answer, for anything that has to say the same thing. */
+	get currentMode(): ModeId {
+		return this.mode;
+	}
+
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
 		this.view = webviewView;
 		const setiIcons = this.icons.root;
