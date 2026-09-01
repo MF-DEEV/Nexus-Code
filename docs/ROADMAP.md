@@ -14,6 +14,7 @@
 | **3b — Visual Debugging** | ✅ v1 zrobione | Crash przy nieobsłużonym wyjątku maluje ścieżkę stosu na czerwono na grafie (`nexusGraph.highlightExceptions`). Działa od pierwszego uruchomienia — filtr „Uncaught Exceptions" włączony domyślnie łatką w rdzeniu. E2E na czystym profilu: `index.js → service.js → repo.js → db.js` |
 | **4 — Node-Code** | ✅ v1 zrobione | `src/vs/workbench/contrib/nexus/`. `Ctrl+Alt+N` zwija zaznaczenie w blok, `Ctrl+Alt+M` przełącza Node pod kursorem; we/wy wykrywane heurystycznie i edytowalne; klik pokazuje relacje. Node'y zapisywane per plik w storage workspace. E2E potwierdzone, 8 testów jednostkowych |
 | **5 — AI ↔ Graf/Node** | ✅ v1 zrobione | Oba kryteria akceptacji spełnione: „Nexus AI: Filter the Dependency Graph…" filtruje graf zdaniem, „Map This File into Nodes" tworzy Node'y z propozycji modelu. Most do rdzenia: pięć komend w `contrib/nexus`, zero plików wspólnych z upstreamem. Otwarte: czat czytający graf/Node'y jako kontekst rozmowy |
+| **7 — Tab / autouzupełnianie** | ✅ v1 zrobione | Podpowiedzi w edytorze (ghost text) z lokalnego modelu przez FIM Ollamy. Zero łat rdzenia. E2E w prawdziwym oknie: podpowiedź jedno- i wielolinijkowa, Tab wstawia, `Alt+\` wymusza, pasek stanu z menu, wyłączanie per język, Ollama wyłączona = cisza bez błędów |
 | **6 — Dystrybucja** | ⏸️ następne | Instalator, auto-update, code-signing |
 
 **Zasady, na których stoi Faza 5** (wynikły z pomiaru `qwen2.5-coder:1.5b`, nie z założeń):
@@ -22,6 +23,14 @@
 - **`exclude` nie trafia do schematu modelu** — wypełnił je poprawnie 0 na 2 razy. Negację obsługuje parser literalny.
 - **Filtrowanie jest komendą, nie reakcją na każdą turę czatu** — 1 pytanie konwersacyjne na 3 nadal produkowało filtr.
 - **Nic nie dotyka pliku przed zatwierdzeniem, a tworzenie Node'ów jest atomowe.**
+
+**Co zmierzono przy Fazie 7** (na `qwen2.5-coder:1.5b`, ta maszyna, CPU):
+- **Czytanie promptu kosztuje więcej niż pisanie odpowiedzi.** Okno 4000 znaków: ~3,0 s na zimno, **12 ms** na ciepło (serwer trzyma przeliczony prompt). Dlatego prompt jest czytany z wyprzedzeniem, gdy kursor stoi 700 ms — inaczej pierwsza podpowiedź w pliku każe czekać kilka sekund.
+- **Połowa za kursorem to koszt pisania.** Na oknie 8000 znaków podział 75/25 kosztował 2450 ms na klawisz, a 90/10 — 1070 ms. Stąd `prefixShare: 0.9`.
+- **Za małe `num_ctx` nie znaczy „mniej kontekstu", tylko „popsuty prompt"** — serwer przycina od lewej, czyli tam, gdzie stoi znacznik FIM. Przy 2048 tokenach podpowiedź zamieniła się w niezwiązany `import`.
+- **Pusta połówka po cichu wyłącza FIM.** Ollama rozstrzyga po `Prompt != "" && Suffix != ""`; przy pustym sufiksie model odpowiedział obiektem JSON *opisującym* funkcję zamiast kodem. Obie połówki nigdy nie są puste.
+- **Tag `-base` vs instruct: różnicy nie zmierzono.** Na siedmiu dziurach wyciętych z tego repo oba odpowiadały tak samo dobrze, a `-base` wypadł gorzej w trzech. Preferencja została (tak radzą autorzy modeli, nic nie kosztuje), ale nic o tym nie mówi użytkownikowi.
+- **Model nie kończy na końcu dziury.** Na trzylinijkowym ciele funkcji napisał 510 znaków, z czego chciane były pierwsze 39. Stąd sześć cięć działających **w trakcie** strumienia.
 
 **Infrastruktura dołożona przy okazji:** tor testowy dla rozszerzeń (wcześniej nic spod `extensions/**` nie było testowane), CI w GitHub Actions z walidacją assetów marki i kontraktów API, oraz przyspieszenie pipeline'u z 7 do ~4 minut.
 

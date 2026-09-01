@@ -109,4 +109,32 @@ export class ModelRouter implements ModelProvider {
 	async complete(model: string, messages: readonly ChatMessage[], signal: AbortSignal, options?: CompletionOptions): Promise<string> {
 		return this.providerFor(model).complete(this.nameFor(model), messages, signal, options);
 	}
+
+	/**
+	 * Fills a hole, where the backend holding that model can.
+	 *
+	 * Refused rather than approximated for a backend that cannot. A completion is asked for on
+	 * every keystroke, and a service billed per request is not somewhere to send that by accident -
+	 * so a model with no `infill` behind it is a model this never reaches. Which backends have one
+	 * is a fact about the backend, not a setting, and that is what keeps the local-first promise
+	 * true here without a second gate to remember to close.
+	 */
+	async infill(model: string, prefix: string, suffix: string, onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
+		const provider = this.providerFor(model);
+		if (!provider.infill) {
+			throw new Error(`${provider.displayName} cannot fill in code.`);
+		}
+		return provider.infill(this.nameFor(model), prefix, suffix, onToken, signal, options);
+	}
+
+	/** False for a backend that cannot fill holes at all, rather than a guess about its models. */
+	async canInfill(model: string): Promise<boolean> {
+		const provider = this.providerFor(model);
+		return provider.canInfill ? provider.canInfill(this.nameFor(model)) : false;
+	}
+
+	async contextLimit(model: string): Promise<number | undefined> {
+		const provider = this.providerFor(model);
+		return provider.contextLimit ? provider.contextLimit(this.nameFor(model)) : undefined;
+	}
 }
