@@ -76,11 +76,42 @@ suite('Nexus AI - the trail the extension sends is the trail the panel draws', (
 			resolved: read('extensions/nexus-ai/src/contextGatherer.ts').includes('namesToRead(question, picked)'),
 			styled: read(STYLE).includes('.mention {'),
 			kindShown: panel.includes('pill.append(kindMark(one.name, one.icon))'),
-			kindInTheList: panel.includes('button.append(kindMark(one.name, one.icon)'),
+			kindInTheList: panel.includes(`one.scope ? glyph('search', 'file-mark') : kindMark(one.name, one.icon)`),
 		}, {
 			editable: true, noTextarea: true, pillDrawn: true, pillIsOneCharacter: true,
 			pathNotTyped: true, sent: true, taken: true, replayedOnRetry: true, resolved: true, styled: true,
 			kindShown: true, kindInTheList: true,
+		});
+	});
+
+	test('@codebase is drawn as a pill, sent as a flag, and replayed on a retry', () => {
+		const panel = read(PANEL);
+		const provider = read(PROVIDER);
+		// Every one of these is a literal that has to match its opposite number on the other side of
+		// the wire. Neither side type-checks the other, and every way this can drift is silent: a
+		// pill drawn but never sent searches nothing, and a flag sent but not replayed makes a retry
+		// quietly answer without the one source the reader went out of their way to add.
+		assert.deepStrictEqual({
+			offered: panel.includes(`{ scope: 'codebase', name: 'codebase'`),
+			drawn: panel.includes(`pill.dataset.scope = 'codebase'`),
+			chosen: panel.includes('one.scope ? scopeElement() : mentionElement(one)'),
+			readsAsASentence: panel.includes(`one.kind === 'scope' ? 'the codebase' : one.text`),
+			survivesTheDraft: panel.includes('prompt.append(scopeElement())'),
+			// It carries no path, so nothing on the file-icon path is ever asked about it.
+			noPath: !panel.includes(`scope: 'codebase', path: one`),
+			sent: panel.includes('codebase: searching'),
+			taken: provider.includes('message.codebase ?? false'),
+			replayedOnRetry: provider.includes('question.codebase ?? false'),
+			keptOnTheTurn: provider.includes('codebase?: boolean;'),
+			gathered: provider.includes('codebase ? this.index : undefined'),
+			// The panel holds the index still while an answer streams, or the embedder evicts the
+			// chat model from memory and every later answer pays a cold load.
+			heldWhileStreaming: provider.includes('const hold = this.index?.hold();') && provider.includes('hold?.dispose();'),
+			styled: read(STYLE).includes('.mention-scope {'),
+		}, {
+			offered: true, drawn: true, chosen: true, readsAsASentence: true, survivesTheDraft: true,
+			noPath: true, sent: true, taken: true, replayedOnRetry: true, keptOnTheTurn: true,
+			gathered: true, heldWhileStreaming: true, styled: true,
 		});
 	});
 

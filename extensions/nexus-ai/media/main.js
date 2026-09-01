@@ -63,6 +63,8 @@
 		insert: 'M7 2v7M4.4 6.4L7 9l2.6-2.6M2.5 12h9',
 		close: 'M3.5 3.5l7 7M10.5 3.5l-7 7',
 		chevron: 'M3.5 5.5L7 9l3.5-3.5',
+		// The whole workspace, searched: a magnifier, which is the one shape nobody mistakes.
+		search: 'M6.2 2.4a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zM9.1 9.1l2.7 2.7',
 		down: 'M7 3v8M3.6 7.6L7 11l3.4-3.4',
 		// One per purpose, because a monochrome theme cannot tell them apart by colour.
 		code: 'M5 3.5L2 7l3 3.5M9 3.5L12 7l-3 3.5',
@@ -225,6 +227,20 @@
 		return pill;
 	}
 
+	// The whole workspace, standing in a sentence exactly as a file does. It has no path, so nothing
+	// on the file-icon path is asked about it and `promptFiles` steps over it; what it carries is a
+	// single flag on the message.
+	function scopeElement() {
+		const pill = document.createElement('span');
+		pill.className = 'mention mention-scope';
+		pill.contentEditable = 'false';
+		pill.dataset.scope = 'codebase';
+		pill.title = 'Search the whole workspace for passages about this question';
+		pill.append(glyph('search', 'mention-mark'));
+		pill.append(text('mention-name', 'codebase'));
+		return pill;
+	}
+
 	function promptParts() {
 		const parts = [];
 		const add = (written) => {
@@ -242,6 +258,8 @@
 			for (const child of node.childNodes) {
 				if (child.nodeType === 3) {
 					add(child.nodeValue);
+				} else if (child instanceof HTMLElement && child.dataset.scope === 'codebase') {
+					parts.push({ kind: 'scope', scope: 'codebase' });
 				} else if (child instanceof HTMLElement && child.classList.contains('mention')) {
 					parts.push({ kind: 'file', path: child.dataset.path, name: child.dataset.name, icon: child.dataset.icon ? JSON.parse(child.dataset.icon) : undefined });
 				} else if (child instanceof HTMLElement) {
@@ -260,7 +278,19 @@
 	// with. Which file that is travels beside the message as an exact path; the name is only what
 	// makes the sentence read like one.
 	function promptText() {
-		return promptParts().map(one => one.kind === 'file' ? one.name : one.text).join('');
+		return promptParts().map(one => {
+			if (one.kind === 'file') {
+				return one.name;
+			}
+			// A phrase rather than a name, because that is what it stands for: "where is X handled in
+			// the codebase" has to read as a sentence, and "codebase" on its own does not.
+			return one.kind === 'scope' ? 'the codebase' : one.text;
+		}).join('');
+	}
+
+	/** Whether the reader asked for the workspace to be searched. */
+	function promptCodebase() {
+		return promptParts().some(one => one.kind === 'scope');
 	}
 
 	function promptFiles() {
@@ -276,7 +306,13 @@
 	function setPrompt(parts) {
 		prompt.replaceChildren();
 		for (const one of parts || []) {
-			prompt.append(one.kind === 'file' ? mentionElement(one) : document.createTextNode(one.text));
+			if (one.kind === 'file') {
+				prompt.append(mentionElement(one));
+			} else if (one.kind === 'scope') {
+				prompt.append(scopeElement());
+			} else {
+				prompt.append(document.createTextNode(one.text));
+			}
 		}
 		refreshEmpty();
 	}
@@ -287,7 +323,7 @@
 	}
 
 	function refreshEmpty() {
-		prompt.classList.toggle('is-blank', promptText().trim() === '' && promptFiles().length === 0);
+		prompt.classList.toggle('is-blank', promptText().trim() === '' && promptFiles().length === 0 && !promptCodebase());
 	}
 
 	function say(text, isError) {
@@ -790,7 +826,7 @@
 	 * Sends the question. The exchange itself is not drawn here: the extension owns the transcript
 	 * and answers with `begin`, so there is only ever one account of what was asked.
 	 */
-	function ask(text, attachedOverride, filesOverride) {
+	function ask(text, attachedOverride, filesOverride, codebaseOverride) {
 		const trimmed = text.trim();
 		if (!trimmed || working || !current) {
 			if (!current) {
@@ -800,6 +836,7 @@
 		}
 		const attached = attachedOverride || attachments.filter(one => !one.off).map(one => one.id);
 		const files = filesOverride || promptFiles();
+		const searching = codebaseOverride !== undefined ? codebaseOverride : promptCodebase();
 		clearPrompt();
 		setWorking(true);
 		say('', false);
@@ -808,7 +845,7 @@
 		atBottom = true;
 		document.body.classList.remove('is-adrift');
 		save();
-		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files });
+		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files, codebase: searching });
 	}
 
 	/**
@@ -1081,6 +1118,17 @@
 		fileAsk = setTimeout(() => vscode.postMessage({ type: 'findFiles', query: here.query }), 90);
 	}
 
+	// The workspace itself, offered in the same list as the files, because that is where somebody
+	// typing `@` is already looking. First, since it is one row against a hundred and is the only one
+	// that is not a file.
+	function withCodebase(files, query) {
+		const asked = (query || '').toLowerCase();
+		if (asked && !'codebase'.startsWith(asked)) {
+			return files;
+		}
+		return [{ scope: 'codebase', name: 'codebase', path: 'search the whole workspace' }, ...files];
+	}
+
 	function drawFiles() {
 		filesList.replaceChildren();
 		fileChoice = Math.max(0, Math.min(fileChoice, fileMatches.length - 1));
@@ -1092,7 +1140,10 @@
 			button.type = 'button';
 			button.setAttribute('role', 'option');
 			button.setAttribute('aria-selected', String(at === fileChoice));
-			button.append(kindMark(one.name, one.icon), text('file-name', one.name), text('file-path', one.path));
+			button.append(
+				one.scope ? glyph('search', 'file-mark') : kindMark(one.name, one.icon),
+				text('file-name', one.name),
+				text('file-path', one.path));
 			button.addEventListener('click', () => chooseFile(at));
 			item.append(button);
 			filesList.append(item);
@@ -1111,7 +1162,7 @@
 		}
 		prompt.focus();
 		eatBeforeCaret(fileQuery.length);
-		const pill = mentionElement(one);
+		const pill = one.scope ? scopeElement() : mentionElement(one);
 		insertAtCaret(pill);
 		insertAtCaret(document.createTextNode(' '));
 		closeFiles();
@@ -1607,7 +1658,7 @@
 				// The query is carried back so a slow answer for an older prefix cannot draw itself
 				// over a newer one, and so a list that arrived after the @ was deleted is dropped.
 				if (fileQuery && message.query === fileQuery.query) {
-					fileMatches = message.files || [];
+					fileMatches = withCodebase(message.files || [], message.query);
 					drawFiles();
 				}
 				break;

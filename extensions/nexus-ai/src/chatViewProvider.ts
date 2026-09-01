@@ -16,7 +16,7 @@
 // last one.
 
 import * as vscode from 'vscode';
-import { findMentionable, gatherContext, previewContext } from './contextGatherer';
+import { CodebaseSearch, findMentionable, gatherContext, previewContext } from './contextGatherer';
 import { FileIcons } from './fileIcons';
 import { forget, remember, Remembered, titleOf } from './pure/history';
 import { EditService, EditState } from './editService';
@@ -26,6 +26,7 @@ import { EditBlock } from './pure/edits';
 import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
 import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps } from './pure/reasoning';
+import { describeRung } from './pure/index/retrieval';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider } from './providers/modelProvider';
@@ -70,6 +71,12 @@ interface Turn {
 	asked?: readonly string[];
 	named?: readonly string[];
 	/**
+	 * Whether the reader put `@codebase` in the message. Kept on the turn because a retry replays
+	 * the turn, and a retry that forgot this would silently ask the question again without the one
+	 * source the reader went out of their way to add.
+	 */
+	codebase?: boolean;
+	/**
 	 * What did not fit in the budget. A file left out of an edit request is the whole difference
 	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
 	 */
@@ -87,6 +94,21 @@ interface Turn {
 	model?: string;
 	stats?: CompletionStats;
 	error?: string;
+}
+
+/**
+ * What a question looks like in the transcript afterwards.
+ *
+ * The model reads the whole context block on the turn it was gathered for, and a note of what was
+ * read on every turn after that. Keeping the block would mean re-sending it forever: a workspace
+ * search is thousands of characters, and by the third question the conversation is mostly a
+ * description of the workspace as it was when the first question was asked.
+ */
+function remembered(text: string, attached: readonly string[], hits: readonly string[]): string {
+	const read = [...hits, ...attached.filter(one => one !== 'codebase')];
+	return read.length === 0 ? text : `${text}
+
+(read: ${read.join(', ')})`;
 }
 
 /** The changes an answer proposed, each with the index of the block it was written in. */
@@ -112,7 +134,7 @@ type FromPanel =
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
 	| { type: 'browse' }
-	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[] }
+	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; codebase?: boolean }
 	| { type: 'stop' }
 	| { type: 'pick'; model: string }
 	| { type: 'insert'; text: string }
@@ -187,6 +209,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		private readonly provider: ModelProvider,
 		private readonly installer: ModelInstaller,
 		private readonly popular: () => readonly { model: string; family: string; size?: string }[],
+		/**
+		 * The workspace search, where there is one. Optional so the panel works in a window with no
+		 * folder open, and reached only when the reader put `@codebase` in the message.
+		 */
+		private readonly index?: CodebaseSearch & { hold(): vscode.Disposable },
 	) {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
@@ -402,7 +429,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				await vscode.commands.executeCommand('nexusAi.browseModels');
 				return;
 			case 'chat':
-				await this.chat(message.model, message.text, message.attachments, message.named ?? []);
+				await this.chat(message.model, message.text, message.attachments, message.named ?? [], message.codebase ?? false);
 				return;
 			case 'stop':
 				this.chatAbort?.abort();
@@ -747,7 +774,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		return vscode.workspace.getConfiguration('nexusAi').get<boolean>('reasoning.show', true);
 	}
 
-	private async chat(model: string, text: string, attachments: readonly string[], named: readonly string[] = []): Promise<void> {
+	private async chat(model: string, text: string, attachments: readonly string[], named: readonly string[] = [], codebase = false): Promise<void> {
 		this.chatAbort?.abort();
 		this.stopStream();
 		this.chatAbort = new AbortController();
@@ -759,7 +786,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// It is created here rather than optimistically in the panel so there is one author of what
 		// the conversation is: two transcripts agree until the first retry, and then disagree in a
 		// way nobody can see.
-		const question: Turn = { role: 'user', text, asked: attachments, named };
+		const question: Turn = { role: 'user', text, asked: attachments, named, codebase };
 		this.turns.push(question);
 		this.turns.push({ role: 'assistant', text: '', model });
 		this.nameView();
@@ -769,11 +796,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const answerIndex = this.turns.length - 1;
 		this.sendSteps(answerIndex, [readingStep()]);
 
-		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 12000);
+		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 24000);
 		// Always asked, even with every chip dropped and nothing open: the question itself may name
 		// the file it is about, and that is not something the editor offered - it is something the
 		// reader wrote.
-		const context = await gatherContext(budget, attachments, text, named);
+		const context = await gatherContext(budget, attachments, text, named, codebase ? this.index : undefined);
 		// In that moment the reader may have asked something else or started a new chat, and this
 		// question is no longer the question.
 		if (run !== this.run || !this.stream) {
@@ -788,18 +815,28 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			included: question.attached,
 			dropped: question.left,
 			searched: context?.searched ?? 0,
+			hits: context?.hits,
+			rung: context?.rung ? describeRung(context.rung, 0, 0) : undefined,
 		}, Date.now() - askedAt);
 		this.sendSteps(answerIndex, this.stepsFor(splitReasoning(this.stream.raw)));
 
 		const messages: ChatMessage[] = [{ role: 'system', content: promptFor(this.mode) }, ...this.history];
 		const asked = context ? `${context.text}\n\n${text}` : text;
 		messages.push({ role: 'user', content: asked });
-		this.history.push({ role: 'user', content: asked });
+		// The history keeps the question and a note of what was read, never the whole context block.
+		// A workspace search attaches several thousand characters, and left in the transcript that one
+		// search would be paid for again on every later turn - crowding out the answers it was meant
+		// to help with, and describing a workspace that has since been edited.
+		this.history.push({ role: 'user', content: remembered(text, question.attached ?? [], context?.hits ?? []) });
 		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
 
 		let stats: CompletionStats = {};
 		let failure: string | undefined;
 		let cancelled = false;
+		// Ollama serves one request at a time per model, and loading the embedder evicts whatever
+		// this is chatting with. Without this, an index building in the background makes every
+		// answer pay a cold model load - which is worse than having no index at all.
+		const hold = this.index?.hold();
 		try {
 			stats = await this.provider.chat(model, messages, token => {
 				if (this.stream) {
@@ -817,6 +854,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		} catch (error) {
 			cancelled = this.chatAbort.signal.aborted;
 			failure = cancelled ? undefined : (error instanceof Error ? error.message : String(error));
+		} finally {
+			hold?.dispose();
 		}
 
 		const settledSplit = splitReasoning(this.stream?.raw ?? '', true);
@@ -868,7 +907,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.run++;
 		this.turns = this.turns.slice(0, index - 1);
 		this.post({ type: 'restore', turns: this.drawable(), working: false });
-		await this.chat(answer.model ?? this.model, question.text, question.asked ?? [], question.named ?? []);
+		await this.chat(answer.model ?? this.model, question.text, question.asked ?? [], question.named ?? [], question.codebase ?? false);
 	}
 
 	/**

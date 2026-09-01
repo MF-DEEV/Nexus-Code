@@ -129,6 +129,30 @@ export function canInfillFromShow(show: IOllamaShowResponse | undefined): boolea
 }
 
 /**
+ * Whether a model produces vectors, read from what the server said about it.
+ *
+ * The same shape as `canInfillFromShow` and for the same reason: which models embed is not
+ * something a name says. `nomic-embed-text` does and `nomic-embed-code` is not in the library at
+ * all; `bge-m3` does and `bge-reranker` does not, and they are one letter apart in a list.
+ *
+ * Older servers report no capabilities, and there the evidence is the pooling type in the model's
+ * own metadata - an embedding model pools its token vectors into one, and a generative model has
+ * no reason to say how it would.
+ */
+export function canEmbedFromShow(show: IOllamaShowResponse | undefined): boolean {
+	if (!show) {
+		return false;
+	}
+	if (show.capabilities?.includes('embedding')) {
+		return true;
+	}
+	if (show.capabilities !== undefined) {
+		return false;
+	}
+	return Object.keys(show.model_info ?? {}).some(key => key.endsWith('.pooling_type'));
+}
+
+/**
  * How many tokens the model holds, from the architecture-prefixed key the server reports
  * (`qwen2.context_length`, `llama.context_length`, ...). The prefix is the architecture's, so it
  * is matched by suffix rather than listed.

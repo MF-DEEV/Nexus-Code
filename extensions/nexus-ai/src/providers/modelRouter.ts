@@ -16,7 +16,7 @@
 // backend that has never heard of them.
 
 import { splitModel } from '../pure/cloud';
-import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
+import { ChatMessage, CompletionOptions, CompletionStats, EmbedOptions, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
 
 /**
  * What the router needs to know about the connected services. Implemented by `cloudConnections.ts`,
@@ -125,6 +125,27 @@ export class ModelRouter implements ModelProvider {
 			throw new Error(`${provider.displayName} cannot fill in code.`);
 		}
 		return provider.infill(this.nameFor(model), prefix, suffix, onToken, signal, options);
+	}
+
+	/**
+	 * Vectors, from a backend that makes them.
+	 *
+	 * Refused rather than approximated, exactly as `infill` is. Only the local backend implements
+	 * this today, so the index is built on this machine or not at all - and that is a fact about
+	 * which backends have an `embed`, not a setting somebody could leave in the wrong position.
+	 */
+	async embed(model: string, texts: readonly string[], signal: AbortSignal, options?: EmbedOptions): Promise<Float32Array[]> {
+		const provider = this.providerFor(model);
+		if (!provider.embed) {
+			throw new Error(`${provider.displayName} cannot make embeddings.`);
+		}
+		return provider.embed(this.nameFor(model), texts, signal, options);
+	}
+
+	/** False for a backend that has no embeddings at all, rather than a guess about its models. */
+	async canEmbed(model: string): Promise<boolean> {
+		const provider = this.providerFor(model);
+		return provider.canEmbed ? provider.canEmbed(this.nameFor(model)) : false;
 	}
 
 	/** False for a backend that cannot fill holes at all, rather than a guess about its models. */

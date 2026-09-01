@@ -1010,6 +1010,27 @@ path on itself so nobody has to read a path in their own question. */
 	opacity: 0.75;
 }
 
+/* The workspace itself, standing in a sentence where a file would. Told apart from a file pill by
+its mark and by a dotted edge - it stands for something with no path, and a solid border alongside
+the file pills would read as one more file. Colour is not the cue: the default themes here are
+monochrome, so the difference has to survive with no hue at all. */
+.mention-scope {
+	border-style: dashed;
+}
+
+.mention-scope .mention-name {
+	font-style: italic;
+}
+
+/* The same mark in the list the pill is chosen from, sized like the file icons beside it. */
+.file-mark {
+	flex: 0 0 auto;
+	align-self: center;
+	width: 1.1em;
+	height: 1.1em;
+	opacity: 0.75;
+}
+
 /* The icon theme's own glyph for this file - the same character the file tree draws, in the same
 colour, from the same font. The font is loaded from JS rather than declared here, because where it
 lives is something only the extension knows; until it has loaded, the letters below stand in. */

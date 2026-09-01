@@ -26,6 +26,10 @@ export interface Gathered {
 	readonly included: readonly string[];
 	readonly dropped: readonly string[];
 	readonly searched: number;
+	/** Where a whole-workspace search landed, as `path:line`. Absent where none was asked for. */
+	readonly hits?: readonly string[];
+	/** Which search answered, in the words the reader is shown. */
+	readonly rung?: string;
 }
 
 export interface EditOutcome {
@@ -157,6 +161,12 @@ export function gatherStep(gathered: Gathered, ms: number): Step | undefined {
 	if (counted.maps) {
 		said.push('the workspace map');
 	}
+	if (gathered.hits?.length) {
+		// Counted apart from the files: eight passages out of two files is a different thing from
+		// eight files, and a row that said "8 files" would be describing something that did not
+		// happen.
+		said.push(plural(gathered.hits.length, 'passage'));
+	}
 	if (gathered.searched) {
 		said.push(plural(gathered.searched, 'search', 'searches'));
 	}
@@ -164,10 +174,16 @@ export function gatherStep(gathered: Gathered, ms: number): Step | undefined {
 		return undefined;
 	}
 	const items = [
-		...gathered.included,
+		// The passages first and by name, because `src/x.ts:118-166` is the row somebody clicks
+		// through in their head; the word "codebase" on its own says nothing about what was read.
+		...(gathered.hits ?? []),
+		...gathered.included.filter(one => one !== 'codebase'),
 		...gathered.dropped.map(one => `${one} did not fit`),
 	];
-	return { kind: 'context', label: `Read ${said.join(', ')}`, items, ms, state: 'done' };
+	// The rung goes in the label rather than in a detail, because a step with a detail shows the
+	// detail *instead of* its items - and the items are the passages, which are the useful part.
+	const rung = gathered.hits?.length && gathered.rung ? ` (${gathered.rung})` : '';
+	return { kind: 'context', label: `Read ${said.join(', ')}${rung}`, items, ms, state: 'done' };
 }
 
 function countParts(included: readonly string[]): { files: number; outlines: number; selections: number; maps: number } {
@@ -177,6 +193,9 @@ function countParts(included: readonly string[]): { files: number; outlines: num
 			counted.selections++;
 		} else if (title === 'workspace') {
 			counted.maps++;
+		} else if (title === 'codebase') {
+			// Counted as passages instead, from the hits themselves.
+			continue;
 		} else if (/\(\)$/.test(title)) {
 			counted.outlines++;
 		} else {

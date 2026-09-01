@@ -112,6 +112,21 @@
         "command": "nexusAi.inline.pickModel",
         "title": "Choose the Model for Tab Completions",
         "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.searchCodebase",
+        "title": "Search the Codebase…",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.index.rebuild",
+        "title": "Rebuild the Codebase Index",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.index.showMenu",
+        "title": "Show What the Codebase Index Knows",
+        "category": "Nexus AI"
       }
     ],
     "keybindings": [
@@ -267,6 +282,47 @@
           "type": "string",
           "default": "30m",
           "description": "How long Ollama keeps the completion model in memory. Loading it takes seconds and answering takes a fraction of one, so this is the difference between the feature working and the feature being unusable."
+        },
+        "nexusAi.index.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether @codebase can search the whole workspace. The index is built the first time you ask for it and never on startup; turning this off stops it being built at all and leaves the panel with the file you have open, the files a question names, and the import graph."
+        },
+        "nexusAi.index.model": {
+          "type": "string",
+          "default": "",
+          "description": "The Ollama model that turns passages into vectors. Left empty, an installed model that says it can embed is chosen for you, preferring embeddinggemma — measured over 30 questions about this repository it puts 87% of the answers in the top ten against 70% for searching the words alone, where nomic-embed-text managed 67% and was no better than no model at all. With nothing installed the search still works on the words; nothing is downloaded without being asked for. Kept separate from the chat model on purpose: Ollama serves one request at a time per model, so sharing one would put every question behind the indexing."
+        },
+        "nexusAi.index.maxFiles": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 100,
+          "maximum": 50000,
+          "description": "How many files to index at most, larger workspaces truncated. The default is measured rather than guessed: 199 files of this repository came to 2132 passages, which is about 11 per file and roughly 190 ms each to embed on a machine with no GPU — so 5000 files is around 40000 passages and the better part of an hour of one-off work. Searching by words is ready in about a second either way; only the meaning half waits."
+        },
+        "nexusAi.index.maxFileBytes": {
+          "type": "number",
+          "default": 262144,
+          "minimum": 1024,
+          "maximum": 4194304,
+          "description": "How big a file may be before it is skipped. Above a quarter of a megabyte a source file is almost always generated — a bundle, a lockfile, a fixture — and indexing it buys a great many passages that will never be the answer to anything."
+        },
+        "nexusAi.index.exclude": {
+          "type": "string",
+          "default": "",
+          "description": "A glob of paths never to index, on top of the built-in list and your .gitignore. Left empty, the editor's own file and search exclusions apply. Lockfiles, binaries, media, secrets and the usual build directories are already excluded; this is for whatever is particular to your project."
+        },
+        "nexusAi.index.hits": {
+          "type": "number",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 30,
+          "description": "How many passages a search hands to the model. Eight is deliberately not generous: SWE-bench found that giving a model more retrieved context raised how often the right file was present and lowered how often the task was solved, so the passages most likely to be nearly-right rather than right are the ones to leave out."
+        },
+        "nexusAi.plan.model": {
+          "type": "string",
+          "default": "",
+          "description": "The model that turns a sentence into a graph filter or a set of node boundaries. Left empty, the first installed model answers. These are one-shot structured questions rather than a conversation, so a small model is usually the right one and there is no reason for it to be whichever model the panel happens to be chatting with."
         }
       }
     }
