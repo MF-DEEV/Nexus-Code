@@ -92,3 +92,25 @@ export function judge(path: string, removedLines: number, creating: boolean): Ju
 	}
 	return { verdict: 'apply', because: '' };
 }
+
+/**
+ * The same question asked about a file the agent is writing part-way through a task, where the
+ * answer to one of the rules differs.
+ *
+ * A new file is held above, because a chat reply that decides on its own to add a file to your
+ * project is a surprise. Under an agent it is not one: making a file is what somebody asked for
+ * when they set it working, the file appears in the editor as it is made, it is inside the
+ * workspace and one Ctrl+Z takes it back. Holding each one behind a modal would put a dialog
+ * between every step of a task the person is watching happen.
+ *
+ * Everything else is unchanged, and deliberately so: a path out of the workspace is still refused,
+ * and a secret, a lockfile, a workflow or a large removal is still worth a look no matter who is
+ * driving.
+ */
+export function judgeAgentWrite(path: string, removedLines: number, creating: boolean): Judged {
+	const judged = judge(path, removedLines, creating);
+	if (creating && judged.verdict === 'ask' && judge(path, removedLines, false).verdict === 'apply') {
+		return { verdict: 'apply', because: '' };
+	}
+	return judged;
+}

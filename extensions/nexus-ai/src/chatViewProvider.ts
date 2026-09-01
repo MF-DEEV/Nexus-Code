@@ -26,9 +26,15 @@ import { EditBlock } from './pure/edits';
 import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
 import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps } from './pure/reasoning';
-import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor } from './pure/modes';
+import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider } from './providers/modelProvider';
+import { AgentSession, AgentStep } from './agent/agentSession';
+import { Approval, ToolRunner } from './agent/toolRunner';
+import { CommandRunner, shellName } from './agent/commandRunner';
+import { DEFAULT_ALLOWED, prefixOf } from './pure/commandSafety';
+import { toolProtocol } from './pure/tools';
+import { isAgentItself } from './pure/cloud';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
 const CHOSEN_MODEL = 'nexusAi.model';
@@ -140,6 +146,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		thought: string;
 		blocks: readonly Block[];
 		context?: Step;
+		/** What the agent has done this turn. Empty in every mode but Agent. */
+		tools: readonly AgentStep[];
 		askedAt: number;
 		timer?: NodeJS.Timeout;
 	} | undefined;
@@ -181,6 +189,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 */
 	private installed: readonly ModelInfo[] = [];
 	private readonly icons = new FileIcons(() => this.sendIconFont());
+	/**
+	 * What Agent mode runs commands with, and the loop that drives it. Both are built once and kept:
+	 * the runner owns the terminal everything it runs is mirrored into, and a fresh one per question
+	 * would leave a trail of dead terminal tabs behind every conversation.
+	 */
+	private readonly commands = new CommandRunner(() => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
+	private readonly tools: ToolRunner;
+	private readonly agent: AgentSession;
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -190,6 +206,23 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	) {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
+		this.tools = new ToolRunner(
+			this.edits,
+			this.commands,
+			// Read at the moment a tool runs rather than held: letting a command through by
+			// remembering its prefix has to take effect on the next command, not the next window.
+			() => {
+				const settings = vscode.workspace.getConfiguration('nexusAi');
+				return {
+					allowedCommands: settings.get<string[]>('agent.allowedCommands', [...DEFAULT_ALLOWED]),
+					commandTimeoutMs: settings.get<number>('agent.commandTimeoutMs', 180000),
+					searchLimit: settings.get<number>('agent.searchLimit', 4000),
+				};
+			},
+			(command, because) => this.askAbout(command, because),
+			command => this.allowFrom(command),
+		);
+		this.agent = new AgentSession(provider, this.tools);
 	}
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
@@ -235,6 +268,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		for (const disposable of this.disposables.splice(0)) {
 			disposable.dispose();
 		}
+	}
+
+	/**
+	 * The terminal the agent mirrors what it runs into, and the emitters behind it. Deliberately
+	 * not torn down in `dispose()`: that runs every time the sidebar is hidden, and a log of what
+	 * the agent did to your files is not something to close because somebody collapsed a panel.
+	 * It goes when the extension does.
+	 */
+	disposeAgent(): void {
+		this.commands.dispose();
 	}
 
 	async refreshModels(): Promise<void> {
@@ -616,6 +659,68 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		return capable ? Math.min(capable, wanted) : wanted;
 	}
 
+	/**
+	 * Where the agent is standing, for the part of the prompt that tells it. Two folders deep and
+	 * capped at 200 entries: enough for the first call to name a file that exists, small enough
+	 * that a large repository does not spend the window on a directory tree.
+	 */
+	private async surroundings(): Promise<Surroundings | undefined> {
+		const root = vscode.workspace.workspaceFolders?.[0];
+		if (!root) {
+			return undefined;
+		}
+		const found = await this.tools.listing('', 2, 200);
+		return {
+			shell: shellName(),
+			root: root.name,
+			listing: found.length ? found.join('\n') : undefined,
+		};
+	}
+
+	/**
+	 * Asking about something the agent wants to do that is not on the list.
+	 *
+	 * A modal, and not a card in the panel, for one reason that decides it: this webview is
+	 * destroyed the moment the sidebar hides it. A card asking permission would disappear with it
+	 * while the loop waited on an answer that could no longer arrive. A modal belongs to the
+	 * window, so hiding the panel, opening a file or switching editors all leave it standing.
+	 */
+	private async askAbout(what: string, because: string): Promise<Approval> {
+		const always = vscode.l10n.t('Always Allow');
+		const run = vscode.l10n.t('Run');
+		const offerAlways = !what.startsWith('change ') && !what.startsWith('create ') && !what.startsWith('replace ');
+		const buttons = offerAlways ? [run, always] : [run];
+		const answer = await vscode.window.showWarningMessage(
+			vscode.l10n.t('Nexus Agent wants to run: {0}', what),
+			{ modal: true, detail: because ? `${because[0].toUpperCase()}${because.slice(1)}.` : undefined },
+			...buttons,
+		);
+		if (answer === always) {
+			return 'always';
+		}
+		return answer === run ? 'run' : 'skip';
+	}
+
+	/**
+	 * Remembers a command's prefix so the same kind of command runs by itself next time. Written to
+	 * the workspace, not the machine: `npm test` being safe here says nothing about anywhere else.
+	 */
+	private async allowFrom(command: string): Promise<void> {
+		const prefix = prefixOf(command);
+		if (!prefix) {
+			return;
+		}
+		const settings = vscode.workspace.getConfiguration('nexusAi');
+		const allowed = settings.get<string[]>('agent.allowedCommands', [...DEFAULT_ALLOWED]);
+		if (allowed.includes(prefix)) {
+			return;
+		}
+		const target = vscode.workspace.workspaceFolders?.length
+			? vscode.ConfigurationTarget.Workspace
+			: vscode.ConfigurationTarget.Global;
+		await settings.update('agent.allowedCommands', [...allowed, prefix], target);
+	}
+
 	/** The active model, shown next to the view's title where VS Code puts a view's description. */
 	private describeView(): void {
 		if (this.view) {
@@ -717,6 +822,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const thinking = [split.thinking, stream?.thought ?? ''].filter(Boolean).join('\n\n');
 		const wrote = split.answer.trim().length > 0;
 		steps.push(...thoughtSteps(thinking, !ended && !wrote));
+		// After the thinking and before the ending, which is the order they happened in: the model
+		// works something out, reaches for a tool, reads what came back, and eventually answers.
+		steps.push(...(stream?.tools ?? []).map(one => ({ kind: 'tool' as const, ...one })));
 		if (ended) {
 			if (ended.error) {
 				steps.push(answerStep('failed', ended.ms, ended.error));
@@ -733,11 +841,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	private sendSteps(index: number, steps: readonly Step[]): void {
 		const turn = this.turns[index];
-		if (!turn || turn.role !== 'assistant' || !this.showsReasoning()) {
+		if (!turn || turn.role !== 'assistant') {
 			return;
 		}
-		const delta = stepsDelta(turn.steps ?? [], steps);
-		turn.steps = steps;
+		// Turning the trail off turns off the reasoning, not the record. What the agent read, wrote
+		// and ran is not commentary on an answer - it is what happened to somebody's files, and it
+		// is the only place they can see it without going through the git history afterwards.
+		const shown = this.showsReasoning() ? steps : steps.filter(one => one.kind === 'tool');
+		if (!this.showsReasoning() && shown.length === 0) {
+			return;
+		}
+		const delta = stepsDelta(turn.steps ?? [], shown);
+		turn.steps = shown;
 		if (delta) {
 			this.post({ type: 'steps', index, ...delta });
 		}
@@ -765,7 +880,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.nameView();
 		this.post({ type: 'begin', text, model });
 		const askedAt = Date.now();
-		this.stream = { raw: '', reply: '', thought: '', blocks: [], askedAt };
+		this.stream = { raw: '', reply: '', thought: '', blocks: [], tools: [], askedAt };
 		const answerIndex = this.turns.length - 1;
 		this.sendSteps(answerIndex, [readingStep()]);
 
@@ -791,7 +906,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}, Date.now() - askedAt);
 		this.sendSteps(answerIndex, this.stepsFor(splitReasoning(this.stream.raw)));
 
-		const messages: ChatMessage[] = [{ role: 'system', content: promptFor(this.mode) }, ...this.history];
+		const working = modeOf(this.mode).tools === true;
+		const messages: ChatMessage[] = [
+			{ role: 'system', content: promptFor(this.mode, working ? await this.surroundings() : undefined, toolProtocol()) },
+			...this.history,
+		];
 		const asked = context ? `${context.text}\n\n${text}` : text;
 		messages.push({ role: 'user', content: asked });
 		this.history.push({ role: 'user', content: asked });
@@ -800,23 +919,73 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		let stats: CompletionStats = {};
 		let failure: string | undefined;
 		let cancelled = false;
-		try {
-			stats = await this.provider.chat(model, messages, token => {
-				if (this.stream) {
-					this.stream.raw += token;
-				}
-			}, this.chatAbort.signal, {
+		let changed: readonly string[] = [];
+		if (working && isAgentItself(model)) {
+			// Said here rather than left to the model, because what comes back otherwise is the
+			// vendor's own agent politely explaining that it does not recognise this conversation -
+			// which reads as a bug in the panel.
+			failure = vscode.l10n.t('{0} answers through a coding agent of its own, which has its own tools and its own idea of what it is working on, so it cannot drive Agent mode. Use it in Chat, Edit, Auto or Plan, or pick a model that answers directly — anything local, or a service connected with an API key.', model);
+		} else if (working) {
+			// The loop writes the whole visible answer each time rather than appending a token,
+			// because what is visible is the prose with the tool calls taken out - and a call is
+			// only recognised once it is whole, so the tail of the text can shorten as well as grow.
+			const outcome = await this.agent.run(model, messages, {
+				maxSteps: vscode.workspace.getConfiguration('nexusAi').get<number>('agent.maxSteps', 25),
 				contextWindow: this.windowFor(model),
-				maxTokens: MOST_REPLY_TOKENS,
+				replyTokens: MOST_REPLY_TOKENS,
+			}, {
+				onText: whole => {
+					if (this.stream) {
+						this.stream.raw = whole;
+					}
+				},
 				onThought: thought => {
 					if (this.stream) {
 						this.stream.thought += thought;
 					}
 				},
-			});
-		} catch (error) {
-			cancelled = this.chatAbort.signal.aborted;
-			failure = cancelled ? undefined : (error instanceof Error ? error.message : String(error));
+				onSteps: steps => {
+					if (this.stream) {
+						this.stream.tools = steps.map(one => ({ ...one }));
+						this.flush();
+					}
+				},
+			}, this.chatAbort.signal);
+			if (run !== this.run) {
+				return;
+			}
+			stats = outcome.stats;
+			failure = outcome.error;
+			cancelled = outcome.stopped;
+			if (this.stream) {
+				this.stream.raw = outcome.text;
+			}
+			// What the next question is told about this one. The tool transcript is deliberately
+			// not kept: it is enormous, and everything in it that still matters is either in the
+			// answer or in the files themselves, which the agent can read again for the price of
+			// one step. What must not be lost is which files it changed - a follow-up asking to
+			// undo something has to know what there is to undo. It is appended to the answer rather
+			// than pushed as a message of its own, so the transcript stays one turn per turn.
+			changed = outcome.wrote;
+		} else {
+			try {
+				stats = await this.provider.chat(model, messages, token => {
+					if (this.stream) {
+						this.stream.raw += token;
+					}
+				}, this.chatAbort.signal, {
+					contextWindow: this.windowFor(model),
+					maxTokens: MOST_REPLY_TOKENS,
+					onThought: thought => {
+						if (this.stream) {
+							this.stream.thought += thought;
+						}
+					},
+				});
+			} catch (error) {
+				cancelled = this.chatAbort.signal.aborted;
+				failure = cancelled ? undefined : (error instanceof Error ? error.message : String(error));
+			}
 		}
 
 		const settledSplit = splitReasoning(this.stream?.raw ?? '', true);
@@ -837,8 +1006,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.sendSteps(answerIndex, this.stepsFor(settledSplit, { ms: Date.now() - askedAt, error: failure, cancelled }));
 		this.stopStream();
 
-		if (reply.length > 0) {
-			this.history.push({ role: 'assistant', content: reply });
+		const noted = changed.length ? `${reply}\n\n(Files I changed while answering: ${changed.join(', ')}.)` : reply;
+		if (noted.length > 0) {
+			this.history.push({ role: 'assistant', content: noted });
 		}
 		const answer = this.turns[this.turns.length - 1];
 		if (answer?.role === 'assistant') {

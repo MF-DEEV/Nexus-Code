@@ -76,6 +76,9 @@
 		edit: 'M9.3 2.4l2.3 2.3-6.4 6.4-2.9.6.6-2.9zM8.2 3.5l2.3 2.3',
 		auto: 'M7.9 1.9L3.5 7.6h3.1L6.1 12.1l4.4-5.9H7.4z',
 		plan: 'M5.6 3.6h6.2M5.6 7h6.2M5.6 10.4h6.2M2.2 3.4l.9.9 1.4-1.6M2.2 6.8l.9.9 1.4-1.6M2.2 10.2l.9.9 1.4-1.6',
+		// A prompt and a caret. Agent is the mode that runs things, and it has to be told from the
+		// bolt next to it at 14px in a theme with no colour to help.
+		agent: 'M2.6 3.4l3.2 3.4-3.2 3.4M7.4 10.6h4',
 		// The three things this panel can do that a chat box cannot.
 		blueprint: 'M2.2 3.4h4.2v3H2.2zM7.6 7.6h4.2v3H7.6zM4.3 6.4v2.7h3.3',
 		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
@@ -1481,13 +1484,69 @@
 		updateFiles();
 	});
 
+	/**
+	 * Gives the caret somewhere to be.
+	 *
+	 * A contenteditable that has never been typed into has no child nodes at all, and clicking it
+	 * anchors the selection on the `<div>` itself. `insertText` does nothing in that state - not an
+	 * error, nothing - while `insertLineBreak` and ordinary typing both work, which is why it looks
+	 * like only pasting is broken. Measured: click the empty composer, press Ctrl+V, and the text
+	 * on the clipboard goes nowhere; do it again after typing one character and it pastes.
+	 *
+	 * An empty text node counts as somewhere. It reads as no text, so `is-blank` still holds and the
+	 * placeholder stays up.
+	 */
+	function caretSomewhere() {
+		if (prompt.firstChild) {
+			return;
+		}
+		prompt.appendChild(document.createTextNode(''));
+		const range = document.createRange();
+		range.setStart(prompt.firstChild, 0);
+		range.collapse(true);
+		const selection = document.getSelection();
+		selection.removeAllRanges();
+		selection.addRange(range);
+	}
+
+	/**
+	 * Puts text where the caret is, whatever the browser thinks of the field.
+	 *
+	 * `insertText` is tried first and is what normally runs, because it is the only route that puts
+	 * the change on the browser's own undo stack - one Ctrl+Z takes a paste back out, which is the
+	 * whole reason paste is intercepted rather than left alone. But it **returns false and does
+	 * nothing** on a field that has never held anything, and a paste that silently vanishes is worse
+	 * than a paste that cannot be undone in one press. So the range is written to by hand when that
+	 * happens, and the field is told it changed either way - `input` does not fire for a change the
+	 * page made itself, and without it the placeholder stays up over the text that was just pasted.
+	 */
+	function insertAtCaret(text) {
+		caretSomewhere();
+		if (document.execCommand('insertText', false, text)) {
+			return;
+		}
+		const selection = document.getSelection();
+		if (!selection.rangeCount) {
+			return;
+		}
+		const range = selection.getRangeAt(0);
+		range.deleteContents();
+		const written = document.createTextNode(text);
+		range.insertNode(written);
+		range.setStartAfter(written);
+		range.collapse(true);
+		selection.removeAllRanges();
+		selection.addRange(range);
+	}
+
 	// A rich field takes whatever is dropped on it, styles and all. Only the words are wanted, and
 	// insertText rather than a node so that one Ctrl+Z takes it back out.
 	prompt.addEventListener('paste', event => {
 		event.preventDefault();
 		const written = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
 		if (written) {
-			document.execCommand('insertText', false, written);
+			insertAtCaret(written);
+			prompt.dispatchEvent(new Event('input', { bubbles: true }));
 		}
 	});
 	prompt.addEventListener('blur', () => setTimeout(closeFiles, 120));
