@@ -7,6 +7,7 @@
 // This is the ONLY file that knows about Ollama's HTTP API and its base URL.
 
 import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
+import { canInfillFromShow, contextLimitFromShow, IOllamaShowResponse } from '../pure/fimFamilies';
 
 interface IOllamaTagsResponse {
 	readonly models?: ReadonlyArray<{
@@ -33,6 +34,22 @@ interface IOllamaChatChunk {
 	readonly eval_duration?: number;
 }
 
+/**
+ * `/api/generate` answers with `response`, not `message.content`. Reading the chat shape here
+ * yields an empty string on every chunk and a completion that never appears.
+ */
+interface IOllamaGenerateChunk {
+	readonly response?: string;
+	readonly done?: boolean;
+	readonly done_reason?: string;
+	readonly error?: string;
+	readonly total_duration?: number;
+	readonly load_duration?: number;
+	readonly prompt_eval_count?: number;
+	readonly eval_count?: number;
+	readonly eval_duration?: number;
+}
+
 interface IOllamaPullChunk {
 	readonly status?: string;
 	readonly completed?: number;
@@ -47,6 +64,9 @@ export class OllamaProvider implements ModelProvider {
 
 	readonly id = 'ollama';
 	readonly displayName = 'Ollama';
+
+	/** `/api/show` per model, kept for the session. Promises, so two callers share one request. */
+	private readonly shown = new Map<string, Promise<IOllamaShowResponse | undefined>>();
 
 	/**
 	 * `fetch` and the timeouts are injected because they cannot be faked from outside:
@@ -159,6 +179,100 @@ export class OllamaProvider implements ModelProvider {
 		return data.message?.content ?? '';
 	}
 
+	/**
+	 * Fills the hole between two halves of a file.
+	 *
+	 * Ollama applies the model's own FIM template - we hand it the two halves and never write
+	 * `<|fim_prefix|>` ourselves, because every family spells those differently and the server
+	 * already knows which family it loaded. That is also why `raw` is never set: raw and `suffix`
+	 * are mutually exclusive there, and raw would mean building the tokens by hand again.
+	 *
+	 * Neither half may be empty, and this is the one thing about this endpoint that has to be
+	 * said out loud. Ollama decides between filling a hole and holding a conversation by testing
+	 * `Prompt != "" && Suffix != ""`; an empty half silently drops the request onto the chat
+	 * template. Measured here against `qwen2.5-coder:1.5b` on a real file, an empty suffix turned
+	 * a completion into a JSON blob describing the function - no error, no warning, just prose
+	 * where code should be. A cursor at the end of a file is the ordinary way to arrive there.
+	 */
+	async infill(model: string, prefix: string, suffix: string, onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
+		const response = await this.fetchImpl(`${this.baseUrl}/api/generate`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				model,
+				prompt: nonEmpty(prefix),
+				suffix: nonEmpty(suffix),
+				stream: true,
+				...toOllamaOptions(options),
+			}),
+			signal,
+		});
+		if (!response.ok || !response.body) {
+			throw new Error(await describeFailure('/api/generate', response));
+		}
+		for await (const chunk of this.readNdjson<IOllamaGenerateChunk>(response.body)) {
+			if (chunk.error) {
+				throw new Error(chunk.error);
+			}
+			if (chunk.response) {
+				onToken(chunk.response);
+			}
+			if (chunk.done) {
+				return statsFrom(chunk);
+			}
+		}
+		return {};
+	}
+
+	/**
+	 * Whether the model can fill a hole, asked of the server rather than guessed from the name.
+	 *
+	 * There is no reading a name for this. `qwen2.5-coder:1.5b` can and `qwen3-coder:30b` cannot;
+	 * `codellama:7b-code` can and `codellama:7b` cannot; `deepseek-coder-v2` can and
+	 * `deepseek-coder` cannot. Ollama derives the capability from the template it actually loaded,
+	 * and answers with it, so that is what is asked.
+	 */
+	async canInfill(model: string): Promise<boolean> {
+		return canInfillFromShow(await this.show(model));
+	}
+
+	async contextLimit(model: string): Promise<number | undefined> {
+		return contextLimitFromShow(await this.show(model));
+	}
+
+	/**
+	 * What the server says about a model, asked once per model and then remembered.
+	 *
+	 * Remembered because a model's template and its architecture do not change under a fixed name,
+	 * and this sits on the path a keystroke takes. **An answer that never came is not remembered**,
+	 * though, and that distinction is the whole of it: caching a failure would mean a server that
+	 * was briefly down leaves every model on the machine marked as unable to fill a hole, for the
+	 * rest of the session, with no way back short of reloading the window.
+	 */
+	private async show(model: string): Promise<IOllamaShowResponse | undefined> {
+		const known = this.shown.get(model);
+		if (known !== undefined) {
+			return known;
+		}
+		const pending = (async () => {
+			const response = await this.fetchImpl(`${this.baseUrl}/api/show`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ model }),
+				signal: AbortSignal.timeout(this.timeouts.list),
+			});
+			return response.ok ? await response.json() as IOllamaShowResponse : undefined;
+		})().catch(() => {
+			// A server that could not be reached has not answered anything, so nothing is kept.
+			// Caching this would leave every model marked unable to fill a hole until the window
+			// is reloaded. A server that answers 404 has answered, and that is remembered.
+			this.shown.delete(model);
+			return undefined;
+		});
+		this.shown.set(model, pending);
+		return pending;
+	}
+
 	/** Parses a newline-delimited JSON stream. */
 	private async *readNdjson<T>(body: ReadableStream<Uint8Array>): AsyncGenerator<T> {
 		const decoder = new TextDecoder();
@@ -194,7 +308,7 @@ function millis(nanoseconds: number | undefined): number | undefined {
 }
 
 /** What the final chunk measured, in the neutral shape. Nothing here is filled in by guessing. */
-function statsFrom(chunk: IOllamaChatChunk): CompletionStats {
+function statsFrom(chunk: IOllamaChatChunk | IOllamaGenerateChunk): CompletionStats {
 	return {
 		promptTokens: chunk.prompt_eval_count,
 		replyTokens: chunk.eval_count,
@@ -228,10 +342,30 @@ function toOllamaOptions(options: CompletionOptions | undefined): Record<string,
 	if (options.contextWindow !== undefined) {
 		modelOptions.num_ctx = options.contextWindow;
 	}
+	if (options.topP !== undefined) {
+		modelOptions.top_p = options.topP;
+	}
+	if (options.stop && options.stop.length > 0) {
+		modelOptions.stop = [...options.stop];
+	}
 	if (Object.keys(modelOptions).length > 0) {
 		body.options = modelOptions;
 	}
+	// Top level rather than inside `options`: Ollama reads it off the request, not the model.
+	if (options.keepAlive !== undefined) {
+		body.keep_alive = options.keepAlive;
+	}
 	return body;
+}
+
+/**
+ * A half of a file that is empty becomes a newline.
+ *
+ * Not a nicety: Ollama tests both halves for emptiness to decide whether this is a fill at all,
+ * so an empty one turns a code completion into a chat answer with nothing said about it.
+ */
+function nonEmpty(half: string): string {
+	return half.length > 0 ? half : '\n';
 }
 
 /**

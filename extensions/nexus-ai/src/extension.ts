@@ -7,6 +7,10 @@
 
 import * as vscode from 'vscode';
 import { ChatViewProvider } from './chatViewProvider';
+import { CompletionContext } from './completionContext';
+import { NexusInlineCompletionProvider } from './inlineCompletionProvider';
+import { InlineModelChooser } from './inlineModel';
+import { InlineStatus } from './inlineStatus';
 import { CloudConnections } from './cloudConnections';
 import { filterGraphFromDescription, resolveModel } from './filterCommand';
 import { ChangeTarget, changeFunction } from './changeFunctionCommand';
@@ -41,14 +45,39 @@ export function activate(context: vscode.ExtensionContext): void {
 	});
 	const inline = chatView.inlineReview;
 
+	// Tab completions. A separate model from the panel's, chosen for being able to fill a hole at
+	// all - see `inlineModel.ts` - and asked on every keystroke, which is why nothing below reaches
+	// for anything that has to be built first.
+	const completionContext = new CompletionContext();
+	const inlineModels = new InlineModelChooser(provider);
+	const completions = new NexusInlineCompletionProvider(provider, inlineModels, completionContext);
+	const inlineStatus = new InlineStatus(completions, provider, installer);
+
 	// What was connected last time, put back. Not awaited: activation must not wait on a keychain,
 	// and `onChanged` redraws whatever is on screen once it has.
 	void connections.restore();
+
+	if (vscode.window.activeTextEditor) {
+		completionContext.seed(vscode.window.activeTextEditor.document.uri);
+	}
 
 	context.subscriptions.push(
 		installer,
 		connections,
 		{ dispose: () => chatView.disposeAgent() },
+		completions,
+		...completionContext.register(),
+		...inlineStatus.register(),
+		registerCompletions(completions),
+		...warmWhileIdle(completions),
+		// A model finishing its download may be the first one on this machine that can fill a hole,
+		// and a change of setting may name a different one. Either way what was worked out is stale.
+		installer.onSettled(() => completions.reset()),
+		vscode.workspace.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration('nexusAi.inline.model') || event.affectsConfiguration('nexusAi.ollama.baseUrl')) {
+				completions.reset();
+			}
+		}),
 		...library.register(),
 		// How the editor says a change was accepted or rejected in the file, so the card in the
 		// panel stops offering something that has already been decided.
@@ -64,6 +93,74 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nexusAi.mapFileIntoNodes', () => mapFileIntoNodes(provider, () => resolveModel(provider))),
 		vscode.commands.registerCommand('nexusAi.changeFunction', (target?: ChangeTarget) => changeFunction(provider, () => resolveModel(provider), target)),
 	);
+}
+
+/**
+ * Reads the prompt ahead of time, whenever the cursor has been still for a moment.
+ *
+ * This is the difference between the first completion in a file taking three seconds and taking
+ * three hundred milliseconds. The server keeps the prompt it last evaluated and evaluating one is
+ * where nearly all of the time goes, so the work is the same either way - the only question is
+ * whether it happens while somebody is reading the file or while they are waiting for grey text.
+ *
+ * The delay is long enough that it never fires mid-word: a warm-up started on every keystroke would
+ * be thrown away by the next one and would be competing with the request that matters.
+ */
+function warmWhileIdle(completions: NexusInlineCompletionProvider): vscode.Disposable[] {
+	let timer: NodeJS.Timeout | undefined;
+	const soon = (editor: vscode.TextEditor | undefined) => {
+		clearTimeout(timer);
+		if (!editor || editor.document.uri.scheme === 'output') {
+			return;
+		}
+		const { document, selection } = editor;
+		timer = setTimeout(() => void completions.warm(document, selection.active), WARM_AFTER_MS);
+	};
+	soon(vscode.window.activeTextEditor);
+	return [
+		vscode.window.onDidChangeActiveTextEditor(soon),
+		vscode.window.onDidChangeTextEditorSelection(event => soon(event.textEditor)),
+		{ dispose: () => clearTimeout(timer) },
+	];
+}
+
+/** How long the cursor has to be still before the prompt is read ahead of being needed. */
+const WARM_AFTER_MS = 700;
+
+/**
+ * Registers the completion provider, and re-registers it when the one piece of its configuration
+ * that cannot be read later changes.
+ *
+ * Everything else here is read at the moment it is used, which is the rule in this extension. The
+ * debounce is the exception and has to be: it is metadata handed over once, at registration, and
+ * the editor has no way to be told it has changed. Left alone it would keep the value from startup,
+ * which for a setting whose whole purpose is to stop a local model being asked every 50ms is the
+ * kind of quietly-ignored setting that wastes an afternoon.
+ */
+function registerCompletions(completions: NexusInlineCompletionProvider): vscode.Disposable {
+	let registration: vscode.Disposable | undefined;
+	const attach = () => {
+		registration?.dispose();
+		registration = vscode.languages.registerInlineCompletionItemProvider(
+			[{ scheme: 'file' }, { scheme: 'untitled' }],
+			completions,
+			{
+				displayName: 'Nexus AI',
+				groupId: 'nexus-ai',
+				debounceDelayMs: vscode.workspace.getConfiguration('nexusAi').get<number>('inline.debounceMs', 250),
+				// Emmet's own inline provider is off by default; where somebody has turned it on, its
+				// suggestion is short and exactly right and ours should stand aside for it.
+				yieldTo: ['vscode.emmet'],
+			},
+		);
+	};
+	attach();
+	const watch = vscode.workspace.onDidChangeConfiguration(event => {
+		if (event.affectsConfiguration('nexusAi.inline.debounceMs')) {
+			attach();
+		}
+	});
+	return { dispose: () => { watch.dispose(); registration?.dispose(); } };
 }
 
 export function deactivate(): void { }

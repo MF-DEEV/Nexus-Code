@@ -81,6 +81,19 @@ export interface CompletionOptions {
 	 */
 	readonly maxTokens?: number;
 	readonly timeoutMs?: number;
+	/**
+	 * Where the answer must stop, whatever the model thinks. A code completion runs on into the
+	 * next function unless something cuts it, and the strings that cut it belong to the model's
+	 * family - so the backend that knows the family is the one that maps them.
+	 */
+	readonly stop?: readonly string[];
+	/**
+	 * How long the backend should keep the model in memory after answering. A completion asked for
+	 * on every keystroke either pays the load time once or pays it every time, and that is the
+	 * difference between a feature that works and one nobody leaves switched on.
+	 */
+	readonly keepAlive?: string;
+	readonly topP?: number;
 	readonly onThought?: (text: string) => void;
 }
 
@@ -102,4 +115,26 @@ export interface ModelProvider {
 
 	/** One non-streamed reply. Used when the caller needs the whole answer before acting on it. */
 	complete(model: string, messages: readonly ChatMessage[], signal: AbortSignal, options?: CompletionOptions): Promise<string>;
+
+	/**
+	 * Fills the gap between two halves of a file, streaming what it writes.
+	 *
+	 * Optional because most backends cannot do it at all: filling a hole is not answering a
+	 * question, it is a mode the model itself had to be trained for. A backend that leaves this
+	 * out is simply never asked - which is also what keeps a half-written line on this machine,
+	 * since nothing routes a completion to a service that has no `infill`.
+	 *
+	 * Streaming rather than one reply is not a preference. The useful part of a completion is its
+	 * first line, and that arrives in a fraction of the time the whole answer takes - measured on
+	 * this machine against `qwen2.5-coder:1.5b`: 330ms to the first token, 470ms to the first
+	 * line, 1.7s to the last one. The filters that cut a completion short have to run while it is
+	 * still being written, or the reader waits for text that was going to be thrown away.
+	 */
+	infill?(model: string, prefix: string, suffix: string, onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats>;
+
+	/** Whether that model can fill a hole - measured against the backend, never guessed from the name. */
+	canInfill?(model: string): Promise<boolean>;
+
+	/** How many tokens the model itself can hold, as the backend reports it. */
+	contextLimit?(model: string): Promise<number | undefined>;
 }

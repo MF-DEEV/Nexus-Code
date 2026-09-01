@@ -45,6 +45,8 @@ ModelProvider (interfejs)      ← cała reszta kodu rozmawia TYLKO z tym
   - Wykrywanie/lista: `GET /api/tags`.
   - Pobieranie: `POST /api/pull` (strumień statusu → pasek postępu).
   - Czat streaming: `POST /api/chat` z `stream: true`.
+  - **Autouzupełnianie (FIM): `POST /api/generate` z `prompt` + `suffix`**, strumieniowo. Szablon nakłada Ollama — znaczniki rodziny (`<|fim_prefix|>`, `<PRE>`, `<｜fim▁begin｜>`…) nigdy nie są sklejane po naszej stronie. Zdolność modelu czytana z `POST /api/show` (`capabilities` zawiera `insert`), nigdy zgadywana z nazwy.
+- **Tab / ghost text:** `InlineCompletionItemProvider` w `nexus-ai`, **bez łaty rdzenia**. Wbudowane rozszerzenie może zadeklarować `enabledApiProposals` bez wpisu w `product.json`, a cała wiedza o Ollamie i o modelach już tam mieszka — przeniesienie tego do rdzenia oznaczałoby jej drugą kopię w workbenchu. Rdzeń dostarcza to, co widać: Tab, Escape, `Ctrl+→`, `Alt+]`, drzemkę i pasek narzędzi nad podpowiedzią.
 - **LM Studio** (później): endpoint zgodny z OpenAI (`/v1/chat/completions`).
 - **Zasada:** `localhost:11434` i szczegóły Ollamy **wyłącznie** w `OllamaProvider`. Reszta kodu nie wie, jaki backend jest pod spodem.
 - **Kontekst:** panel przekazuje do providera aktywny plik / zaznaczenie; w Fazie 5 dochodzi kontekst grafu i Nodów.

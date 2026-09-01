@@ -17,7 +17,12 @@
   "extensionKind": [
     "ui"
   ],
-  "activationEvents": [],
+  "enabledApiProposals": [
+    "inlineCompletionsAdditions"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "main": "./out/extension",
   "scripts": {
     "compile": "gulp compile-extension:nexus-ai",
@@ -87,6 +92,26 @@
         "title": "Earlier Conversations",
         "category": "Nexus AI",
         "icon": "$(history)"
+      },
+      {
+        "command": "nexusAi.inline.showMenu",
+        "title": "Completions Status",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.inline.toggle",
+        "title": "Turn Tab Completions On or Off",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.inline.toggleForLanguage",
+        "title": "Turn Tab Completions On or Off for This Language",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.inline.pickModel",
+        "title": "Choose the Model for Tab Completions",
+        "category": "Nexus AI"
       }
     ],
     "keybindings": [
@@ -94,6 +119,16 @@
         "command": "nexusAi.chat.focus",
         "key": "ctrl+alt+i",
         "mac": "cmd+alt+i"
+      },
+      {
+        "command": "editor.action.inlineSuggest.trigger",
+        "key": "alt+\\",
+        "when": "editorTextFocus && !editorHasSelection && !inlineSuggestionVisible"
+      },
+      {
+        "command": "editor.action.inlineSuggest.acceptNextLine",
+        "key": "shift+tab",
+        "when": "inlineSuggestionVisible && !inlineSuggestionAlternativeActionVisible && !editorReadonly && !editorTabMovesFocus"
       }
     ],
     "menus": {
@@ -238,6 +273,90 @@
           "default": 4000,
           "minimum": 100,
           "description": "How many files one agent search may look through before it stops and says so. Raise it for a large workspace, at the cost of a slower search."
+        },
+        "nexusAi.inline.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Suggest the rest of what you are typing, as grey text you accept with Tab. Answered on this machine by a local model; with nothing installed that can do it, nothing is asked of anything at all and the status bar says why."
+        },
+        "nexusAi.inline.enable": {
+          "type": "object",
+          "default": {
+            "*": true,
+            "plaintext": false,
+            "markdown": false,
+            "scminput": false
+          },
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Which languages get Tab completions, by language id, with * as the fallback. Prose is off by default: a code model asked to finish an English sentence writes code."
+        },
+        "nexusAi.inline.model": {
+          "type": "string",
+          "default": "",
+          "description": "The model that answers a keystroke. Left empty, the best installed model that can actually fill in code is chosen - which is asked of Ollama rather than read off the name, because no pattern over names gets it right. Kept apart from the chat model on purpose: Ollama serves one request at a time per model, so sharing one would put every keystroke behind whatever the panel is streaming."
+        },
+        "nexusAi.inline.debounceMs": {
+          "type": "number",
+          "default": 250,
+          "minimum": 0,
+          "maximum": 2000,
+          "description": "How long to wait after a keystroke before asking. The editor waits 50ms by default, which for a model running on this machine means asking again before the last answer has arrived."
+        },
+        "nexusAi.inline.timeoutMs": {
+          "type": "number",
+          "default": 2000,
+          "minimum": 200,
+          "maximum": 20000,
+          "description": "How long a completion may take before whatever has arrived is used and the rest dropped. Measured here against qwen2.5-coder:1.5b: the first line lands around 470ms and the last token of a full answer at 1.7s - and the first line is usually the whole of what was wanted."
+        },
+        "nexusAi.inline.maxTokens": {
+          "type": "number",
+          "default": 128,
+          "minimum": 8,
+          "maximum": 1024,
+          "description": "The most a completion may run to. A cap rather than a length: a small model that starts repeating itself does so until something stops it."
+        },
+        "nexusAi.inline.maxLines": {
+          "type": "number",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 50,
+          "description": "The most lines one suggestion may cover. A suggestion made in the middle of a line is always kept to that line."
+        },
+        "nexusAi.inline.windowChars": {
+          "type": "number",
+          "default": 4000,
+          "minimum": 500,
+          "maximum": 32000,
+          "description": "How many characters of the file around the cursor the model is shown. This is what the feature costs: reading the prompt dominates everything else, and on this machine a 4000 character window takes about three seconds to read cold against twelve for 12000. Once read it is kept, so every completion after the first in the same place is a fraction of that."
+        },
+        "nexusAi.inline.prefixShare": {
+          "type": "number",
+          "default": 0.9,
+          "minimum": 0.1,
+          "maximum": 0.95,
+          "description": "How much of the window goes to the code before the cursor rather than after it. Not a matter of taste: everything after the point you are typing has to be read again on every keystroke, so the half after the cursor is what typing costs. Measured on an 8000 character window, a 75/25 split cost 2450ms per keystroke and a 90/10 split 1070ms. Both sides are cut on line boundaries, keeping the lines nearest the cursor."
+        },
+        "nexusAi.inline.temperature": {
+          "type": "number",
+          "default": 0.1,
+          "minimum": 0,
+          "maximum": 2,
+          "description": "How much the model is allowed to improvise. Near zero for completions: what is wanted is the obvious continuation, not an interesting one."
+        },
+        "nexusAi.inline.neighbourFiles": {
+          "type": "number",
+          "default": 3,
+          "minimum": 0,
+          "maximum": 10,
+          "description": "How many other open files to show the model alongside this one, so a completion can call something defined next door. These models were trained on whole repositories laid out that way. Set to 0 to send only the file being edited."
+        },
+        "nexusAi.inline.keepAlive": {
+          "type": "string",
+          "default": "30m",
+          "description": "How long Ollama keeps the completion model in memory. Loading it takes seconds and answering takes a fraction of one, so this is the difference between the feature working and the feature being unusable."
         }
       }
     }
