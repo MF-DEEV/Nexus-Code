@@ -8,6 +8,7 @@
 
 import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
 import { describeFailure, readEvents } from './stream';
+import { AnthropicCallAccumulator, toAnthropicMessages, toAnthropicTools } from '../pure/toolWire';
 
 /** The version of the API this file was written against, which the header must name on every call. */
 const API_VERSION = '2023-06-01';
@@ -20,7 +21,16 @@ const FALLBACK_MAX_TOKENS = 4096;
 
 interface IAnthropicEvent {
 	readonly type?: string;
-	readonly delta?: { readonly type?: string; readonly text?: string; readonly thinking?: string };
+	/** Which content block this event is about. A reply may build several at once. */
+	readonly index?: number;
+	readonly content_block?: { readonly type?: string; readonly id?: string; readonly name?: string };
+	readonly delta?: {
+		readonly type?: string;
+		readonly text?: string;
+		readonly thinking?: string;
+		/** A piece of the tool's arguments. A tool taking none sends no deltas at all. */
+		readonly partial_json?: string;
+	};
 	readonly message?: { readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number } };
 	readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number };
 	readonly error?: { readonly message?: string };
@@ -113,9 +123,16 @@ export class AnthropicProvider implements ModelProvider {
 
 		let promptTokens: number | undefined;
 		let replyTokens: number | undefined;
+		const calls = new AnthropicCallAccumulator();
 		for await (const event of readEvents<IAnthropicEvent>(response.body)) {
 			if (event.type === 'error') {
 				throw new Error(event.error?.message ?? 'Anthropic ended the stream with an error.');
+			}
+			if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use' && event.index !== undefined) {
+				calls.start(event.index, event.content_block);
+			}
+			if (event.type === 'content_block_delta' && event.delta?.type === 'input_json_delta' && event.index !== undefined) {
+				calls.delta(event.index, event.delta.partial_json ?? '');
 			}
 			if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
 				onToken(event.delta.text);
@@ -126,6 +143,9 @@ export class AnthropicProvider implements ModelProvider {
 			// The prompt is counted once at the start and the reply once at the end, in two events.
 			promptTokens = event.message?.usage?.input_tokens ?? promptTokens;
 			replyTokens = event.usage?.output_tokens ?? replyTokens;
+		}
+		for (const call of calls.finish()) {
+			options?.onToolCall?.(call);
 		}
 		const totalMs = Date.now() - started;
 		return { promptTokens, replyTokens, totalMs, replyMs: totalMs };
@@ -149,6 +169,15 @@ export class AnthropicProvider implements ModelProvider {
 	}
 
 	/**
+	 * Every model this wire serves takes tools, and there is nothing to ask: `/v1/models` returns
+	 * ids and release dates. Answered true rather than probed, because a probe costs the reader a
+	 * request and a few tokens for an answer that does not vary.
+	 */
+	async supportsTools(): Promise<boolean> {
+		return true;
+	}
+
+	/**
 	 * The request body. Two things differ from every other wire here and both are load-bearing:
 	 * the system prompt is its own field rather than a message with a role, and `max_tokens` is
 	 * required. A system message left in the array is rejected outright with a 400.
@@ -156,7 +185,7 @@ export class AnthropicProvider implements ModelProvider {
 	private body(model: string, messages: readonly ChatMessage[], options: CompletionOptions | undefined): Record<string, unknown> {
 		const asked = [...messages.filter(one => one.role === 'system').map(one => one.content), jsonInstruction(options)];
 		const system = asked.filter(Boolean).join('\n\n');
-		const rest = messages.filter(one => one.role !== 'system').map(one => ({ role: one.role, content: one.content }));
+		const rest = toAnthropicMessages(messages);
 		const body: Record<string, unknown> = {
 			model,
 			max_tokens: options?.maxTokens ?? FALLBACK_MAX_TOKENS,
@@ -169,6 +198,9 @@ export class AnthropicProvider implements ModelProvider {
 		}
 		if (options?.temperature !== undefined) {
 			body.temperature = options.temperature;
+		}
+		if (options?.tools && options.tools.length > 0) {
+			body.tools = toAnthropicTools(options.tools);
 		}
 		// `contextWindow` is deliberately dropped: it exists because Ollama silently truncates a
 		// prompt to 4096 tokens unless told otherwise. Anthropic does no such thing - it answers, or

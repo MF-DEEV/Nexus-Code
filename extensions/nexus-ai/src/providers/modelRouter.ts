@@ -137,4 +137,17 @@ export class ModelRouter implements ModelProvider {
 		const provider = this.providerFor(model);
 		return provider.contextLimit ? provider.contextLimit(this.nameFor(model)) : undefined;
 	}
+
+	/**
+	 * Whether that model can be handed tools, asked of the backend holding it.
+	 *
+	 * False for a backend that does not answer the question at all, for the same reason `canInfill`
+	 * is: a signed-in CLI runs its own tool loop and its own approvals, and offering it ours would
+	 * be a second set of rules over the same files. The panel asks this before it offers anything,
+	 * and says so where the answer is no.
+	 */
+	async supportsTools(model: string): Promise<boolean> {
+		const provider = this.providerFor(model);
+		return provider.supportsTools ? provider.supportsTools(this.nameFor(model)) : false;
+	}
 }
