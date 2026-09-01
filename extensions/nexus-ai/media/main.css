@@ -976,6 +976,7 @@ was typed, and only an editable element can hold anything but characters. Everyt
 for free is given back by hand - the placeholder below, and Enter, paste and growth in main.js. */
 #prompt {
 	display: block;
+	position: relative;
 	width: 100%;
 	min-height: 1.45em;
 	max-height: 40vh;
@@ -995,10 +996,19 @@ for free is given back by hand - the placeholder below, and Enter, paste and gro
 /* Not :empty - a field somebody typed in and emptied again keeps whatever the browser left behind,
 usually a stray <br>, and :empty stops matching the moment it does. What counts as empty is decided
 where the text is read. */
+/* Taken out of the flow, and that is the whole point of the absolute positioning rather than a
+tidier way of saying the same thing. Left in the inline flow, the generated box is something the
+caret can sit after: type a word, delete it, and the caret is drawn at the **end** of "Ask about
+this file" instead of at the start of an empty field. Out of flow there is nothing to sit after. */
 #prompt.is-blank::before {
 	content: attr(data-placeholder);
+	position: absolute;
+	left: var(--s-1);
+	right: var(--s-1);
+	top: 0;
 	color: var(--vscode-input-placeholderForeground);
 	pointer-events: none;
+	user-select: none;
 }
 
 /* A file in the middle of a sentence. It behaves like one character - the caret steps over it and

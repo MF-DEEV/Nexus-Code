@@ -89,6 +89,47 @@ suite('Nexus AI - the panel\'s own chrome', () => {
 		assert.strictEqual(offending, 0);
 	});
 
+	// `execCommand('insertText')` returns false and does nothing on a contenteditable that has never
+	// held anything - not an error, nothing - so pasting into the empty composer lost the paste
+	// entirely while typing and Shift+Enter both worked. Measured: click the empty field, Ctrl+V,
+	// and the clipboard arrives in the event and goes nowhere.
+	test('pasting does not depend on execCommand succeeding', () => {
+		const drawn = read('media', 'main.js');
+		const handler = /addEventListener\('paste'[\s\S]{0,400}?\n\t\}\);/.exec(drawn)?.[0] ?? '';
+
+		assert.deepStrictEqual({
+			interceptsPaste: handler.includes('preventDefault'),
+			goesThroughTheHelper: handler.includes('insertAtCaret'),
+			// The helper is what holds the fallback, and the fallback is the whole point.
+			fallsBackToARange: /if \(document\.execCommand\('insertText'[\s\S]{0,600}?insertNode/.test(drawn),
+			saysItChanged: handler.includes('new Event(\'input\''),
+		}, {
+			interceptsPaste: true,
+			goesThroughTheHelper: true,
+			fallsBackToARange: true,
+			saysItChanged: true,
+		});
+	});
+
+	// Left in the inline flow, the generated box is something the caret can sit *after*: type a
+	// word, delete it, and the caret is drawn at the end of the placeholder rather than at the
+	// start of an empty field.
+	test('the placeholder is out of the inline flow, so nothing can sit after it', () => {
+		const styles = read('media', 'main.css');
+		const rule = /#prompt\.is-blank::before \{[^}]*\}/.exec(styles)?.[0] ?? '';
+
+		assert.deepStrictEqual({
+			outOfFlow: /position:\s*absolute/.test(rule),
+			// Absolute positioning needs something to be absolute against, or it escapes to the page.
+			anchored: /#prompt \{[^}]*position:\s*relative/.test(styles),
+			notSelectable: /user-select:\s*none/.test(rule),
+		}, {
+			outOfFlow: true,
+			anchored: true,
+			notSelectable: true,
+		});
+	});
+
 	// A mode names its glyph, the panel draws it, and a name the panel has never heard of falls
 	// back to the general mark without a word - so a new mode arrives looking like a placeholder
 	// and nothing says why. The two lists are held against each other here instead.
