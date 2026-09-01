@@ -32,6 +32,8 @@ const ADDED = ModelDecorationOptions.register({
 });
 
 interface Pending {
+	/** NEXUS PATCH: whoever asked for this proposal, so it can be told which one settled. */
+	readonly id: string | undefined;
 	readonly original: string;
 	readonly originalLines: readonly string[];
 	readonly store: DisposableStore;
@@ -70,7 +72,7 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 	 * text, so they are syntax-coloured, selectable and searchable; the lines they replaced sit in a
 	 * zone above, which is how the editor shows a deletion everywhere else.
 	 */
-	propose(range: Range, replacement: string): void {
+	propose(range: Range, replacement: string, id?: string): void {
 		const model = this.editor.getModel();
 		if (!model) {
 			return;
@@ -88,7 +90,7 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 			Number.MAX_SAFE_INTEGER);
 
 		const store = new DisposableStore();
-		this.pending = { original, originalLines: original.split('\n'), store, range: changed };
+		this.pending = { id, original, originalLines: original.split('\n'), store, range: changed };
 		this.paint();
 		this.visible.set(true);
 		this.editor.revealRangeInCenterIfOutsideViewport(changed);
@@ -96,9 +98,9 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 
 	/** Keeps the change. */
 	accept(): void {
-		const uri = this.editor.getModel()?.uri.toString();
+		const id = this.pending?.id;
 		this.clear();
-		this.report(uri, true);
+		this.report(id, true);
 	}
 
 	/** Puts back what was there. */
@@ -108,22 +110,25 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 		if (!pending || !model) {
 			return;
 		}
-		const uri = model.uri.toString();
 		this.editor.executeEdits('nexus.inlineEdit', [{ range: pending.range, text: pending.original }]);
 		this.clear();
-		this.report(uri, false);
+		this.report(pending.id, false);
 	}
 
 	/**
 	 * Says so to whoever proposed it, so a card in the panel does not go on offering something that
 	 * has already been decided in the file. Nothing registers this command unless the AI panel is
 	 * installed, which is why it is allowed to fail.
+	 *
+	 * NEXUS PATCH: the proposal's own id rather than the file it is in. An answer that changes two
+	 * functions in one file opens two of these, and naming the file settles whichever the other
+	 * side happened to hold first.
 	 */
-	private report(uri: string | undefined, accepted: boolean): void {
-		if (!uri) {
+	private report(id: string | undefined, accepted: boolean): void {
+		if (!id) {
 			return;
 		}
-		this.commandService.executeCommand('nexusAi.inlineEditSettled', uri, accepted).then(undefined, () => { });
+		this.commandService.executeCommand('nexusAi.inlineEditSettled', id, accepted).then(undefined, () => { });
 	}
 
 	private clear(): void {

@@ -65,6 +65,20 @@
 	<footer id="composer-area">
 		<button id="to-bottom" class="ghost" title="Jump to the newest message" aria-label="Jump to the newest message"></button>
 		<div id="composer-column">
+		<!-- What this whole conversation has done to the workspace. Hidden until it has done
+		something: a strip that always says "0 files" is a strip nobody reads. It sits in the
+		composer stack rather than in the title bar, because this panel draws no bar of its own. -->
+		<div id="session-changes" hidden role="group" aria-label="Changes in this conversation">
+			<span id="session-said"></span>
+			<span id="session-counts">
+				<span id="session-in" class="turn-in"></span>
+				<span id="session-out" class="turn-out"></span>
+			</span>
+			<span id="session-spacer"></span>
+			<button id="session-review" class="ghost" type="button">Review</button>
+			<button id="session-undo" class="ghost" type="button">Undo all</button>
+			<button id="session-open" class="ghost" type="button" title="Every question, and a way back to before it">All…</button>
+		</div>
 		<div id="composer">
 			<div id="attachments" hidden></div>
 			<div id="prompt" contenteditable="true" role="textbox" aria-multiline="true"

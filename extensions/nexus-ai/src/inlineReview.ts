@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { CheckpointStore } from './checkpointStore';
 import { EditBlock, placeEdit } from './pure/edits';
 
 // A proposed change, shown in the file it would change.
@@ -26,6 +27,10 @@ import { EditBlock, placeEdit } from './pure/edits';
 interface PendingReview {
 	readonly id: string;
 	readonly uri: vscode.Uri;
+	/** As the edit named it, so the ledger and the card agree on what the file is called. */
+	readonly path: string;
+	/** Which turn this belongs to. A held change may be settled long after its turn finished. */
+	readonly turn: string | undefined;
 	/** Which answer and which block this came from, so the panel can be kept in step. */
 	readonly message: number;
 	readonly block: number;
@@ -36,14 +41,17 @@ export class InlineReview {
 	private readonly pending = new Map<string, PendingReview>();
 	private next = 0;
 
-	constructor(private readonly settled: (message: number, block: number, applied: boolean) => void) { }
+	constructor(
+		private readonly settled: (message: number, block: number, applied: boolean) => void,
+		private readonly checkpoints?: CheckpointStore,
+	) { }
 
 	/**
 	 * Asks the editor to show the change where it lands. Returns false where the lines are no longer
 	 * there to replace, or where no editor could show it - the caller's cue to say so rather than
 	 * leave a card offering something that will not happen.
 	 */
-	async show(uri: vscode.Uri, edit: EditBlock, message: number, block: number): Promise<boolean> {
+	async show(uri: vscode.Uri, edit: EditBlock, message: number, block: number, turn?: string): Promise<boolean> {
 		const document = await vscode.workspace.openTextDocument(uri);
 		const placed = placeEdit(document.getText(), edit);
 		if (!placed.ok) {
@@ -52,20 +60,27 @@ export class InlineReview {
 
 		const from = document.positionAt(placed.start);
 		const to = document.positionAt(placed.end);
+		// A held change is already in the buffer while it is being looked at, so what was there has
+		// to be kept before it goes in rather than after. This is the second of the two places text
+		// reaches a file, and the reason the store is asked from here as well as from apply.
+		if (turn) {
+			await this.checkpoints?.touch(turn, edit.path, document.getText());
+		}
 		// Opened, because the editor can only draw a change in an editor that exists. Focus stays
 		// where it is: the reader asked in the panel and is still reading the answer.
 		await vscode.window.showTextDocument(document, { preview: false, preserveFocus: true });
+		const id = `review-${this.next++}`;
 		const drawn = await vscode.commands.executeCommand<boolean>(
 			'nexus.inlineEdit.propose',
 			uri.toString(),
 			[from.line + 1, from.character + 1, to.line + 1, to.character + 1],
-			placed.replacement);
+			placed.replacement,
+			id);
 		if (!drawn) {
 			return false;
 		}
 
-		const id = `review-${this.next++}`;
-		this.pending.set(id, { id, uri, message, block });
+		this.pending.set(id, { id, uri, path: edit.path, turn, message, block });
 		return true;
 	}
 
@@ -89,21 +104,56 @@ export class InlineReview {
 		return undefined;
 	}
 
-	/** What the editor reports when somebody accepts or rejects in the file rather than on the card. */
-	settledInEditor(uri: string, applied: boolean): void {
-		for (const review of this.pending.values()) {
-			if (review.uri.toString() === uri) {
-				this.pending.delete(review.id);
-				this.settled(review.message, review.block, applied);
-				return;
-			}
+	/**
+	 * What the editor reports when somebody accepts or rejects in the file rather than on the card.
+	 *
+	 * By id, not by file. Two proposals in one file are ordinary - an answer that changes two
+	 * functions writes two - and matching on the file settled whichever of them happened to be
+	 * first in the map. That was already wrong on the card; with a ledger behind it, it records
+	 * what one change left behind against the other one, and a later restore either refuses for a
+	 * reason that is not true or writes over the wrong thing.
+	 */
+	settledInEditor(id: string, applied: boolean): void {
+		const review = this.pending.get(id);
+		if (!review) {
+			return;
 		}
+		this.pending.delete(id);
+		// The card first, the ledger after: the panel must not wait on a disk write, and nothing
+		// reads the ledger until somebody asks to go back.
+		this.settled(review.message, review.block, applied);
+		this.remember(review, applied);
 	}
 
 	/** Everything still waiting, for a new conversation to take with it. */
 	async clear(): Promise<void> {
 		for (const id of [...this.pending.keys()]) {
 			await this.discard(id);
+		}
+	}
+
+	/** Everything open in these files, taken out of the buffer before something else writes there. */
+	async clearFor(uris: readonly vscode.Uri[]): Promise<void> {
+		const named = new Set(uris.map(one => one.toString()));
+		for (const review of [...this.pending.values()]) {
+			if (named.has(review.uri.toString())) {
+				await this.discard(review.id);
+			}
+		}
+	}
+
+	/**
+	 * What became of a change, told to the checkpoint. Applied, the buffer is what the turn left.
+	 * Discarded, the file is back where it was and there is nothing for a restore to put back.
+	 */
+	private remember(review: PendingReview, applied: boolean): void {
+		if (!review.turn) {
+			return;
+		}
+		if (applied) {
+			void this.checkpoints?.settle(review.turn, review.path, review.uri);
+		} else {
+			this.checkpoints?.unsettle(review.turn, review.path);
 		}
 	}
 
@@ -116,5 +166,6 @@ export class InlineReview {
 		await vscode.window.showTextDocument(review.uri, { preview: false, preserveFocus: true });
 		await vscode.commands.executeCommand(command);
 		this.settled(review.message, review.block, applied);
+		this.remember(review, applied);
 	}
 }

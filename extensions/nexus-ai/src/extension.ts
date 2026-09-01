@@ -6,6 +6,10 @@
 // Nexus Code - Nexus AI extension entry point.
 
 import * as vscode from 'vscode';
+import { ChangedFiles } from './changedFiles';
+import { ChangesStatus } from './changesStatus';
+import { ChangesReview, SNAPSHOT_SCHEME } from './changesReview';
+import { CheckpointStore } from './checkpointStore';
 import { ChatViewProvider } from './chatViewProvider';
 import { CompletionContext } from './completionContext';
 import { NexusInlineCompletionProvider } from './inlineCompletionProvider';
@@ -37,7 +41,13 @@ export function activate(context: vscode.ExtensionContext): void {
 		context.globalState,
 		() => vscode.workspace.getConfiguration('nexusAi').get<boolean>('models.browseOnline', true),
 	);
-	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4));
+	// A copy of every file taken just before the assistant first writes to it, so a whole answer can
+	// be reviewed and put back. Read once here; everything after that is answered from memory.
+	const checkpoints = new CheckpointStore(context);
+	void checkpoints.load().then(() => checkpoints.prune());
+	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints);
+	const changesStatus = new ChangesStatus(() => chatView.statusChanges());
+	const changed = new ChangedFiles();
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
 		choose: model => chatView.chooseModel(model),
@@ -80,7 +90,47 @@ export function activate(context: vscode.ExtensionContext): void {
 		...library.register(),
 		// How the editor says a change was accepted or rejected in the file, so the card in the
 		// panel stops offering something that has already been decided.
-		vscode.commands.registerCommand('nexusAi.inlineEditSettled', (uri: string, applied: boolean) => inline.settledInEditor(uri, applied)),
+		vscode.commands.registerCommand('nexusAi.inlineEditSettled', (id: string, applied: boolean) => inline.settledInEditor(id, applied)),
+		checkpoints,
+		// The copy of a file as it was, served read-only so the diff editor offers Revert Block on
+		// the side that is the real file.
+		vscode.workspace.registerTextDocumentContentProvider(SNAPSHOT_SCHEME, chatView.review),
+		// A file that has moved is still the file the checkpoint is about. Without this, every
+		// rename turns into a file held back on the next undo, for a reason that is not true.
+		vscode.workspace.onDidRenameFiles(event => {
+			for (const one of event.files) {
+				const was = relativeTo(one.oldUri);
+				const now = relativeTo(one.newUri);
+				if (was && now) {
+					checkpoints.renamed(was, now);
+				}
+			}
+		}),
+		...changesStatus.register(),
+		...changed.register(),
+		chatView.onDidChangeChanges(() => {
+			changesStatus.draw();
+			changed.set(chatView.changedUris());
+		}),
+		...chatView.session.register(),
+		vscode.commands.registerCommand('nexusAi.changes.review', () => chatView.reviewEverything()),
+		vscode.commands.registerCommand('nexusAi.changes.reviewTurn', () => chatView.reviewLatestTurn()),
+		vscode.commands.registerCommand('nexusAi.changes.undoTurn', () => chatView.undoLatestTurn()),
+		vscode.commands.registerCommand('nexusAi.changes.undoAll', () => chatView.undoEverything()),
+		vscode.commands.registerCommand('nexusAi.changes.session', () => chatView.openSessionWindow()),
+		// Handed a resource by the multi-diff editor's own per-file toolbar, which is why these two
+		// are hidden from the palette: without one they mean nothing.
+		vscode.commands.registerCommand('nexusAi.changes.undoFile', (resource?: vscode.Uri) => {
+			const path = resource && relativeTo(resource);
+			return path ? chatView.undoOneFile(path) : undefined;
+		}),
+		vscode.commands.registerCommand('nexusAi.changes.keepFile', (resource?: vscode.Uri) => {
+			const path = resource && relativeTo(resource);
+			return path ? chatView.keepOneFile(path) : undefined;
+		}),
+		// Whether the tab on screen is the review, for the buttons that only belong on it. The
+		// multi-diff editor carries no per-resource context of its own that an extension can set.
+		...watchReviewTab(chatView.review),
 		// Deliberately not retainContextWhenHidden: the panel is rebuilt from the extension's own
 		// transcript when it comes back, which costs no memory while it is away and, unlike a
 		// retained view, does not lose an answer that arrived while it was hidden.
@@ -92,6 +142,35 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nexusAi.mapFileIntoNodes', () => mapFileIntoNodes(provider, () => resolveModel(provider))),
 		vscode.commands.registerCommand('nexusAi.changeFunction', (target?: ChangeTarget) => changeFunction(provider, () => resolveModel(provider), target)),
 	);
+}
+
+/** A file as the checkpoints name it: workspace-relative, forward slashes, or nothing outside one. */
+function relativeTo(uri: vscode.Uri): string | undefined {
+	const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+	if (!root || uri.scheme !== root.scheme) {
+		return undefined;
+	}
+	const base = root.path.endsWith('/') ? root.path : `${root.path}/`;
+	return uri.path.startsWith(base) ? uri.path.slice(base.length) : undefined;
+}
+
+/**
+ * Whether the tab on screen is the review, kept in a context key.
+ *
+ * The multi-diff editor has no per-resource context an extension can set, so the buttons in its
+ * toolbar are gated on one window-wide key instead. There is only ever one review tab, so the two
+ * are the same thing in practice.
+ */
+function watchReviewTab(review: ChangesReview): vscode.Disposable[] {
+	const draw = () => void vscode.commands.executeCommand(
+		'setContext',
+		'nexusAi.changesTabActive',
+		review.isReviewTab(vscode.window.tabGroups.activeTabGroup?.activeTab));
+	draw();
+	return [
+		vscode.window.tabGroups.onDidChangeTabs(draw),
+		vscode.window.tabGroups.onDidChangeTabGroups(draw),
+	];
 }
 
 /**

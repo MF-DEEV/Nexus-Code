@@ -64,6 +64,8 @@
 		close: 'M3.5 3.5l7 7M10.5 3.5l-7 7',
 		chevron: 'M3.5 5.5L7 9l3.5-3.5',
 		down: 'M7 3v8M3.6 7.6L7 11l3.4-3.4',
+		// A point on a line: where the files were before this question was asked.
+		checkpoint: 'M1.8 7h3.2M9 7h3.2M7 4.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8z',
 		// One per purpose, because a monochrome theme cannot tell them apart by colour.
 		code: 'M5 3.5L2 7l3 3.5M9 3.5L12 7l-3 3.5',
 		reasoning: 'M7 1.8a3.4 3.4 0 0 0-3 5v1.6h6V6.8a3.4 3.4 0 0 0-3-5zM5.4 10.6h3.2M6 12.2h2',
@@ -672,6 +674,9 @@
 			if ((entry.attached && entry.attached.length) || (entry.left && entry.left.length)) {
 				element.appendChild(contextNote(entry.attached || [], entry.left));
 			}
+			if (entry.checkpoint) {
+				element.appendChild(checkpointMark(entry.checkpoint));
+			}
 		} else {
 			if (entry.steps && entry.steps.length) {
 				element.insertBefore(trailElement(entry.steps), body);
@@ -686,6 +691,11 @@
 			} else if (!entry.text && entry.done) {
 				body.appendChild(quietLine('The model returned nothing.'));
 			}
+			// What the answer did to the files, and the ways back. Its own row rather than part of
+			// the foot: the foot is a proven one-line strip, and at 170px this needs the width.
+			if (entry.changes) {
+				element.appendChild(changesRow(entry.changes));
+			}
 			// A reply still arriving has nothing worth copying and nothing to say about itself yet.
 			if (entry.text || entry.error || entry.done) {
 				element.appendChild(foot(entry, index));
@@ -694,6 +704,85 @@
 
 		transcript.appendChild(element);
 		return { element, body };
+	}
+
+	/**
+	 * What an answer did to the files, and the ways back.
+	 *
+	 * Every word and every button in here was decided extension-side and arrives on `changes`. This
+	 * draws it and nothing else - which is why "1 file" is never "1 files" and why the button says
+	 * "Undo the rest" where some of it is already spoken for.
+	 */
+	function changesRow(changes) {
+		const row = document.createElement('div');
+		row.className = `turn-changes is-${changes.state}`;
+		row.setAttribute('role', 'group');
+		row.setAttribute('aria-label', changes.spoken);
+
+		row.append(text('turn-changes-said', changes.said));
+		if (changes.added || changes.removed) {
+			const counts = document.createElement('span');
+			counts.className = 'turn-changes-counts';
+			if (changes.added) {
+				counts.append(text('turn-in', changes.added));
+			}
+			if (changes.removed) {
+				counts.append(text('turn-out', changes.removed));
+			}
+			row.append(counts);
+		}
+		row.append(text('turn-changes-spacer', ''));
+		for (const [what, label] of [['review', changes.review], ['undo', changes.undo], ['redo', changes.redo]]) {
+			if (!label) {
+				continue;
+			}
+			const button = document.createElement('button');
+			button.className = 'ghost';
+			button.type = 'button';
+			button.dataset.changes = what;
+			button.textContent = label;
+			button.setAttribute('aria-label', ARIA_FOR[what]);
+			button.title = ARIA_FOR[what];
+			row.append(button);
+		}
+		if (changes.why) {
+			row.append(text('turn-changes-why quiet', changes.why));
+		}
+		return row;
+	}
+
+	/** A button in a row of three needs to say what it acts on, not just what it does. */
+	const ARIA_FOR = {
+		review: 'Review the changes this answer made',
+		undo: 'Put back the files this answer changed',
+		redo: 'Make this answer\'s changes again',
+	};
+
+	/**
+	 * The way back to before a question was asked.
+	 *
+	 * On the question rather than the answer, because that is what it means: the world as it was
+	 * before this was asked. Never hidden until hover - the panel's own rule, and a control that
+	 * exists only under a pointer cannot be reached from a keyboard.
+	 */
+	function checkpointMark(state) {
+		const row = document.createElement('div');
+		row.className = 'checkpoint';
+		row.append(text('checkpoint-line', ''));
+
+		const button = document.createElement('button');
+		button.className = 'ghost';
+		button.type = 'button';
+		button.dataset.checkpointAction = 'restore';
+		const label = state.restorable
+			? 'Put the files back to how they were before this message'
+			: state.because || 'There is no way back to before this message';
+		button.title = label;
+		button.setAttribute('aria-label', label);
+		button.disabled = !state.restorable;
+		button.append(glyph('checkpoint', 'glyph-checkpoint'), text('checkpoint-label', 'Restore checkpoint'));
+		row.append(button);
+		return row;
 	}
 
 	function contextNote(attached, left) {
@@ -1240,6 +1329,121 @@
 		}
 	}
 
+	/**
+	 * The changes row on one answer, replaced in place.
+	 *
+	 * Focus is carried across, because the row is redrawn precisely when its buttons change - Undo
+	 * becomes Redo - and a keyboard left standing on a button that no longer exists is dropped back
+	 * to the top of the document.
+	 */
+	function updateChanges(index, changes) {
+		const entry = messages[index];
+		if (!entry) {
+			return;
+		}
+		entry.changes = changes || undefined;
+		const host = transcript.querySelector(`.message[data-index="${index}"]`);
+		if (!(host instanceof HTMLElement)) {
+			return;
+		}
+		const row = host.querySelector('.turn-changes');
+		const had = row instanceof HTMLElement && row.contains(document.activeElement);
+		if (!changes) {
+			if (row) {
+				row.remove();
+			}
+			return;
+		}
+		const drawn = changesRow(changes);
+		if (row) {
+			row.replaceWith(drawn);
+		} else {
+			host.insertBefore(drawn, host.querySelector('.message-foot'));
+		}
+		if (had) {
+			const first = drawn.querySelector('button');
+			if (first instanceof HTMLElement) {
+				first.focus();
+			}
+		}
+	}
+
+	function updateCheckpoint(index, state) {
+		const entry = messages[index];
+		if (!entry) {
+			return;
+		}
+		entry.checkpoint = state || undefined;
+		const host = transcript.querySelector(`.message[data-index="${index}"]`);
+		if (!(host instanceof HTMLElement)) {
+			return;
+		}
+		const mark = host.querySelector('.checkpoint');
+		if (!state) {
+			if (mark) {
+				mark.remove();
+			}
+			return;
+		}
+		const drawn = checkpointMark(state);
+		if (mark) {
+			mark.replaceWith(drawn);
+		} else {
+			host.appendChild(drawn);
+		}
+	}
+
+	/** The strip above the composer: what this whole conversation has done. */
+	function drawSessionChanges(session) {
+		const strip = $('session-changes');
+		if (!session) {
+			strip.hidden = true;
+			return;
+		}
+		strip.hidden = false;
+		strip.setAttribute('aria-label', session.spoken);
+		$('session-said').textContent = session.said;
+		$('session-in').textContent = session.added;
+		$('session-out').textContent = session.removed;
+	}
+
+	$('session-review').addEventListener('click', () => vscode.postMessage({ type: 'reviewSession' }));
+	$('session-undo').addEventListener('click', () => vscode.postMessage({ type: 'undoSession' }));
+	$('session-open').addEventListener('click', () => vscode.postMessage({ type: 'openSessionWindow' }));
+
+	// Review, Undo, Redo and Restore checkpoint, wherever in the transcript they are. Delegated for
+	// the same reason the edit cards are: every one of these rows is redrawn when its state changes.
+	transcript.addEventListener('click', event => {
+		const target = event.target;
+		const button = target instanceof HTMLElement ? target.closest('[data-changes], [data-checkpoint-action]') : null;
+		if (!(button instanceof HTMLElement)) {
+			return;
+		}
+		const host = button.closest('.message');
+		if (!(host instanceof HTMLElement)) {
+			return;
+		}
+		const index = Number(host.dataset.index);
+		const what = button.dataset.changes;
+		if (!what) {
+			button.setAttribute('disabled', 'true');
+			vscode.postMessage({ type: 'restoreCheckpoint', index });
+			return;
+		}
+		if (what !== 'review') {
+			// Off the moment it is pressed. Putting files back reads them again, and two clicks in
+			// the time one round trip takes would run it twice.
+			const row = button.closest('.turn-changes');
+			if (row instanceof HTMLElement) {
+				row.classList.add('is-busy');
+				for (const one of row.querySelectorAll('button')) {
+					/** @type {HTMLButtonElement} */ (one).disabled = true;
+				}
+			}
+		}
+		vscode.postMessage({ type: what === 'review' ? 'reviewTurn' : what === 'undo' ? 'undoTurn' : 'redoTurn', index });
+	});
+
 	// Apply and Discard, wherever in the transcript they are. Delegated because a card is redrawn
 	// every time its state changes, and a listener on each one would be a listener on each one.
 	transcript.addEventListener('click', event => {
@@ -1616,6 +1820,24 @@
 				updateEdits(message.index, message.edits || {});
 				break;
 
+			case 'changes':
+				updateChanges(message.index, message.changes);
+				break;
+
+			case 'checkpoint':
+				updateCheckpoint(message.index, message.checkpoint);
+				break;
+
+			case 'sessionChanges':
+				drawSessionChanges(message.session);
+				break;
+
+			case 'restored':
+				// Said once, here, rather than left to the transcript: the transcript is not a live
+				// region, so a redraw says nothing at all.
+				announce([message.said, ...(message.held || [])].filter(Boolean).join(' '));
+				break;
+
 			case 'steps': {
 				const entry = messages[message.index];
 				const host = trailOf(message.index);
@@ -1655,6 +1877,11 @@
 					error: turn.error,
 					edits: turn.edits,
 					steps: turn.steps,
+					// Named, not spread: everything here is copied field by field, and a field left
+					// out of this list is one that vanishes every time the sidebar is hidden - with
+					// nothing on screen to say it ever existed.
+					changes: turn.changes,
+					checkpoint: turn.checkpoint,
 				}));
 				modes = message.modes || modes;
 				if (typeof message.expandThoughts === 'boolean') {
@@ -1663,6 +1890,7 @@
 				mode = message.mode || mode;
 				drawMode();
 				render();
+				drawSessionChanges(message.session);
 				if (message.working && messages.length) {
 					const element = /** @type {HTMLElement} */ (transcript.querySelector('.message:last-child'));
 					live = {
@@ -1845,6 +2073,7 @@
 				live = null;
 				setWorking(false);
 				closeHistory();
+				drawSessionChanges(undefined);
 				render();
 				save();
 				say('', false);

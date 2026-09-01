@@ -1845,6 +1845,142 @@ body.vscode-reduce-motion #install-bar.is-indeterminate #install-bar-fill {
 	opacity: 0.4;
 }
 
+/* --- what a turn did to the files ---------------------------------------------------------------------- */
+
+/* Its own row, above the foot rather than in it: the foot is a one-line strip of icon buttons, and
+at the 170px floor this row needs to be able to wrap. */
+.turn-changes {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--s-1);
+	margin-top: var(--s-2);
+	padding: 4px 8px;
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-2);
+	font-size: 11px;
+}
+
+/* Some of it is already spoken for. The one coloured thing here, and the token has a value in all
+four theme kinds. */
+.turn-changes.is-partial {
+	border-color: var(--vscode-inputValidation-warningBorder, var(--hairline));
+}
+
+/* Put back, or past putting back. No colour: the panel's own palette is monochrome, and weight is
+what everything else here uses to say "this is finished". */
+.turn-changes.is-undone,
+.turn-changes.is-stale {
+	opacity: 0.6;
+}
+
+.turn-changes.is-busy {
+	opacity: 0.55;
+}
+
+.turn-changes-said {
+	color: var(--muted);
+}
+
+.turn-changes-counts {
+	display: flex;
+	gap: 6px;
+	font-variant-numeric: tabular-nums;
+}
+
+/* Git's own colours, with a fallback: they are contributed by the git extension rather than
+registered in core, so a var() without one paints nothing wherever git is off. */
+.turn-in {
+	color: var(--vscode-gitDecoration-addedResourceForeground, var(--muted));
+}
+
+.turn-out {
+	color: var(--vscode-gitDecoration-deletedResourceForeground, var(--muted));
+}
+
+.turn-changes-spacer {
+	flex: 1 1 auto;
+}
+
+/* A reason gets its own line rather than pushing the buttons off a narrow panel. */
+.turn-changes-why {
+	flex: 1 1 100%;
+	color: var(--muted);
+}
+
+.turn-changes .ghost {
+	padding: 1px 8px;
+	font-size: 11px;
+}
+
+/* --- the way back to before a question ------------------------------------------------------------------ */
+
+.checkpoint {
+	display: flex;
+	align-items: center;
+	gap: var(--s-1);
+	margin-top: var(--s-2);
+}
+
+.checkpoint-line {
+	flex: 1 1 auto;
+	height: 1px;
+	background: var(--hairline);
+}
+
+/* Quiet at rest, full on hover and on focus - never hidden. A control that exists only under a
+pointer cannot be reached from a keyboard or from a touch screen, which is the same rule the
+message foot follows. */
+.checkpoint .ghost {
+	flex: 0 0 auto;
+	gap: 4px;
+	padding: 1px 8px;
+	font-size: 11px;
+	color: var(--muted);
+	opacity: 0.55;
+}
+
+.message:hover .checkpoint .ghost,
+.checkpoint .ghost:focus-visible {
+	opacity: 1;
+}
+
+.checkpoint .ghost[disabled] {
+	opacity: 0.35;
+	cursor: default;
+}
+
+/* --- what this conversation has done -------------------------------------------------------------------- */
+
+#session-changes {
+	display: flex;
+	align-items: center;
+	gap: var(--s-1);
+	margin-bottom: var(--s-1);
+	padding: 3px 8px;
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-2);
+	font-size: 11px;
+	color: var(--muted);
+}
+
+#session-counts {
+	display: flex;
+	gap: 6px;
+	font-variant-numeric: tabular-nums;
+}
+
+#session-spacer {
+	flex: 1 1 auto;
+}
+
+#session-changes .ghost {
+	padding: 1px 8px;
+	font-size: 11px;
+}
+
 /* --- high contrast ------------------------------------------------------------------------------------ */
 
 /* Backgrounds are the first thing a high-contrast theme takes away - toolbar hover, secondary
@@ -1855,6 +1991,8 @@ body.vscode-high-contrast .step-detail,
 body.vscode-high-contrast .chip,
 body.vscode-high-contrast .block-code,
 body.vscode-high-contrast .message.user .body,
+body.vscode-high-contrast .turn-changes,
+body.vscode-high-contrast #session-changes,
 body.vscode-high-contrast #picker,
 body.vscode-high-contrast #to-bottom {
 	border-color: var(--vscode-contrastBorder, var(--hairline));
@@ -1914,6 +2052,12 @@ never is: between two installed variants of one model the tag is the only part t
 	/* Only the empty screen's prose, never the offline screen's: that one is nothing but the
 	instructions for fixing the thing that is wrong, including the only link that fixes it. */
 	#empty .screen-inner p {
+		display: none;
+	}
+
+	/* The glyph carries it. The label on the button goes, the one a screen reader is given does
+	not: aria-label is on the button and is unaffected by any of this. */
+	.checkpoint-label {
 		display: none;
 	}
 }

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { CheckpointStore } from './checkpointStore';
 import { EditBlock, placeEdit, PROBLEMS, sizeOf } from './pure/edits';
 import { insideWorkspace, judge, Verdict } from './pure/safety';
 
@@ -29,6 +30,12 @@ export interface EditOutcome {
 }
 
 export class EditService {
+
+	/**
+	 * Optional so anything that only wants to weigh an edit need not build a store to do it, and so
+	 * the checkpoint machinery can be switched off without this file knowing.
+	 */
+	constructor(private readonly checkpoints?: CheckpointStore) { }
 
 	/** The file an edit names, for anything that needs it before deciding what to do with it. */
 	uriOf(path: string): vscode.Uri | undefined {
@@ -80,7 +87,7 @@ export class EditService {
 	 * Does it. Reads the file again first, so an edit written against a version that has since been
 	 * typed over is refused here rather than applied to whatever is in its place now.
 	 */
-	async apply(edit: EditBlock): Promise<EditOutcome> {
+	async apply(edit: EditBlock, turn?: string): Promise<EditOutcome> {
 		// Checked here as well as before the card was drawn, because this is the one place it
 		// matters: Apply is a button, and a button can be clicked on a card drawn before anything
 		// was checked at all.
@@ -98,6 +105,14 @@ export class EditService {
 			return { state: 'refused', because: PROBLEMS[placed.reason] };
 		}
 
+		// Kept before the change is built, and only the first time this turn touches this file: what
+		// a restore puts back is what was there when the turn started, not what the turn's own
+		// earlier edit left behind. `text` is the read already done, so nothing is read twice, and
+		// undefined is how a file the turn creates is told apart from one it changes.
+		if (turn) {
+			await this.checkpoints?.touch(turn, edit.path, text);
+		}
+
 		const change = new vscode.WorkspaceEdit();
 		if (text === undefined) {
 			change.createFile(uri, { ignoreIfExists: false });
@@ -109,6 +124,10 @@ export class EditService {
 
 		if (!await vscode.workspace.applyEdit(change)) {
 			return { state: 'failed', because: 'the editor refused the change' };
+		}
+		// What this turn left here, so a later restore can tell its own work from somebody else's.
+		if (turn) {
+			await this.checkpoints?.settle(turn, edit.path, uri);
 		}
 		await this.reveal(uri, placed.start);
 		return { state: 'applied', because: '', loose: !placed.exact };
