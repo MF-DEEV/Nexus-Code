@@ -334,6 +334,32 @@ suite('Nexus AI - a tool call written in prose', () => {
 		assert.deepStrictEqual(rescued.calls.map(one => [one.name, one.input]), [['filesystem__read_file', { path: 'a.ts' }]]);
 	});
 
+	// Measured against qwen2.5-coder:7b on Ollama: asked to read a file with tools on the wire, it
+	// answered with exactly this and sent no tool_calls at all.
+	test('a bare call object that is the whole reply is rescued', () => {
+		const reply = '{"name": "filesystem__read_file", "arguments": {"path": "src/checkout.ts"}}';
+		assert.deepStrictEqual(rescueToolCalls(reply, offered).calls.map(one => [one.name, one.input]), [
+			['filesystem__read_file', { path: 'src/checkout.ts' }],
+		]);
+	});
+
+	// The same object surrounded by prose is prose. That is the whole of what makes the rule safe.
+	test('a call object with anything said around it is not rescued', () => {
+		const reply = 'I would call it like this: {"name": "filesystem__read_file", "arguments": {"path": "a.ts"}} - shall I?';
+		assert.deepStrictEqual(rescueToolCalls(reply, offered).calls, []);
+	});
+
+	test('the tag Qwen was trained on is read, and parameters counts as arguments', () => {
+		const reply = ['Sure.', '<tool_call>', '{"name": "filesystem__write_file", "parameters": {"path": "b.ts"}}', '</tool_call>'].join('\n');
+		const rescued = rescueToolCalls(reply, offered);
+		assert.deepStrictEqual(rescued.calls.map(one => [one.name, one.input]), [['filesystem__write_file', { path: 'b.ts' }]]);
+		assert.strictEqual(rescued.cleaned, 'Sure.');
+	});
+
+	test('a bare object naming a tool that is not offered is left alone', () => {
+		assert.deepStrictEqual(rescueToolCalls('{"name": "shell__run", "arguments": {"cmd": "rm -rf /"}}', offered).calls, []);
+	});
+
 	test('prose that merely names a tool is not a call, and neither is an edit block', () => {
 		const prose = 'I would use filesystem__read_file for this, and then {"path": "a.ts"}.';
 		assert.deepStrictEqual(rescueToolCalls(prose, offered).calls, []);

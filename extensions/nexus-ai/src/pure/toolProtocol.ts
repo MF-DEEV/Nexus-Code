@@ -15,6 +15,14 @@
 // multi-turn conversations, and Cline's own move to native tool calling cut their token use by
 // about fifteen percent on top of that. So: used when there is nothing better, never in preference.
 //
+// Measured here, on this machine: `deepseek-r1:1.5b`, told in as many words to write a block and
+// nothing else, reasoned its way to "I'll need to describe this process without actually running
+// any tools" and invented an answer instead. Twice. A model that small does not follow a protocol
+// it was never trained on, and no wording of this prompt changes that - so what this floor is
+// really for is the middle: a model with a chat template and no tools capability, not the smallest
+// thing on the machine. It did not invent a *call* either, which is the half that matters: the
+// scanner's guards mean the failure is a worse answer, never an action nobody asked for.
+//
 // The same parser does double duty, and that is deliberate. Ollama has a well-reported bug where a
 // model that *does* have tools writes the call into `message.content` as ordinary text and sends no
 // `tool_calls` at all - qwen2.5 models especially. That failure and this floor have the same shape,
@@ -30,6 +38,8 @@ import { ToolCall, ToolDefinition, parseToolInput } from './toolWire';
 
 const FENCE = /```nexus-tool[ \t]+([A-Za-z0-9_-]+)[ \t]*\r?\n([\s\S]*?)```/g;
 const JSON_FENCE = /```json[ \t]*\r?\n([\s\S]*?)```/g;
+/** What Qwen and the other Hermes-trained models write when they have no field to write it in. */
+const TOOL_CALL_TAG = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
 
 /**
  * How a tool call is written by a model that has no field for one.
@@ -74,6 +84,22 @@ export interface PromptedCall {
 	readonly length: number;
 }
 
+/**
+ * One call out of a `{"name": ..., "arguments": ...}` object, whatever wrote it.
+ *
+ * `parameters` is read as well as `arguments`: both are in the wild, and the difference is which
+ * of the two published shapes the model was trained against.
+ */
+function callIn(written: string, names: ReadonlySet<string>, at: number): ToolCall | undefined {
+	const body = parseToolInput(written.trim()) as { name?: unknown; arguments?: unknown; parameters?: unknown };
+	const name = typeof body.name === 'string' ? body.name : '';
+	if (!names.has(name)) {
+		return undefined;
+	}
+	const input = parseToolInput(body.arguments ?? body.parameters ?? {});
+	return { id: `call_${at + 1}`, name, input, rawInput: JSON.stringify(input) };
+}
+
 /** Every `nexus-tool` block in the text, whether or not it names something real. */
 export function parseToolBlocks(text: string): PromptedCall[] {
 	const found: PromptedCall[] = [];
@@ -99,11 +125,21 @@ export interface Rescued {
 /**
  * A call read out of the answer's own text.
  *
- * Three shapes are read, in order of how deliberate they are: the fence this prompt teaches, a
- * bare ```json fence holding `{"name":..., "arguments":...}` (which is what a model trained on the
- * OpenAI shape writes when it has no field to write it in), and nothing else. A bare object with
- * no fence is deliberately *not* read: prose about JSON is common, and the cost of being wrong
- * here is a tool call nobody asked for.
+ * Four shapes, in order of how deliberate they are: the fence this prompt teaches; a `<tool_call>`
+ * tag, which is what Hermes-trained models such as Qwen write when they have no field to write it
+ * in; a ```json fence holding `{"name":..., "arguments":...}`; and - only when it is the *entire*
+ * reply - a bare object of that shape.
+ *
+ * That last one was added against a measurement rather than in principle. Asked to read a file,
+ * `qwen2.5-coder:7b` on Ollama answered with exactly
+ * `{"name": "…__read_text_file", "arguments": {"path": "src/checkout.ts"}}` as ordinary text, with
+ * `tool_calls` absent from the wire entirely - the well-reported Ollama failure - and a scanner
+ * that only read fences left the reader looking at a JSON object where an answer should be.
+ *
+ * It is safe only because it is the *whole* reply. Prose about JSON is common; prose that is
+ * nothing but a call object naming an offered tool is not prose. Every other guard still applies:
+ * the name has to be one that was offered, the arguments have to parse to an object, and a call
+ * read out of text can never carry an always-allow.
  */
 export function rescueToolCalls(text: string, offered: readonly ToolDefinition[]): Rescued {
 	const names = new Set(offered.map(one => one.name));
@@ -121,23 +157,30 @@ export function rescueToolCalls(text: string, offered: readonly ToolDefinition[]
 	}
 
 	if (accepted.length === 0) {
-		JSON_FENCE.lastIndex = 0;
-		for (let match = JSON_FENCE.exec(text); match; match = JSON_FENCE.exec(text)) {
-			const body = parseToolInput(match[1].trim()) as { name?: unknown; arguments?: unknown; parameters?: unknown };
-			const name = typeof body.name === 'string' ? body.name : '';
-			if (!names.has(name)) {
-				continue;
+		for (const pattern of [TOOL_CALL_TAG, JSON_FENCE]) {
+			pattern.lastIndex = 0;
+			for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+				const call = callIn(match[1], names, accepted.length);
+				if (call) {
+					accepted.push({ call, at: match.index, length: match[0].length });
+				}
 			}
-			const input = parseToolInput(body.arguments ?? body.parameters ?? {});
-			accepted.push({
-				call: { id: `call_${accepted.length + 1}`, name, input, rawInput: JSON.stringify(input) },
-				at: match.index,
-				length: match[0].length,
-			});
+			if (accepted.length > 0) {
+				break;
+			}
+		}
+	}
+
+	if (accepted.length === 0) {
+		const whole = text.trim();
+		const call = whole.startsWith('{') && whole.endsWith('}') ? callIn(whole, names, 0) : undefined;
+		if (call) {
+			accepted.push({ call, at: text.indexOf(whole), length: whole.length });
 		}
 	}
 
 	let cleaned = text;
+	// Taken out back to front, so an earlier removal does not move a later one's offset.
 	for (const one of [...accepted].sort((a, b) => b.at - a.at)) {
 		cleaned = `${cleaned.slice(0, one.at)}${cleaned.slice(one.at + one.length)}`;
 	}

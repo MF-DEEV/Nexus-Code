@@ -1611,6 +1611,12 @@ body.is-writing #mode {
 	color: var(--vscode-foreground);
 }
 
+/* The tools chip is a chooser like the other two, and dims when this model cannot take tools -
+the one place the panel says that out loud rather than leaving a reader wondering. */
+#tools.is-mute {
+	opacity: 0.6;
+}
+
 .chooser .model-name {
 	overflow: hidden;
 	text-overflow: ellipsis;

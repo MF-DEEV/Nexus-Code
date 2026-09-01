@@ -380,6 +380,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.sendHistory();
 	}
 
+	/** After whatever changed has been written down. Never awaited by a click handler. */
+	private sendToolsSoon(): void {
+		setTimeout(() => void this.sendTools(), 0);
+	}
+
 	/** Ends the repeating flush. Dropping the stream without this leaves the timer running for the
 	 * life of the window, redrawing a reply nobody is waiting for. */
 	private stopStream(): void {
@@ -439,6 +444,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.sendHistory();
 				await this.sendStatusAndModels();
 				await this.sendAttachments();
+				await this.sendTools();
 				return;
 			case 'refresh':
 				await this.sendStatusAndModels();
@@ -460,6 +466,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.settleAwaiting();
 				return;
 			case 'pick':
+				void this.sendToolsSoon();
 				this.model = message.model;
 				void this.context.globalState.update(CHOSEN_MODEL, message.model);
 				this.describeView();
@@ -479,6 +486,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.post({ type: 'icons', icons: Object.fromEntries(message.paths.map(path => [path, this.icons.of(path)])) });
 				return;
 			case 'mode':
+				this.sendToolsSoon();
 				this.mode = modeOf(message.id).id;
 				void this.context.workspaceState.update(MODE, this.mode);
 				return;
@@ -813,6 +821,40 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 	}
 
+	/**
+	 * What the panel says about the tools this model would be given.
+	 *
+	 * Sent rather than worked out in the webview for the reason everything else here is: the budget,
+	 * the ordering and the deferral are one answer, in `pure/toolBudget.ts`, and a second copy in the
+	 * panel would be a second answer. The deferred tools are *named*, because a count of tools that
+	 * did not fit is exactly the thing every other product leaves unsaid.
+	 */
+	private async sendTools(): Promise<void> {
+		const settings = settingsOf();
+		if (!this.tools || !settings.enabled || !this.model) {
+			this.post({ type: 'tools', on: false, available: false, because: '' });
+			return;
+		}
+		const native = await this.provider.supportsTools?.(this.model) ?? false;
+		const offer = await this.tools.offer(this.mode, settings);
+		const usable = native || settings.promptedFallback;
+		this.post({
+			type: 'tools',
+			on: usable && offer.all.length > 0,
+			available: usable,
+			because: usable ? '' : `${this.model} cannot be handed tools.`,
+			servers: new Set(offer.all.map(one => one.serverName)).size,
+			count: offer.all.length,
+			offered: offer.selection.offered.length,
+			tokens: offer.selection.tokens,
+			budget: offer.selection.budget,
+			deferred: offer.selection.deferred.map(one => one.name),
+			note: offer.selection.note,
+			revoked: offer.revoked,
+			native,
+		});
+	}
+
 	private showsReasoning(): boolean {
 		return vscode.workspace.getConfiguration('nexusAi').get<boolean>('reasoning.show', true);
 	}
@@ -1081,6 +1123,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return [];
 		}
 		this.stream.raw = `${this.stream.raw.slice(0, before)}${rescued.cleaned}`;
+		// At once, rather than at the end of the turn. The blocks were already drawn, and a reader
+		// left looking at the raw call object while the card asks about it is being shown the
+		// machinery twice.
+		this.flush();
 		return [...rescued.calls];
 	}
 

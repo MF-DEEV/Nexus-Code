@@ -29,6 +29,7 @@
 	const sendButton = $('send');
 	const stopButton = $('stop');
 	const modelButton = $('model');
+	const toolsButton = $('tools');
 	const modeButton = $('mode');
 	const modesPanel = $('modes');
 	const modesList = $('modes-list');
@@ -514,17 +515,17 @@
 			return foot;
 		}
 
-		foot.append(glyph(call.state === 'done' ? 'check' : 'close', 'tool-mark'), text('tool-said', toolWord(call.state)));
-		if (call.because) {
-			foot.append(text('tool-why', call.because));
-		}
+		// The head already carries the state, so the foot carries what came of it: how much there
+		// was, and - where they differ - how much of it the model was actually shown.
+		foot.append(glyph(call.state === 'done' ? 'check' : 'close', 'tool-mark'));
+		foot.append(text('tool-said', call.because || toolWord(call.state)));
 		// What the tool said, and - where they differ - what the model was actually given. A reader
 		// debugging a wrong answer must not be reading text the model never had.
 		if (call.output) {
 			const details = document.createElement('details');
 			details.className = 'tool-result';
 			const summary = document.createElement('summary');
-			summary.textContent = call.because || 'What it said';
+			summary.textContent = 'What it said';
 			const body = document.createElement('pre');
 			body.className = 'tool-output';
 			body.textContent = call.output;
@@ -1406,6 +1407,56 @@
 		vscode.postMessage({ type: 'toolDecision', call: card.dataset.call, decision: button.dataset.tool });
 	});
 
+	/**
+	 * The tools chip.
+	 *
+	 * Says the number, and - where the budget bit - says how many were held back and which. That
+	 * second half is the whole point of it: every product in this field truncates a long tool list,
+	 * and the complaint is never the limit, it is that nothing on screen says what went.
+	 */
+	function drawTools(state) {
+		toolsButton.replaceChildren();
+		if (!state.available) {
+			toolsButton.hidden = !state.because;
+			if (state.because) {
+				toolsButton.append(glyph('tools'), text('mode-name', 'no tools'));
+				toolsButton.title = state.because;
+				toolsButton.classList.add('is-mute');
+			}
+			return;
+		}
+		toolsButton.classList.remove('is-mute');
+		const count = state.count || 0;
+		if (count === 0) {
+			toolsButton.hidden = false;
+			toolsButton.append(glyph('tools'), text('mode-name', 'connect a server'));
+			toolsButton.title = 'No MCP server is connected. Click to add one.';
+			return;
+		}
+		toolsButton.hidden = false;
+		const deferred = (state.deferred || []).length;
+		toolsButton.append(glyph('tools'), text('mode-name', deferred ? `${count} tools, ${deferred} held` : `${count} tools`));
+		const said = [
+			`${count} tools from ${state.servers} ${state.servers === 1 ? 'server' : 'servers'}`,
+			`about ${Math.round((state.tokens || 0) / 100) / 10}k of ${Math.round((state.budget || 0) / 100) / 10}k tokens`,
+		];
+		if (deferred) {
+			said.push('', 'Held back until asked for:', ...(state.deferred || []).slice(0, 12));
+			if (deferred > 12) {
+				said.push(`and ${deferred - 12} more`);
+			}
+		}
+		if ((state.revoked || []).length) {
+			said.push('', 'No longer allowed without asking, because they changed:', ...state.revoked);
+		}
+		if (!state.native) {
+			said.push('', 'This model has no tool API, so calls are read out of what it writes.');
+		}
+		toolsButton.title = said.join('\n');
+	}
+
+	toolsButton.addEventListener('click', () => vscode.postMessage({ type: 'mcp' }));
+
 	function openPicker() {
 		picker.hidden = false;
 		modelButton.setAttribute('aria-expanded', 'true');
@@ -1777,6 +1828,13 @@
 					drawSteps(host, message.from, message.steps);
 				}
 				stick();
+				break;
+			}
+
+			// What the tools chip says. Sent rather than worked out here: the budget and the deferral
+			// are one answer, in pure/toolBudget.ts, and a second copy in the panel is a second answer.
+			case 'tools': {
+				drawTools(message);
 				break;
 			}
 
