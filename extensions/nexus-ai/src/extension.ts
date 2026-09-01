@@ -76,6 +76,8 @@ export function activate(context: vscode.ExtensionContext): void {
 	context.subscriptions.push(
 		mcp,
 		mcpWindow,
+		// The chip in the composer says how many tools there are, so it follows the servers.
+		mcp.onDidChange(() => chatView.refreshTools()),
 		installer,
 		connections,
 		completions,

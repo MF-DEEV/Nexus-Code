@@ -385,6 +385,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.sendHistory();
 	}
 
+	/** The chip, when what is connected changes under it - a server started, or its tools re-read. */
+	refreshTools(): void {
+		this.sendToolsSoon();
+	}
+
 	/** After whatever changed has been written down. Never awaited by a click handler. */
 	private sendToolsSoon(): void {
 		setTimeout(() => void this.sendTools(), 0);
