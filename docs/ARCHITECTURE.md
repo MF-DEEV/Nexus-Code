@@ -39,6 +39,8 @@ ModelProvider (interfejs)      ← cała reszta kodu rozmawia TYLKO z tym
 ```
 
 - **Interfejs `ModelProvider`** — operacje: `listModels()`, `pullModel(name, onProgress)`, `chat(messages, opts, onToken)` (streaming), `isAvailable()`.
+- **Tryb Agent stoi nad `ModelProvider`, nie obok niego.** Pętla (`src/agent/agentSession.ts`) woła `chat()` wielokrotnie i między wywołaniami wykonuje jedno narzędzie; `ModelProvider` nie wie o narzędziach nic i nie zyskał ani jednego pola. Protokół wywołań jest **tekstowy** (tagi w treści odpowiedzi, `src/pure/tools.ts`), nie „function calling" backendu — bo to jedyny wariant, który działa na każdym modelu lokalnym, także takim, którego Ollama w ogóle nie wystawia jako narzędziowego. Konsekwencja: backend, który sam jest agentem (CLI Claude'a, Codexa, Gemini), tego trybu nie obsłuży i mówi o tym wprost.
+- **Podział odpowiedzialności w trybie Agent:** `pure/tools.ts` (co wolno wywołać i jak to sparsować), `pure/agentLoop.ts` (kształt wyniku, budżet okna, wykrywanie zapętlenia), `pure/commandSafety.ts` (co wolno uruchomić bez pytania) — wszystko bez `vscode`, więc testowalne; `agent/toolRunner.ts` i `agent/commandRunner.ts` robią rzecz samą, przez `WorkspaceEdit` i `child_process.spawn`.
 - **Ollama:**
   - Wykrywanie/lista: `GET /api/tags`.
   - Pobieranie: `POST /api/pull` (strumień statusu → pasek postępu).

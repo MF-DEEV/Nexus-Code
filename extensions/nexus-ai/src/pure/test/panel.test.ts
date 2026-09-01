@@ -6,6 +6,7 @@
 import * as assert from 'assert';
 import { readFileSync, statSync } from 'fs';
 import { join } from 'path';
+import { MODES } from '../modes';
 
 const ROOT = join(__dirname, '../../..');
 
@@ -86,5 +87,21 @@ suite('Nexus AI - the panel\'s own chrome', () => {
 		const offending = (read('media', 'panel.html').match(/\sstyle="/g) ?? []).length;
 
 		assert.strictEqual(offending, 0);
+	});
+
+	// A mode names its glyph, the panel draws it, and a name the panel has never heard of falls
+	// back to the general mark without a word - so a new mode arrives looking like a placeholder
+	// and nothing says why. The two lists are held against each other here instead.
+	test('every mode names a glyph the panel can actually draw', () => {
+		const drawn = read('media', 'main.js');
+		const known = new Set([...drawn.matchAll(/^\t\t(\w+): '[^']+',$/gm)].map(one => one[1]));
+
+		assert.deepStrictEqual(MODES.filter(mode => !known.has(mode.glyph)).map(mode => mode.glyph), []);
+	});
+
+	test('no two modes share a glyph, which is the only thing telling them apart at 14px', () => {
+		const used = MODES.map(mode => mode.glyph);
+
+		assert.deepStrictEqual(used, [...new Set(used)]);
 	});
 });

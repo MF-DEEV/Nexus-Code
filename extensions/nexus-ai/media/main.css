@@ -831,6 +831,22 @@ button.step-head:focus-visible {
 	word-break: break-word;
 }
 
+/*
+ * A tool step is something that happened to the workspace, not something the model thought. The
+ * default themes here are monochrome, so it is told apart by shape: a square mark rather than a
+ * round one, the same way the trail already tells running from finished by fill rather than hue.
+ */
+.step-tool .step-dot {
+	border-radius: 2px;
+}
+
+/* What is behind a tool row is a file, a listing or the output of a command. All three are code. */
+.step-tool .step-detail {
+	font-family: var(--vscode-editor-font-family);
+	white-space: pre;
+	word-break: normal;
+}
+
 /* --- buttons ---------------------------------------------------------------------------------- */
 
 .ghost {

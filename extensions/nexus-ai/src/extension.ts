@@ -48,6 +48,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	context.subscriptions.push(
 		installer,
 		connections,
+		{ dispose: () => chatView.disposeAgent() },
 		...library.register(),
 		// How the editor says a change was accepted or rejected in the file, so the card in the
 		// panel stops offering something that has already been decided.

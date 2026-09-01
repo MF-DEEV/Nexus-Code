@@ -114,6 +114,42 @@ export class EditService {
 		return { state: 'applied', because: '', loose: !placed.exact };
 	}
 
+	/**
+	 * Puts a whole file there, making it if it is not. The one change that cannot be written as a
+	 * search and a replace - `placeEdit` needs lines to find, and a new file has none - so it is
+	 * here rather than expressed as an edit that would have to be special-cased anyway.
+	 *
+	 * It goes through a WorkspaceEdit like everything else, which is what matters: the file opens
+	 * dirty in the editor, one Ctrl+Z takes it back, and nothing is on disk until it is saved.
+	 */
+	async write(path: string, content: string): Promise<EditOutcome> {
+		if (!insideWorkspace(path)) {
+			return { state: 'refused', because: 'that path is outside the workspace' };
+		}
+		const uri = this.uriFor(path);
+		if (!uri) {
+			return { state: 'refused', because: 'there is no folder open to write into' };
+		}
+		const before = await this.textOf(uri);
+		if (before === content) {
+			return { state: 'refused', because: 'the file already says exactly that' };
+		}
+
+		const change = new vscode.WorkspaceEdit();
+		if (before === undefined) {
+			change.createFile(uri, { ignoreIfExists: true });
+			change.insert(uri, new vscode.Position(0, 0), content);
+		} else {
+			const document = await vscode.workspace.openTextDocument(uri);
+			change.replace(uri, new vscode.Range(document.positionAt(0), document.positionAt(before.length)), content);
+		}
+		if (!await vscode.workspace.applyEdit(change)) {
+			return { state: 'failed', because: 'the editor refused the change' };
+		}
+		await this.reveal(uri, 0);
+		return { state: 'applied', because: '' };
+	}
+
 	/** Shows what just changed. An edit nobody can see happen is one nobody can check. */
 	private async reveal(uri: vscode.Uri, offset: number): Promise<void> {
 		try {

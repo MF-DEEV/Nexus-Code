@@ -76,6 +76,9 @@
 		edit: 'M9.3 2.4l2.3 2.3-6.4 6.4-2.9.6.6-2.9zM8.2 3.5l2.3 2.3',
 		auto: 'M7.9 1.9L3.5 7.6h3.1L6.1 12.1l4.4-5.9H7.4z',
 		plan: 'M5.6 3.6h6.2M5.6 7h6.2M5.6 10.4h6.2M2.2 3.4l.9.9 1.4-1.6M2.2 6.8l.9.9 1.4-1.6M2.2 10.2l.9.9 1.4-1.6',
+		// A prompt and a caret. Agent is the mode that runs things, and it has to be told from the
+		// bolt next to it at 14px in a theme with no colour to help.
+		agent: 'M2.6 3.4l3.2 3.4-3.2 3.4M7.4 10.6h4',
 		// The three things this panel can do that a chat box cannot.
 		blueprint: 'M2.2 3.4h4.2v3H2.2zM7.6 7.6h4.2v3H7.6zM4.3 6.4v2.7h3.3',
 		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
