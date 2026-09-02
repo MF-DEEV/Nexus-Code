@@ -18,7 +18,8 @@
     "ui"
   ],
   "enabledApiProposals": [
-    "inlineCompletionsAdditions"
+    "inlineCompletionsAdditions",
+    "tabInputMultiDiff"
   ],
   "activationEvents": [
     "onStartupFinished"
@@ -112,6 +113,33 @@
         "command": "nexusAi.inline.pickModel",
         "title": "Choose the Model for Tab Completions",
         "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.changes.review",
+        "title": "Review All Changes",
+        "category": "Nexus AI",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "nexusAi.changes.acceptAll",
+        "title": "Accept All Waiting Changes",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.changes.rejectAll",
+        "title": "Reject All Waiting Changes",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.changes.undoAll",
+        "title": "Undo Everything This Conversation Did",
+        "category": "Nexus AI",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "nexusAi.changes.session",
+        "title": "Changes in This Conversation…",
+        "category": "Nexus AI"
       }
     ],
     "keybindings": [
@@ -129,6 +157,11 @@
         "command": "editor.action.inlineSuggest.acceptNextLine",
         "key": "shift+tab",
         "when": "inlineSuggestionVisible && !inlineSuggestionAlternativeActionVisible && !editorReadonly && !editorTabMovesFocus"
+      },
+      {
+        "command": "nexusAi.changes.review",
+        "key": "ctrl+alt+d",
+        "mac": "cmd+alt+d"
       }
     ],
     "menus": {
@@ -164,10 +197,25 @@
           "default": 24000,
           "description": "Maximum number of characters of editor context (selection, named files or active file) sent to the model."
         },
+        "nexusAi.saveAfterChange": {
+          "type": "boolean",
+          "default": true,
+          "description": "Save a file as soon as a change is applied to it. The change still goes through the editor, so one Ctrl+Z takes it back either way - this only decides whether the rest of the machine (a test run, a build, a terminal) sees it straight away. Turn it off to look before anything reaches disk."
+        },
         "nexusAi.models.browseOnline": {
           "type": "boolean",
           "default": true,
           "description": "Let the model library read the catalogue published at ollama.com, so it lists what is actually available. Nothing about you or your code is sent: it is an HTTP GET of the same public pages a browser would fetch, and the models themselves are downloaded by Ollama on this machine either way. Turn it off to browse only the models Nexus Code ships knowing about."
+        },
+        "nexusAi.checkpoints.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Keep a copy of each file just before Nexus AI first changes it, so a whole answer can be reviewed and put back. Only files the assistant itself writes to are copied; nothing scans your workspace, and the copies live in this workspace's extension storage."
+        },
+        "nexusAi.checkpoints.mostBytes": {
+          "type": "number",
+          "default": 1048576,
+          "description": "The largest file a copy is kept of before a change. A file larger than this is still changed, and the answer says up front that there is no way back for it."
         },
         "nexusAi.reasoning.show": {
           "type": "boolean",

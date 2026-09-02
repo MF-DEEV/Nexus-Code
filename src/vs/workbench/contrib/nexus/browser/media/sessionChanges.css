@@ -1,0 +1,272 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* NEXUS PATCH */
+
+.nexus-session-block {
+	position: fixed;
+	height: 100%;
+	width: 100%;
+	left: 0;
+	top: 0;
+	z-index: 2575;
+	display: flex;
+	justify-content: center;
+	align-items: center;
+	background: rgba(0, 0, 0, 0.5);
+}
+
+.nexus-session {
+	display: flex;
+	flex-direction: column;
+	width: min(880px, 82vw);
+	height: min(760px, 84vh);
+	background-color: var(--vscode-editorWidget-background);
+	color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+	border: 1px solid var(--vscode-editorWidget-border, transparent);
+	border-radius: 10px;
+	box-shadow: 0 8px 32px var(--vscode-widget-shadow);
+	overflow: hidden;
+	outline: none;
+}
+
+/*
+ * No focus ring around the window itself - the same reason the model library has this rule. The box
+ * carries tabindex="-1" so a click on its own background stays inside the focus trap, and the
+ * workbench draws a ring on anything with a tabindex, which beats a plain `outline: none`.
+ */
+.monaco-workbench .nexus-session-block .nexus-session:focus {
+	outline: none;
+}
+
+.nexus-session-head {
+	display: flex;
+	align-items: baseline;
+	gap: 12px;
+	padding: 16px 18px 10px;
+}
+
+.nexus-session-title {
+	margin: 0;
+	font-size: 18px;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.nexus-session-summary {
+	flex: 1;
+	min-width: 0;
+	font-size: 12px;
+	opacity: 0.8;
+}
+
+.nexus-session-close {
+	flex: 0 0 auto;
+	align-self: center;
+	width: 26px;
+	height: 26px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	color: inherit;
+	background: transparent;
+	border: none;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+.nexus-session-close:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.nexus-session-list {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 0 18px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+/* The workbench's own scrollbar, not the platform's: no arrows, no track, theme colours. */
+.nexus-session-list::-webkit-scrollbar {
+	width: 14px;
+}
+
+.nexus-session-list::-webkit-scrollbar-track,
+.nexus-session-list::-webkit-scrollbar-corner {
+	background: transparent;
+}
+
+.nexus-session-list::-webkit-scrollbar-button {
+	display: none;
+}
+
+.nexus-session-list::-webkit-scrollbar-thumb {
+	background-color: var(--vscode-scrollbarSlider-background);
+	border: 4px solid transparent;
+	border-radius: 7px;
+	background-clip: padding-box;
+}
+
+.nexus-session-list::-webkit-scrollbar-thumb:hover {
+	background-color: var(--vscode-scrollbarSlider-hoverBackground);
+}
+
+.nexus-session-list::-webkit-scrollbar-thumb:active {
+	background-color: var(--vscode-scrollbarSlider-activeBackground);
+}
+
+.nexus-session-empty {
+	padding: 24px 4px;
+	font-size: 13px;
+	opacity: 0.75;
+}
+
+.nexus-session-turn {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 12px 14px;
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	border-radius: 8px;
+}
+
+/*
+ * State is carried by weight and wording, not by hue. A row that can no longer be put back is
+ * quieter; one that has been put back already says so in its own words. The only coloured thing
+ * anywhere here is the warning border on a row that can only be put back in part, and that one
+ * token has a value in all four theme kinds.
+ */
+.nexus-session-turn.is-partial {
+	border-color: var(--vscode-inputValidation-warningBorder, var(--vscode-editorWidget-border, transparent));
+}
+
+.nexus-session-turn.is-undone,
+.nexus-session-turn.is-stale {
+	opacity: 0.65;
+}
+
+.nexus-session-turn-head {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+}
+
+.nexus-session-asked {
+	flex: 1;
+	min-width: 0;
+	font-size: 13px;
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-session-when {
+	flex: 0 0 auto;
+	font-size: 11px;
+	opacity: 0.7;
+	font-variant-numeric: tabular-nums;
+}
+
+.nexus-session-counts {
+	display: flex;
+	gap: 8px;
+	font-size: 12px;
+}
+
+.nexus-session-said {
+	opacity: 0.85;
+}
+
+/*
+ * Git's own added and removed colours, with a fallback. They are contributed by the git extension
+ * rather than registered in core, so a `var()` without a fallback paints nothing at all wherever
+ * git is turned off - and these counts must stay readable there.
+ */
+.nexus-session-added {
+	color: var(--vscode-gitDecoration-addedResourceForeground, inherit);
+	font-variant-numeric: tabular-nums;
+}
+
+.nexus-session-removed {
+	color: var(--vscode-gitDecoration-deletedResourceForeground, inherit);
+	font-variant-numeric: tabular-nums;
+}
+
+.nexus-session-files {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.nexus-session-file {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	font-size: 12px;
+}
+
+.nexus-session-path {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-family: var(--monaco-monospace-font);
+	opacity: 0.9;
+}
+
+.nexus-session-new,
+.nexus-session-omitted {
+	flex: 0 0 auto;
+	font-size: 11px;
+	opacity: 0.7;
+}
+
+.nexus-session-why {
+	font-size: 12px;
+	opacity: 0.85;
+}
+
+.nexus-session-actions,
+.nexus-session-foot {
+	display: flex;
+	gap: 8px;
+}
+
+.nexus-session-foot {
+	justify-content: flex-end;
+	padding: 10px 18px 16px;
+	border-top: 1px solid var(--vscode-editorWidget-border, transparent);
+}
+
+.nexus-session-button {
+	padding: 3px 12px;
+	color: inherit;
+	background: transparent;
+	border: 1px solid var(--vscode-contrastBorder, var(--vscode-editorWidget-border, transparent));
+	border-radius: 999px;
+	font-family: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.nexus-session-button:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.nexus-session-button:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.nexus-session-button.is-off {
+	opacity: 0.5;
+	cursor: default;
+}

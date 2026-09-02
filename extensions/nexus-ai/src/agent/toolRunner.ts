@@ -70,6 +70,13 @@ export class ToolRunner implements ToolExecutor {
 		private readonly settings: () => ToolSettings,
 		private readonly approve: (command: string, because: string) => Promise<Approval>,
 		private readonly remember: (prefix: string) => Promise<void>,
+		/**
+		 * Which question this agent is working on, asked at the moment it writes rather than held.
+		 * An agent run is many writes over minutes, and they all belong to the turn that started it -
+		 * without this the files it changes have no way back, which is exactly the run that most
+		 * needs one.
+		 */
+		private readonly turn: () => string | undefined = () => undefined,
 	) { }
 
 	async run(call: ToolCall, signal: AbortSignal, note?: (label: string) => void): Promise<ToolOutcome> {
@@ -334,7 +341,7 @@ export class ToolRunner implements ToolExecutor {
 				return { ok: false, declined: true, body: `The person said no to changing ${path}.`, label: `Did not change ${path}`, detail: guard.because };
 			}
 		}
-		const done = await this.edits.apply(edit);
+		const done = await this.edits.apply(edit, this.turn());
 		this.unsaved.add(path);
 		if (done.state !== 'applied') {
 			return { ok: false, body: `That edit was not applied: ${done.because}`, label: `Could not change ${path}`, detail: done.because };
@@ -367,7 +374,7 @@ export class ToolRunner implements ToolExecutor {
 				return { ok: false, declined: true, body: `The person said no to writing ${path}.`, label: `Did not write ${path}`, detail: guard.because };
 			}
 		}
-		const done = await this.edits.write(path, content);
+		const done = await this.edits.write(path, content, this.turn());
 		this.unsaved.add(path);
 		if (done.state !== 'applied') {
 			return { ok: false, body: `${path} was not written: ${done.because}`, label: `Could not write ${path}`, detail: done.because };
