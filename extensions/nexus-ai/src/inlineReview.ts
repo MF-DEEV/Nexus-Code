@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { CheckpointStore } from './checkpointStore';
+import { saveIfWanted } from './editService';
 import { EditBlock, placeEdit } from './pure/edits';
 
 // A proposed change, shown in the file it would change.
@@ -21,8 +22,8 @@ import { EditBlock, placeEdit } from './pure/edits';
 // inserted beside text is not a diff. This editor already knows how to show a change. The panel's
 // job is to ask for one.
 //
-// Nothing is written to disk. The file is left dirty exactly as it would be if the change had been
-// typed, and one Ctrl+Z takes it back.
+// The change goes into the buffer exactly as if it had been typed, so one Ctrl+Z takes it back.
+// Accepting it saves the file, the same as accepting one from a card does - see `saveIfWanted`.
 
 interface PendingReview {
 	readonly id: string;
@@ -113,16 +114,19 @@ export class InlineReview {
 	 * what one change left behind against the other one, and a later restore either refuses for a
 	 * reason that is not true or writes over the wrong thing.
 	 */
-	settledInEditor(id: string, applied: boolean): void {
+	async settledInEditor(id: string, applied: boolean): Promise<void> {
 		const review = this.pending.get(id);
 		if (!review) {
 			return;
 		}
 		this.pending.delete(id);
-		// The card first, the ledger after: the panel must not wait on a disk write, and nothing
-		// reads the ledger until somebody asks to go back.
+		// The ledger first, the card after. The other way round is faster by a few milliseconds and
+		// wrong: telling the panel is what makes it work out whether this answer can be put back,
+		// and asked before the ledger knows what the turn left behind, the answer is no - a row
+		// saying "cannot be undone now" over a change that had just been applied, which then sat
+		// there being wrong because nothing else was going to ask again.
+		await this.remember(review, applied);
 		this.settled(review.message, review.block, applied);
-		this.remember(review, applied);
 	}
 
 	/** Everything still waiting, for a new conversation to take with it. */
@@ -146,12 +150,16 @@ export class InlineReview {
 	 * What became of a change, told to the checkpoint. Applied, the buffer is what the turn left.
 	 * Discarded, the file is back where it was and there is nothing for a restore to put back.
 	 */
-	private remember(review: PendingReview, applied: boolean): void {
+	private async remember(review: PendingReview, applied: boolean): Promise<void> {
 		if (!review.turn) {
 			return;
 		}
 		if (applied) {
-			void this.checkpoints?.settle(review.turn, review.path, review.uri);
+			// Saved before the state is recorded, for the same reason the edit path saves there:
+			// format-on-save runs during the save, and a copy taken before it records a file the
+			// editor is about to rewrite.
+			await saveIfWanted(review.uri);
+			await this.checkpoints?.settle(review.turn, review.path, review.uri);
 		} else {
 			this.checkpoints?.unsettle(review.turn, review.path);
 		}
@@ -165,7 +173,8 @@ export class InlineReview {
 		this.pending.delete(id);
 		await vscode.window.showTextDocument(review.uri, { preview: false, preserveFocus: true });
 		await vscode.commands.executeCommand(command);
+		// The ledger first, then the card - see the note on settledInEditor.
+		await this.remember(review, applied);
 		this.settled(review.message, review.block, applied);
-		this.remember(review, applied);
 	}
 }

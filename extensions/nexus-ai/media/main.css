@@ -1080,6 +1080,13 @@ body.vscode-high-contrast .mention {
 	margin-top: var(--s-1);
 }
 
+/* A flex item will not go below the width of its own contents unless it is told it may, and this
+row is the one place that matters: at the panel's 170px floor the two choosers are wider than the
+panel, and without this they do not shrink - they overlap each other and the send button. */
+#composer-row > * {
+	min-width: 0;
+}
+
 #composer-spacer {
 	flex: 1 1 auto;
 }
@@ -1474,6 +1481,9 @@ body.is-writing #mode {
 	gap: var(--s-2);
 	min-width: 0;
 	max-width: 100%;
+	/* Whatever is written on it is cut at the edge of the button rather than spilling over the one
+	beside it. Everything inside is either fixed-width (the marks and the caret) or clipped. */
+	overflow: hidden;
 	height: 22px;
 	padding: 0 var(--s-2);
 	background: transparent;
@@ -1493,7 +1503,9 @@ body.is-writing #mode {
 	color: var(--vscode-foreground);
 }
 
-.chooser .model-name {
+.chooser .model-name,
+.chooser .mode-name {
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -1502,6 +1514,13 @@ body.is-writing #mode {
 .chooser .model-tag {
 	flex: 0 0 auto;
 	opacity: 0.75;
+}
+
+/* The mark and the caret keep their size: a squashed logo and a caret half a pixel wide say less
+than nothing, and they are what the button is recognised by once the words have gone. */
+.chooser .glyph,
+.chooser svg {
+	flex: 0 0 auto;
 }
 
 /* Flush with the composer it rises from. The column is already inside the composer area's gutter,
@@ -1979,10 +1998,15 @@ message foot follows. */
 
 /* --- what this conversation has done -------------------------------------------------------------------- */
 
+/* Wraps rather than pushing: this strip sits directly above the composer, and a row that refuses
+to get narrower makes the whole column wider than the panel - which is what happens to the mode and
+model choosers below it, since they are the ones with room to lose. */
 #session-changes {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: var(--s-1);
+	min-width: 0;
 	margin-bottom: var(--s-1);
 	padding: 3px 8px;
 	background: var(--raised);
@@ -1990,6 +2014,13 @@ message foot follows. */
 	border-radius: var(--radius-2);
 	font-size: 11px;
 	color: var(--muted);
+}
+
+#session-said {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 #session-counts {
@@ -2045,6 +2076,13 @@ the first thing to go: what it is doing is worth more room than what it is calle
 		padding-right: var(--s-3);
 	}
 
+	/* The counts go first: what changed and what can be done about it are worth more room than
+	how many lines it was, and the buttons must never be the thing that gets cut. */
+	#session-counts,
+	.turn-changes-counts {
+		display: none;
+	}
+
 	#composer-area {
 		padding-left: var(--s-3);
 		padding-right: var(--s-3);
@@ -2085,5 +2123,16 @@ never is: between two installed variants of one model the tag is the only part t
 	not: aria-label is on the button and is unaffected by any of this. */
 	.checkpoint-label {
 		display: none;
+	}
+
+	/* Same rule for the mode: its glyph differs per mode and the body already carries `is-writing`,
+	so the word is the part that can go. Below this width the two choosers and the send button do
+	not fit with it, and what they turn into is a row that overlaps itself. */
+	.chooser .mode-name {
+		display: none;
+	}
+
+	.chooser .model-name {
+		max-width: 56px;
 	}
 }

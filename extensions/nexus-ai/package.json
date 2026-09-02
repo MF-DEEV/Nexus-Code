@@ -19,7 +19,6 @@
   ],
   "enabledApiProposals": [
     "inlineCompletionsAdditions",
-    "contribMultiDiffEditorMenus",
     "tabInputMultiDiff"
   ],
   "activationEvents": [
@@ -146,18 +145,6 @@
         "command": "nexusAi.changes.showMenu",
         "title": "Changes Status",
         "category": "Nexus AI"
-      },
-      {
-        "command": "nexusAi.changes.undoFile",
-        "title": "Undo This File's Changes",
-        "category": "Nexus AI",
-        "icon": "$(discard)"
-      },
-      {
-        "command": "nexusAi.changes.keepFile",
-        "title": "Keep This File's Changes",
-        "category": "Nexus AI",
-        "icon": "$(check)"
       }
     ],
     "keybindings": [
@@ -187,33 +174,6 @@
         {
           "command": "nexusAi.showHistory",
           "when": "false"
-        },
-        {
-          "command": "nexusAi.changes.undoFile",
-          "when": "false"
-        },
-        {
-          "command": "nexusAi.changes.keepFile",
-          "when": "false"
-        }
-      ],
-      "editor/title": [
-        {
-          "command": "nexusAi.changes.undoAll",
-          "when": "activeEditor == 'multiDiffEditor' && nexusAi.changesTabActive",
-          "group": "navigation@1"
-        }
-      ],
-      "multiDiffEditor/resource/title": [
-        {
-          "command": "nexusAi.changes.undoFile",
-          "when": "nexusAi.changesTabActive",
-          "group": "navigation@1"
-        },
-        {
-          "command": "nexusAi.changes.keepFile",
-          "when": "nexusAi.changesTabActive",
-          "group": "navigation@2"
         }
       ],
       "view/title": [
@@ -241,6 +201,11 @@
           "type": "number",
           "default": 24000,
           "description": "Maximum number of characters of editor context (selection, named files or active file) sent to the model."
+        },
+        "nexusAi.saveAfterChange": {
+          "type": "boolean",
+          "default": true,
+          "description": "Save a file as soon as a change is applied to it. The change still goes through the editor, so one Ctrl+Z takes it back either way - this only decides whether the rest of the machine (a test run, a build, a terminal) sees it straight away. Turn it off to look before anything reaches disk."
         },
         "nexusAi.models.browseOnline": {
           "type": "boolean",

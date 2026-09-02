@@ -6,9 +6,8 @@
 // Nexus Code - Nexus AI extension entry point.
 
 import * as vscode from 'vscode';
-import { ChangedFiles } from './changedFiles';
 import { ChangesStatus } from './changesStatus';
-import { ChangesReview, SNAPSHOT_SCHEME } from './changesReview';
+import { SNAPSHOT_SCHEME } from './changesReview';
 import { CheckpointStore } from './checkpointStore';
 import { ChatViewProvider } from './chatViewProvider';
 import { CompletionContext } from './completionContext';
@@ -47,7 +46,6 @@ export function activate(context: vscode.ExtensionContext): void {
 	void checkpoints.load().then(() => checkpoints.prune());
 	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints);
 	const changesStatus = new ChangesStatus(() => chatView.statusChanges());
-	const changed = new ChangedFiles();
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
 		choose: model => chatView.chooseModel(model),
@@ -108,30 +106,13 @@ export function activate(context: vscode.ExtensionContext): void {
 			}
 		}),
 		...changesStatus.register(),
-		...changed.register(),
-		chatView.onDidChangeChanges(() => {
-			changesStatus.draw();
-			changed.set(chatView.changedUris());
-		}),
+		chatView.onDidChangeChanges(() => changesStatus.draw()),
 		...chatView.session.register(),
 		vscode.commands.registerCommand('nexusAi.changes.review', () => chatView.reviewEverything()),
 		vscode.commands.registerCommand('nexusAi.changes.reviewTurn', () => chatView.reviewLatestTurn()),
 		vscode.commands.registerCommand('nexusAi.changes.undoTurn', () => chatView.undoLatestTurn()),
 		vscode.commands.registerCommand('nexusAi.changes.undoAll', () => chatView.undoEverything()),
 		vscode.commands.registerCommand('nexusAi.changes.session', () => chatView.openSessionWindow()),
-		// Handed a resource by the multi-diff editor's own per-file toolbar, which is why these two
-		// are hidden from the palette: without one they mean nothing.
-		vscode.commands.registerCommand('nexusAi.changes.undoFile', (resource?: vscode.Uri) => {
-			const path = resource && relativeTo(resource);
-			return path ? chatView.undoOneFile(path) : undefined;
-		}),
-		vscode.commands.registerCommand('nexusAi.changes.keepFile', (resource?: vscode.Uri) => {
-			const path = resource && relativeTo(resource);
-			return path ? chatView.keepOneFile(path) : undefined;
-		}),
-		// Whether the tab on screen is the review, for the buttons that only belong on it. The
-		// multi-diff editor carries no per-resource context of its own that an extension can set.
-		...watchReviewTab(chatView.review),
 		// Deliberately not retainContextWhenHidden: the panel is rebuilt from the extension's own
 		// transcript when it comes back, which costs no memory while it is away and, unlike a
 		// retained view, does not lose an answer that arrived while it was hidden.
@@ -145,33 +126,19 @@ export function activate(context: vscode.ExtensionContext): void {
 	);
 }
 
-/** A file as the checkpoints name it: workspace-relative, forward slashes, or nothing outside one. */
+/**
+ * A file as the checkpoints name it: workspace-relative, forward slashes, or nothing outside one.
+ *
+ * Compared without case, because on Windows the same file arrives written both ways - the workspace
+ * folder normalises its drive letter to lower case and a URI handed over elsewhere need not.
+ */
 function relativeTo(uri: vscode.Uri): string | undefined {
 	const root = vscode.workspace.workspaceFolders?.[0]?.uri;
 	if (!root || uri.scheme !== root.scheme) {
 		return undefined;
 	}
-	const base = root.path.endsWith('/') ? root.path : `${root.path}/`;
-	return uri.path.startsWith(base) ? uri.path.slice(base.length) : undefined;
-}
-
-/**
- * Whether the tab on screen is the review, kept in a context key.
- *
- * The multi-diff editor has no per-resource context an extension can set, so the buttons in its
- * toolbar are gated on one window-wide key instead. There is only ever one review tab, so the two
- * are the same thing in practice.
- */
-function watchReviewTab(review: ChangesReview): vscode.Disposable[] {
-	const draw = () => void vscode.commands.executeCommand(
-		'setContext',
-		'nexusAi.changesTabActive',
-		review.isReviewTab(vscode.window.tabGroups.activeTabGroup?.activeTab));
-	draw();
-	return [
-		vscode.window.tabGroups.onDidChangeTabs(draw),
-		vscode.window.tabGroups.onDidChangeTabGroups(draw),
-	];
+	const base = (root.path.endsWith('/') ? root.path : `${root.path}/`);
+	return uri.path.toLowerCase().startsWith(base.toLowerCase()) ? uri.path.slice(base.length) : undefined;
 }
 
 /**

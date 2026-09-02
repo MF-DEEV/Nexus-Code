@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import { CheckpointStore } from './checkpointStore';
-import { EditService } from './editService';
+import { EditService, saveIfWanted } from './editService';
 import { InlineReview } from './inlineReview';
 import { Collapsed, CurrentFile, FileVerdict, RestoreState, planRestore } from './pure/checkpoints';
 
@@ -18,8 +18,9 @@ import { Collapsed, CurrentFile, FileVerdict, RestoreState, planRestore } from '
 // the second undo landing on files the first one already put back. There is a test that counts the
 // calls in this file, because nothing in the type system can.
 //
-// Nothing is saved. The files are left dirty exactly as the changes themselves left them, so the
-// disk is not touched until the reader saves, and Ctrl+Z is a way out of the way out.
+// The files are put back on disk too, the same way the changes reached it - otherwise the editor
+// would say a file is as it was while a test run on the same machine still reads what the turn
+// wrote. It is still one apply, so Ctrl+Z is still a way out of the way out.
 
 export interface RestoredFile {
 	readonly path: string;
@@ -164,6 +165,15 @@ export class RestoreService {
 		// The one apply. See the note at the top of this file: this is what makes the whole turn
 		// one entry on the undo stack.
 		const applied = wrote.length > 0 ? await vscode.workspace.applyEdit(change) : true;
+		if (applied) {
+			// Put back on disk too, or the editor says the file is as it was while everything else
+			// on the machine still reads what the turn wrote.
+			for (const verdict of doing) {
+				if (verdict.kind === 'write') {
+					await saveIfWanted(uris.get(verdict.path)!);
+				}
+			}
+		}
 		if (first && applied) {
 			await this.reveal(first);
 		}

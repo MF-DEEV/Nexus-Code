@@ -1203,9 +1203,10 @@
 		}
 		prompt.focus();
 		eatBeforeCaret(fileQuery.length);
-		const pill = mentionElement(one);
-		insertAtCaret(pill);
-		insertAtCaret(document.createTextNode(' '));
+		// A pill is drawn, not written: `insertAtCaret` puts *text* in, so handing it an element
+		// stringifies it and the sentence ends up saying `[object HTMLSpanElement]`.
+		insertDrawnAtCaret(mentionElement(one));
+		insertAtCaret(' ');
 		closeFiles();
 		prompt.dispatchEvent(new Event('input', { bubbles: true }));
 	}
@@ -1738,6 +1739,37 @@
 		const written = document.createTextNode(text);
 		range.insertNode(written);
 		range.setStartAfter(written);
+		range.collapse(true);
+		selection.removeAllRanges();
+		selection.addRange(range);
+	}
+
+	/**
+	 * Puts something drawn - a pill - where the caret is.
+	 *
+	 * The twin of `insertAtCaret`, and it has to be a twin rather than an argument: that one takes
+	 * a string and a pill is an element, so passing one to the other writes the words
+	 * `[object HTMLSpanElement]` into the sentence. It happened, and it is the kind of mistake the
+	 * type system in a plain script cannot make for us, so the two are named for what they carry.
+	 *
+	 * `insertHTML` for the same reason the other one uses `insertText`: it is the only route that
+	 * puts the change on the browser's own undo stack, so one Ctrl+Z takes the pill back out again.
+	 * It fails on a field that has never held anything, exactly as `insertText` does, so the range
+	 * is written to by hand when that happens.
+	 */
+	function insertDrawnAtCaret(node) {
+		caretSomewhere();
+		if (document.execCommand('insertHTML', false, node.outerHTML)) {
+			return;
+		}
+		const selection = document.getSelection();
+		if (!selection.rangeCount) {
+			return;
+		}
+		const range = selection.getRangeAt(0);
+		range.deleteContents();
+		range.insertNode(node);
+		range.setStartAfter(node);
 		range.collapse(true);
 		selection.removeAllRanges();
 		selection.addRange(range);

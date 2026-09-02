@@ -7,7 +7,7 @@ import * as assert from 'assert';
 import {
 	Checkpoint, Collapsed, CurrentFile, LEDGER_FORMAT, Ledger, collapse, countChange, fromCheckpoint,
 	inConversation, isEmpty, keyOf, ledgerFrom, newCheckpoint, omissionFor, planRestore, prune,
-	reachable, summarise, turnsIn, withAfter, withFirstTouch, withRenamed, withUndone,
+	reachable, stillChanged, summarise, turnsIn, withAfter, withFirstTouch, withRenamed, withUndone,
 } from '../checkpoints';
 
 const ROOT = 'file:///work/thing';
@@ -231,6 +231,32 @@ suite('Nexus AI - what putting a turn back would do to each file', () => {
 		assert.deepStrictEqual(
 			plan([collapsed({ path: 'src/a.ts', before: 'h1', after: 'h2' })], []),
 			['src/a.ts: failed - that file could not be looked at']);
+	});
+});
+
+suite('Nexus AI - what is still changed', () => {
+
+	test('a file put back is no longer changed, and the one beside it still is', () => {
+		const wanted = [
+			collapsed({ path: 'a.ts', before: 'h1', after: 'h2' }),
+			collapsed({ path: 'b.ts', before: 'k1', after: 'k2' }),
+		];
+		assert.deepStrictEqual(
+			stillChanged(wanted, [{ path: 'a.ts', hash: 'h1', kept: true }, { path: 'b.ts', hash: 'k2', kept: true }]).map(one => one.path),
+			['b.ts']);
+	});
+
+	test('everything put back leaves nothing to say', () => {
+		const wanted = [collapsed({ path: 'a.ts', before: 'h1', after: 'h2' }), collapsed({ path: 'new.ts', created: true, after: 'k1' })];
+		assert.deepStrictEqual(
+			stillChanged(wanted, [{ path: 'a.ts', hash: 'h1', kept: true }, { path: 'new.ts', kept: true }]),
+			[]);
+	});
+
+	test('a file nobody could keep a copy of goes on being counted', () => {
+		assert.deepStrictEqual(
+			stillChanged([collapsed({ path: 'big.bin', omitted: 'tooLarge' })], [{ path: 'big.bin', hash: 'h9', kept: true }]).map(one => one.path),
+			['big.bin']);
 	});
 });
 

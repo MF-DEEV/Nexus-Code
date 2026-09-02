@@ -396,6 +396,30 @@ export function planRestore(wanted: readonly Collapsed[], now: readonly CurrentF
 	});
 }
 
+/**
+ * The files of a run that are still not what they were.
+ *
+ * The difference between "what this conversation touched" and "what this conversation has left
+ * changed", and the strip above the composer means the second: put everything back and there is
+ * nothing to review and nothing to undo, so the strip has to go rather than sit there offering
+ * both. A file with no copy kept is left in the list - something was changed there and there is no
+ * way back, which is worth saying, not hiding.
+ */
+export function stillChanged(wanted: readonly Collapsed[], now: readonly CurrentFile[]): readonly Collapsed[] {
+	const here = new Map(now.map(file => [file.path, file]));
+	return wanted.filter(file => {
+		const current = here.get(file.path);
+		if (!current || file.omitted) {
+			return true;
+		}
+		// One this run made: it counts while it is still there.
+		if (file.created && file.before === undefined) {
+			return current.hash !== undefined;
+		}
+		return current.hash !== file.before;
+	});
+}
+
 /** Every copy the ledger still refers to. Anything else in the store is nobody's. */
 export function reachable(ledger: Ledger): ReadonlySet<string> {
 	const held = new Set<string>();

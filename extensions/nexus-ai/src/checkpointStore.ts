@@ -213,24 +213,6 @@ export class CheckpointStore {
 		}));
 	}
 
-	/**
-	 * One file taken out of every checkpoint of a conversation.
-	 *
-	 * This is Keep: not a revert of anything, but a decision that this file stays as it is. Without
-	 * it, a file somebody has decided to keep goes on being offered for undo and goes on being
-	 * refused, which reads as the feature being broken rather than as a decision being respected.
-	 */
-	keepFile(conversation: string, path: string): void {
-		const wanted = keyOf(path);
-		this.ledger = {
-			...this.ledger,
-			checkpoints: this.ledger.checkpoints
-				.map(one => one.conversation === conversation ? { ...one, files: one.files.filter(file => file.path !== wanted) } : one)
-				.filter(one => one.conversation !== conversation || !isEmpty(one)),
-		};
-		this.later();
-	}
-
 	/** Whether this turn has a checkpoint at all. */
 	knows(turn: string): boolean {
 		return !!this.find(turn);

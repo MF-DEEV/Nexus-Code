@@ -25,7 +25,7 @@ import { ChangesReview } from './changesReview';
 import { StatusChanges } from './changesStatus';
 import { RestoreService, RestoreReport } from './restoreService';
 import { ChangesState, SessionChanges, TurnChanges, describeChanges, describeSession } from './pure/changes';
-import { OMISSIONS, planRestore, summarise } from './pure/checkpoints';
+import { OMISSIONS, TurnSummary, planRestore, stillChanged, summarise } from './pure/checkpoints';
 import { SessionState, SessionTurn, SessionWindow } from './sessionWindow';
 import { InlineReview } from './inlineReview';
 import { ModelInstaller } from './modelInstaller';
@@ -339,6 +339,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		void this.checkpoints.flush();
 		this.history = [];
 		this.turns = [];
+		this.live = { files: [], added: 0, removed: 0 };
+		this.changedEmitter.fire();
 		this.conversation = newId();
 		this.stopStream();
 		this.nameView();
@@ -742,22 +744,32 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private readonly changedEmitter = new vscode.EventEmitter<void>();
 	readonly onDidChangeChanges = this.changedEmitter.event;
 
+	/**
+	 * What this conversation has left changed, as of the last time anything was worked out.
+	 *
+	 * Not what it touched. Put everything back and there is nothing to review and nothing to undo,
+	 * so the strip, the status bar and the marks in the tree all have to go - a strip that goes on
+	 * offering Undo after everything has been undone is one that lies about the state of the files.
+	 */
+	private live: TurnSummary = { files: [], added: 0, removed: 0 };
+
 	/** What the status bar shows and says. */
 	statusChanges(): StatusChanges {
-		const summary = summarise(this.checkpoints.chainAll(this.conversation));
-		return { session: describeSession(summary.files, summary.added, summary.removed), files: summary.files };
+		return { session: describeSession(this.live.files, this.live.added, this.live.removed), files: this.live.files };
 	}
 
-	/** The files this conversation has changed, for the mark in the tree. */
-	changedUris(): vscode.Uri[] {
-		const found: vscode.Uri[] = [];
-		for (const file of summarise(this.checkpoints.chainAll(this.conversation)).files) {
+	/** Worked out against the files as they are now, which is the only way to know. */
+	private async refreshSession(): Promise<void> {
+		const chain = this.checkpoints.chainAll(this.conversation);
+		const now = await Promise.all(chain.map(async file => {
 			const uri = this.edits.uriOf(file.path);
-			if (uri) {
-				found.push(uri);
-			}
-		}
-		return found;
+			return {
+				path: file.path,
+				hash: uri ? await this.checkpoints.hashOf(uri) : undefined,
+				kept: file.created ? true : file.before !== undefined && this.checkpoints.has(file.before),
+			};
+		}));
+		this.live = summarise(stillChanged(chain, now));
 	}
 
 	/** Everything this conversation changed, side by side. From the palette, the strip, the status bar. */
@@ -790,21 +802,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		await this.undoSession();
 	}
 
-	/** One file, put back across the whole conversation. From the review tab's own toolbar. */
-	async undoOneFile(path: string): Promise<void> {
-		const report = await this.restores.file(this.conversation, path);
-		this.tell(report);
-		await this.refreshAll();
-	}
-
-	/**
-	 * One file, left as it is from now on. Not a revert of anything: it takes the file out of the
-	 * checkpoints, so a later Undo of the turn leaves it alone rather than refusing over it.
-	 */
-	async keepOneFile(path: string): Promise<void> {
-		this.checkpoints.keepFile(this.conversation, path);
-		await this.refreshAll();
-	}
+	// There is deliberately no way to answer for one file from inside the review.
+	//
+	// A change is answered in one place - the card in the panel, Apply or Discard - and a whole
+	// answer in one other - the row under it, Review or Undo. A tick over a file in the diff was
+	// tried and taken back out: a second place to say yes means two places that can disagree, and
+	// the one thing it did that the card does not - taking that file out of the checkpoints - is
+	// how somebody's way back quietly disappeared. The review is for looking; the editor's own
+	// Revert Block still works there for one hunk at a time, which is the editor's, not ours.
 
 	/** The window that lists the whole conversation. Drawn in the workbench; owned from here. */
 	async openSessionWindow(): Promise<void> {
@@ -942,6 +947,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** Every row worked out again, for a panel that has just been built or has just come back. */
 	private async refreshChanges(): Promise<void> {
+		await this.refreshSession();
 		for (const turn of this.turns) {
 			if (turn.role === 'assistant') {
 				turn.changes = await this.changesFor(turn);
@@ -956,6 +962,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		if (!turn || turn.role !== 'assistant') {
 			return;
 		}
+		await this.refreshSession();
 		turn.changes = await this.changesFor(turn);
 		this.post({ type: 'changes', index, changes: turn.changes ?? null });
 		const question = this.turns[index - 1];
@@ -972,8 +979,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	private sessionChanges(): SessionChanges | undefined {
-		const summary = summarise(this.checkpoints.chainAll(this.conversation));
-		return describeSession(summary.files, summary.added, summary.removed);
+		return describeSession(this.live.files, this.live.added, this.live.removed);
 	}
 
 	/** Shows what an answer, or the whole conversation, did - side by side, in the editor's own way. */
@@ -1103,6 +1109,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** Said once, in the hidden announcer, because the transcript is not a live region. */
 	private tell(report: RestoreReport): void {
+		if (report.refused) {
+			void vscode.window.showInformationMessage(report.refused);
+			return;
+		}
 		const back = report.files.filter(one => one.state === 'restored' || one.state === 'removed').length;
 		const held = report.files.filter(one => one.state === 'held' || one.state === 'failed');
 		this.post({
@@ -1540,6 +1550,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// want next. The ledger keeps its own title and time, so an entry whose turn has left the
 		// transcript is still an entry a person recognises.
 		this.turns = this.turns.slice(0, index - 1);
+		await this.refreshSession();
 		this.post({ type: 'restore', turns: this.drawable(), session: this.sessionChanges() ?? null, working: false });
 		await this.chat(answer.model ?? this.model, question.text, question.asked ?? [], question.named ?? []);
 	}

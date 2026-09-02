@@ -162,6 +162,33 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 		}
 	});
 
+	// The panel's floor is 170px, and at that width the row under the composer is wider than the
+	// panel. A flex item does not go below its own content unless it is told it may, so without
+	// these three rules the choosers do not shrink - they overlap each other and the send button.
+	test('the row under the composer can be made narrower than what is written on it', () => {
+		const style = read('extensions/nexus-ai/media/main.css');
+		const chooser = style.slice(style.indexOf('.chooser {'), style.indexOf('}', style.indexOf('.chooser {')));
+		assert.deepStrictEqual({
+			shrinkable: /#composer-row > \*\s*\{[^}]*min-width:\s*0/.test(style),
+			clipped: chooser.includes('overflow: hidden'),
+			// Every word on a chooser has somewhere to be cut.
+			names: /\.chooser \.model-name,\s*\n\.chooser \.mode-name \{[^}]*text-overflow: ellipsis/.test(style),
+		}, { shrinkable: true, clipped: true, names: true });
+	});
+
+	// A pill is an element and the composer's text inserter takes a string, so handing one to the
+	// other writes `[object HTMLSpanElement]` into the sentence. That shipped; this is the guard.
+	test('a pill is inserted as something drawn, never as text', () => {
+		const panel = read(PANEL);
+		const choose = panel.slice(panel.indexOf('function chooseFile('), panel.indexOf('function closeFiles('));
+		assert.deepStrictEqual({
+			drawn: choose.includes('insertDrawnAtCaret(mentionElement('),
+			// Nothing in there may hand a node to the text path.
+			noNodes: !/insertAtCaret\((?!'|`|"| ')/.test(choose),
+			twin: panel.includes('function insertDrawnAtCaret('),
+		}, { drawn: true, noNodes: true, twin: true });
+	});
+
 	// The one thing the design harness cannot catch, because the CSP is not part of it.
 	test('the strip is declared in the markup and carries no inline style', () => {
 		const markup = read('extensions/nexus-ai/media/panel.html');
@@ -180,13 +207,16 @@ suite('Nexus AI - what the review leans on upstream', () => {
 		assert.ok(read('src/vs/workbench/browser/parts/editor/editorCommands.ts').includes(`_workbench.openMultiDiffEditor`));
 	});
 
-	test('the per-file toolbar in a multi-file diff is still a menu extensions may fill', () => {
-		assert.ok(read('src/vs/workbench/services/actions/common/menusExtensionPoint.ts').includes(`multiDiffEditor/resource/title`));
-	});
-
-	test('the multi-file diff editor is still called what the when-clause calls it', () => {
-		assert.ok(read('src/vs/workbench/contrib/multiDiffEditor/browser/multiDiffEditor.ts').includes(`ID = 'multiDiffEditor'`));
-		assert.ok(read('extensions/nexus-ai/package.json').includes(`activeEditor == 'multiDiffEditor'`));
+	// There is one place to answer for a change and one to answer for an answer, and neither of them
+	// is in the review. A tick over a file in the diff shipped and was taken back out: two places to
+	// say yes are two places that can disagree, and that one also quietly took the file out of the
+	// checkpoints, which is somebody's way back gone with no way to see it went.
+	test('the review offers no way to answer for a file', () => {
+		const manifest = read('extensions/nexus-ai/package.json');
+		assert.deepStrictEqual({
+			menus: Object.keys(JSON.parse(manifest).contributes.menus).sort(),
+			perFile: /nexusAi\.changes\.(keep|undo)File/.test(manifest),
+		}, { menus: ['commandPalette', 'view/title'], perFile: false });
 	});
 
 	// The headline of the whole review surface, and it is not ours: reverting one hunk from the
@@ -199,7 +229,7 @@ suite('Nexus AI - what the review leans on upstream', () => {
 
 	test('every proposed API this leans on is one this build declares', () => {
 		const manifest = JSON.parse(read('extensions/nexus-ai/package.json')) as { enabledApiProposals: string[] };
-		for (const proposal of ['contribMultiDiffEditorMenus', 'tabInputMultiDiff']) {
+		for (const proposal of ['tabInputMultiDiff']) {
 			assert.ok(manifest.enabledApiProposals.includes(proposal), `${proposal} is used but not enabled`);
 			read(`src/vscode-dts/vscode.proposed.${proposal}.d.ts`);
 		}

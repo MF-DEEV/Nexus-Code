@@ -15,11 +15,36 @@ import { insideWorkspace, judge, Verdict } from './pure/safety';
 // refused. Between a model finishing a sentence and somebody clicking Apply there is a person with
 // a keyboard, and they are the one who is right.
 //
-// The change goes through a WorkspaceEdit rather than writing the file, which buys the three things
-// that make this safe to use: it lands in the open editor, one Ctrl+Z takes it back, and the file
-// is left dirty so nothing is on disk until it is saved.
+// The change goes through a WorkspaceEdit rather than writing the file, which is what makes it land
+// in the open editor and makes one Ctrl+Z take it back. It is then saved, because a change that
+// exists only in a buffer is one the rest of the machine - a test runner, a build, a terminal -
+// disagrees about; `nexusAi.saveAfterChange` is there for anyone who would rather look first.
 
 export type EditState = 'applied' | 'held' | 'refused' | 'failed' | 'discarded';
+
+/**
+ * Puts the change on disk, unless the reader has said not to.
+ *
+ * The change lands through a WorkspaceEdit either way, so it is still one Ctrl+Z and still the
+ * editor's own undo stack. What saving decides is only whether everything else on the machine can
+ * see it: a test runner, a build, a terminal, another window. A change that is only in a buffer is
+ * one the rest of the machine disagrees about, and that is a strange thing to hand somebody by
+ * default. `nexusAi.saveAfterChange` turns it off for anyone who would rather look first.
+ */
+export async function saveIfWanted(uri: vscode.Uri): Promise<void> {
+	if (!vscode.workspace.getConfiguration('nexusAi').get<boolean>('saveAfterChange', true)) {
+		return;
+	}
+	try {
+		const document = await vscode.workspace.openTextDocument(uri);
+		if (document.isDirty) {
+			await document.save();
+		}
+	} catch {
+		// Read-only, gone, or refused by something else. The change is still in the editor, which
+		// is where it matters most, and saying so here would interrupt for something recoverable.
+	}
+}
 
 export interface EditOutcome {
 	readonly state: EditState;
@@ -125,7 +150,11 @@ export class EditService {
 		if (!await vscode.workspace.applyEdit(change)) {
 			return { state: 'failed', because: 'the editor refused the change' };
 		}
+		await saveIfWanted(uri);
 		// What this turn left here, so a later restore can tell its own work from somebody else's.
+		// After the save, never before it: saving is where format-on-save runs, and a copy taken
+		// ahead of it records a file the editor is about to rewrite - which reads, at the next
+		// undo, as somebody having typed in it.
 		if (turn) {
 			await this.checkpoints?.settle(turn, edit.path, uri);
 		}
@@ -172,6 +201,7 @@ export class EditService {
 		if (!await vscode.workspace.applyEdit(change)) {
 			return { state: 'failed', because: 'the editor refused the change' };
 		}
+		await saveIfWanted(uri);
 		if (turn) {
 			await this.checkpoints?.settle(turn, path, uri);
 		}
