@@ -5,7 +5,7 @@
 
 import * as assert from 'assert';
 import { TurnSummary } from '../checkpoints';
-import { describeChanges, describeSession, filesLabel, statusLines, statusText } from '../changes';
+import { UndoFile, describeChanges, describePending, describeSession, describeUndo, filesLabel } from '../changes';
 
 function summary(files: number, added: number, removed: number): TurnSummary {
 	return {
@@ -88,28 +88,85 @@ suite('Nexus AI - saying what a turn did to the files', () => {
 		}
 	});
 
-	test('a conversation that has done nothing has no strip', () => {
+	test('a conversation that has done nothing has no line about it', () => {
 		assert.strictEqual(describeSession([], 0, 0), undefined);
 	});
 
-	test('the strip, and the status bar built from it', () => {
-		const files = [
+	test('the whole conversation in one line', () => {
+		const session = describeSession([
 			{ path: 'src/a.ts', added: 4, removed: 2 },
 			{ path: 'src/new.ts', added: 9, removed: 0, created: true },
-		];
-		const session = describeSession(files, 13, 2)!;
+		], 13, 2)!;
 		assert.deepStrictEqual(
-			[session.said, session.added, session.removed, statusText(session), statusLines(session, files)],
+			[session.said, session.added, session.removed, session.spoken],
+			['2 files', '+13', '-2', '2 files changed, 13 lines added, 2 lines removed.']);
+	});
+});
+
+suite('Nexus AI - the changes waiting to be answered', () => {
+
+	test('nothing waiting is no bar at all, not a bar saying zero', () => {
+		assert.strictEqual(describePending([]), undefined);
+	});
+
+	test('the whole bar', () => {
+		const bar = describePending([
+			{ path: 'src/checkout.ts', added: 12, removed: 3 },
+			{ path: 'src/new.ts', added: 9, removed: 0, created: true },
+		])!;
+		assert.deepStrictEqual(
+			[bar.said, bar.accept, bar.reject, bar.spoken, bar.files.map(one => [one.name, one.where, one.added, one.removed, one.created])],
 			[
-				'2 files',
-				'+13',
-				'-2',
-				'$(diff-multiple) 2 files',
-				[
-					'Nexus AI has changed 2 files in this conversation.',
-					'- src/a.ts +4 -2',
-					'- src/new.ts (new) +9',
-				],
+				'2 files with changes',
+				'Accept all',
+				'Reject all',
+				'2 files changed, 21 lines added, 3 lines removed. Waiting to be accepted or rejected.',
+				[['checkout.ts', 'src', '+12', '-3', false], ['new.ts', 'src', '+9', '', true]],
 			]);
+	});
+
+	test('two changes to one file are one row, added up', () => {
+		const bar = describePending([
+			{ path: 'src/a.ts', added: 3, removed: 1 },
+			{ path: 'src/a.ts', added: 2, removed: 4 },
+		])!;
+		assert.deepStrictEqual([bar.said, bar.files.length, bar.files[0].added, bar.files[0].removed], ['1 file with changes', 1, '+5', '-5']);
+	});
+
+	test('a file at the root has no folder to draw', () => {
+		assert.strictEqual(describePending([{ path: 'README.md', added: 1, removed: 0 }])!.files[0].where, '');
+	});
+
+	test('what is spoken is a sentence, never the thing on screen', () => {
+		const bar = describePending([{ path: 'src/a.ts', added: 3, removed: 4 }])!;
+		for (const said of [bar.spoken, bar.files[0].spoken]) {
+			assert.ok(!/[+·]/.test(said), `spoke punctuation: ${said}`);
+			assert.ok(!said.includes(' -'), `spoke a minus: ${said}`);
+		}
+	});
+});
+
+suite('Nexus AI - asking before putting a turn back', () => {
+
+	function file(action: UndoFile['action'], what: string): UndoFile {
+		return { path: 'src/a.ts', name: 'a.ts', where: 'src', action, what, added: '+1', removed: '-1', canDiff: action === 'restore', spoken: 'a.ts.' };
+	}
+
+	test('nothing that could be done means nothing to confirm', () => {
+		const asked = describeUndo([file('held', 'it has changed since')]);
+		assert.deepStrictEqual(
+			[asked.canConfirm, asked.said],
+			[false, 'There is nothing left to put back:']);
+	});
+
+	test('nothing kept at all says that, rather than that everything has changed', () => {
+		assert.deepStrictEqual([describeUndo([]).canConfirm, describeUndo([]).said], [false, 'Nothing was kept for this message.']);
+	});
+
+	test('one file that can be put back is enough to offer it', () => {
+		const asked = describeUndo([file('restore', 'Restore'), file('held', 'it has changed since')]);
+		assert.deepStrictEqual(
+			[asked.title, asked.confirm, asked.cancel, asked.canConfirm, asked.said],
+			['Undo these changes?', 'Undo', 'Cancel', true, 'Putting these changes back will make the following changes:']);
 	});
 });

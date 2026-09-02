@@ -121,13 +121,13 @@
         "icon": "$(diff-multiple)"
       },
       {
-        "command": "nexusAi.changes.reviewTurn",
-        "title": "Review the Last Answer's Changes",
+        "command": "nexusAi.changes.acceptAll",
+        "title": "Accept All Waiting Changes",
         "category": "Nexus AI"
       },
       {
-        "command": "nexusAi.changes.undoTurn",
-        "title": "Undo the Last Answer's Changes",
+        "command": "nexusAi.changes.rejectAll",
+        "title": "Reject All Waiting Changes",
         "category": "Nexus AI"
       },
       {
@@ -139,11 +139,6 @@
       {
         "command": "nexusAi.changes.session",
         "title": "Changes in This Conversation…",
-        "category": "Nexus AI"
-      },
-      {
-        "command": "nexusAi.changes.showMenu",
-        "title": "Changes Status",
         "category": "Nexus AI"
       }
     ],

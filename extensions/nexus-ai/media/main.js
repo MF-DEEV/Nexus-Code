@@ -64,8 +64,8 @@
 		close: 'M3.5 3.5l7 7M10.5 3.5l-7 7',
 		chevron: 'M3.5 5.5L7 9l3.5-3.5',
 		down: 'M7 3v8M3.6 7.6L7 11l3.4-3.4',
-		// A point on a line: where the files were before this question was asked.
-		checkpoint: 'M1.8 7h3.2M9 7h3.2M7 4.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8z',
+		// An arrow turning back on itself: the files as they were before this was asked.
+		undo: 'M5.2 3.2L2.2 6.2l3 3M2.2 6.2h5.4a3 3 0 0 1 0 6H5.4',
 		// One per purpose, because a monochrome theme cannot tell them apart by colour.
 		code: 'M5 3.5L2 7l3 3.5M9 3.5L12 7l-3 3.5',
 		reasoning: 'M7 1.8a3.4 3.4 0 0 0-3 5v1.6h6V6.8a3.4 3.4 0 0 0-3-5zM5.4 10.6h3.2M6 12.2h2',
@@ -677,9 +677,7 @@
 			if ((entry.attached && entry.attached.length) || (entry.left && entry.left.length)) {
 				element.appendChild(contextNote(entry.attached || [], entry.left));
 			}
-			if (entry.checkpoint) {
-				element.appendChild(checkpointMark(entry.checkpoint));
-			}
+			element.appendChild(questionFoot(index, entry.checkpoint));
 		} else {
 			if (entry.steps && entry.steps.length) {
 				element.insertBefore(trailElement(entry.steps), body);
@@ -694,11 +692,6 @@
 			} else if (!entry.text && entry.done) {
 				body.appendChild(quietLine('The model returned nothing.'));
 			}
-			// What the answer did to the files, and the ways back. Its own row rather than part of
-			// the foot: the foot is a proven one-line strip, and at 170px this needs the width.
-			if (entry.changes) {
-				element.appendChild(changesRow(entry.changes));
-			}
 			// A reply still arriving has nothing worth copying and nothing to say about itself yet.
 			if (entry.text || entry.error || entry.done) {
 				element.appendChild(foot(entry, index));
@@ -710,80 +703,33 @@
 	}
 
 	/**
-	 * What an answer did to the files, and the ways back.
+	 * The one control on a question: put the files back to how they were before it was asked.
 	 *
-	 * Every word and every button in here was decided extension-side and arrives on `changes`. This
-	 * draws it and nothing else - which is why "1 file" is never "1 files" and why the button says
-	 * "Undo the rest" where some of it is already spoken for.
-	 */
-	function changesRow(changes) {
-		const row = document.createElement('div');
-		row.className = `turn-changes is-${changes.state}`;
-		row.setAttribute('role', 'group');
-		row.setAttribute('aria-label', changes.spoken);
-
-		row.append(text('turn-changes-said', changes.said));
-		if (changes.added || changes.removed) {
-			const counts = document.createElement('span');
-			counts.className = 'turn-changes-counts';
-			if (changes.added) {
-				counts.append(text('turn-in', changes.added));
-			}
-			if (changes.removed) {
-				counts.append(text('turn-out', changes.removed));
-			}
-			row.append(counts);
-		}
-		row.append(text('turn-changes-spacer', ''));
-		for (const [what, label] of [['review', changes.review], ['undo', changes.undo], ['redo', changes.redo]]) {
-			if (!label) {
-				continue;
-			}
-			const button = document.createElement('button');
-			button.className = 'ghost';
-			button.type = 'button';
-			button.dataset.changes = what;
-			button.textContent = label;
-			button.setAttribute('aria-label', ARIA_FOR[what]);
-			button.title = ARIA_FOR[what];
-			row.append(button);
-		}
-		if (changes.why) {
-			row.append(text('turn-changes-why quiet', changes.why));
-		}
-		return row;
-	}
-
-	/** A button in a row of three needs to say what it acts on, not just what it does. */
-	const ARIA_FOR = {
-		review: 'Review the changes this answer made',
-		undo: 'Put back the files this answer changed',
-		redo: 'Make this answer\'s changes again',
-	};
-
-	/**
-	 * The way back to before a question was asked.
-	 *
-	 * On the question rather than the answer, because that is what it means: the world as it was
-	 * before this was asked. Never hidden until hover - the panel's own rule, and a control that
+	 * On the question rather than on the answer, because that is what it means - the world as it was
+	 * before this was asked - and there is one of them rather than one per answer, because undoing
+	 * an answer from the middle has to put back everything after it too, which is the same operation
+	 * under a different name. Never hidden until hover: the panel's own rule, and a control that
 	 * exists only under a pointer cannot be reached from a keyboard.
+	 *
+	 * Drawn on every question and disabled where there is nothing to put back, rather than appearing
+	 * and disappearing as the files move under it: a control that comes and goes is one nobody
+	 * learns the position of.
 	 */
-	function checkpointMark(state) {
+	function questionFoot(index, state) {
 		const row = document.createElement('div');
-		row.className = 'checkpoint';
-		row.append(text('checkpoint-line', ''));
-
+		row.className = 'question-foot';
 		const button = document.createElement('button');
 		button.className = 'ghost';
 		button.type = 'button';
-		button.dataset.checkpointAction = 'restore';
-		const label = state.restorable
-			? 'Put the files back to how they were before this message'
-			: state.because || 'There is no way back to before this message';
+		button.dataset.undo = String(index);
+		const can = !!(state && state.restorable);
+		const label = can
+			? 'Undo the changes made from this message onwards'
+			: 'There is nothing to put back from this message';
 		button.title = label;
 		button.setAttribute('aria-label', label);
-		button.disabled = !state.restorable;
-		button.append(glyph('checkpoint', 'glyph-checkpoint'), text('checkpoint-label', 'Restore checkpoint'));
+		button.disabled = !can;
+		button.append(glyph('undo'));
 		row.append(button);
 		return row;
 	}
@@ -1333,45 +1279,7 @@
 		}
 	}
 
-	/**
-	 * The changes row on one answer, replaced in place.
-	 *
-	 * Focus is carried across, because the row is redrawn precisely when its buttons change - Undo
-	 * becomes Redo - and a keyboard left standing on a button that no longer exists is dropped back
-	 * to the top of the document.
-	 */
-	function updateChanges(index, changes) {
-		const entry = messages[index];
-		if (!entry) {
-			return;
-		}
-		entry.changes = changes || undefined;
-		const host = transcript.querySelector(`.message[data-index="${index}"]`);
-		if (!(host instanceof HTMLElement)) {
-			return;
-		}
-		const row = host.querySelector('.turn-changes');
-		const had = row instanceof HTMLElement && row.contains(document.activeElement);
-		if (!changes) {
-			if (row) {
-				row.remove();
-			}
-			return;
-		}
-		const drawn = changesRow(changes);
-		if (row) {
-			row.replaceWith(drawn);
-		} else {
-			host.insertBefore(drawn, host.querySelector('.message-foot'));
-		}
-		if (had) {
-			const first = drawn.querySelector('button');
-			if (first instanceof HTMLElement) {
-				first.focus();
-			}
-		}
-	}
-
+	/** The undo on one question, enabled or disabled as the files under it move. */
 	function updateCheckpoint(index, state) {
 		const entry = messages[index];
 		if (!entry) {
@@ -1382,71 +1290,233 @@
 		if (!(host instanceof HTMLElement)) {
 			return;
 		}
-		const mark = host.querySelector('.checkpoint');
-		if (!state) {
-			if (mark) {
-				mark.remove();
-			}
-			return;
-		}
-		const drawn = checkpointMark(state);
-		if (mark) {
-			mark.replaceWith(drawn);
+		const row = host.querySelector('.question-foot');
+		const drawn = questionFoot(index, entry.checkpoint);
+		if (row) {
+			row.replaceWith(drawn);
 		} else {
 			host.appendChild(drawn);
 		}
 	}
 
-	/** The strip above the composer: what this whole conversation has done. */
-	function drawSessionChanges(session) {
-		const strip = $('session-changes');
-		if (!session) {
-			strip.hidden = true;
+	// --- the changes waiting to be answered ----------------------------------------------------------
+
+	/** What the bar is showing, so its own buttons know what they are acting on. */
+	let pending;
+	/** Whether the file list under the bar is open. Kept across redraws; the bar redraws constantly. */
+	let pendingOpen = false;
+
+	/**
+	 * The bar above the composer: everything a model has proposed that nobody has answered yet.
+	 *
+	 * Every word in it was decided extension-side and arrives on `pending`. When there is nothing
+	 * waiting there is no bar - not an empty one, and not one saying zero.
+	 */
+	function drawPending(next) {
+		pending = next || undefined;
+		const bar = $('pending');
+		const list = $('pending-files');
+		if (!pending) {
+			bar.hidden = true;
+			list.hidden = true;
+			list.replaceChildren();
+			pendingOpen = false;
+			$('pending-more').setAttribute('aria-expanded', 'false');
 			return;
 		}
-		strip.hidden = false;
-		strip.setAttribute('aria-label', session.spoken);
-		$('session-said').textContent = session.said;
-		$('session-in').textContent = session.added;
-		$('session-out').textContent = session.removed;
+		bar.hidden = false;
+		// Live again. Both buttons are switched off the moment either is pressed, and a bar drawn
+		// with them still off is a bar that cannot be used a second time - which is exactly what
+		// happens after the first answer is rejected and the next one proposes something.
+		for (const one of $('pending-row').querySelectorAll('button')) {
+			/** @type {HTMLButtonElement} */ (one).disabled = false;
+		}
+		$('pending-row').setAttribute('aria-label', pending.spoken);
+		$('pending-said').textContent = pending.said;
+		$('pending-reject').textContent = pending.reject;
+		$('pending-accept').textContent = pending.accept;
+		$('pending-mark').replaceChildren(glyph('file'));
+		const more = $('pending-more');
+		more.replaceChildren(glyph('chevron', pendingOpen ? 'glyph-down' : 'glyph-up'));
+		more.setAttribute('aria-expanded', String(pendingOpen));
+		more.title = pendingOpen ? 'Hide the files' : 'Show the files';
+		more.setAttribute('aria-label', more.title);
+
+		list.replaceChildren(...pending.files.map(fileRow));
+		list.hidden = !pendingOpen;
 	}
 
-	$('session-review').addEventListener('click', () => vscode.postMessage({ type: 'reviewSession' }));
-	$('session-undo').addEventListener('click', () => vscode.postMessage({ type: 'undoSession' }));
-	$('session-open').addEventListener('click', () => vscode.postMessage({ type: 'openSessionWindow' }));
+	/** One file waiting, as the expanded list draws it. Clicking it opens the file. */
+	function fileRow(file) {
+		const row = document.createElement('button');
+		row.className = 'pending-file';
+		row.type = 'button';
+		row.setAttribute('role', 'listitem');
+		row.dataset.pendingPath = file.path;
+		row.setAttribute('aria-label', file.spoken);
+		row.title = file.path;
 
-	// Review, Undo, Redo and Restore checkpoint, wherever in the transcript they are. Delegated for
-	// the same reason the edit cards are: every one of these rows is redrawn when its state changes.
+		const mark = document.createElement('span');
+		mark.className = `pending-file-mark${file.created ? ' is-new' : ''}`;
+		row.append(mark);
+		if (file.added) {
+			row.append(text('turn-in', file.added));
+		}
+		if (file.removed) {
+			row.append(text('turn-out', file.removed));
+		}
+		row.append(text('pending-file-name', file.name));
+		if (file.where) {
+			row.append(text('pending-file-where quiet', file.where));
+		}
+		return row;
+	}
+
+	$('pending-reject').addEventListener('click', () => answerAll('rejectAll'));
+	$('pending-accept').addEventListener('click', () => answerAll('acceptAll'));
+	$('pending-more').addEventListener('click', () => {
+		pendingOpen = !pendingOpen;
+		drawPending(pending);
+	});
+	$('pending-files').addEventListener('click', event => {
+		const target = event.target;
+		const row = target instanceof HTMLElement ? target.closest('[data-pending-path]') : null;
+		if (row instanceof HTMLElement) {
+			vscode.postMessage({ type: 'openPending', path: row.dataset.pendingPath });
+		}
+	});
+
+	/**
+	 * Both of the bar's buttons. Off the moment either is pressed: answering re-reads every file
+	 * named, and two clicks in the time one round trip takes would run it twice.
+	 */
+	function answerAll(type) {
+		for (const one of $('pending-row').querySelectorAll('button')) {
+			/** @type {HTMLButtonElement} */ (one).disabled = true;
+		}
+		vscode.postMessage({ type });
+	}
+
+	// --- what an undo would do, asked before it happens ------------------------------------------------
+
+	/** Which question the open dialog is about, or nothing while it is closed. */
+	let asking;
+	/** Where the keyboard was before the dialog took it, so it can be put back. */
+	let askedFrom;
+
 	transcript.addEventListener('click', event => {
 		const target = event.target;
-		const button = target instanceof HTMLElement ? target.closest('[data-changes], [data-checkpoint-action]') : null;
-		if (!(button instanceof HTMLElement)) {
+		const button = target instanceof HTMLElement ? target.closest('[data-undo]') : null;
+		if (!(button instanceof HTMLElement) || /** @type {HTMLButtonElement} */ (button).disabled) {
 			return;
 		}
-		const host = button.closest('.message');
-		if (!(host instanceof HTMLElement)) {
-			return;
-		}
-		const index = Number(host.dataset.index);
-		const what = button.dataset.changes;
-		if (!what) {
-			button.setAttribute('disabled', 'true');
-			vscode.postMessage({ type: 'restoreCheckpoint', index });
-			return;
-		}
-		if (what !== 'review') {
-			// Off the moment it is pressed. Putting files back reads them again, and two clicks in
-			// the time one round trip takes would run it twice.
-			const row = button.closest('.turn-changes');
-			if (row instanceof HTMLElement) {
-				row.classList.add('is-busy');
-				for (const one of row.querySelectorAll('button')) {
-					/** @type {HTMLButtonElement} */ (one).disabled = true;
-				}
-			}
-		}
-		vscode.postMessage({ type: what === 'review' ? 'reviewTurn' : what === 'undo' ? 'undoTurn' : 'redoTurn', index });
+		askedFrom = button;
+		asking = Number(button.dataset.undo);
+		// Opened empty and filled when the answer comes back, rather than after: a dialog that
+		// appears a beat after the click reads as a click that did nothing.
+		showUndo({ title: 'Undo these changes?', said: 'Working out what this would do…', files: [], confirm: 'Undo', cancel: 'Cancel', canConfirm: false });
+		vscode.postMessage({ type: 'undoPreview', index: asking });
 	});
+
+	function showUndo(preview) {
+		const ask = $('undo-ask');
+		$('undo-title').textContent = preview.title;
+		$('undo-said').textContent = preview.said;
+		$('undo-files').replaceChildren(...preview.files.map(undoRow));
+		const cancel = /** @type {HTMLButtonElement} */ ($('undo-cancel'));
+		const confirm = /** @type {HTMLButtonElement} */ ($('undo-confirm'));
+		cancel.textContent = preview.cancel;
+		confirm.textContent = preview.confirm;
+		confirm.disabled = !preview.canConfirm;
+		ask.hidden = false;
+		// On Cancel, not on Undo: this is the one control here that cannot be taken back, and the
+		// keyboard should not be resting on it when the dialog opens.
+		cancel.focus();
+	}
+
+	function undoRow(file) {
+		const row = document.createElement('div');
+		row.className = `undo-file is-${file.action}`;
+		row.setAttribute('role', 'listitem');
+		row.setAttribute('aria-label', file.spoken);
+		row.append(text('undo-file-name', file.name));
+		if (file.where) {
+			row.append(text('undo-file-where quiet', file.where));
+		}
+		row.append(text('undo-file-what', file.what));
+		if (file.added) {
+			row.append(text('turn-in', file.added));
+		}
+		if (file.removed) {
+			row.append(text('turn-out', file.removed));
+		}
+		if (file.canDiff) {
+			const diff = document.createElement('button');
+			diff.className = 'ghost undo-file-diff';
+			diff.type = 'button';
+			diff.textContent = 'View Diff';
+			diff.title = `See what changed in ${file.name}`;
+			diff.setAttribute('aria-label', diff.title);
+			diff.addEventListener('click', () => vscode.postMessage({ type: 'undoDiff', index: asking }));
+			row.append(diff);
+		}
+		return row;
+	}
+
+	function closeUndo() {
+		$('undo-ask').hidden = true;
+		asking = undefined;
+		if (askedFrom instanceof HTMLElement && askedFrom.isConnected) {
+			askedFrom.focus();
+		}
+		askedFrom = undefined;
+	}
+
+	$('undo-cancel').addEventListener('click', closeUndo);
+	$('undo-confirm').addEventListener('click', () => {
+		const index = asking;
+		closeUndo();
+		if (index !== undefined) {
+			vscode.postMessage({ type: 'restoreCheckpoint', index });
+		}
+	});
+	// The scrim itself, never a click that started inside the card.
+	$('undo-ask').addEventListener('mousedown', event => {
+		if (event.target === $('undo-ask')) {
+			closeUndo();
+		}
+	});
+
+	// Escape closes it and Tab stays inside it. Both by hand: this is drawn in a webview, which has
+	// no dialog of its own, and a modal you can Tab out of is a modal in name only.
+	document.addEventListener('keydown', event => {
+		if ($('undo-ask').hidden) {
+			return;
+		}
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			closeUndo();
+			return;
+		}
+		if (event.key !== 'Tab') {
+			return;
+		}
+		const reachable = [...$('undo-card').querySelectorAll('button:not([disabled])')];
+		if (reachable.length === 0) {
+			return;
+		}
+		const first = reachable[0];
+		const last = reachable[reachable.length - 1];
+		const at = document.activeElement;
+		if (event.shiftKey && (at === first || !$('undo-card').contains(at))) {
+			event.preventDefault();
+			last.focus();
+		} else if (!event.shiftKey && (at === last || !$('undo-card').contains(at))) {
+			event.preventDefault();
+			first.focus();
+		}
+	}, true);
 
 	// Apply and Discard, wherever in the transcript they are. Delegated because a card is redrawn
 	// every time its state changes, and a listener on each one would be a listener on each one.
@@ -1911,16 +1981,21 @@
 				updateEdits(message.index, message.edits || {});
 				break;
 
-			case 'changes':
-				updateChanges(message.index, message.changes);
-				break;
-
 			case 'checkpoint':
 				updateCheckpoint(message.index, message.checkpoint);
 				break;
 
-			case 'sessionChanges':
-				drawSessionChanges(message.session);
+			case 'pending':
+				drawPending(message.pending);
+				break;
+
+			case 'undoPreview':
+				// Only where the dialog is still open on the question it was asked about: the
+				// answer takes a moment, and by then the reader may have closed it or opened
+				// another.
+				if (asking === message.index) {
+					showUndo(message.preview);
+				}
 				break;
 
 			case 'restored':
@@ -1971,7 +2046,6 @@
 					// Named, not spread: everything here is copied field by field, and a field left
 					// out of this list is one that vanishes every time the sidebar is hidden - with
 					// nothing on screen to say it ever existed.
-					changes: turn.changes,
 					checkpoint: turn.checkpoint,
 				}));
 				modes = message.modes || modes;
@@ -1981,7 +2055,7 @@
 				mode = message.mode || mode;
 				drawMode();
 				render();
-				drawSessionChanges(message.session);
+				drawPending(message.pending);
 				if (message.working && messages.length) {
 					const element = /** @type {HTMLElement} */ (transcript.querySelector('.message:last-child'));
 					live = {
@@ -2164,7 +2238,8 @@
 				live = null;
 				setWorking(false);
 				closeHistory();
-				drawSessionChanges(undefined);
+				drawPending(undefined);
+				closeUndo();
 				render();
 				save();
 				say('', false);

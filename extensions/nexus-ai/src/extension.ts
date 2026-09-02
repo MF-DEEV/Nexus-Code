@@ -6,7 +6,6 @@
 // Nexus Code - Nexus AI extension entry point.
 
 import * as vscode from 'vscode';
-import { ChangesStatus } from './changesStatus';
 import { SNAPSHOT_SCHEME } from './changesReview';
 import { CheckpointStore } from './checkpointStore';
 import { ChatViewProvider } from './chatViewProvider';
@@ -45,7 +44,6 @@ export function activate(context: vscode.ExtensionContext): void {
 	const checkpoints = new CheckpointStore(context);
 	void checkpoints.load().then(() => checkpoints.prune());
 	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints);
-	const changesStatus = new ChangesStatus(() => chatView.statusChanges());
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
 		choose: model => chatView.chooseModel(model),
@@ -105,12 +103,10 @@ export function activate(context: vscode.ExtensionContext): void {
 				}
 			}
 		}),
-		...changesStatus.register(),
-		chatView.onDidChangeChanges(() => changesStatus.draw()),
 		...chatView.session.register(),
 		vscode.commands.registerCommand('nexusAi.changes.review', () => chatView.reviewEverything()),
-		vscode.commands.registerCommand('nexusAi.changes.reviewTurn', () => chatView.reviewLatestTurn()),
-		vscode.commands.registerCommand('nexusAi.changes.undoTurn', () => chatView.undoLatestTurn()),
+		vscode.commands.registerCommand('nexusAi.changes.acceptAll', () => chatView.acceptEverything()),
+		vscode.commands.registerCommand('nexusAi.changes.rejectAll', () => chatView.rejectEverything()),
 		vscode.commands.registerCommand('nexusAi.changes.undoAll', () => chatView.undoEverything()),
 		vscode.commands.registerCommand('nexusAi.changes.session', () => chatView.openSessionWindow()),
 		// Deliberately not retainContextWhenHidden: the panel is rebuilt from the extension's own

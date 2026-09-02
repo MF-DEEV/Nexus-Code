@@ -22,14 +22,13 @@ import { forget, remember, Remembered, titleOf } from './pure/history';
 import { EditService, EditState } from './editService';
 import { CheckpointStore } from './checkpointStore';
 import { ChangesReview } from './changesReview';
-import { StatusChanges } from './changesStatus';
 import { RestoreService, RestoreReport } from './restoreService';
-import { ChangesState, SessionChanges, TurnChanges, describeChanges, describeSession } from './pure/changes';
-import { OMISSIONS, TurnSummary, planRestore, stillChanged, summarise } from './pure/checkpoints';
+import { ChangesState, PendingChanges, SessionChanges, TurnChanges, UndoFile, UndoPreview, baseName, countLabel, describeChanges, describePending, describeSession, describeUndo, parentOf } from './pure/changes';
+import { CurrentFile, OMISSIONS, TurnSummary, planRestore, stillChanged, summarise } from './pure/checkpoints';
 import { SessionState, SessionTurn, SessionWindow } from './sessionWindow';
 import { InlineReview } from './inlineReview';
 import { ModelInstaller } from './modelInstaller';
-import { EditBlock } from './pure/edits';
+import { EditBlock, sizeOf } from './pure/edits';
 import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
 import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps } from './pure/reasoning';
@@ -149,12 +148,12 @@ type FromPanel =
 	| { type: 'icons'; paths: readonly string[] }
 	| { type: 'applyEdit'; index: number; block: number }
 	| { type: 'discardEdit'; index: number; block: number }
-	| { type: 'reviewTurn'; index: number }
-	| { type: 'undoTurn'; index: number }
-	| { type: 'redoTurn'; index: number }
+	| { type: 'acceptAll' }
+	| { type: 'rejectAll' }
+	| { type: 'openPending'; path: string }
+	| { type: 'undoPreview'; index: number }
+	| { type: 'undoDiff'; index: number }
 	| { type: 'restoreCheckpoint'; index: number }
-	| { type: 'reviewSession' }
-	| { type: 'undoSession' }
 	| { type: 'openSessionWindow' }
 	| { type: 'clear' };
 
@@ -340,7 +339,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.history = [];
 		this.turns = [];
 		this.live = { files: [], added: 0, removed: 0 };
-		this.changedEmitter.fire();
 		this.conversation = newId();
 		this.stopStream();
 		this.nameView();
@@ -433,7 +431,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			.map(turn => ({ role: turn.role, content: turn.text }));
 		this.nameView();
 		void this.refreshChanges().then(() => {
-			this.post({ type: 'restore', turns: this.drawable(), session: this.sessionChanges() ?? null, working: false });
+			this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
 		});
 		this.sendHistory();
 	}
@@ -484,7 +482,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.post({
 					type: 'restore',
 					turns: this.drawable(),
-					session: this.sessionChanges() ?? null,
+					pending: this.pending() ?? null,
 					working: !!this.stream,
 					pulling: this.pulling,
 					mode: this.mode,
@@ -545,23 +543,27 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			case 'discardEdit':
 				await this.dropOne(message.index, message.block);
 				return;
-			case 'reviewTurn':
-				await this.reviewTurn(message.index);
+			case 'undoDiff': {
+				const asked = this.turns[message.index];
+				if (asked?.role === 'user' && asked.id) {
+					await this.showReview(asked.id);
+				}
 				return;
-			case 'undoTurn':
-				await this.undoTurn(message.index);
-				return;
-			case 'redoTurn':
-				await this.redoTurn(message.index);
-				return;
+			}
 			case 'restoreCheckpoint':
 				await this.restoreCheckpoint(message.index);
 				return;
-			case 'reviewSession':
-				await this.showReview();
+			case 'acceptAll':
+				await this.answerAll(true);
 				return;
-			case 'undoSession':
-				await this.undoSession();
+			case 'rejectAll':
+				await this.answerAll(false);
+				return;
+			case 'openPending':
+				await this.openPending(message.path);
+				return;
+			case 'undoPreview':
+				this.post({ type: 'undoPreview', index: message.index, preview: await this.undoPreview(message.index) });
 				return;
 			case 'openSessionWindow':
 				await this.openSessionWindow();
@@ -735,16 +737,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	// --- what a turn did to the files, and the ways back ------------------------------------------
 
 	/**
-	 * Fired whenever what this conversation has done to the workspace changes.
-	 *
-	 * A plain notification rather than the state itself: the status bar and the file tree ask for
-	 * what they need when they hear it, which keeps this from having to know what either of them
-	 * draws.
-	 */
-	private readonly changedEmitter = new vscode.EventEmitter<void>();
-	readonly onDidChangeChanges = this.changedEmitter.event;
-
-	/**
 	 * What this conversation has left changed, as of the last time anything was worked out.
 	 *
 	 * Not what it touched. Put everything back and there is nothing to review and nothing to undo,
@@ -752,11 +744,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * offering Undo after everything has been undone is one that lies about the state of the files.
 	 */
 	private live: TurnSummary = { files: [], added: 0, removed: 0 };
-
-	/** What the status bar shows and says. */
-	statusChanges(): StatusChanges {
-		return { session: describeSession(this.live.files, this.live.added, this.live.removed), files: this.live.files };
-	}
 
 	/** Worked out against the files as they are now, which is the only way to know. */
 	private async refreshSession(): Promise<void> {
@@ -777,24 +764,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		await this.showReview();
 	}
 
-	/** The last answer that changed anything, side by side. */
-	async reviewLatestTurn(): Promise<void> {
-		const at = this.lastChanged();
-		if (at < 0) {
-			void vscode.window.showInformationMessage(vscode.l10n.t('The last answer changed nothing.'));
-			return;
-		}
-		await this.reviewTurn(at);
+	/** Every change still waiting, accepted. The bar's own button, from the palette. */
+	async acceptEverything(): Promise<void> {
+		await this.answerAll(true);
 	}
 
-	/** The last answer that changed anything, put back. */
-	async undoLatestTurn(): Promise<void> {
-		const at = this.lastChanged();
-		if (at < 0) {
-			void vscode.window.showInformationMessage(vscode.l10n.t('The last answer changed nothing.'));
-			return;
-		}
-		await this.undoTurn(at);
+	/** Every change still waiting, rejected. */
+	async rejectEverything(): Promise<void> {
+		await this.answerAll(false);
 	}
 
 	/** Everything this conversation did, put back. */
@@ -974,8 +951,78 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	private sendSessionChanges(): void {
-		this.post({ type: 'sessionChanges', session: this.sessionChanges() ?? null });
-		this.changedEmitter.fire();
+		this.post({ type: 'pending', pending: this.pending() ?? null });
+	}
+
+	/**
+	 * What is still waiting to be answered, for the bar above the composer.
+	 *
+	 * A queue, not a history. Every change a model proposed that nobody has yet accepted or
+	 * rejected is in here, and nothing else is - so the moment the last one is answered the bar goes
+	 * on its own, with nothing to dismiss. That is the whole point of it: a bar that goes on listing
+	 * files after every change in them has been accepted is a bar you dismiss, and a thing you
+	 * dismiss is a thing you stop reading.
+	 *
+	 * What the conversation has already done to the files is a different question with a different
+	 * answer, and it is asked on the message that asked for it.
+	 */
+	private pending(): PendingChanges | undefined {
+		const waiting = [];
+		for (const turn of this.turns) {
+			if (turn.role !== 'assistant') {
+				continue;
+			}
+			for (const one of editsIn(turn.text)) {
+				const state = turn.edits?.[one.at]?.state;
+				if (state !== 'proposed' && state !== 'held') {
+					continue;
+				}
+				const size = sizeOf(one.edit);
+				waiting.push({
+					path: one.edit.path,
+					added: size.added,
+					removed: size.removed,
+					created: one.edit.search.trim().length === 0,
+				});
+			}
+		}
+		return describePending(waiting);
+	}
+
+	/** Every change still waiting, answered at once. The bar's two buttons, and nothing else. */
+	private async answerAll(applied: boolean): Promise<void> {
+		for (const [index, turn] of [...this.turns.entries()]) {
+			if (turn.role !== 'assistant') {
+				continue;
+			}
+			for (const one of editsIn(turn.text)) {
+				const state = turn.edits?.[one.at]?.state;
+				if (state !== 'proposed' && state !== 'held') {
+					continue;
+				}
+				// One at a time and in order, because they are not independent: a second edit to a
+				// file is placed against what the first one left, and answering them together would
+				// place the second against a file that no longer says what it quoted.
+				if (applied) {
+					await this.settleOne(index, one.at);
+				} else {
+					await this.dropOne(index, one.at);
+				}
+			}
+		}
+	}
+
+	/** A file named in the bar, opened. A list of files that cannot be opened is a label. */
+	private async openPending(path: string): Promise<void> {
+		const uri = this.edits.uriOf(path);
+		if (!uri) {
+			return;
+		}
+		try {
+			await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: false });
+		} catch {
+			// Gone since the answer named it. Nothing to open, and nothing worth interrupting for.
+		}
 	}
 
 	private sessionChanges(): SessionChanges | undefined {
@@ -990,14 +1037,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			files);
 		if (!opened) {
 			void vscode.window.showInformationMessage(vscode.l10n.t('There is nothing to review yet.'));
-		}
-	}
-
-	/** From the row under an answer. */
-	private async reviewTurn(index: number): Promise<void> {
-		const turn = this.turns[index];
-		if (turn?.of) {
-			await this.showReview(turn.of);
 		}
 	}
 
@@ -1018,13 +1057,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		const report = await this.restores.to(this.conversation, turn);
 		this.noteRestore(index, report);
-	}
-
-	private async undoTurn(index: number): Promise<void> {
-		const turn = this.turns[index];
-		if (turn?.of) {
-			await this.goBack(index, turn.of);
-		}
 	}
 
 	/** The way forward from a turn that has been put back, where one was kept. */
@@ -1055,12 +1087,50 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		if (question?.role !== 'user' || !question.id) {
 			return;
 		}
-		const later = this.turns.slice(index).filter(one => one.role === 'user').length;
-		await this.goBack(index + 1, question.id, {
-			confirm: later > 1
-				? vscode.l10n.t('Put the files back to how they were before this message? The changes from this message and the {0} after it go back.', later - 1)
-				: vscode.l10n.t('Put the files back to how they were before this message?'),
+		await this.goBack(index + 1, question.id);
+	}
+
+	/**
+	 * What putting a question's changes back would do to each file, worked out against the files as
+	 * they are now.
+	 *
+	 * Asked before it happens, and answered with the files themselves rather than a count. "Undo 3
+	 * files" is a sentence somebody agrees to without knowing what they agreed to; a list naming
+	 * each file and what would happen to it is one they can actually refuse.
+	 */
+	async undoPreview(index: number): Promise<UndoPreview> {
+		const question = this.turns[index];
+		if (question?.role !== 'user' || !question.id || !this.checkpoints.knows(question.id)) {
+			return describeUndo([]);
+		}
+		const chain = this.checkpoints.chainTo(this.conversation, question.id);
+		const now = await this.stateOf(chain);
+		const sized = new Map(chain.map(file => [file.path, file]));
+		const files: UndoFile[] = planRestore(chain, now).map(verdict => {
+			const file = sized.get(verdict.path);
+			const counts = { added: countLabel(file?.added ?? 0, '+'), removed: countLabel(file?.removed ?? 0, '-') };
+			const where = { path: verdict.path, name: baseName(verdict.path), where: parentOf(verdict.path) };
+			if (verdict.kind === 'remove') {
+				return { ...where, action: 'delete' as const, what: 'Delete', added: '', removed: '', canDiff: false, spoken: where.name + ' would be deleted, because this conversation made it.' };
+			}
+			if (verdict.kind === 'write') {
+				return { ...where, action: 'restore' as const, what: 'Restore', ...counts, canDiff: true, spoken: where.name + ' would be put back as it was.' };
+			}
+			return { ...where, action: 'held' as const, what: verdict.because, ...counts, canDiff: false, spoken: where.name + ' would be left alone: ' + verdict.because };
 		});
+		return describeUndo(files);
+	}
+
+	/** The files as they are right now, which is the only state a restore may be decided against. */
+	private async stateOf(chain: readonly { path: string; before?: string; created?: boolean }[]): Promise<CurrentFile[]> {
+		return await Promise.all(chain.map(async file => {
+			const uri = this.edits.uriOf(file.path);
+			return {
+				path: file.path,
+				hash: uri ? await this.checkpoints.hashOf(uri) : undefined,
+				kept: file.created ? true : file.before !== undefined && this.checkpoints.has(file.before),
+			};
+		}));
 	}
 
 	private async undoSession(): Promise<void> {
@@ -1551,7 +1621,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// transcript is still an entry a person recognises.
 		this.turns = this.turns.slice(0, index - 1);
 		await this.refreshSession();
-		this.post({ type: 'restore', turns: this.drawable(), session: this.sessionChanges() ?? null, working: false });
+		this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
 		await this.chat(answer.model ?? this.model, question.text, question.asked ?? [], question.named ?? []);
 	}
 

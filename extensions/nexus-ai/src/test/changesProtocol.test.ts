@@ -124,9 +124,10 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 	test('every message the panel sends is one the extension answers', () => {
 		const panel = read(PANEL);
 		const provider = read(PROVIDER);
-		const sent = found(panel, /postMessage\(\{ type: '(reviewTurn|undoTurn|redoTurn|restoreCheckpoint|reviewSession|undoSession|openSessionWindow)'/g);
-		const other = found(panel, /type: what === 'review' \? '(reviewTurn)'/g);
-		for (const name of [...sent, ...other, 'undoTurn', 'redoTurn']) {
+		const sent = found(panel, /postMessage\(\{ type: '(acceptAll|rejectAll|openPending|undoPreview|undoDiff|restoreCheckpoint|openSessionWindow)'/g);
+		// The bar's own two buttons go through one function, so the name is a variable at the call.
+		const other = found(panel, /answerAll\('(acceptAll|rejectAll)'\)/g);
+		for (const name of [...sent, ...other]) {
 			assert.ok(provider.includes(`| { type: '${name}'`), `${name} is not in the FromPanel union`);
 			assert.ok(provider.includes(`case '${name}':`), `${name} has no case in receive`);
 		}
@@ -134,7 +135,7 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 
 	test('every message the extension sends about changes is one the panel draws', () => {
 		const panel = read(PANEL);
-		for (const name of ['changes', 'checkpoint', 'sessionChanges', 'restored']) {
+		for (const name of ['checkpoint', 'pending', 'undoPreview', 'restored']) {
 			assert.ok(read(PROVIDER).includes(`type: '${name}'`), `the extension never sends ${name}`);
 			assert.ok(panel.includes(`case '${name}':`), `the panel never draws ${name}`);
 		}
@@ -142,18 +143,17 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 
 	// `restore` copies the conversation field by field. A field left out of that list is one that
 	// disappears every time the sidebar is hidden, with nothing on screen to say it ever existed.
-	test('a rebuilt panel is given the changes and the checkpoints back', () => {
+	test('a rebuilt panel is given the checkpoints back', () => {
 		const panel = read(PANEL);
 		const restore = panel.slice(panel.indexOf(`case 'restore':`), panel.indexOf(`modes = message.modes`));
-		assert.ok(restore.includes('changes: turn.changes'));
 		assert.ok(restore.includes('checkpoint: turn.checkpoint'));
 	});
 
 	// A class the panel puts on a row with no rule behind it is a state that cannot be seen.
 	test('every state a row can be in is painted, and the git colours have a fallback', () => {
 		const style = read('extensions/nexus-ai/media/main.css');
-		for (const state of ['partial', 'undone', 'stale', 'busy']) {
-			assert.ok(style.includes(`.turn-changes.is-${state}`), `no rule for is-${state}`);
+		for (const rule of ['.pending-file-mark.is-new', '.undo-file.is-held', '.question-foot .ghost[disabled]']) {
+			assert.ok(style.includes(rule), `no rule for ${rule}`);
 		}
 		// Git's colours are contributed by the git extension, not registered in core: without a
 		// fallback they paint nothing at all wherever git is turned off.
@@ -189,11 +189,33 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 		}, { drawn: true, noNodes: true, twin: true });
 	});
 
+	// Both buttons are switched off the moment either is pressed, because answering re-reads every
+	// file named and two clicks in one round trip would run it twice. A bar drawn with them still
+	// off is a bar that cannot be used again - which is what the second answer of a conversation
+	// found, every time.
+	test('the bar comes back live after it has been used', () => {
+		const panel = read(PANEL);
+		const draw = panel.slice(panel.indexOf('function drawPending('), panel.indexOf('function fileRow('));
+		assert.ok(/disabled = false/.test(draw), 'drawPending never switches its buttons back on');
+	});
+
 	// The one thing the design harness cannot catch, because the CSP is not part of it.
-	test('the strip is declared in the markup and carries no inline style', () => {
+	test('the bar and the dialog are declared in the markup, hidden, and carry no inline style', () => {
 		const markup = read('extensions/nexus-ai/media/panel.html');
-		assert.ok(/<div id="session-changes"[^>]*hidden/.test(markup));
-		assert.ok(!markup.slice(markup.indexOf('id="session-changes"'), markup.indexOf('id="composer"')).includes('style="'));
+		assert.ok(/<div id="pending"[^>]*hidden/.test(markup));
+		assert.ok(/<div id="undo-ask"[^>]*hidden/.test(markup));
+		assert.ok(!markup.slice(markup.indexOf('id="pending"'), markup.indexOf('id="composer"')).includes('style="'));
+	});
+
+	// Every element the panel reaches for by id has to be in the markup it was loaded with. The
+	// markup is written once by the extension and the script is read off disk every time a panel
+	// opens, so a script that has moved on finds nothing and throws partway through drawing.
+	test('every id the bar and the dialog reach for is in the markup', () => {
+		const markup = read('extensions/nexus-ai/media/panel.html');
+		for (const id of ['pending', 'pending-files', 'pending-row', 'pending-mark', 'pending-said', 'pending-reject', 'pending-accept', 'pending-more', 'undo-ask', 'undo-card', 'undo-title', 'undo-said', 'undo-files', 'undo-cancel', 'undo-confirm']) {
+			assert.ok(markup.includes(`id="${id}"`), `the panel reaches for #${id}, which is not in the markup`);
+			assert.ok(read(PANEL).includes(`'${id}'`), `#${id} is in the markup and nothing reads it`);
+		}
 	});
 });
 
@@ -241,11 +263,8 @@ suite('Nexus AI - every command about changes is declared and answered', () => {
 	test('what the manifest contributes, the extension registers', () => {
 		const manifest = read('extensions/nexus-ai/package.json');
 		const entry = read('extensions/nexus-ai/src/extension.ts');
-		const status = read('extensions/nexus-ai/src/changesStatus.ts');
 		for (const id of found(manifest, /"command": "(nexusAi\.changes\.[\w.]+)"/g)) {
-			assert.ok(
-				entry.includes(`registerCommand('${id}'`) || status.includes(`registerCommand('${id}'`),
-				`${id} is contributed but never registered`);
+			assert.ok(entry.includes(`registerCommand('${id}'`), `${id} is contributed but never registered`);
 		}
 	});
 

@@ -1892,48 +1892,6 @@ body.vscode-reduce-motion #install-bar.is-indeterminate #install-bar-fill {
 
 /* --- what a turn did to the files ---------------------------------------------------------------------- */
 
-/* Its own row, above the foot rather than in it: the foot is a one-line strip of icon buttons, and
-at the 170px floor this row needs to be able to wrap. */
-.turn-changes {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--s-1);
-	margin-top: var(--s-2);
-	padding: 4px 8px;
-	background: var(--raised);
-	border: 1px solid var(--hairline);
-	border-radius: var(--radius-2);
-	font-size: 11px;
-}
-
-/* Some of it is already spoken for. The one coloured thing here, and the token has a value in all
-four theme kinds. */
-.turn-changes.is-partial {
-	border-color: var(--vscode-inputValidation-warningBorder, var(--hairline));
-}
-
-/* Put back, or past putting back. No colour: the panel's own palette is monochrome, and weight is
-what everything else here uses to say "this is finished". */
-.turn-changes.is-undone,
-.turn-changes.is-stale {
-	opacity: 0.6;
-}
-
-.turn-changes.is-busy {
-	opacity: 0.55;
-}
-
-.turn-changes-said {
-	color: var(--muted);
-}
-
-.turn-changes-counts {
-	display: flex;
-	gap: 6px;
-	font-variant-numeric: tabular-nums;
-}
-
 /* Git's own colours, with a fallback: they are contributed by the git extension rather than
 registered in core, so a var() without one paints nothing wherever git is off. */
 .turn-in {
@@ -1944,71 +1902,43 @@ registered in core, so a var() without one paints nothing wherever git is off. *
 	color: var(--vscode-gitDecoration-deletedResourceForeground, var(--muted));
 }
 
-.turn-changes-spacer {
-	flex: 1 1 auto;
-}
-
-/* A reason gets its own line rather than pushing the buttons off a narrow panel. */
-.turn-changes-why {
-	flex: 1 1 100%;
-	color: var(--muted);
-}
-
-.turn-changes .ghost {
-	padding: 1px 8px;
-	font-size: 11px;
-}
-
 /* --- the way back to before a question ------------------------------------------------------------------ */
 
-.checkpoint {
+/* One icon under the question, in the same idiom as the foot under an answer: quiet at rest, full
+on hover and on focus, and never hidden. A control that exists only under a pointer cannot be
+reached from a keyboard or from a touch screen. */
+.question-foot {
 	display: flex;
-	align-items: center;
-	gap: var(--s-1);
-	margin-top: var(--s-2);
+	justify-content: flex-end;
+	margin-top: 2px;
 }
 
-.checkpoint-line {
-	flex: 1 1 auto;
-	height: 1px;
-	background: var(--hairline);
-}
-
-/* Quiet at rest, full on hover and on focus - never hidden. A control that exists only under a
-pointer cannot be reached from a keyboard or from a touch screen, which is the same rule the
-message foot follows. */
-.checkpoint .ghost {
-	flex: 0 0 auto;
-	gap: 4px;
-	padding: 1px 8px;
-	font-size: 11px;
+.question-foot .ghost {
+	padding: 2px 4px;
 	color: var(--muted);
 	opacity: 0.55;
 }
 
-.message:hover .checkpoint .ghost,
-.checkpoint .ghost:focus-visible {
+.message:hover .question-foot .ghost,
+.question-foot .ghost:focus-visible {
 	opacity: 1;
 }
 
-.checkpoint .ghost[disabled] {
-	opacity: 0.35;
+.question-foot .ghost[disabled] {
+	opacity: 0.3;
 	cursor: default;
 }
 
-/* --- what this conversation has done -------------------------------------------------------------------- */
+/* --- the changes waiting to be answered ------------------------------------------------------------------ */
 
-/* Wraps rather than pushing: this strip sits directly above the composer, and a row that refuses
-to get narrower makes the whole column wider than the panel - which is what happens to the mode and
-model choosers below it, since they are the ones with room to lose. */
-#session-changes {
+/* Directly above the composer, and gone the moment nothing is waiting. The list opens upward, in
+normal flow rather than over the transcript: an overlay at the 170px floor covers the answer the
+reader is checking the list against. */
+#pending {
 	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--s-1);
+	flex-direction: column;
 	min-width: 0;
 	margin-bottom: var(--s-1);
-	padding: 3px 8px;
 	background: var(--raised);
 	border: 1px solid var(--hairline);
 	border-radius: var(--radius-2);
@@ -2016,25 +1946,228 @@ model choosers below it, since they are the ones with room to lose. */
 	color: var(--muted);
 }
 
-#session-said {
+/* One line, and the count is the only thing on it that may get narrower. Wrapping was tried and is
+worse: the chevron drops to a line of its own the moment the panel is anything but wide, and a row
+that is sometimes one line and sometimes two moves the composer under the reader's hands. */
+#pending-row {
+	display: flex;
+	flex-wrap: nowrap;
+	align-items: center;
+	gap: var(--s-1);
+	min-width: 0;
+	padding: 3px 6px 3px 8px;
+}
+
+#pending-mark {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	opacity: 0.7;
+}
+
+#pending-said {
+	flex: 0 1 auto;
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-#session-counts {
-	display: flex;
-	gap: 6px;
-	font-variant-numeric: tabular-nums;
-}
-
-#session-spacer {
+#pending-spacer {
 	flex: 1 1 auto;
 }
 
-#session-changes .ghost {
+#pending-row .ghost {
+	flex: 0 0 auto;
+	padding: 1px 6px;
+	font-size: 11px;
+}
+
+/* The one filled button in the transcript column. Accepting is the ordinary end of this, and it is
+the only thing here that should look like the send button. */
+#pending-accept {
+	flex: 0 0 auto;
 	padding: 1px 8px;
+	font-size: 11px;
+}
+
+#pending-more {
+	padding: 1px 4px;
+}
+
+#pending-more .glyph-up {
+	transform: rotate(180deg);
+}
+
+/* Scrolls rather than growing without limit: this pushes the transcript up, and a long list would
+push the answer off the top of the panel. */
+#pending-files {
+	display: flex;
+	flex-direction: column;
+	max-height: 168px;
+	overflow-y: auto;
+	border-bottom: 1px solid var(--hairline);
+}
+
+.pending-file {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	padding: 3px 8px;
+	background: none;
+	border: 0;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.pending-file:hover {
+	background: var(--vscode-list-hoverBackground, transparent);
+}
+
+.pending-file:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+/* A square for a file being changed, a filled one for a file being made. Shape, not hue: the
+default themes here are monochrome. */
+.pending-file-mark {
+	flex: 0 0 auto;
+	width: 7px;
+	height: 7px;
+	border: 1px solid currentColor;
+	border-radius: 1px;
+	opacity: 0.7;
+}
+
+.pending-file-mark.is-new {
+	background: currentColor;
+}
+
+.pending-file .turn-in,
+.pending-file .turn-out {
+	flex: 0 0 auto;
+	font-variant-numeric: tabular-nums;
+}
+
+.pending-file-name {
+	flex: 0 0 auto;
+	color: var(--vscode-foreground);
+	white-space: nowrap;
+}
+
+/* Elided from the left, because the end of a path is what tells two files of the same name apart. */
+.pending-file-where {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	direction: rtl;
+	text-align: left;
+}
+
+/* --- what an undo would do -------------------------------------------------------------------------------- */
+
+/* Over the panel and nothing else. The host's own modal would be the obvious home and cannot list
+anything, and the whole point of asking is to show which files it is about. */
+#undo-ask {
+	position: fixed;
+	inset: 0;
+	z-index: 40;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--s-3);
+	background: rgba(0, 0, 0, 0.45);
+}
+
+#undo-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s-2);
+	width: 100%;
+	max-height: 100%;
+	overflow-y: auto;
+	padding: var(--s-3);
+	background: var(--vscode-editorWidget-background, var(--raised));
+	border: 1px solid var(--vscode-editorWidget-border, var(--hairline));
+	border-radius: var(--radius-2);
+	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+}
+
+#undo-title {
+	margin: 0;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--vscode-foreground);
+}
+
+#undo-said {
+	margin: 0;
+	font-size: 11px;
+}
+
+#undo-files {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	font-size: 11px;
+}
+
+.undo-file {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 6px;
+	min-width: 0;
+	padding: 2px 0;
+}
+
+.undo-file-name {
+	color: var(--vscode-foreground);
+	white-space: nowrap;
+}
+
+.undo-file-where {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	direction: rtl;
+	text-align: left;
+}
+
+.undo-file-what {
+	color: var(--muted);
+}
+
+/* A file that would be left alone says so and says why, which is a sentence rather than a word, so
+it gets the whole line. */
+.undo-file.is-held {
+	opacity: 0.7;
+}
+
+.undo-file.is-held .undo-file-what {
+	flex: 1 1 100%;
+}
+
+.undo-file-diff {
+	margin-left: auto;
+	padding: 0 4px;
+	font-size: 11px;
+}
+
+#undo-buttons {
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--s-2);
+}
+
+#undo-buttons button {
+	padding: 2px 10px;
 	font-size: 11px;
 }
 
@@ -2048,8 +2181,8 @@ body.vscode-high-contrast .step-detail,
 body.vscode-high-contrast .chip,
 body.vscode-high-contrast .block-code,
 body.vscode-high-contrast .message.user .body,
-body.vscode-high-contrast .turn-changes,
-body.vscode-high-contrast #session-changes,
+body.vscode-high-contrast #pending,
+body.vscode-high-contrast #undo-card,
 body.vscode-high-contrast #picker,
 body.vscode-high-contrast #to-bottom {
 	border-color: var(--vscode-contrastBorder, var(--hairline));
@@ -2076,10 +2209,10 @@ the first thing to go: what it is doing is worth more room than what it is calle
 		padding-right: var(--s-3);
 	}
 
-	/* The counts go first: what changed and what can be done about it are worth more room than
-	how many lines it was, and the buttons must never be the thing that gets cut. */
-	#session-counts,
-	.turn-changes-counts {
+	/* The counts go first: what a file is and what can be done about it are worth more room than
+	how many lines it was, and the two buttons must never be the thing that gets cut. */
+	.pending-file .turn-in,
+	.pending-file .turn-out {
 		display: none;
 	}
 
@@ -2119,9 +2252,12 @@ never is: between two installed variants of one model the tag is the only part t
 		display: none;
 	}
 
-	/* The glyph carries it. The label on the button goes, the one a screen reader is given does
-	not: aria-label is on the button and is unaffected by any of this. */
-	.checkpoint-label {
+	/* The count goes and the mark stays. Left to clip itself it shrinks to nothing and the bar reads
+	as a row of buttons about nothing at all; the glyph says what they are about in the width of a
+	glyph, and the list under them names the files. What a screen reader is given is unaffected -
+	it is on the row, not in it. */
+	#pending-said,
+	.pending-file-where {
 		display: none;
 	}
 
