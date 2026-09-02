@@ -119,6 +119,39 @@ suite('Nexus AI - the window that lists a conversation speaks to the editor', ()
 	});
 });
 
+suite('Nexus AI - the change drawn in the file', () => {
+
+	const CONTROLLER = 'src/vs/workbench/contrib/nexus/browser/inlineEditController.ts';
+
+	// The lines that were replaced belong in the space the editor reserved for them, and the only
+	// way to be sure of that is to let the editor place them: they are the view zone's own dom node.
+	//
+	// They were an overlay widget told where to go by onDomNodeTop, which is a report and can be
+	// missed - and when it was, the deleted lines were printed over unrelated code several rows
+	// down, or on top of the line that replaced them. Nothing in that band is clickable, so the one
+	// thing an overlay buys - view-zone dom never receives clicks - was worth nothing there.
+	test('the lines that were replaced are the zone, not an overlay over it', () => {
+		const source = read(CONTROLLER);
+		const zone = source.slice(source.indexOf('private addRemovedZone('), source.indexOf('private addToolbar('));
+		assert.deepStrictEqual({
+			placedByTheEditor: /domNode: node/.test(zone),
+			noOverlay: !zone.includes('addOverlayWidget'),
+			noReportedTop: !zone.includes('onDomNodeTop'),
+		}, { placedByTheEditor: true, noOverlay: true, noReportedTop: true });
+	});
+
+	// Accept and Reject sit on the change or are not drawn. Clamping the top to zero left them at
+	// the top edge of a viewport with nothing under them, offering to accept something out of sight.
+	test('the toolbar is not pinned to an edge when its change is out of sight', () => {
+		const source = read(CONTROLLER);
+		const toolbar = source.slice(source.indexOf('private addToolbar('));
+		assert.deepStrictEqual({
+			clamped: /Math\.max\(0, top\)/.test(toolbar),
+			hidden: /display = showing \? 'flex' : 'none'/.test(toolbar),
+		}, { clamped: false, hidden: true });
+	});
+});
+
 suite('Nexus AI - what the panel says about changes, and what it is told', () => {
 
 	test('every message the panel sends is one the extension answers', () => {

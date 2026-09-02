@@ -155,37 +155,31 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 		pending.store.add(this.addToolbar(pending));
 	}
 
+	/**
+	 * The lines that went, in the space the editor reserves for them.
+	 *
+	 * NEXUS PATCH: drawn **in the view zone's own dom node**, not in an overlay positioned from
+	 * `onDomNodeTop`. That is not a style preference. An overlay lives outside the scrolled content
+	 * and has to be told where the zone is on every render; anything that moves the zone without a
+	 * report - and there are such moments - leaves the deleted lines printed over unrelated code
+	 * several rows away, which is exactly what shipped. A zone's own node is placed by the editor
+	 * itself and cannot come apart from the space it reserved. Nothing in here is clickable, so the
+	 * one thing an overlay would buy - view-zone dom never receives clicks - is worth nothing here;
+	 * the toolbar below is the part that needs it, and it is still an overlay.
+	 */
 	private addRemovedZone(pending: Pending): IDisposable {
-		const body = $('.nexus-inline-removed');
+		const node = $('.nexus-inline-removed-host');
+		const body = append(node, $('.nexus-inline-removed'));
 		for (const line of pending.originalLines) {
 			// textContent, never markup: this is a line out of somebody's file.
 			append(body, $('.nexus-inline-removed-line', undefined, line.length > 0 ? line : NOTHING));
 		}
 
 		const store = new DisposableStore();
-		const element = $('.nexus-inline-removed-host');
-		element.style.position = 'absolute';
-		append(element, body);
-
-		const id = `nexus.inlineEdit.zone.${zoneCounter++}`;
-		const overlay: IOverlayWidget = { getId: () => id, getDomNode: () => element, getPosition: () => null };
-		this.editor.addOverlayWidget(overlay);
-		store.add(toDisposable(() => this.editor.removeOverlayWidget(overlay)));
-
-		const layout = () => {
-			const info = this.editor.getLayoutInfo();
-			element.style.left = `${info.contentLeft}px`;
-			element.style.width = `${Math.max(0, info.width - info.contentLeft - info.verticalScrollbarWidth)}px`;
-		};
-		store.add(this.editor.onDidLayoutChange(layout));
-		layout();
-
 		const zone: IViewZone = {
 			afterLineNumber: pending.range.startLineNumber - 1,
 			heightInLines: pending.originalLines.length,
-			domNode: $('.nexus-inline-removed-placeholder'),
-			onDomNodeTop: top => { element.style.top = `${top}px`; },
-			onComputedHeight: height => { element.style.height = `${height}px`; },
+			domNode: node,
 		};
 
 		let zoneId: string | undefined;
@@ -228,9 +222,14 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 		const place = () => {
 			const top = this.editor.getTopForLineNumber(pending.range.startLineNumber) - this.editor.getScrollTop();
 			const info = this.editor.getLayoutInfo();
-			element.style.top = `${Math.max(0, top)}px`;
+			const lineHeight = this.editor.getOption(EditorOption.lineHeight);
+			// NEXUS PATCH: hidden when the change is off screen, never pinned to the top edge. It
+			// used to clamp to zero, which put Accept and Reject at the top of a viewport with
+			// nothing under them - a toolbar offering to accept something you cannot see.
+			const showing = top > -lineHeight && top < info.height;
+			element.style.display = showing ? 'flex' : 'none';
+			element.style.top = `${top}px`;
 			element.style.right = `${info.verticalScrollbarWidth + 14}px`;
-			element.style.display = top < -this.editor.getOption(EditorOption.lineHeight) ? 'none' : 'flex';
 		};
 		store.add(this.editor.onDidScrollChange(place));
 		store.add(this.editor.onDidLayoutChange(place));
