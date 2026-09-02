@@ -199,6 +199,19 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 		assert.ok(/disabled = false/.test(draw), 'drawPending never switches its buttons back on');
 	});
 
+	// Every button that carries a glyph reports an SVGElement as the target of a real click, and an
+	// SVGElement is an Element and is not an HTMLElement. A delegated handler that narrows on
+	// HTMLElement before calling closest() therefore throws away every click anybody would make -
+	// and passes a programmatic click on the button itself, which is how it got past an end-to-end
+	// run and shipped a dead undo.
+	test('a delegated click is looked up from an Element, so a click on a glyph counts', () => {
+		const panel = read(PANEL);
+		assert.deepStrictEqual({
+			narrowed: /instanceof HTMLElement \? \w+\.closest/.test(panel),
+			delegated: (panel.match(/instanceof Element \? \w+\.closest/g) ?? []).length,
+		}, { narrowed: false, delegated: 4 });
+	});
+
 	// The one thing the design harness cannot catch, because the CSP is not part of it.
 	test('the bar and the dialog are declared in the markup, hidden, and carry no inline style', () => {
 		const markup = read('extensions/nexus-ai/media/panel.html');

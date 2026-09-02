@@ -651,7 +651,7 @@
 
 	transcript.addEventListener('click', event => {
 		const target = event.target;
-		const head = target instanceof HTMLElement ? target.closest('.step-head') : null;
+		const head = target instanceof Element ? target.closest('.step-head') : null;
 		if (!(head instanceof HTMLElement) || head.tagName !== 'BUTTON') {
 			return;
 		}
@@ -1380,7 +1380,7 @@
 	});
 	$('pending-files').addEventListener('click', event => {
 		const target = event.target;
-		const row = target instanceof HTMLElement ? target.closest('[data-pending-path]') : null;
+		const row = target instanceof Element ? target.closest('[data-pending-path]') : null;
 		if (row instanceof HTMLElement) {
 			vscode.postMessage({ type: 'openPending', path: row.dataset.pendingPath });
 		}
@@ -1404,9 +1404,13 @@
 	/** Where the keyboard was before the dialog took it, so it can be put back. */
 	let askedFrom;
 
+	// Element, not HTMLElement. This button is a glyph and nothing else, so a real click reports an
+	// SVGElement as its target - which is an Element and is not an HTMLElement, and the guard that
+	// shipped threw away every click anybody would actually make. A programmatic click on the button
+	// itself reports the button and passes, which is exactly why the end-to-end run did not catch it.
 	transcript.addEventListener('click', event => {
 		const target = event.target;
-		const button = target instanceof HTMLElement ? target.closest('[data-undo]') : null;
+		const button = target instanceof Element ? target.closest('[data-undo]') : null;
 		if (!(button instanceof HTMLElement) || /** @type {HTMLButtonElement} */ (button).disabled) {
 			return;
 		}
@@ -1522,7 +1526,7 @@
 	// every time its state changes, and a listener on each one would be a listener on each one.
 	transcript.addEventListener('click', event => {
 		const target = event.target;
-		const button = target instanceof HTMLElement ? target.closest('[data-edit]') : null;
+		const button = target instanceof Element ? target.closest('[data-edit]') : null;
 		if (!(button instanceof HTMLElement)) {
 			return;
 		}
