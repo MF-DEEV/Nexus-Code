@@ -74,6 +74,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	context.subscriptions.push(
 		installer,
 		connections,
+		{ dispose: () => chatView.disposeAgent() },
 		completions,
 		...completionContext.register(),
 		...inlineStatus.register(),

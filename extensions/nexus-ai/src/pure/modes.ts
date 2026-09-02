@@ -13,7 +13,7 @@
 // Chat is the default and stays the default. A panel that can write to the workspace the moment it
 // is opened has taken a decision that was never offered.
 
-export type ModeId = 'chat' | 'edit' | 'auto' | 'plan';
+export type ModeId = 'chat' | 'edit' | 'auto' | 'plan' | 'agent';
 
 export interface Mode {
 	readonly id: ModeId;
@@ -25,6 +25,12 @@ export interface Mode {
 	readonly edits: boolean;
 	/** Whether an edit that passes the safety check is applied without being asked about. */
 	readonly applies: boolean;
+	/**
+	 * Whether the model works in a loop with tools rather than answering once. This is a different
+	 * kind of thing from the other two flags: they decide what is done with an answer, and this
+	 * decides whether there is one answer at all.
+	 */
+	readonly tools?: boolean;
 	/** Named for the panel's glyph set, not for a codicon. */
 	readonly glyph: string;
 }
@@ -61,6 +67,15 @@ export const MODES: readonly Mode[] = [
 		edits: false,
 		applies: false,
 		glyph: 'plan',
+	},
+	{
+		id: 'agent',
+		label: 'Agent',
+		detail: 'Reads, searches, edits and runs commands by itself until the work is done.',
+		edits: false,
+		applies: true,
+		tools: true,
+		glyph: 'agent',
 	},
 ];
 
@@ -129,9 +144,57 @@ const PLAN_PROTOCOL = [
 	'Do not write the edits. This mode changes nothing on disk, so an edit written here is work nobody can use.',
 ].join('\n');
 
+/**
+ * What the agent needs to know about where it is standing. Told rather than guessed at: a model
+ * that assumes bash on a Windows box writes `ls | head` for its first command and gets a parse
+ * error back, and a model that does not know the project's name cannot tell its files from the
+ * paths it half-remembers from training.
+ */
+export interface Surroundings {
+	readonly shell: string;
+	readonly root: string;
+	/**
+	 * What is actually in the project, a couple of folders deep.
+	 *
+	 * Not a convenience, and the single most valuable thing in this prompt. A model shown no real
+	 * path reaches for one it remembers, and what it remembers best is the worked example it was
+	 * just handed. Measured on a three-file project against `qwen2.5-coder:1.5b`, six questions,
+	 * counting how often the **first** tool call named something that exists:
+	 *
+	 *   - neither listing nor warning: **1/6**, opening `src/checkout.ts` (out of an example),
+	 *     `src/total.ts` and `src/basket.ts` (out of nowhere)
+	 *   - a warning that the examples are only a shape, on its own: **1/6**, and it still opened
+	 *     `src/checkout.ts` - telling a model not to copy an example does not stop it copying one
+	 *   - the listing on its own: **3/6**, and nothing invented
+	 *   - both: **4/6**, nothing invented
+	 *
+	 * The listing is what does the work. It goes before the protocol rather than after it, which
+	 * was also measured: moving it below the examples cost a point (4/6 to 3/6).
+	 */
+	readonly listing?: string;
+}
+
+const AGENT_PROTOCOL = [
+	'Work in steps. Look, then change, then check.',
+	'- Before answering about code, read it. You have not seen this project before.',
+	'- After changing code, prove it: run the tests, the type-checker or the build, and read the output.',
+	'- If what you ran failed, fix what it complained about and run it again.',
+	'- Do not claim something passes unless you ran it and saw it pass.',
+	'- Prefer small steps you can check over one large change you cannot.',
+].join('\n');
+
 /** The whole system prompt for a mode. Built here so what the model is told follows what is allowed. */
-export function promptFor(id: string | undefined): string {
+export function promptFor(id: string | undefined, where?: Surroundings, protocol?: string): string {
 	const mode = modeOf(id);
+	if (mode.tools) {
+		const place = where
+			? `You are working in ${where.root}. Commands run from that folder, in ${where.shell}.`
+			: 'No folder is open, so the file and command tools have nothing to work in.';
+		const listing = where?.listing
+			? ['', 'These are the files that are really in this project. Paths are relative to that folder:', '', where.listing]
+			: [];
+		return [BASE, place, ...listing, '', protocol ?? '', '', AGENT_PROTOCOL].join('\n');
+	}
 	if (mode.id === 'plan') {
 		return `${BASE}\n\n${PLAN_PROTOCOL}`;
 	}

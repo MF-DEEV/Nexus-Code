@@ -14,6 +14,7 @@
 | **3b — Visual Debugging** | ✅ v1 zrobione | Crash przy nieobsłużonym wyjątku maluje ścieżkę stosu na czerwono na grafie (`nexusGraph.highlightExceptions`). Działa od pierwszego uruchomienia — filtr „Uncaught Exceptions" włączony domyślnie łatką w rdzeniu. E2E na czystym profilu: `index.js → service.js → repo.js → db.js` |
 | **4 — Node-Code** | ✅ v1 zrobione | `src/vs/workbench/contrib/nexus/`. `Ctrl+Alt+N` zwija zaznaczenie w blok, `Ctrl+Alt+M` przełącza Node pod kursorem; we/wy wykrywane heurystycznie i edytowalne; klik pokazuje relacje. Node'y zapisywane per plik w storage workspace. E2E potwierdzone, 8 testów jednostkowych |
 | **5 — AI ↔ Graf/Node** | ✅ v1 zrobione | Oba kryteria akceptacji spełnione: „Nexus AI: Filter the Dependency Graph…" filtruje graf zdaniem, „Map This File into Nodes" tworzy Node'y z propozycji modelu. Most do rdzenia: pięć komend w `contrib/nexus`, zero plików wspólnych z upstreamem. Otwarte: czat czytający graf/Node'y jako kontekst rozmowy |
+| **5a — Tryb Agent (pętla z narzędziami)** | ✅ v1 zrobione | Piąty tryb panelu: model sam czyta pliki, szuka w workspace, zmienia kod, uruchamia polecenia i czyta ich wyjście — aż nie zostanie mu nic do wywołania. `nexus-ai/src/agent/*` + `pure/{tools,agentLoop,commandSafety}.ts`. E2E na `qwen2.5-coder:7b`: przeczytał, poprawił błąd, uruchomił `npm test`, dostał exit 0 (`npm test` uruchomione ręcznie potwierdza) |
 | **7 — Tab / autouzupełnianie** | ✅ v1 zrobione | Podpowiedzi w edytorze (ghost text) z lokalnego modelu przez FIM Ollamy. Zero łat rdzenia. E2E w prawdziwym oknie: podpowiedź jedno- i wielolinijkowa, Tab wstawia, `Alt+\` wymusza, pasek stanu z menu, wyłączanie per język, Ollama wyłączona = cisza bez błędów |
 | **6 — Dystrybucja** | ⏸️ następne | Instalator, auto-update, code-signing |
 
@@ -23,6 +24,14 @@
 - **`exclude` nie trafia do schematu modelu** — wypełnił je poprawnie 0 na 2 razy. Negację obsługuje parser literalny.
 - **Filtrowanie jest komendą, nie reakcją na każdą turę czatu** — 1 pytanie konwersacyjne na 3 nadal produkowało filtr.
 - **Nic nie dotyka pliku przed zatwierdzeniem, a tworzenie Node'ów jest atomowe.**
+
+**Zasady, na których stoi tryb Agent** (też z pomiaru, nie z założeń):
+- **Pętlę kończy brak wywołania.** Model, któremu każe się zawsze coś wywołać, wywołuje w kółko to samo — to jest ta pętla, w której zawiesza się każdy agent na modelu lokalnym. Tu odpowiedzią jest zwykła proza bez wywołania.
+- **Strumień jest ucinany, gdy przyjdzie całe wywołanie.** Zostawiony sam sobie model dopisuje wynik, na jaki liczył, i rozumuje dalej — pewnie siebie, o pliku, którego nie przeczytał.
+- **Listing plików projektu w prompcie robi całą robotę.** Pomiar na `qwen2.5-coder:1.5b`, sześć pytań, ile razy pierwsze wywołanie trafiło w istniejącą ścieżkę: **1/6** bez niczego (otwierał `src/checkout.ts` — z przykładu w prompcie), **1/6** z samym ostrzeżeniem „to tylko przykład", **3/6** z samym listingiem, **4/6** z jednym i drugim.
+- **Parser czyta wszystkie kształty wywołań** (tagi, Hermes `<tool_call>`, goły JSON), bo to, co model *napisze*, zależy od tego, na czym był trenowany, a nie od tego, co mu się każe.
+- **Polecenia są odwrotnością edycji.** Edycję da się cofnąć, polecenia nie — więc wszystko nierozpoznane czeka na człowieka, a krótka lista rzeczy nieodwracalnych jest odrzucana niezależnie od ustawień. Zgoda to modal, nie karta w panelu: panel jest niszczony, gdy sidebar go schowa.
+- **Bufory edytora są zapisywane tuż przed uruchomieniem polecenia.** `npm test` to osobny proces czytający plik z dysku — bez tego poprawka była dobra, bufor był dobry, a testy trzy razy z rzędu padały na starym kodzie.
 
 **Co zmierzono przy Fazie 7** (na `qwen2.5-coder:1.5b`, ta maszyna, CPU):
 - **Czytanie promptu kosztuje więcej niż pisanie odpowiedzi.** Okno 4000 znaków: ~3,0 s na zimno, **12 ms** na ciepło (serwer trzyma przeliczony prompt). Dlatego prompt jest czytany z wyprzedzeniem, gdy kursor stoi 700 ms — inaczej pierwsza podpowiedź w pliku każe czekać kilka sekund.

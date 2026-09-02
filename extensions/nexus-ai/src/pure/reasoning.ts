@@ -5,7 +5,7 @@
 
 export type StepState = 'running' | 'done' | 'failed';
 
-export type StepKind = 'context' | 'thought' | 'answer' | 'edit' | 'retry';
+export type StepKind = 'context' | 'thought' | 'answer' | 'edit' | 'retry' | 'tool';
 
 export interface Step {
 	readonly kind: StepKind;
