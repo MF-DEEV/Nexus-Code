@@ -196,6 +196,39 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 	});
 });
 
+suite('Nexus AI - the model is told each round of an answer exactly once', () => {
+
+	// A round that asked for tools is pushed to the history as it happens, because the call and its
+	// result have to sit together for the next round to be built on them. `ask` then pushed the
+	// whole accumulated answer on top, so the model was handed its own first round twice - and the
+	// live conversation disagreed with the one the same chat is rebuilt from after a restore or a
+	// retry. Driven through one tool round with a stub provider, the history read:
+	//
+	//   assistant "I will read that file."                            (+toolCalls)
+	//   tool      "export function a() {}"
+	//   assistant "I will read that file.\n\nIt exports one function."
+	//
+	// So `converse` reports how far it has already committed, and `ask` pushes only what is past it.
+	test('what the loop already told the model is not told again at the end', () => {
+		const view = read(PROVIDER);
+
+		assert.deepStrictEqual({
+			// The loop marks how much of the answer it has put in the history...
+			marked: /committed = this\.stream\?\.raw\.length \?\? committed;/.test(view),
+			// ...reports it...
+			reported: /readonly committed: number;/.test(view),
+			// ...and the end of the turn pushes only what is past that mark.
+			tailOnly: /const untold = committed > 0 \? splitReasoning\(rawAtEnd\.slice\(committed\), true\)\.answer\.trim\(\) : reply;/.test(view),
+			pushesTheTail: /this\.history\.push\(\{ role: 'assistant', content: noted \}\);/.test(view),
+		}, {
+			marked: true,
+			reported: true,
+			tailOnly: true,
+			pushesTheTail: true,
+		});
+	});
+});
+
 suite('Nexus AI - a call read out of prose is never a call off the wire', () => {
 
 	// The rule this holds is written down in `toolPolicy.ts`: a prompted call is asked about every

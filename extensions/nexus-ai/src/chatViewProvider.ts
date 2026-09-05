@@ -35,9 +35,9 @@ import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, 
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider, ToolCall } from './providers/modelProvider';
-import { historyFrom, ToolTurn } from './pure/toolTurns';
+import { historyFrom, rememberable, ToolTurn } from './pure/toolTurns';
 import { mcpToolProtocol, rescueToolCalls } from './pure/toolProtocol';
-import { Decision, Offer, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
+import { Decision, nextCallId, Offer, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
 import { AgentSession, AgentStep } from './agent/agentSession';
 import { Approval, ToolRunner } from './agent/toolRunner';
 import { CommandRunner, shellName } from './agent/commandRunner';
@@ -152,6 +152,15 @@ interface Ended {
 	readonly stats: CompletionStats;
 	readonly failure?: string;
 	readonly cancelled: boolean;
+	/**
+	 * How much of `stream.raw` the loop has already put in the history, as an offset into it.
+	 *
+	 * A round that asked for tools is pushed as it happens, because the call and its result have to
+	 * sit together and the next round is built on them. Whatever comes after the last of those is
+	 * still nobody's, and is what `ask` pushes. Left out, `ask` pushed the whole accumulated answer
+	 * on top, and the model was told its own first round twice.
+	 */
+	readonly committed: number;
 }
 
 type FromPanel =
@@ -351,6 +360,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// is exactly that write.
 		this.view = undefined;
 		this.chatAbort?.abort();
+		// The answer behind them has just been aborted, so a card still offering Allow is offering
+		// to run something that cannot happen. `run` asks the token before it reads the decision,
+		// so these settle as stopped rather than as refused - which is what actually happened.
+		this.settleAwaiting();
 		for (const disposable of this.disposables.splice(0)) {
 			disposable.dispose();
 		}
@@ -374,6 +387,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	newChat(): void {
 		void this.inlineReview.clear();
 		this.chatAbort?.abort();
+		// Like every other place that abandons an answer. Left out, a card still waiting on the
+		// reader kept the whole offer and the messages behind it parked on an await that only the
+		// next question would ever unwind.
+		this.settleAwaiting();
 		this.run++;
 		this.remember();
 		void this.checkpoints.flush();
@@ -414,6 +431,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * Writes the conversation on screen into the list, under a title taken from its first question.
 	 * An empty one is not written down: a panel opened and closed is not a conversation.
 	 */
+	/**
+	 * One call, as it is written down.
+	 *
+	 * Two things must not survive the turn they belong to. A tool that answered with eight megabytes
+	 * of text put all eight in `output` - `shown` is the budgeted half - and `workspaceState` then
+	 * carried it, re-serialised on every turn after it, for thirty conversations. What is kept is
+	 * what the card needs to be drawn again, and the card says how much there was.
+	 *
+	 * And a call still waiting on the reader is waiting on a resolver that dies with the process:
+	 * restored, it draws three live buttons whose click reaches nothing. `stale` is a state this
+	 * already has, and it is what that is.
+	 */
 	private remember(): void {
 		const first = this.turns.find(turn => turn.role === 'user');
 		if (!first) {
@@ -423,7 +452,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			id: this.conversation,
 			title: titleOf(first.text),
 			updatedAt: Date.now(),
-			turns: this.turns.slice(-40),
+			turns: this.turns.slice(-40).map(turn => turn.calls?.length ? { ...turn, calls: turn.calls.map(rememberable) } : turn),
 		}, REMEMBERED);
 		void this.context.workspaceState.update(CONVERSATIONS, kept);
 	}
@@ -1636,6 +1665,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		let failure: string | undefined;
 		let cancelled = false;
 		let changed: readonly string[] = [];
+		/** How much of the answer the tool loop has already put in the history. */
+		let committed = 0;
 		if (working && isAgentItself(model)) {
 			// Said here rather than left to the model, because what comes back otherwise is the
 			// vendor's own agent politely explaining that it does not recognise this conversation -
@@ -1694,9 +1725,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			stats = ended.stats;
 			failure = ended.failure;
 			cancelled = ended.cancelled;
+			committed = ended.committed;
 		}
 
-		const settledSplit = splitReasoning(this.stream?.raw ?? '', true);
+		const rawAtEnd = this.stream?.raw ?? '';
+		const settledSplit = splitReasoning(rawAtEnd, true);
 		const reply = settledSplit.answer;
 		// Somebody has since started a new chat or asked something else. This answer is nobody's
 		// any more: writing it anywhere now would put it under the wrong question.
@@ -1714,7 +1747,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.sendSteps(answerIndex, this.stepsFor(settledSplit, { ms: Date.now() - askedAt, error: failure, cancelled }));
 		this.stopStream();
 
-		const noted = changed.length ? `${reply}\n\n(Files I changed while answering: ${changed.join(', ')}.)` : reply;
+		// Only what is not in the history already. A round that asked for tools was pushed at the
+		// time, with its calls and their results beside it; pushing the whole answer on top told the
+		// model its own first round twice, and left the live conversation disagreeing with the one
+		// the same chat is rebuilt from after a restore or a retry.
+		const untold = committed > 0 ? splitReasoning(rawAtEnd.slice(committed), true).answer.trim() : reply;
+		const noted = changed.length ? `${untold}\n\n(Files I changed while answering: ${changed.join(', ')}.)` : untold;
 		if (noted.length > 0) {
 			this.history.push({ role: 'assistant', content: noted });
 		}
@@ -1804,6 +1842,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		signal.addEventListener('abort', stopping);
 		const contextTokens = this.contextTokensOf(model);
 		let stats: CompletionStats = {};
+		let committed = 0;
 		try {
 			for (let step = 0; step < Math.max(1, offered.settings.maxSteps); step++) {
 				const pending: ToolCall[] = [];
@@ -1826,15 +1865,24 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					});
 				} catch (error) {
 					const cancelled = signal.aborted;
-					return { stats, cancelled, failure: cancelled ? undefined : (error instanceof Error ? error.message : String(error)) };
+					return { stats, committed, cancelled, failure: cancelled ? undefined : (error instanceof Error ? error.message : String(error)) };
 				}
 				if (run !== this.run) {
-					return { stats, cancelled: false };
+					return { stats, committed, cancelled: false };
 				}
 
-				const { calls, prompted } = this.callsIn(pending, before, offered);
+				const { calls: found, prompted } = this.callsIn(pending, before, offered);
+				// Re-identified here, and this is not cosmetic. Every wire mints `call_1..n` per
+				// *request* - Ollama has no id on the wire at all and one is invented - and this
+				// loop makes one request per step, so step two's first call arrives as `call_1`
+				// again. The cards are keyed on the id (`recordCall` replaces a call with the same
+				// one), as are the awaiting map and the editor's cancellation, so the second step
+				// silently deleted the first step's card from the transcript and from what the
+				// conversation is rebuilt from. Both sides of the replay are written here, so
+				// renaming them is consistent by construction.
+				const calls = found.map(call => ({ ...call, id: nextCallId() }));
 				if (calls.length === 0 || !this.mcpTools || !offered.offer) {
-					return { stats, cancelled: false };
+					return { stats, committed, cancelled: false };
 				}
 
 				// Drawn together and decided one at a time, but run in order: the same argument
@@ -1849,7 +1897,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 						contextTokens,
 					}, one => this.askTool(answerIndex, one), cancellation.token);
 					if (run !== this.run) {
-						return { stats, cancelled: false };
+						return { stats, committed, cancelled: false };
 					}
 					this.recordCall(answerIndex, answered);
 					ran.push(answered);
@@ -1870,15 +1918,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				}));
 				messages.push(turn, ...results);
 				this.history.push(turn, ...results);
+				committed = this.stream?.raw.length ?? committed;
 				if (signal.aborted) {
-					return { stats, cancelled: true };
+					return { stats, committed, cancelled: true };
 				}
 			}
 			// Never silent. A loop that stopped without saying so reads as a model that gave up.
 			if (this.stream) {
 				this.stream.raw += `\n\nI stopped after ${offered.settings.maxSteps} tool calls without finishing. Ask again if you want me to carry on.`;
 			}
-			return { stats, cancelled: false };
+			return { stats, committed, cancelled: false };
 		} finally {
 			signal.removeEventListener('abort', stopping);
 			cancellation.dispose();

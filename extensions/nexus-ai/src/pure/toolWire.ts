@@ -52,7 +52,12 @@ export interface ToolAnnotations {
 }
 
 export interface ToolCall {
-	/** Ours, per turn. The wires disagree about whether an id exists at all. */
+	/**
+	 * Ours, and unique for the session rather than for the request. The wires disagree about
+	 * whether an id exists at all, and each of them counts from one per request - so a turn that
+	 * asks for tools twice produces `call_1` twice, and everything keyed on the id collides. The
+	 * loop re-mints these; nothing should rely on what a wire called a call.
+	 */
 	readonly id: string;
 	readonly name: string;
 	/** Always a parsed object. A wire that sends a string is parsed before it gets here. */

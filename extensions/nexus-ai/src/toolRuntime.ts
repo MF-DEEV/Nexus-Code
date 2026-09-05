@@ -164,6 +164,19 @@ export class ToolRuntime {
 		token: vscode.CancellationToken,
 	): Promise<ToolTurn> {
 		const started = Date.now();
+		// Before anything else. A call that is allowed outright - Auto, or a tool the reader has
+		// agreed to - never reaches the check after `ask`, so a batch that was stopped part way
+		// through went on to run the rest of it. An already-cancelled token cancels the editor's
+		// side a macrotask too late, by which point the call has been dispatched.
+		if (token.isCancellationRequested) {
+			const said = 'The reader stopped this call.';
+			return {
+				id: call.id, server: '', serverName: '', name: call.name, tool: call.name,
+				input: call.input, inputText: pretty(call.input, call.rawInput),
+				state: 'cancelled', isError: true, output: said, shown: said, ms: 0,
+				prompted: context.prompted || undefined,
+			};
+		}
 		const tool = context.offer.all.find(one => one.name === call.name)
 			?? (call.name === FIND_TOOLS_NAME ? context.offer.selection.offered.find(one => one.name === FIND_TOOLS_NAME) : undefined);
 
@@ -224,6 +237,13 @@ export class ToolRuntime {
 		if (!tool) {
 			const said = 'That tool is not connected.';
 			return { ...base, state: 'failed', isError: true, output: said, shown: said, ms: Date.now() - started };
+		}
+
+		// Asked again on the way out: deciding may have taken a while, and the reader may have
+		// pressed Stop while a card further up the batch was still being answered.
+		if (token.isCancellationRequested) {
+			const said = 'The reader stopped this call.';
+			return { ...base, state: 'cancelled', isError: true, output: said, shown: said, ms: Date.now() - started };
 		}
 
 		const result = await this.bridge.call({

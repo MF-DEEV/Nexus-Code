@@ -12,7 +12,7 @@ import { budgetOutput, describeResult, limitFor, normaliseResult } from '../tool
 import { AlwaysAllow, describeInWords, describePinChange, pinOf, revoked, stableStringify, stillAgreed } from '../toolPin';
 import { argumentsFit, judgeTool, toolsAllowedIn, ToolVerdict, whyNoTools } from '../toolPolicy';
 import { mcpToolProtocol, parseToolBlocks, rescueToolCalls } from '../toolProtocol';
-import { historyFrom, orphanedCalls, ToolTurn } from '../toolTurns';
+import { historyFrom, orphanedCalls, rememberable, REMEMBERED_OUTPUT, ToolTurn } from '../toolTurns';
 import { ToolAnnotations, ToolDefinition } from '../toolWire';
 
 function tool(over: Partial<ToolDefinition> = {}): ToolDefinition {
@@ -471,5 +471,46 @@ suite('Nexus AI - the conversation the model is told about', () => {
 		const turns = [{ role: 'assistant' as const, text: 'Reading.', calls: [call()] }];
 		const back = JSON.parse(JSON.stringify(turns)) as typeof turns;
 		assert.deepStrictEqual(historyFrom(back), historyFrom(turns));
+	});
+});
+
+suite('Nexus AI - what a conversation is worth writing down', () => {
+
+	function call(over: Partial<ToolTurn> = {}): ToolTurn {
+		return {
+			id: 'call_1', server: 's', serverName: 'files', name: 'files__read', tool: 'read',
+			input: {}, inputText: '{}', state: 'done', ...over,
+		};
+	}
+
+	// `output` is the whole of what a tool said and a server chooses its size. Kept as it was, one
+	// search answering with megabytes goes into workspaceState and is re-serialised on every turn
+	// after it, for thirty conversations. The card is told how much went, so it can still say so.
+	test('a tool that said far too much is written down shorter, and says how much shorter', () => {
+		const huge = 'x'.repeat(REMEMBERED_OUTPUT + 500);
+		const kept = rememberable(call({ output: huge, droppedChars: 40 }));
+
+		assert.deepStrictEqual({
+			length: kept.output?.length,
+			dropped: kept.droppedChars,
+		}, {
+			length: REMEMBERED_OUTPUT,
+			dropped: 540,
+		});
+	});
+
+	test('what fits is written down as it is', () => {
+		const kept = rememberable(call({ output: 'short', droppedChars: undefined }));
+		assert.deepStrictEqual([kept.output, kept.droppedChars], ['short', undefined]);
+	});
+
+	// A card waiting on the reader is waiting on a resolver that dies with the process. Drawn again
+	// from disk it is three live buttons whose click reaches nothing - the same failure the state
+	// field itself was made required to prevent.
+	test('a call still waiting is written down as the stale thing it has become', () => {
+		assert.deepStrictEqual(
+			(['awaiting', 'running', 'done', 'failed', 'denied', 'cancelled', 'stale'] as const)
+				.map(state => rememberable(call({ state })).state),
+			['stale', 'stale', 'done', 'failed', 'denied', 'cancelled', 'stale']);
 	});
 });

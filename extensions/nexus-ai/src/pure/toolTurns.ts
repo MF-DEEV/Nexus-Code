@@ -135,3 +135,34 @@ export function historyFrom(turns: readonly Turnish[]): HistoryMessage[] {
 	}
 	return history;
 }
+
+/**
+ * The most of one tool's output that is written down with the conversation.
+ *
+ * Generous enough that a card reopened tomorrow still shows what the tool said, and small enough
+ * that a search tool answering with eight megabytes does not go into `workspaceState` and get
+ * re-serialised on every turn after it, for thirty conversations.
+ */
+export const REMEMBERED_OUTPUT = 20000;
+
+/**
+ * One call as it is kept between sessions, rather than as it was while it ran.
+ *
+ * Two things do not survive the turn. The whole of what a tool said, which is unbounded and is the
+ * one thing here that a server chooses the size of - the card is told how much was dropped, so it
+ * can still say what there was. And `awaiting`, which is a promise to a resolver that dies with the
+ * process: drawn again from disk it is three live buttons whose click reaches nothing, so it is
+ * written down as the `stale` it has become.
+ */
+export function rememberable(call: ToolTurn): ToolTurn {
+	const output = call.output ?? '';
+	const over = output.length > REMEMBERED_OUTPUT;
+	return {
+		...call,
+		state: call.state === 'awaiting' || call.state === 'running' ? 'stale' : call.state,
+		output: over ? output.slice(0, REMEMBERED_OUTPUT) : call.output,
+		droppedChars: over
+			? (call.droppedChars ?? 0) + (output.length - REMEMBERED_OUTPUT)
+			: call.droppedChars,
+	};
+}
