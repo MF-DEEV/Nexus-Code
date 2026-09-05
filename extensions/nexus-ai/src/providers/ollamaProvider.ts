@@ -7,7 +7,7 @@
 // This is the ONLY file that knows about Ollama's HTTP API and its base URL.
 
 import { ChatMessage, CompletionOptions, CompletionStats, EmbedOptions, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
-import { canEmbedFromShow, canInfillFromShow, contextLimitFromShow, IOllamaShowResponse, toolsFromShow } from '../pure/fimFamilies';
+import { canEmbedFromShow, canInfillFromShow, contextLimitFromShow, IOllamaShowResponse, toolsFromShow, visionFromShow } from '../pure/fimFamilies';
 import { ollamaCall, toOllamaMessages, toOllamaTools } from '../pure/toolWire';
 
 interface IOllamaTagsResponse {
@@ -323,6 +323,19 @@ export class OllamaProvider implements ModelProvider {
 	 */
 	async supportsTools(model: string): Promise<boolean> {
 		return toolsFromShow(await this.show(model));
+	}
+
+	/**
+	 * Whether the model can look at a picture, asked of the server for the same reason as the rest.
+	 *
+	 * Asked rather than tried. Trying it does fail loudly - measured on 0.32.15, `qwen2.5-coder:7b`
+	 * with an image attached is HTTP 400, "Multimodal data provided, but model does not support
+	 * multimodal requests." - but that sentence names no way out, and it arrives after the question
+	 * was sent. Asked first, the panel can say which models read a picture and offer to install one.
+	 * Rides the same `/api/show` cache, and inherits its rule that a failed read is not kept.
+	 */
+	async supportsVision(model: string): Promise<boolean> {
+		return visionFromShow(await this.show(model));
 	}
 
 	/**

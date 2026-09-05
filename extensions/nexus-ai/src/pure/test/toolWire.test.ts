@@ -26,6 +26,95 @@ function call(over: Partial<ToolCall> = {}): ToolCall {
 	return { id: 'call_1', name: 'filesystem__read_file', input: { path: 'a.ts' }, rawInput: '{"path":"a.ts"}', ...over };
 }
 
+suite('Nexus AI - a picture, on three wires that agree about nothing', () => {
+
+	const shot = { mediaType: 'image/png' as const, data: 'QUJD' };
+	const asked: WireMessage[] = [{ role: 'user', content: 'what is wrong here?', images: [shot] }];
+
+	// Ollama takes bare base64 in a sibling of `content` - no data URL, no media type, no wrapper.
+	// A `data:image/png;base64,` prefix left on the front is decoded as image data and fails several
+	// layers below anything that names the field.
+	test('Ollama takes bare base64 beside the content', () => {
+		assert.deepStrictEqual(toOllamaMessages(asked), [
+			{ role: 'user', content: 'what is wrong here?', images: ['QUJD'] },
+		]);
+	});
+
+	// A plain question must stay a plain string. `[{type:'text',…}]` is legal OpenAI and is rejected
+	// outright by several of the gateways that share this wire - which is a question that used to
+	// work failing for every reader who never attached anything.
+	test('the OpenAI wire only becomes an array of parts when there is something to put in it', () => {
+		assert.deepStrictEqual({
+			with: toOpenAiMessages(asked),
+			without: toOpenAiMessages([{ role: 'user', content: 'plain' }]),
+			empty: toOpenAiMessages([{ role: 'user', content: 'plain', images: [] }]),
+		}, {
+			with: [{
+				role: 'user',
+				content: [
+					{ type: 'image_url', image_url: { url: 'data:image/png;base64,QUJD' } },
+					{ type: 'text', text: 'what is wrong here?' },
+				],
+			}],
+			without: [{ role: 'user', content: 'plain' }],
+			empty: [{ role: 'user', content: 'plain' }],
+		});
+	});
+
+	// `media_type` has to be the truth about the bytes: this is the one wire that checks, and it
+	// answers a mismatch with a 400 that names neither the image nor the field.
+	test('Anthropic takes blocks, pictures first, and refuses an empty text block', () => {
+		assert.deepStrictEqual({
+			withWords: toAnthropicMessages(asked),
+			// A screenshot with nothing typed is a real question, and an empty text block is a 400.
+			wordless: toAnthropicMessages([{ role: 'user', content: '', images: [shot] }]),
+			// A question with no picture keeps its text block even when the text is empty, because
+			// that is what the shape was before any of this and nothing here should change it.
+			wordlessAndPictureless: toAnthropicMessages([{ role: 'user', content: '' }]),
+		}, {
+			withWords: [{
+				role: 'user',
+				content: [
+					{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } },
+					{ type: 'text', text: 'what is wrong here?' },
+				],
+			}],
+			wordless: [{
+				role: 'user',
+				content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } }],
+			}],
+			wordlessAndPictureless: [{ role: 'user', content: [{ type: 'text', text: '' }] }],
+		});
+	});
+
+	// Nothing but a user turn carries one, and a turn that carries none must be spelled exactly as
+	// it was before this existed - a key present and undefined is not the same as no key to a
+	// template that branches on it.
+	test('a turn with no pictures is spelled exactly as it always was', () => {
+		const plain: WireMessage[] = [
+			{ role: 'system', content: 'be helpful' },
+			{ role: 'user', content: 'hello' },
+			{ role: 'assistant', content: 'hi' },
+		];
+
+		assert.deepStrictEqual({
+			ollama: toOllamaMessages(plain),
+			openAi: toOpenAiMessages(plain),
+		}, {
+			ollama: [
+				{ role: 'system', content: 'be helpful' },
+				{ role: 'user', content: 'hello' },
+				{ role: 'assistant', content: 'hi' },
+			],
+			openAi: [
+				{ role: 'system', content: 'be helpful' },
+				{ role: 'user', content: 'hello' },
+				{ role: 'assistant', content: 'hi' },
+			],
+		});
+	});
+});
+
 suite('Nexus AI - a tool call, on three wires that agree about nothing', () => {
 
 	test('whatever the wire sent, the arguments come out as an object', () => {

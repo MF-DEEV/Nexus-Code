@@ -104,6 +104,15 @@ export class AnthropicProvider implements ModelProvider {
 			.map(one => ({ name: one.id, remote: true, via: this.displayName }));
 	}
 
+	/**
+	 * Every model this API serves reads images, and one that did not would say so in a 400 rather
+	 * than answering about a picture it never saw. Declared rather than left out, because a backend
+	 * that leaves it out is treated as unable and the panel would refuse a question it can answer.
+	 */
+	async supportsVision(_model: string): Promise<boolean> {
+		return true;
+	}
+
 	/** Nothing is downloaded to answer from here; the model is already wherever it runs. */
 	async pullModel(_model: string, _onProgress: (progress: PullProgress) => void, _signal: AbortSignal): Promise<void> {
 		throw new Error(`${this.displayName} models are not downloaded — they answer where they are.`);

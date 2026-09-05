@@ -25,6 +25,8 @@
 // So the id a call is matched by is ours, not the wire's. Matching by position instead is what
 // silently mispairs results the moment a model asks for two things at once.
 
+import { ChatImage, dataUrl } from './images';
+
 /** A tool as it is offered to a model. `name` is qualified; see `toolNames.ts`. */
 export interface ToolDefinition {
 	readonly name: string;
@@ -149,6 +151,8 @@ export interface WireMessage {
 	readonly toolName?: string;
 	readonly isError?: boolean;
 	readonly reasoning?: string;
+	/** On a user turn: the pictures it carries. Every wire spells these differently too. */
+	readonly images?: readonly ChatImage[];
 }
 
 function never(role: never): never {
@@ -159,8 +163,18 @@ export function toOllamaMessages(messages: readonly WireMessage[]): unknown[] {
 	return messages.map(message => {
 		switch (message.role) {
 			case 'system':
+				return { role: 'system', content: message.content };
 			case 'user':
-				return { role: message.role, content: message.content };
+				// `images` is a sibling of `content`, holding bare base64 - no data URL, no media
+				// type, no wrapper. Ollama passes the strings to the vision projector as they are,
+				// so a `data:image/png;base64,` prefix left on the front is decoded as image data
+				// and fails there, several layers below anything that names the field.
+				//
+				// The key is left off entirely where there are none. An empty array is not the same
+				// as no array to a template that branches on it.
+				return message.images?.length
+					? { role: 'user', content: message.content, images: message.images.map(image => image.data) }
+					: { role: 'user', content: message.content };
 			case 'assistant':
 				return message.toolCalls?.length
 					? {
@@ -182,8 +196,26 @@ export function toOpenAiMessages(messages: readonly WireMessage[]): unknown[] {
 	return messages.map(message => {
 		switch (message.role) {
 			case 'system':
+				return { role: 'system', content: message.content };
 			case 'user':
-				return { role: message.role, content: message.content };
+				// Content becomes an array of parts, and only when there is something to put in it.
+				// A plain question must stay a plain string: `[{type:'text',…}]` is legal OpenAI and
+				// is rejected outright by several of the gateways that share this wire, and by
+				// llama.cpp's own server - which is a question that used to work failing for every
+				// reader who never attached anything.
+				//
+				// The images go first. It is what OpenAI's own guidance says, and the reason is the
+				// same one that puts the file listing above the worked examples in the agent prompt:
+				// a model reads the instruction against what it has already seen.
+				return message.images?.length
+					? {
+						role: 'user',
+						content: [
+							...message.images.map(image => ({ type: 'image_url', image_url: { url: dataUrl(image) } })),
+							{ type: 'text', text: message.content },
+						],
+					}
+					: { role: 'user', content: message.content };
 			case 'assistant': {
 				if (!message.toolCalls?.length) {
 					return { role: 'assistant', content: message.content };
@@ -230,7 +262,26 @@ export function toAnthropicMessages(messages: readonly WireMessage[]): unknown[]
 			case 'system':
 				continue;
 			case 'user':
-				turns.push({ role: 'user', content: [{ type: 'text', text: message.content }] });
+				// Already a block list here, so images cost no shape change - only an order. They go
+				// before the text for the reason Anthropic's own documentation gives, which is the
+				// same finding as the OpenAI branch above.
+				turns.push({
+					role: 'user',
+					content: [
+						...(message.images ?? []).map(image => ({
+							type: 'image',
+							// `source.media_type` must be the truth about the bytes, not about the
+							// name they arrived under: this is the one wire that checks, and it
+							// answers a mismatch with a 400 that names neither the image nor the
+							// field. `mediaTypeOf` reads it off the bytes for exactly this.
+							source: { type: 'base64', media_type: image.mediaType, data: image.data },
+						})),
+						// An empty text block is rejected outright by this API, and a question that
+						// is nothing but a screenshot is a real question - so where there is a
+						// picture and no words, the picture is the whole turn.
+						...(message.content || !message.images?.length ? [{ type: 'text', text: message.content }] : []),
+					],
+				});
 				continue;
 			case 'assistant': {
 				const content: unknown[] = [];

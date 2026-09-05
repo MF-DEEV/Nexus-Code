@@ -94,3 +94,56 @@ Co się zmieniło jakościowo: bez narzędzia mediana kroków wzrosła z 0 do 2 
 1. **Narzędzie w promptcie to nie narzędzie w użyciu, a prompt nie jest dźwignią, której się tu szukało.** Opis, przykład, alias i zdanie w sekcji „jak pracować" razem dały 2/6. Dominującą porażką pozostaje model 7b, który na pytanie odpowiada, zamiast szukać. To jest sufit tego modelu, nie błąd w narzędziu: gdy je wywoła, dostaje właściwe fragmenty i odpowiada z cytatem.
 2. **Tekst pomocniczy promptu i tak się starzał.** Katalog narzędzi jest źródłem prawdy dla listy narzędzi, ale rada pod nią była stałym napisem i wskazywała na dwa z trzech wyszukiwań. Teraz jest budowana z `available`, więc okno bez indeksu nie jest odsyłane do narzędzia, którego celowo mu nie dano. To poprawka poprawności, nie skuteczności — i tak jest tu opisana.
 3. **Sześć pytań to sześć pytań.** Ta próbka jest za mała na tezy o kilku punktach procentowych; wystarcza, żeby wychwycić „mediana zero kroków", co jest różnicą jakościową, i za mała, żeby cokolwiek orzec o różnicy 2/6 wobec 2/6.
+
+## Obraz w pytaniu (wejście multimodalne)
+
+Mierzone na maszynie opiekuna: Ollama **0.32.15**, `moondream` (1B, Q4_0) jako model widzący i `qwen2.5-coder:7b` jako niewidzący. Obrazek testowy to PNG 640×320 z jednym słowem („BANANA") — wystarcza, żeby odpowiedź dało się ocenić zerojedynkowo, bez oceniania stylu opisu.
+
+### Model, który nie widzi, **nie** milczy — ale i nic nie podpowiada
+
+| co zrobiono | co odpowiedział serwer |
+|---|---|
+| `qwen2.5-coder:7b` + `images: [...]` | **HTTP 400** — `Multimodal data provided, but model does not support multimodal requests.` |
+| `moondream` + `images: [...]` | odpowiedź o obrazku, 741 tokenów promptu (sam tekst to ~25) |
+
+To jest jedyny pomiar, który zmienił projekt tej funkcji. Założeniem — powtarzanym w opisach innych narzędzi — było, że Ollama **po cichu** wyrzuca pole `images` dla modelu bez projektora i odpowiada z samego tekstu, czyli że użytkownik dostaje pewną, płynną odpowiedź o zrzucie ekranu, którego model nigdy nie widział. Na tej wersji to nieprawda: błąd jest głośny. Pytanie i tak jest **odrzucane przed wysłaniem**, ale z innego powodu, niż pierwotnie napisano w kodzie — nie dlatego, że inaczej byłoby cicho, tylko dlatego, że zdanie serwera jest prawdziwe i bezużyteczne: nie nazywa żadnego modelu, który by zadziałał, i przychodzi po odczekaniu swojego.
+
+Komentarze w kodzie zostały poprawione na to, co faktycznie zmierzono. Sprawdzenie zdolności (`/api/show` → `capabilities: ["vision"]`) zostaje, bo kupuje zdanie, na które da się zareagować — nie bezpieczeństwo.
+
+### Czego nie dało się zobaczyć bez uruchomienia okna
+
+Trzy rzeczy przeszły komplet testów jednostkowych i wyszły dopiero przy prowadzeniu prawdziwego edytora (Code OSS + Playwright, wklejenie zdarzenia `paste` z prawdziwym `File` do kompozytora):
+
+1. **„the 1 image you attached".** Zdanie odmowy budowało liczebnik przez `describeImages`, więc na ekranie stało „the 1 image". Poprawione na „the image you attached".
+2. **Rada, żeby zainstalować to, co już jest zainstalowane.** Odmowa mówiła „zainstaluj `gemma3`, `llava` albo `qwen2.5vl`", podczas gdy `moondream` stał w wyborze modelu jeden wiersz wyżej. Teraz zdanie nazywa modele **już zainstalowane**, które widzą, i tylko w braku takich proponuje pobranie. To jedyne miejsce w tej funkcji, gdzie o zdolności modelu wnioskuje się z nazwy (`faceOf`) — i wolno, bo to **podpowiedź**, nigdy decyzja; decyduje `supportsVision`.
+3. **„Zapytaj ponownie" pytało model, który przed chwilą odmówił.** `retry` wysyłał pytanie do `answer.model`, czyli do modelu poprzedniej odpowiedzi. Odmowa mówi „wybierz model, który widzi, i zapytaj ponownie" — a przycisk *Zapytaj ponownie* ignorował ten wybór. Wykonanie własnej rady tej funkcji nie działało ani razu. Teraz odpowiedź, która **zawiodła**, jest ponawiana modelem z wybieraka; odpowiedź, która przyszła, nadal modelem, który ją dał (dwie próby są wtedy porównywalne).
+
+### Pełna pętla, zmierzona w działającym oknie
+
+Wklejenie obrazka do kompozytora → miniatura (`naturalWidth: 640`, czyli CSP naprawdę wpuściło `data:`) → wybór `qwen2.5-coder:7b` → ostrzeżenie nad kompozytorem, zanim cokolwiek poszło → wysłanie → odmowa z nazwą modelu, który zadziała → wybór `moondream` → **Zapytaj ponownie** → obrazek odtworzony przy pytaniu, odpowiedź „the word »Banana« is prominently displayed…", 546 ms.
+
+Sprawdzone przy okazji: ten sam obrazek wklejony dwa razy to jedna miniatura (adresowanie treścią), wklejenie samego tekstu nadal działa jak działało, a JPEG o nazwie `.png` jest rozpoznawany jako `image/jpeg` — czyli dokładnie przypadek, który dla Anthropic jest błędem 400 nazywającym pole, o którym czytelnik nigdy nie słyszał.
+
+### Dwie liczby, które napisałem, zanim je zmierzyłem
+
+Obie były w komentarzach jako pomiary. Żaden z nich się nie odbył, a zmierzone potem — obie zmieniły kod.
+
+**Skalowanie w dół nie znaczy „mniejszy plik", i potrafi znaczyć „dużo większy".**
+
+| obraz 3024×1890 | oryginał PNG | po przeskalowaniu do 1568×980 (PNG) | JPEG 85 |
+|---|---:|---:|---:|
+| zrzut terminala (płaskie kolory, tekst) | 0.33 MB | **0.42 MB** | 0.18 MB |
+| obraz fotograficzny (szum) | 1.54 MB | **4.16 MB** | 1.05 MB |
+
+Przeskalowanie zamienia ostry, dwukolorowy tekst w gradienty, a gradientów PNG nie umie skompresować. Kod skalował, dostawał plik większy niż wejściowy, sprawdzał tylko czy mieści się w limicie — i wysyłał ten większy. Teraz przekodowanie, które wyszło większe, jest wyrzucane i idzie oryginał: piksele powyżej limitu krawędzi i tak nic nie kosztują na łączu, a każdy backend skaluje sobie sam do własnego wejścia.
+
+**Zdanie „popatrz na obrazek" w promptcie nie zmieniło niczego.** Twierdzenie brzmiało: model dostający obraz i nic o nim powiedziane *opisuje obraz zamiast odpowiadać*. Zmierzone na `moondream`, obraz funkcji z błędem off-by-one, pytanie „What is the bug in this code?", po 3 przebiegi przy temperaturze 0:
+
+| prompt | odpowiedź dotyczyła kodu | opisał obraz zamiast odpowiedzieć | znalazł błąd |
+|---|---:|---:|---:|
+| bez adnotacji | 3/3 | 0/3 | 0/3 |
+| z adnotacją | 3/3 | 0/3 | 0/3 |
+
+Różnica była wyłącznie w sformułowaniu odpowiedzi. Adnotacja przy **jednym** obrazku została usunięta. Została przy **wielu** — i to z innego powodu, który nie jest twierdzeniem o zachowaniu modelu: żaden z trzech wire'ów nie nadaje obrazkowi nazwy, więc „drugi zrzut ekranu" nie ma się do czego odnieść, jeśli kolejność nie stoi w słowach.
+
+(Że model nie znalazł off-by-one, to sufit modelu 1B do podpisywania obrazków, nie wynik o adnotacji.)

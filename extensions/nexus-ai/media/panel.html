@@ -84,12 +84,27 @@
 		</div>
 		<div id="composer">
 			<div id="attachments" hidden></div>
+			<!-- Pictures the reader pasted, dropped or chose, directly above the words they belong
+			to. Drawn from the extension like everything else here: the bytes live under their own
+			hash beside the conversation, so a view destroyed by the sidebar hiding it gets them
+			back rather than losing what was about to be asked. -->
+			<div id="images" hidden role="list" aria-label="Images attached to this message"></div>
+			<div id="images-blind" hidden class="quiet"></div>
 			<div id="prompt" contenteditable="true" role="textbox" aria-multiline="true"
 				aria-label="Ask your local model" data-placeholder="Ask about this file" spellcheck="false"></div>
 			<div id="composer-row">
 				<button id="mode" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="What Nexus AI may do with an answer (Shift+Tab)"></button>
 				<button id="model" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="Choose the model that answers"></button>
 				<button id="tools" class="chooser" hidden title="The tools your MCP servers offer"></button>
+				<!-- Paste and drop both work and neither is discoverable, which is the whole reason
+				this button is here. The file input behind it is the browser's own: a webview opens
+				the real dialog for it, and asking the extension to open one instead would be a
+				second answer to the same question. -->
+				<button id="attach" class="ghost" title="Attach an image" aria-label="Attach an image"></button>
+				<!-- `accept` is set from the limits the extension sends, not written here: the list of
+				types a model can read is decided in `pure/images.ts`, and a copy of it in this file
+				is a second answer that goes stale the day a fifth type is added. -->
+				<input id="attach-input" type="file" multiple hidden aria-hidden="true" tabindex="-1">
 				<span id="composer-spacer"></span>
 				<button id="stop" class="ghost" hidden title="Stop generating (Escape)" aria-label="Stop generating"></button>
 				<button id="send" class="filled" title="Send (Enter)" aria-label="Send"></button>

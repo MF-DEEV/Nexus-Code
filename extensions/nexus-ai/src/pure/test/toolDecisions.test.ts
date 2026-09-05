@@ -12,6 +12,7 @@ import { budgetOutput, describeResult, limitFor, normaliseResult } from '../tool
 import { AlwaysAllow, describeInWords, describePinChange, pinOf, revoked, stableStringify, stillAgreed } from '../toolPin';
 import { argumentsFit, judgeTool, toolsAllowedIn, ToolVerdict, whyNoTools } from '../toolPolicy';
 import { mcpToolProtocol, parseToolBlocks, rescueToolCalls } from '../toolProtocol';
+import { ChatImage } from '../images';
 import { historyFrom, orphanedCalls, rememberable, REMEMBERED_OUTPUT, ToolTurn } from '../toolTurns';
 import { ToolAnnotations, ToolDefinition } from '../toolWire';
 
@@ -538,5 +539,52 @@ suite('Nexus AI - what a conversation is worth writing down', () => {
 			(['awaiting', 'running', 'done', 'failed', 'denied', 'cancelled', 'stale'] as const)
 				.map(state => rememberable(call({ state })).state),
 			['stale', 'stale', 'done', 'failed', 'denied', 'cancelled', 'stale']);
+	});
+});
+
+suite('Nexus AI - the pictures a conversation still carries', () => {
+
+	const shot = { mediaType: 'image/png' as const, data: 'QUJD' };
+	const other = { mediaType: 'image/jpeg' as const, data: 'WFla' };
+	const held = new Map<string, ChatImage>([['one', shot], ['two', other]]);
+	const ref = (id: string, name: string) => ({ id, mediaType: 'image/png' as const, name, bytes: 3 });
+
+	test('a question is replayed with the bytes for the pictures it carried', () => {
+		assert.deepStrictEqual(
+			historyFrom([{ role: 'user', text: 'what is wrong here?', images: [ref('one', 'a.png'), ref('two', 'b.png')] }], held),
+			[{ role: 'user', content: 'what is wrong here?', images: [shot, other] }]);
+	});
+
+	// The bytes are gone - swept, or a write that failed. Said, never silently dropped: a model
+	// asked a follow-up about "the error in the screenshot", with no screenshot and nothing saying
+	// there was meant to be one, answers about an error it has invented.
+	test('a picture whose copy is gone is said, and never merely left out', () => {
+		assert.deepStrictEqual({
+			all: historyFrom([{ role: 'user', text: 'look', images: [ref('gone', 'a.png')] }], held),
+			// One found and one lost: the survivor still goes, and the loss is still named.
+			partial: historyFrom([{ role: 'user', text: 'look', images: [ref('one', 'a.png'), ref('gone', 'b.png')] }], held),
+			// Never "1 images".
+			two: historyFrom([{ role: 'user', text: 'look', images: [ref('gone', 'a.png'), ref('away', 'b.png')] }], held)[0].content,
+		}, {
+			all: [{ role: 'user', content: 'look\n\n[An image attached to this message is no longer available.]' }],
+			partial: [{ role: 'user', content: 'look\n\n[An image attached to this message is no longer available.]', images: [shot] }],
+			two: 'look\n\n[2 images attached to this message are no longer available.]',
+		});
+	});
+
+	// A key present and undefined is not the same as no key: on the OpenAI wire it is the
+	// difference between a plain string and an array of content parts, and some gateways on that
+	// wire reject the array outright.
+	test('a question with no pictures carries no images key at all', () => {
+		const out = historyFrom([{ role: 'user', text: 'plain' }], held);
+
+		assert.deepStrictEqual({
+			carries: Object.prototype.hasOwnProperty.call(out[0], 'images'),
+			// And with no map passed at all, which is every caller that has never seen a picture.
+			without: historyFrom([{ role: 'user', text: 'plain' }]),
+		}, {
+			carries: false,
+			without: [{ role: 'user', content: 'plain' }],
+		});
 	});
 });

@@ -120,7 +120,11 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 	test('every field the chip is sent is a field the panel reads', () => {
 		const view = read('extensions/nexus-ai/src/chatViewProvider.ts');
 		const panel = read('extensions/nexus-ai/media/main.js');
-		const sent = view.slice(view.indexOf(`this.post({\n\t\t\ttype: 'tools',`), view.indexOf('private showsReasoning()'));
+		// Bounded by the post itself rather than by whatever method happens to follow it. Anchored on
+		// the next method, this quietly grew to cover the one after it the day a new section landed
+		// in between, and started failing about fields belonging to something else entirely.
+		const opens = view.indexOf(`this.post({\n\t\t\ttype: 'tools',`);
+		const sent = view.slice(opens, view.indexOf('\n\t\t});', opens));
 		const draw = panel.slice(panel.indexOf('function drawTools('), panel.indexOf('toolsButton.addEventListener('));
 
 		const fields = [...new Set([...sent.matchAll(/^\t\t\t(\w+):/gm)].map(one => one[1]))]

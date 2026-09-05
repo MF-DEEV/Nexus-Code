@@ -179,7 +179,13 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 	test('a rebuilt panel is given the checkpoints back', () => {
 		const panel = read(PANEL);
 		const restore = panel.slice(panel.indexOf(`case 'restore':`), panel.indexOf(`modes = message.modes`));
-		assert.ok(restore.includes('checkpoint: turn.checkpoint'));
+		// Every field on the list, not one of them. The comment above states an invariant and the
+		// assertion used to check a single field, so the next field added to that copy - `images`
+		// was - could have been left out with this test still green and every question's pictures
+		// vanishing the moment the sidebar was hidden.
+		for (const field of ['checkpoint', 'calls', 'edits', 'steps', 'attached', 'left', 'images']) {
+			assert.ok(restore.includes(`${field}: turn.${field}`), `restore does not copy ${field}`);
+		}
 	});
 
 	// A class the panel puts on a row with no rule behind it is a state that cannot be seen.
@@ -262,7 +268,10 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 	// opens, so a script that has moved on finds nothing and throws partway through drawing.
 	test('every id the bar and the dialog reach for is in the markup', () => {
 		const markup = read('extensions/nexus-ai/media/panel.html');
-		for (const id of ['pending', 'pending-files', 'pending-row', 'pending-mark', 'pending-said', 'pending-reject', 'pending-accept', 'pending-more', 'undo-ask', 'undo-card', 'undo-title', 'undo-said', 'undo-files', 'undo-cancel', 'undo-confirm']) {
+		// The picture ids are on this list for a sharper reason than the rest: `main.js` resolves
+		// them at module scope and calls `attachButton.append(...)` at top level, so a missing one
+		// is a TypeError as the script loads - not a panel that draws most of itself, but a blank one.
+		for (const id of ['pending', 'pending-files', 'pending-row', 'pending-mark', 'pending-said', 'pending-reject', 'pending-accept', 'pending-more', 'undo-ask', 'undo-card', 'undo-title', 'undo-said', 'undo-files', 'undo-cancel', 'undo-confirm', 'images', 'images-blind', 'attach', 'attach-input']) {
 			assert.ok(markup.includes(`id="${id}"`), `the panel reaches for #${id}, which is not in the markup`);
 			assert.ok(read(PANEL).includes(`'${id}'`), `#${id} is in the markup and nothing reads it`);
 		}
