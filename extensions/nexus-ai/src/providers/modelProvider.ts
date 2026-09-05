@@ -7,9 +7,10 @@
 // All AI backends (Ollama, LM Studio, ...) implement this interface; the rest of the
 // extension talks ONLY to ModelProvider and never to a concrete backend.
 
+import { ChatImage } from '../pure/images';
 import { ToolCall, ToolDefinition } from '../pure/toolWire';
 
-export type { ToolCall, ToolDefinition };
+export type { ChatImage, ToolCall, ToolDefinition };
 
 /**
  * One turn of the conversation.
@@ -36,6 +37,17 @@ export interface ChatMessage {
 	 * an assistant turn carrying tool calls without it. Opaque, and never shown to anybody.
 	 */
 	readonly reasoning?: string;
+	/**
+	 * On a user turn: the pictures it carries.
+	 *
+	 * A field on the message rather than something folded into `content`, because all three wires
+	 * carry an image as a thing in its own right and none of them as text - Ollama in an `images`
+	 * array beside the content, the OpenAI wire and Anthropic as blocks within it. Optional, and
+	 * absent rather than empty: an empty array is a content array on two of the wires, and a plain
+	 * string turned into a one-element content array is a shape some gateways on the OpenAI wire
+	 * reject outright.
+	 */
+	readonly images?: readonly ChatImage[];
 }
 
 export interface ModelInfo {
@@ -215,6 +227,20 @@ export interface ModelProvider {
 	 * CLIs - answers false, because handing it ours is not something it can do.
 	 */
 	supportsTools?(model: string): Promise<boolean>;
+
+	/**
+	 * Whether that model can look at a picture.
+	 *
+	 * Optional and asked rather than assumed, exactly as `supportsTools` is. Measured against Ollama
+	 * 0.32.15: handing `qwen2.5-coder:7b` an image is **HTTP 400, "Multimodal data provided, but
+	 * model does not support multimodal requests."** - so the failure is loud, and what asking buys
+	 * is not safety but a sentence somebody can act on. The reader who pasted a screenshot needs to
+	 * be told which models can read one and where to get one, and they need it before the question
+	 * goes out rather than after; a jargon phrase from a server is neither.
+	 *
+	 * A backend that leaves this out is treated as unable, and the panel says so before it sends.
+	 */
+	supportsVision?(model: string): Promise<boolean>;
 
 	/** How many tokens the model itself can hold, as the backend reports it. */
 	contextLimit?(model: string): Promise<number | undefined>;

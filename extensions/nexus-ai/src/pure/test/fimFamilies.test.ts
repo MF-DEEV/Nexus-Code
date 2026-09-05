@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { canInfillFromShow, contextLimitFromShow, fimFamilyOf, isBaseTag, stopTokensFor } from '../fimFamilies';
+import { canInfillFromShow, contextLimitFromShow, fimFamilyOf, isBaseTag, stopTokensFor, visionFromShow } from '../fimFamilies';
 
 /**
  * The template `qwen2.5-coder:1.5b` actually ships with, read out of the blob Ollama stored on this
@@ -107,6 +107,25 @@ suite('Nexus AI - what a model that fills holes needs said to it', () => {
 			'old server, chat-only template: false',
 			'no template layer at all: false',
 		]);
+	});
+
+	/**
+	 * Guessed wrong, this costs the reader a wait and then a jargon 400 - measured against Ollama
+	 * 0.32.15, `qwen2.5-coder:7b` with an image attached answers "Multimodal data provided, but
+	 * model does not support multimodal requests" and nothing about what to do instead. No template
+	 * fallback, for the same reason `toolsFromShow` has none: a server too old to report
+	 * capabilities is treated as unable, which is a refusal that at least names a model that works.
+	 */
+	test('whether a model can look at a picture is read from what the server said', () => {
+		assert.deepStrictEqual([
+			visionFromShow({ capabilities: ['completion', 'vision'] }),
+			visionFromShow({ capabilities: ['completion', 'tools'] }),
+			// gemma3 sees, gemma2 does not, and they are one character apart: an old server that
+			// says nothing is believed to say nothing rather than read for hints.
+			visionFromShow({ template: '{{ .Prompt }}' }),
+			visionFromShow({}),
+			visionFromShow(undefined),
+		], [true, false, false, false, false]);
 	});
 
 	test('the context length is found under whatever the architecture calls it', () => {

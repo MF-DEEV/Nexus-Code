@@ -217,6 +217,20 @@ export class OpenAiProvider implements ModelProvider {
 	async supportsTools(model: string): Promise<boolean> {
 		return !looksToolless(model);
 	}
+
+	/**
+	 * Whether the model can look at a picture. Yes, as far as this file can tell.
+	 *
+	 * There is nothing to ask here either, and unlike the local backend there is no need to guess
+	 * carefully: a service on this wire that cannot read an image *says so*, with a 400 naming the
+	 * model, and the panel puts that sentence on the answer. It is Ollama that fails silently -
+	 * dropping the field and answering the text alone - which is why that one is asked and this one
+	 * is not. A confident refusal a reader can act on beats a guess from a model id that changes
+	 * every quarter.
+	 */
+	async supportsVision(_model: string): Promise<boolean> {
+		return true;
+	}
 }
 
 /** The error some of these servers put in a 200 body rather than in the status. */

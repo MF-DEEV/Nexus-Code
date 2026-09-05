@@ -25,6 +25,10 @@
 	const prompt = $('prompt');
 	const composer = $('composer');
 	const attachmentsEl = $('attachments');
+	const imagesEl = $('images');
+	const imagesBlind = $('images-blind');
+	const attachButton = $('attach');
+	const attachInput = /** @type {HTMLInputElement} */ ($('attach-input'));
 	const statusEl = $('status');
 	const sendButton = $('send');
 	const stopButton = $('stop');
@@ -89,6 +93,9 @@
 		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
 		bug: 'M4.6 5.4a2.4 2.4 0 0 1 4.8 0v2.8a2.4 2.4 0 0 1-4.8 0zM4.6 6.6H2.4M9.4 6.6h2.2M4.6 8.8H2.6M9.4 8.8h2M5.4 4.4L4.4 3.2M8.6 4.4l1-1.2',
 		file: 'M3.4 1.9h4.3l3 3v7.2H3.4zM7.6 1.9v3.1h3',
+		// A picture: a frame with a horizon and a sun in it. Told apart from `file` next to it at
+		// 14px by having something inside the box rather than a corner folded off it.
+		image: 'M2.2 3.2h9.6v7.6H2.2zM2.2 9l2.9-2.7 2.3 2.1 1.9-1.6 2.7 2.4M9.3 5.4a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z',
 		// A tool the assistant reached for. A plug rather than a spanner: what this means is that
 		// something outside the editor was asked, not that something was repaired.
 		tools: 'M5.2 2.2v3.1M8.8 2.2v3.1M3.6 5.3h6.8v2.1a3.4 3.4 0 0 1-3.4 3.4 3.4 3.4 0 0 1-3.4-3.4zM7 10.8v1.4',
@@ -151,6 +158,27 @@
 	let current = saved.current || '';
 	/** @type {{ id: string, label: string, detail?: string, off?: boolean }[]} */
 	let attachments = [];
+	/**
+	 * The pictures the composer is holding, as the extension has them.
+	 *
+	 * Not in `getState`, deliberately, and it is the one draft part that is not. `save()` runs on
+	 * every keystroke and `setState` serialises what it is given: a screenshot in there is a
+	 * megabyte of base64 written again on every character typed. The extension owns these instead -
+	 * it owns the transcript for the same reason - and sends them back with every `restore`.
+	 *
+	 * @type {{ id: string, name: string, mediaType: string, bytes: number, url?: string }[]}
+	 */
+	let draftImages = [];
+	/** Why the chosen model cannot look at them, where it cannot. Decided extension-side. */
+	let blindTo = '';
+	/**
+	 * What a picture may be before it is sent, from `pure/images.ts`.
+	 *
+	 * Sent rather than written down here, because the page is the only place in this product with an
+	 * image decoder - so the scaling has to happen here - while what "too big" means is decided in
+	 * one place over there. The values below are only what holds until the first `restore` arrives.
+	 */
+	let imageLimits = { enabled: true, most: 8, mostBytes: 3500000, mostEdge: 1568, types: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] };
 
 	let working = false;
 	/** The element being streamed into, and the blocks already drawn in it. */
@@ -333,6 +361,12 @@
 
 	function refreshEmpty() {
 		prompt.classList.toggle('is-blank', promptText().trim() === '' && promptFiles().length === 0 && !promptCodebase());
+		// The placeholder answers the question the empty box raises, and with a picture attached
+		// that question has changed: "Ask about this file" is wrong advice next to a screenshot,
+		// and it hides the fact that Enter would send perfectly well with no words at all.
+		prompt.dataset.placeholder = draftImages.length
+			? 'Ask about the image, or just send it'
+			: 'Ask about this file';
 	}
 
 	function say(text, isError) {
@@ -828,6 +862,11 @@
 		element.appendChild(body);
 
 		if (entry.role === 'user') {
+			// Above the words, as they were in the composer. A question about a screenshot reads
+			// from the picture down.
+			if (entry.images && entry.images.length) {
+				element.insertBefore(imageRow(entry.images), body);
+			}
 			body.textContent = entry.text;
 			if ((entry.attached && entry.attached.length) || (entry.left && entry.left.length)) {
 				element.appendChild(contextNote(entry.attached || [], entry.left));
@@ -1004,7 +1043,11 @@
 	 */
 	function ask(text, attachedOverride, filesOverride, codebaseOverride) {
 		const trimmed = text.trim();
-		if (!trimmed || working || !current) {
+		// A screenshot with no words is a real question - "look at this" is the whole of what a
+		// reader means by pasting one - so the pictures count as something to send. The model is
+		// told in as many words that there is an image and that it is what the question is about;
+		// that sentence is built extension-side, in `imageNote`.
+		if ((!trimmed && draftImages.length === 0) || working || !current) {
 			if (!current) {
 				say(models.length ? 'Choose a model first' : 'Install a model first', true);
 			}
@@ -1030,7 +1073,7 @@
 	 * conversation out again.
 	 */
 	function begin(message) {
-		messages.push({ role: 'user', text: message.text, attached: [] });
+		messages.push({ role: 'user', text: message.text, attached: [], images: message.images || [] });
 		messages.push({ role: 'assistant', text: '', blocks: [], model: message.model });
 		document.body.classList.remove('is-empty');
 		addMessage(messages[messages.length - 2], messages.length - 2);
@@ -1129,6 +1172,238 @@
 			attachmentsEl.append(chip);
 		}
 	}
+
+	// --- pictures ----------------------------------------------------------------------------------------
+
+	/**
+	 * One picture, drawn as a chip.
+	 *
+	 * The same element in the composer and in the transcript, because it is the same thing at two
+	 * moments: what is about to be asked about, and what was. Only the remove button differs, and a
+	 * question already sent has nothing to remove.
+	 */
+	function imageChip(one, removable) {
+		const chip = document.createElement('span');
+		chip.className = 'image-chip';
+		chip.setAttribute('role', 'listitem');
+		const detail = one.size ? `${one.name} · ${one.size}` : one.name;
+		chip.title = detail;
+
+		if (one.url) {
+			const shown = document.createElement('img');
+			shown.src = one.url;
+			// The name rather than a description of the picture: nothing here has looked at it, and
+			// an alt text that guessed would be a caption this panel invented.
+			shown.alt = one.name;
+			chip.append(shown);
+		} else {
+			// The copy is gone - swept, or the storage folder was cleared. Said rather than drawn as
+			// a broken image, because a broken image reads as the panel failing rather than as a
+			// picture that is genuinely no longer here.
+			const missing = text('image-missing', 'no longer here');
+			missing.prepend(glyph('image'));
+			chip.append(missing);
+			chip.classList.add('is-missing');
+		}
+
+		if (removable) {
+			const drop = document.createElement('button');
+			drop.className = 'ghost image-drop';
+			drop.type = 'button';
+			drop.title = `Remove ${one.name}`;
+			drop.setAttribute('aria-label', drop.title);
+			drop.append(glyph('close'));
+			drop.addEventListener('click', () => vscode.postMessage({ type: 'dropImage', id: one.id }));
+			chip.append(drop);
+		}
+		return chip;
+	}
+
+	/** The pictures on a question that has already been asked. */
+	function imageRow(images) {
+		const row = document.createElement('div');
+		row.className = 'image-row';
+		row.setAttribute('role', 'list');
+		for (const one of images) {
+			row.append(imageChip(one, false));
+		}
+		return row;
+	}
+
+	function drawImages() {
+		imagesEl.replaceChildren();
+		imagesEl.hidden = draftImages.length === 0;
+		for (const one of draftImages) {
+			imagesEl.append(imageChip(one, true));
+		}
+		// Said here, above the composer, and not after the question has gone out: this is the last
+		// moment at which picking a different model is still free.
+		const blind = !!blindTo && draftImages.length > 0;
+		imagesBlind.hidden = !blind;
+		imagesBlind.textContent = blind ? blindTo : '';
+		refreshEmpty();
+	}
+
+	/**
+	 * Takes pictures off a paste, a drop or the file dialog.
+	 *
+	 * Everything is handed to the extension, which decides: this is the drawing layer, and the rules
+	 * about what an image may be live in `pure/images.ts` where they can be tested. What is done
+	 * here is the one thing that cannot be done there - decoding and scaling a picture, which needs
+	 * a decoder, and the page is the only place in this product that has one.
+	 */
+	async function takeImages(files) {
+		// Filtered against the types the extension will accept, not against `image/*`. Those are not
+		// the same set: `image/svg+xml`, `image/bmp` and `image/heic` all pass an `image/` test and
+		// none of them can be read by any model here. Left wider, a big BMP was silently *accepted*
+		// - because anything over the edge limit is re-encoded to PNG on its way out, so the bytes
+		// the extension sniffed were a PNG - while a small one was correctly refused.
+		//
+		// An empty type is let through rather than filtered out: a file dragged from some file
+		// managers arrives with none at all, and the bytes on the other side are what decide.
+		if (imageLimits.enabled === false) {
+			return;
+		}
+		const types = imageLimits.types || [];
+		const wanted = [...files].filter(file => file && (!file.type || types.includes(file.type.toLowerCase())));
+		if (wanted.length === 0) {
+			// Said, not swallowed. The drop handler has already taken the event away from the
+			// editor, so a `.ts` file dropped on the composer would otherwise do nothing at all and
+			// give no reason - which reads as the panel being broken.
+			say('That is not an image any of these models can read. PNG, JPEG, WebP and GIF are.', true);
+			return;
+		}
+		// The extension decides how many may be attached and says so in its own words; this only
+		// stops a stray drop of forty screenshots from posting forty of them to be refused one at a
+		// time. One past the limit is deliberately still sent, so the reader is told once, in the
+		// sentence that lives in `pure/images.ts` - rather than in a second copy of it written here.
+		const room = Math.max(0, imageLimits.most - draftImages.length) + 1;
+		for (const file of wanted.slice(0, room)) {
+			const url = await readyToSend(file);
+			if (!url) {
+				say('That image could not be read.', true);
+				continue;
+			}
+			vscode.postMessage({ type: 'attachImage', name: file.name || '', url });
+		}
+	}
+
+	/**
+	 * The picture as it should go out: untouched where it is already small enough, scaled where it
+	 * is not.
+	 *
+	 * Untouched is the important half. A screenshot that already fits is sent byte for byte, which
+	 * keeps its real type and its real pixels; re-encoding everything through a canvas would turn
+	 * every PNG of text into a slightly softer PNG of text for no reason, and would flatten an
+	 * animated GIF that nobody asked us to flatten.
+	 */
+	async function readyToSend(file) {
+		const url = await asDataUrl(file);
+		if (!url) {
+			return undefined;
+		}
+		try {
+			const bitmap = await createImageBitmap(file);
+			const edge = Math.max(bitmap.width, bitmap.height);
+			if (edge <= imageLimits.mostEdge && bytesIn(url) <= imageLimits.mostBytes) {
+				bitmap.close();
+				return url;
+			}
+			const scaled = scaleDown(bitmap, Math.min(1, imageLimits.mostEdge / edge));
+			bitmap.close();
+			// Scaling down is not the same as making smaller, and this is not a rare case. Measured:
+			// a 3024x1890 screenshot of a terminal is 0.33 MB as PNG and 0.42 MB after resampling to
+			// 1568x980; a photograph of the same size went 1.54 MB to 4.16 MB. Resampling turns
+			// crisp two-colour text into gradients, and gradients are what PNG cannot compress. So
+			// where the original already fits, the bigger re-encoding is thrown away and the
+			// original goes as it is - the pixels above the edge cost nothing on the wire, and every
+			// backend here resizes to its own input anyway.
+			if (!scaled || (bytesIn(scaled) >= bytesIn(url) && bytesIn(url) <= imageLimits.mostBytes)) {
+				return url;
+			}
+			return scaled;
+		} catch {
+			// Not decodable here. It still goes over: the extension reads the real type off the
+			// bytes and refuses it there, in the one place that decides, rather than the page
+			// silently dropping something it merely failed to preview.
+			return url;
+		}
+	}
+
+	/**
+	 * The picture redrawn smaller, as small a file as it can be made without losing the words in it.
+	 *
+	 * PNG first, because these are nearly always screenshots and a screenshot is flat colour and
+	 * text - the two things PNG is good at and JPEG is worst at. JPEG only where the PNG is still
+	 * over the cap, which in practice means a photograph, which is the case JPEG is for.
+	 */
+	function scaleDown(bitmap, factor) {
+		const canvas = document.createElement('canvas');
+		canvas.width = Math.max(1, Math.round(bitmap.width * factor));
+		canvas.height = Math.max(1, Math.round(bitmap.height * factor));
+		const context = canvas.getContext('2d');
+		if (!context) {
+			return undefined;
+		}
+		context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+		for (const attempt of [['image/png', undefined], ['image/jpeg', 0.85], ['image/jpeg', 0.6]]) {
+			const url = canvas.toDataURL(attempt[0], attempt[1]);
+			if (bytesIn(url) <= imageLimits.mostBytes) {
+				return url;
+			}
+		}
+		// Still too big at the smallest quality. It goes over anyway and the extension refuses it
+		// with the size in the sentence, which is a refusal the reader can act on; inventing one
+		// here would be a second answer to the same question.
+		return canvas.toDataURL('image/jpeg', 0.6);
+	}
+
+	/** How many bytes a base64 data URL stands for. Four characters carry three bytes. */
+	function bytesIn(url) {
+		const at = url.indexOf(',');
+		return at < 0 ? 0 : Math.floor((url.length - at - 1) * 3 / 4);
+	}
+
+	function asDataUrl(file) {
+		return new Promise(resolve => {
+			const reader = new FileReader();
+			reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
+			reader.onerror = () => resolve(undefined);
+			reader.readAsDataURL(file);
+		});
+	}
+
+	attachButton.append(glyph('image'));
+	attachButton.addEventListener('click', () => attachInput.click());
+	attachInput.addEventListener('change', () => {
+		void takeImages(attachInput.files || []);
+		// Cleared, or choosing the same file twice in a row fires no change event at all and the
+		// button silently stops working the second time.
+		attachInput.value = '';
+	});
+
+	// A picture dropped anywhere on the composer. `dragover` has to be prevented as well as `drop`,
+	// or the browser's own handling wins and the page navigates to the file.
+	for (const event of ['dragover', 'dragenter']) {
+		composer.addEventListener(event, one => {
+			if (one.dataTransfer && [...one.dataTransfer.items].some(item => item.kind === 'file')) {
+				one.preventDefault();
+				composer.classList.add('is-dropping');
+			}
+		});
+	}
+	for (const event of ['dragleave', 'dragend']) {
+		composer.addEventListener(event, () => composer.classList.remove('is-dropping'));
+	}
+	composer.addEventListener('drop', event => {
+		const files = event.dataTransfer ? event.dataTransfer.files : undefined;
+		composer.classList.remove('is-dropping');
+		if (!files || files.length === 0) {
+			return;
+		}
+		event.preventDefault();
+		void takeImages(files);
+	});
 
 	// --- choosing a model ------------------------------------------------------------------------------------
 
@@ -2120,9 +2395,18 @@
 
 	// A rich field takes whatever is dropped on it, styles and all. Only the words are wanted, and
 	// insertText rather than a node so that one Ctrl+Z takes it back out.
+	//
+	// A picture on the clipboard is taken as well, and both halves are handled rather than one: a
+	// copy out of a browser regularly carries an image file *and* the HTML around it, and a
+	// screenshot tool carries an image and nothing else. Only `text/plain` and real files are read -
+	// `text/html` is markup about the picture, not the picture.
 	prompt.addEventListener('paste', event => {
 		event.preventDefault();
-		const written = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
+		const clipboard = event.clipboardData;
+		const written = clipboard ? clipboard.getData('text/plain') : '';
+		if (clipboard && clipboard.files && clipboard.files.length) {
+			void takeImages(clipboard.files);
+		}
 		if (written) {
 			insertAtCaret(written);
 			prompt.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2355,11 +2639,20 @@
 					// nothing on screen to say it ever existed.
 					calls: turn.calls,
 					checkpoint: turn.checkpoint,
+					images: turn.images,
 				}));
 				modes = message.modes || modes;
 				if (typeof message.expandThoughts === 'boolean') {
 					expandThoughts = message.expandThoughts;
 				}
+				imageLimits = message.imageLimits || imageLimits;
+				// The file dialog offers exactly the types the extension will accept. Set from the
+				// wire so this list lives in one place; a paste and a drop are still checked by the
+				// bytes on the other side, which is the only check that decides anything.
+				attachInput.accept = (imageLimits.types || []).join(',');
+				// Not drawn at all where attaching is switched off, rather than drawn and refusing:
+				// a button that exists and does nothing is worse than one that is not there.
+				attachButton.hidden = imageLimits.enabled === false;
 				mode = message.mode || mode;
 				drawMode();
 				render();
@@ -2438,6 +2731,16 @@
 			case 'attachments':
 				attachments = (message.parts || []).map(part => ({ ...part, off: attachments.find(one => one.id === part.id)?.off }));
 				drawAttachments();
+				break;
+
+			case 'draftImages':
+				draftImages = message.images || [];
+				blindTo = message.blind || '';
+				drawImages();
+				break;
+
+			case 'imageRefused':
+				say(message.because, true);
 				break;
 
 			case 'begin':
@@ -2561,6 +2864,7 @@
 	drawSuggestions();
 	drawChooser();
 	drawAttachments();
+	drawImages();
 	setPrompt(Array.isArray(saved.draft) ? saved.draft : (saved.draft ? [{ kind: 'text', text: saved.draft }] : []));
 	render();
 	vscode.postMessage({ type: 'ready' });

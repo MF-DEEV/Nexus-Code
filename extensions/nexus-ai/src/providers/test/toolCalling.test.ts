@@ -236,4 +236,50 @@ suite('Nexus AI - tools over the three wires', () => {
 		assert.strictEqual(await router.supportsTools('qwen3'), true);
 		assert.strictEqual(await router.supportsTools('qwen2.5-coder'), false);
 	});
+
+	// The same three rules as tools, for the one capability where getting it wrong is a wait
+	// followed by a jargon 400 - measured on Ollama 0.32.15, `qwen2.5-coder:7b` handed an image
+	// answers "Multimodal data provided, but model does not support multimodal requests."
+	test('Ollama says whether a model can look at a picture, and a failed read is not remembered as no', async () => {
+		const seeing = answering('', { capabilities: ['completion', 'vision'] });
+		assert.strictEqual(await new OllamaProvider(() => UNROUTABLE, seeing.fetch).supportsVision('moondream'), true);
+		const blind = answering('', { capabilities: ['completion', 'tools', 'insert'] });
+		assert.strictEqual(await new OllamaProvider(() => UNROUTABLE, blind.fetch).supportsVision('qwen2.5-coder:7b'), false);
+
+		let attempts = 0;
+		const recovering = (async () => {
+			attempts++;
+			if (attempts === 1) {
+				throw new Error('connection refused');
+			}
+			return { ok: true, status: 200, json: async () => ({ capabilities: ['vision'] }) };
+		}) as unknown as typeof fetch;
+		const provider = new OllamaProvider(() => UNROUTABLE, recovering);
+		assert.strictEqual(await provider.supportsVision('m'), false);
+		assert.strictEqual(await provider.supportsVision('m'), true);
+	});
+
+	test('the router asks about pictures too, and a backend that cannot say answers false', async () => {
+		const local = { supportsVision: async (model: string) => model === 'moondream' } as never;
+		const router = new ModelRouter(local, {
+			ready: async () => { },
+			providerFor: () => undefined,
+			models: async () => [],
+		} as never);
+		assert.strictEqual(await router.supportsVision('moondream'), true);
+		assert.strictEqual(await router.supportsVision('qwen2.5-coder:7b'), false);
+		// A backend with no answer at all is unable, not unknown: the panel refuses on this.
+		assert.strictEqual(await new ModelRouter({} as never, {
+			ready: async () => { }, providerFor: () => undefined, models: async () => [],
+		} as never).supportsVision('anything'), false);
+	});
+
+	test('a CLI refuses a picture outright rather than dropping it from the prompt', async () => {
+		const provider = new CliProvider('claude', 'Claude Code', 'claudeCli', 'claude', async () => ({ code: 0 }));
+		assert.strictEqual(await provider.supportsVision(), false);
+		await assert.rejects(
+			provider.chat('claude-sonnet-5', [{ role: 'user', content: 'what is this?', images: [{ mediaType: 'image/png', data: 'QUJD' }] }],
+				() => { }, new AbortController().signal),
+			/cannot be handed an image/);
+	});
 });

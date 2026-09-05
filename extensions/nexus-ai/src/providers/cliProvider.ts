@@ -112,11 +112,31 @@ export class CliProvider implements ModelProvider {
 		return false;
 	}
 
+	/**
+	 * A picture cannot be handed to one of these at all.
+	 *
+	 * They are driven by writing a prompt to a subprocess's stdin. Every one of them can read an
+	 * image *from a path in the workspace*, which is a different thing entirely from the bytes on
+	 * somebody's clipboard - there is nowhere in the workspace those belong, and putting them there
+	 * to answer one question is a file this panel would then own the deletion of. Answered false, so
+	 * the panel refuses before it sends rather than after.
+	 */
+	async supportsVision(): Promise<boolean> {
+		return false;
+	}
+
 	async chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
 		if (options?.tools && options.tools.length > 0) {
 			// Refused outright rather than stripped. Silently dropping them would leave the model
 			// asked to use tools it was never given, which reads as the model failing.
 			throw new Error(`${this.displayName} runs its own tools; it will not take Nexus's.`);
+		}
+		if (messages.some(message => message.images?.length)) {
+			// Refused rather than stripped, for the same reason as the tools above: a prompt written
+			// as though a screenshot were attached, sent to a model that never received one, comes
+			// back as a confident answer about nothing. The panel asks `supportsVision` first and
+			// refuses there; this is the floor under that, for a caller that did not ask.
+			throw new Error(`${this.displayName} is driven through its own command line and cannot be handed an image.`);
 		}
 		const started = Date.now();
 		const asked = promptFrom(messages, options);
