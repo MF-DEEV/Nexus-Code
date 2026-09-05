@@ -10,7 +10,7 @@ import {
 } from '../toolBudget';
 import { budgetOutput, describeResult, limitFor, normaliseResult } from '../toolOutput';
 import { AlwaysAllow, describeInWords, describePinChange, pinOf, revoked, stableStringify, stillAgreed } from '../toolPin';
-import { argumentsFit, judgeTool, toolsAllowedIn, ToolVerdict } from '../toolPolicy';
+import { argumentsFit, judgeTool, toolsAllowedIn, ToolVerdict, whyNoTools } from '../toolPolicy';
 import { mcpToolProtocol, parseToolBlocks, rescueToolCalls } from '../toolProtocol';
 import { historyFrom, orphanedCalls, ToolTurn } from '../toolTurns';
 import { ToolAnnotations, ToolDefinition } from '../toolWire';
@@ -127,6 +127,23 @@ suite('Nexus AI - what may be run without asking', () => {
 		const given = (['chat', 'edit', 'auto', 'plan', 'agent'] as ModeId[])
 			.filter(mode => toolsAllowedIn(mode));
 		assert.deepStrictEqual(given, ['chat', 'edit', 'auto']);
+	});
+
+	// The two are given no tools for opposite reasons, and three surfaces say which: the chip, the
+	// MCP window, and this refusal. Said once as "does not use them", the chip told somebody in Plan
+	// that Plan works with tools of its own, which is Agent's reason.
+	test('a mode given no tools says why, and refuses a call that arrives anyway', () => {
+		const asked = (['chat', 'plan', 'agent'] as ModeId[]).map(mode => [
+			mode,
+			whyNoTools(mode).slice(0, 24),
+			judgeTool({ mode, tool: tool({ annotations: hints.read }), always: [], running: true, validArguments: true, prompted: false }).verdict,
+		]);
+
+		assert.deepStrictEqual(asked, [
+			['chat', '', 'ask'],
+			['plan', 'Plan works out the steps', 'refuse'],
+			['agent', 'Agent works with tools o', 'refuse'],
+		]);
 	});
 
 	const hints = {

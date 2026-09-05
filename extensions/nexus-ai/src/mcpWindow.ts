@@ -15,6 +15,7 @@ import { McpBridge } from './mcpBridge';
 import { stateOf } from './pure/mcpState';
 import { ModeId } from './pure/modes';
 import { qualifyTool } from './pure/toolNames';
+import { whyNoTools } from './pure/toolPolicy';
 import { RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
 
 const OPEN = 'nexus.mcpServers.open';
@@ -190,8 +191,9 @@ export class McpWindow implements vscode.Disposable {
 		if (!settings.enabled) {
 			return 'Tools are switched off in settings (nexusAi.mcp.enabled), so nothing here is offered to a model.';
 		}
-		if (this.modeOfWorkspace() === 'plan') {
-			return 'Plan mode works out the steps and calls nothing, so nothing here is offered while it is on.';
+		const withheld = whyNoTools(this.modeOfWorkspace());
+		if (withheld) {
+			return `${withheld} Nothing here is offered to a model while it is the mode you are in.`;
 		}
 		if (this.bridge.state.access === 'none') {
 			return 'MCP is switched off for this editor by policy (chat.mcp.access).';

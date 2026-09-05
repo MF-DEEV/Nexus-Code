@@ -112,6 +112,22 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 		});
 	});
 
+	// The chip's own message, which the test above deliberately leaves out: it matches `type: 'tool'`
+	// exactly, so `tools` was never covered by anything. Every field the extension puts on it is one
+	// the panel reads by name off an untyped object, and a rename on either side is a chip that
+	// quietly stops saying what it says - which is how it came to tell somebody watching a server
+	// they had started to connect a server.
+	test('every field the chip is sent is a field the panel reads', () => {
+		const view = read('extensions/nexus-ai/src/chatViewProvider.ts');
+		const panel = read('extensions/nexus-ai/media/main.js');
+		const sent = view.slice(view.indexOf(`this.post({\n\t\t\ttype: 'tools',`), view.indexOf('private showsReasoning()'));
+		const draw = panel.slice(panel.indexOf('function drawTools('), panel.indexOf('toolsButton.addEventListener('));
+
+		const fields = [...new Set([...sent.matchAll(/^\t\t\t(\w+):/gm)].map(one => one[1]))]
+			.filter(one => one !== 'type');
+		assert.deepStrictEqual(fields.filter(one => !new RegExp(`state\\.${one}\\b`).test(draw)), []);
+	});
+
 	test('the panel draws every state a call can be in', () => {
 		const panel = read('extensions/nexus-ai/media/main.js');
 		const states = matches(read('extensions/nexus-ai/src/pure/toolTurns.ts'), /'(awaiting|running|done|failed|denied|cancelled|stale)'/g);

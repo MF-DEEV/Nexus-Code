@@ -63,8 +63,9 @@ export function judgeTool(input: JudgeInput): ToolJudged {
 	}
 
 	const mode = modeOf(input.mode);
-	if (mode.id === 'plan') {
-		return { verdict: 'refuse', because: 'Plan mode works out the steps and calls nothing' };
+	const withheld = whyNoTools(mode.id);
+	if (withheld) {
+		return { verdict: 'refuse', because: withheld };
 	}
 	if (!input.running) {
 		// Not a refusal: the server can be started, and the card offers to.
@@ -144,6 +145,24 @@ export function argumentsFit(schema: Record<string, unknown> | undefined, input:
  * of it and the window says so rather than offering tools that never arrive.
  */
 export function toolsAllowedIn(mode: ModeId): boolean {
-	const id = modeOf(mode).id;
-	return id !== 'plan' && id !== 'agent';
+	return whyNoTools(mode) === '';
+}
+
+/**
+ * Why this mode is given no tools, in the words every surface uses. Empty where it is given them.
+ *
+ * One sentence per mode, in one place, because three surfaces say it: the chip in the composer, the
+ * MCP window, and the refusal a call gets if one ever arrives anyway. Said as a single "this mode
+ * does not use them", the chip told somebody in Plan mode that Plan works with tools of its own -
+ * which is Agent's reason, and the opposite of Plan's.
+ */
+export function whyNoTools(mode: ModeId): string {
+	switch (modeOf(mode).id) {
+		case 'plan':
+			return 'Plan works out the steps and calls nothing.';
+		case 'agent':
+			return 'Agent works with tools of its own, which it is taught as tags: a model handed two protocols at once writes one inside the other.';
+		default:
+			return '';
+	}
 }

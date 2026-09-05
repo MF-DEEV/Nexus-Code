@@ -1712,13 +1712,13 @@
 		if (count === 0) {
 			toolsButton.hidden = false;
 			// A mode that does not call tools is not a machine with no servers on it. Said the same
-			// way round, somebody watching a server they started is told to connect one.
-			if (!state.inMode && (state.connected || 0) > 0) {
-				const here = (modes.find(one => one.id === mode) || {}).label || mode;
+			// way round, somebody watching a server they started is told to connect one. Why this
+			// mode calls none of them is written extension-side, because Plan and Agent are given
+			// none for opposite reasons.
+			if (state.withheld && (state.connected || 0) > 0) {
 				toolsButton.append(glyph('tools'), text('mode-name', 'not used here'));
 				toolsButton.title = (state.connected === 1 ? '1 tool is connected' : state.connected + ' tools are connected')
-					+ ', and ' + here + ' does not call them: it works with tools of its own.'
-					+ '\nClick to manage your servers.';
+					+ '. ' + state.withheld + '\nClick to manage your servers.';
 				toolsButton.classList.add('is-mute');
 				return;
 			}

@@ -42,7 +42,7 @@ import { AgentSession, AgentStep } from './agent/agentSession';
 import { Approval, ToolRunner } from './agent/toolRunner';
 import { CommandRunner, shellName } from './agent/commandRunner';
 import { DEFAULT_ALLOWED, prefixOf } from './pure/commandSafety';
-import { toolsAllowedIn } from './pure/toolPolicy';
+import { whyNoTools } from './pure/toolPolicy';
 import { toolProtocol } from './pure/tools';
 import { isAgentItself } from './pure/cloud';
 
@@ -1530,7 +1530,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private async sendTools(): Promise<void> {
 		const settings = settingsOf();
 		if (!this.mcpTools || !settings.enabled || !this.model) {
-			this.post({ type: 'tools', on: false, available: false, because: '' });
+			this.post({ type: 'tools', available: false, because: '' });
 			return;
 		}
 		const native = await this.provider.supportsTools?.(this.model) ?? false;
@@ -1538,21 +1538,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const usable = native || settings.promptedFallback;
 		this.post({
 			type: 'tools',
-			on: usable && offer.all.length > 0,
 			available: usable,
 			because: usable ? '' : `${this.model} cannot be handed tools.`,
 			// What is connected, and whether this mode calls it, are two different questions. Asked
 			// as one, a mode that offers no tools tells somebody with a server running to connect a
-			// server.
+			// server. The reason is written here rather than in the panel, like every other sentence
+			// the panel shows: Plan and Agent are both given no tools and it is not for the same
+			// reason, and a panel deciding that itself is a second copy of the rule.
 			connected: this.mcpTools.connectedTools().length,
-			inMode: toolsAllowedIn(this.mode),
+			withheld: whyNoTools(this.mode),
 			servers: new Set(offer.all.map(one => one.serverName)).size,
 			count: offer.all.length,
-			offered: offer.selection.offered.length,
 			tokens: offer.selection.tokens,
 			budget: offer.selection.budget,
 			deferred: offer.selection.deferred.map(one => one.name),
-			note: offer.selection.note,
 			revoked: offer.revoked,
 			native,
 		});
