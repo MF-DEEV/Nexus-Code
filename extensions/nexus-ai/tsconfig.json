@@ -15,6 +15,7 @@
 		"src/**/*",
 		"../../src/vscode-dts/vscode.d.ts",
 		"../../src/vscode-dts/vscode.proposed.inlineCompletionsAdditions.d.ts",
-		"../../src/vscode-dts/vscode.proposed.tabInputMultiDiff.d.ts"
+		"../../src/vscode-dts/vscode.proposed.tabInputMultiDiff.d.ts",
+		"../../src/vscode-dts/vscode.proposed.terminalSelection.d.ts"
 	]
 }

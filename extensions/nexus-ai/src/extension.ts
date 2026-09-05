@@ -18,6 +18,8 @@ import { NexusInlineCompletionProvider } from './inlineCompletionProvider';
 import { InlineModelChooser } from './inlineModel';
 import { InlinePromptService } from './inlinePrompt';
 import { InlineStatus } from './inlineStatus';
+import { TerminalWatcher } from './terminalContext';
+import { TerminalPromptService } from './terminalPrompt';
 import { ProjectRules } from './projectRules';
 import { CloudConnections } from './cloudConnections';
 import { filterGraphFromDescription, resolveModel } from './filterCommand';
@@ -65,7 +67,12 @@ export function activate(context: vscode.ExtensionContext): void {
 	// for from the palette.
 	const index = new RepoIndex(context, provider);
 
-	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints, tools, index);
+	// What the reader's own terminals have been doing. Built unconditionally and costs nothing
+	// until a command runs: it holds two event handlers and an empty array, and with no shell
+	// integration active it never fills.
+	const terminals = new TerminalWatcher();
+
+	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints, tools, index, terminals);
 	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode);
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
@@ -80,6 +87,12 @@ export function activate(context: vscode.ExtensionContext): void {
 	// question from the same files, and sharing one would tie a keystroke in the editor to whatever
 	// the panel happens to be doing.
 	const inlinePrompt = new InlinePromptService(provider, () => chatView.chosenModel, new ProjectRules());
+
+	// The box over a terminal, which is the same split again: the box is drawn in core because a
+	// widget over the terminal is core's to draw or nobody's, and this is the half that asks a
+	// model. Its own `ProjectRules` for the same reason the bar in a file has its own - a keystroke
+	// in a terminal should not queue behind whatever the panel is doing.
+	const terminalPrompt = new TerminalPromptService(provider, () => chatView.chosenModel, new ProjectRules(), terminals);
 
 	// Tab completions. A separate model from the panel's, chosen for being able to fill a hole at
 	// all - see `inlineModel.ts` - and asked on every keystroke, which is why nothing below reaches
@@ -125,6 +138,13 @@ export function activate(context: vscode.ExtensionContext): void {
 		}),
 		...library.register(),
 		...inlinePrompt.register(),
+		...terminals.register(),
+		...terminalPrompt.register(),
+		// Asked about the terminal from the palette and from the terminal's own context menu. Both
+		// go through the panel rather than answering on their own: an answer that cannot be
+		// followed up, retried or undone is a worse answer than one in the transcript.
+		vscode.commands.registerCommand('nexusAi.explainTerminal', () => chatView.askAboutTerminal('explain')),
+		vscode.commands.registerCommand('nexusAi.fixTerminal', () => chatView.askAboutTerminal('fix')),
 		// How the editor says a change was accepted or rejected in the file, so the card in the
 		// panel stops offering something that has already been decided. Both of the things that put
 		// a proposal in a file are told, by the proposal's own id: neither knows the other's ids, so

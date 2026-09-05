@@ -19,7 +19,8 @@
   ],
   "enabledApiProposals": [
     "inlineCompletionsAdditions",
-    "tabInputMultiDiff"
+    "tabInputMultiDiff",
+    "terminalSelection"
   ],
   "activationEvents": [
     "onStartupFinished",
@@ -162,6 +163,16 @@
         "command": "nexusAi.changes.session",
         "title": "Changes in This Conversation…",
         "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.explainTerminal",
+        "title": "Explain the Last Terminal Command",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.fixTerminal",
+        "title": "Fix the Last Terminal Error",
+        "category": "Nexus AI"
       }
     ],
     "keybindings": [
@@ -187,6 +198,16 @@
       }
     ],
     "menus": {
+      "terminal/context": [
+        {
+          "command": "nexusAi.fixTerminal",
+          "group": "0_chat@2"
+        },
+        {
+          "command": "nexusAi.explainTerminal",
+          "group": "0_chat@3"
+        }
+      ],
       "commandPalette": [
         {
           "command": "nexusAi.showHistory",
@@ -526,6 +547,30 @@
           "minimum": 0,
           "maximum": 2,
           "description": "How much the model is allowed to improvise when rewriting a selection. Near zero: what is wanted is the change that was asked for, not an interesting one."
+        },
+        "nexusAi.terminalPrompt.model": {
+          "type": "string",
+          "default": "",
+          "description": "The model that writes a command for the box over a terminal. Empty means the one the Nexus AI panel is set to."
+        },
+        "nexusAi.terminalPrompt.maxTokens": {
+          "type": "number",
+          "default": 200,
+          "minimum": 32,
+          "description": "How long an answer the box over a terminal will take. This is one line of shell: given room for a thousand tokens a model writes a tutorial, and only the first line of it can go on a command line anyway."
+        },
+        "nexusAi.terminalPrompt.timeoutMs": {
+          "type": "number",
+          "default": 60000,
+          "minimum": 1000,
+          "description": "How long to wait for a command to be written before giving up."
+        },
+        "nexusAi.terminalPrompt.temperature": {
+          "type": "number",
+          "default": 0.1,
+          "minimum": 0,
+          "maximum": 2,
+          "description": "How much the model is allowed to improvise when writing a shell command. Near zero: what is wanted is the command that does the thing, not an interesting one."
         },
         "nexusAi.index.enabled": {
           "type": "boolean",

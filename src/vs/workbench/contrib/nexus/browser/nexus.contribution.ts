@@ -8,6 +8,7 @@ import './media/inlineEdit.css';
 import './media/inlinePrompt.css';
 import './media/modelLibrary.css';
 import './media/sessionChanges.css';
+import './media/terminalPrompt.css';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { EditorAction, EditorContributionInstantiation, registerEditorAction, registerEditorContribution, ServicesAccessor } from '../../../../editor/browser/editorExtensions.js';
@@ -28,8 +29,11 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { INexusLibraryProgress, INexusLibraryState, NexusModelLibrary } from './modelLibrary.js';
 import { INexusMcpWindowState, NexusMcpWindow } from './mcpWindow.js';
 import { INexusSessionState, NexusSessionChanges } from './sessionChanges.js';
+import { registerTerminalContribution } from '../../terminal/browser/terminalExtensions.js';
+import { NexusTerminalPromptController } from './terminalPrompt.js';
 import './nodeCodeCommands.js';
 import './mcpBridge.js';
+import './terminalPromptActions.js';
 
 class TurnSelectionIntoNodeAction extends EditorAction {
 
@@ -127,6 +131,12 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('nexusAi.inlinePrompt.useCtrlK', "Open the Nexus AI prompt bar with Ctrl+K (Cmd+K on macOS) while the editor has focus. Ctrl+K is also the key every Ctrl+K chord starts with, so while this is on those chords do not fire in the editor. Ctrl+I opens the bar either way."),
+		},
+		'nexusAi.terminalPrompt.useCtrlK': {
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('nexusAi.terminalPrompt.useCtrlK', "Open the Nexus AI command box with Ctrl+K (Cmd+K on macOS) while a terminal has focus. That key is not free: on macOS it is Clear the terminal, and on every platform it is the first key of the Ctrl+K Ctrl+I chord that focuses the hover. While this is on, neither of those fires in a terminal. Screen-reader mode is left alone either way, and Ctrl+I opens the box whatever this is set to."),
 		},
 	},
 });
@@ -294,3 +304,4 @@ registerEditorAction(ToggleNodeAction);
 registerEditorAction(AcceptInlineEditAction);
 registerEditorAction(RejectInlineEditAction);
 registerEditorAction(StartInlinePromptAction);
+registerTerminalContribution(NexusTerminalPromptController.ID, NexusTerminalPromptController, false);

@@ -88,6 +88,9 @@
 		// A prompt and a caret. Agent is the mode that runs things, and it has to be told from the
 		// bolt next to it at 14px in a theme with no colour to help.
 		agent: 'M2.6 3.4l3.2 3.4-3.2 3.4M7.4 10.6h4',
+		// The terminal. The same prompt-and-caret as `agent` would be, so it is drawn inside a frame:
+		// at 14px in a monochrome theme a shape is told from its neighbour by silhouette or not at all.
+		terminal: 'M2 3.2h10v7.6H2zM4.4 6.2l1.5 1.3-1.5 1.3M7.6 8.8h2.4',
 		// The three things this panel can do that a chat box cannot.
 		blueprint: 'M2.2 3.4h4.2v3H2.2zM7.6 7.6h4.2v3H7.6zM4.3 6.4v2.7h3.3',
 		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
@@ -264,17 +267,41 @@
 		return pill;
 	}
 
-	// The whole workspace, standing in a sentence exactly as a file does. It has no path, so nothing
-	// on the file-icon path is asked about it and `promptFiles` steps over it; what it carries is a
-	// single flag on the message.
-	function scopeElement() {
+	/**
+	 * The two things that stand in a sentence exactly as a file does but are not files.
+	 *
+	 * Neither has a path, so nothing on the file-icon path is asked about them and `promptFiles`
+	 * steps over both; what each carries is a single flag on the message. `reads` is what the model
+	 * sees in place of the pill - a phrase and not a name, because "where is X handled in the
+	 * codebase" has to read as a sentence and "codebase" on its own does not.
+	 */
+	const SCOPES = {
+		codebase: {
+			icon: 'search',
+			title: 'Search the whole workspace for passages about this question',
+			detail: 'search the whole workspace',
+			reads: 'the codebase',
+		},
+		terminal: {
+			icon: 'terminal',
+			title: 'Read what has run in the terminal, and what it printed',
+			detail: 'read what has run in the terminal',
+			reads: 'the terminal',
+		},
+	};
+
+	function scopeElement(id) {
+		// A draft saved by a build that knew a scope this one does not is not a reason to throw an
+		// exception into the composer on restore.
+		const scope = SCOPES[id] ? id : 'codebase';
+		const one = SCOPES[scope];
 		const pill = document.createElement('span');
 		pill.className = 'mention mention-scope';
 		pill.contentEditable = 'false';
-		pill.dataset.scope = 'codebase';
-		pill.title = 'Search the whole workspace for passages about this question';
-		pill.append(glyph('search', 'mention-mark'));
-		pill.append(text('mention-name', 'codebase'));
+		pill.dataset.scope = scope;
+		pill.title = one.title;
+		pill.append(glyph(one.icon, 'mention-mark'));
+		pill.append(text('mention-name', scope));
 		return pill;
 	}
 
@@ -295,8 +322,8 @@
 			for (const child of node.childNodes) {
 				if (child.nodeType === 3) {
 					add(child.nodeValue);
-				} else if (child instanceof HTMLElement && child.dataset.scope === 'codebase') {
-					parts.push({ kind: 'scope', scope: 'codebase' });
+				} else if (child instanceof HTMLElement && SCOPES[child.dataset.scope]) {
+					parts.push({ kind: 'scope', scope: child.dataset.scope });
 				} else if (child instanceof HTMLElement && child.classList.contains('mention')) {
 					parts.push({ kind: 'file', path: child.dataset.path, name: child.dataset.name, icon: child.dataset.icon ? JSON.parse(child.dataset.icon) : undefined });
 				} else if (child instanceof HTMLElement) {
@@ -319,14 +346,17 @@
 			if (one.kind === 'file') {
 				return one.name;
 			}
-			// A phrase rather than a name, because that is what it stands for: "where is X handled in
-			// the codebase" has to read as a sentence, and "codebase" on its own does not.
-			return one.kind === 'scope' ? 'the codebase' : one.text;
+			return one.kind === 'scope' ? (SCOPES[one.scope] || SCOPES.codebase).reads : one.text;
 		}).join('');
 	}
 
-	/** Whether the reader asked for the workspace to be searched. */
-	function promptCodebase() {
+	/** Whether the reader put a given pill in the message. */
+	function promptHasScope(scope) {
+		return promptParts().some(one => one.kind === 'scope' && one.scope === scope);
+	}
+
+	/** Whether they put any of them in, which is all `refreshEmpty` needs to know. */
+	function promptHasAnyScope() {
 		return promptParts().some(one => one.kind === 'scope');
 	}
 
@@ -346,7 +376,7 @@
 			if (one.kind === 'file') {
 				prompt.append(mentionElement(one));
 			} else if (one.kind === 'scope') {
-				prompt.append(scopeElement());
+				prompt.append(scopeElement(one.scope));
 			} else {
 				prompt.append(document.createTextNode(one.text));
 			}
@@ -360,7 +390,7 @@
 	}
 
 	function refreshEmpty() {
-		prompt.classList.toggle('is-blank', promptText().trim() === '' && promptFiles().length === 0 && !promptCodebase());
+		prompt.classList.toggle('is-blank', promptText().trim() === '' && promptFiles().length === 0 && !promptHasAnyScope());
 		// The placeholder answers the question the empty box raises, and with a picture attached
 		// that question has changed: "Ask about this file" is wrong advice next to a screenshot,
 		// and it hides the fact that Enter would send perfectly well with no words at all.
@@ -1041,7 +1071,7 @@
 	 * Sends the question. The exchange itself is not drawn here: the extension owns the transcript
 	 * and answers with `begin`, so there is only ever one account of what was asked.
 	 */
-	function ask(text, attachedOverride, filesOverride, codebaseOverride) {
+	function ask(text, attachedOverride, filesOverride, codebaseOverride, terminalOverride) {
 		const trimmed = text.trim();
 		// A screenshot with no words is a real question - "look at this" is the whole of what a
 		// reader means by pasting one - so the pictures count as something to send. The model is
@@ -1055,7 +1085,8 @@
 		}
 		const attached = attachedOverride || attachments.filter(one => !one.off).map(one => one.id);
 		const files = filesOverride || promptFiles();
-		const searching = codebaseOverride !== undefined ? codebaseOverride : promptCodebase();
+		const searching = codebaseOverride !== undefined ? codebaseOverride : promptHasScope('codebase');
+		const reading = terminalOverride !== undefined ? terminalOverride : promptHasScope('terminal');
 		clearPrompt();
 		setWorking(true);
 		say('', false);
@@ -1064,7 +1095,7 @@
 		atBottom = true;
 		document.body.classList.remove('is-adrift');
 		save();
-		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files, codebase: searching });
+		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files, codebase: searching, terminal: reading });
 	}
 
 	/**
@@ -1569,15 +1600,15 @@
 		fileAsk = setTimeout(() => vscode.postMessage({ type: 'findFiles', query: here.query }), 90);
 	}
 
-	// The workspace itself, offered in the same list as the files, because that is where somebody
-	// typing `@` is already looking. First, since it is one row against a hundred and is the only one
-	// that is not a file.
-	function withCodebase(files, query) {
+	// The two that are not files, offered in the same list as the files, because that is where
+	// somebody typing `@` is already looking. First, since they are two rows against a hundred and
+	// are the only ones that are not files.
+	function withScopes(files, query) {
 		const asked = (query || '').toLowerCase();
-		if (asked && !'codebase'.startsWith(asked)) {
-			return files;
-		}
-		return [{ scope: 'codebase', name: 'codebase', path: 'search the whole workspace' }, ...files];
+		const rows = Object.keys(SCOPES)
+			.filter(scope => !asked || scope.startsWith(asked))
+			.map(scope => ({ scope, name: scope, path: SCOPES[scope].detail }));
+		return [...rows, ...files];
 	}
 
 	function drawFiles() {
@@ -1592,7 +1623,7 @@
 			button.setAttribute('role', 'option');
 			button.setAttribute('aria-selected', String(at === fileChoice));
 			button.append(
-				one.scope ? glyph('search', 'file-mark') : kindMark(one.name, one.icon),
+				one.scope ? glyph((SCOPES[one.scope] || SCOPES.codebase).icon, 'file-mark') : kindMark(one.name, one.icon),
 				text('file-name', one.name),
 				text('file-path', one.path));
 			button.addEventListener('click', () => chooseFile(at));
@@ -1615,7 +1646,7 @@
 		eatBeforeCaret(fileQuery.length);
 		// A pill is drawn, not written: `insertAtCaret` puts *text* in, so handing it an element
 		// stringifies it and the sentence ends up saying `[object HTMLSpanElement]`.
-		insertDrawnAtCaret(one.scope ? scopeElement() : mentionElement(one));
+		insertDrawnAtCaret(one.scope ? scopeElement(one.scope) : mentionElement(one));
 		insertAtCaret(' ');
 		closeFiles();
 		prompt.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2529,7 +2560,7 @@
 				// The query is carried back so a slow answer for an older prefix cannot draw itself
 				// over a newer one, and so a list that arrived after the @ was deleted is dropped.
 				if (fileQuery && message.query === fileQuery.query) {
-					fileMatches = withCodebase(message.files || [], message.query);
+					fileMatches = withScopes(message.files || [], message.query);
 					drawFiles();
 				}
 				break;

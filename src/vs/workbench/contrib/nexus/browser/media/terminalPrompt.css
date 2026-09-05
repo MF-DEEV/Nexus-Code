@@ -1,0 +1,192 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* NEXUS PATCH: the prompt box over a terminal. */
+
+/*
+ * At the bottom, over the prompt, which is where the command it is about will land - the same
+ * place upstream's own terminal chat puts its widget. `right` as well as `left` so the box follows
+ * the pane's width instead of being sized by whatever the model wrote into it.
+ */
+.monaco-workbench .nexus-terminal-prompt {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 100;
+	padding: 4px 8px 6px 8px;
+}
+
+.monaco-workbench .nexus-terminal-prompt-body {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 5px 8px 4px 8px;
+	border: 1px solid var(--vscode-widget-border, transparent);
+	border-radius: 5px;
+	background: var(--vscode-editorWidget-background);
+	color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+}
+
+.monaco-workbench .nexus-terminal-prompt-body:focus-within {
+	border-color: var(--vscode-focusBorder);
+}
+
+.monaco-workbench .nexus-terminal-prompt-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+}
+
+.monaco-workbench .nexus-terminal-prompt-icon {
+	flex: 0 0 auto;
+	margin-top: 2px;
+	color: var(--vscode-textLink-foreground, var(--vscode-foreground));
+	font-size: 14px;
+}
+
+.monaco-workbench .nexus-terminal-prompt-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	resize: none;
+	overflow-y: auto;
+	border: none;
+	outline: none;
+	padding: 1px 0;
+	background: transparent;
+	color: var(--vscode-input-foreground, var(--vscode-foreground));
+	/* A textarea does not inherit the workbench font on its own, and there is nothing out here to
+	name: --vscode-font-family belongs to a webview, not to the workbench. */
+	font: inherit;
+	line-height: 18px;
+}
+
+.monaco-workbench .nexus-terminal-prompt-input::placeholder {
+	color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground));
+}
+
+.monaco-workbench .nexus-terminal-prompt-input:read-only {
+	opacity: 0.7;
+}
+
+.monaco-workbench .nexus-terminal-prompt-model {
+	flex: 0 1 auto;
+	max-width: 40%;
+	margin-top: 2px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 11px;
+	opacity: 0.7;
+}
+
+/*
+ * The command itself, in the terminal's own font - it is a shell command being read before it is
+ * put on a command line, and reading it in a proportional font is how a doubled space or an `l`
+ * that is a `1` gets past somebody. It wraps rather than scrolling: a command with its tail off
+ * the right-hand edge is one nobody checked before pressing Enter.
+ */
+.monaco-workbench .nexus-terminal-prompt-command {
+	margin: 3px 0 2px 20px;
+	padding: 4px 6px;
+	border-radius: 3px;
+	background: var(--vscode-textCodeBlock-background);
+	color: var(--vscode-foreground);
+	font-family: var(--monaco-monospace-font);
+	font-size: 12px;
+	line-height: 17px;
+	white-space: pre-wrap;
+	word-break: break-all;
+	max-height: 96px;
+	overflow-y: auto;
+}
+
+.monaco-workbench .nexus-terminal-prompt-foot {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	/* The icon's width plus its gap, so the line under the box starts where the text does. */
+	padding-left: 20px;
+	font-size: 11px;
+	min-height: 18px;
+}
+
+.monaco-workbench .nexus-terminal-prompt-status {
+	flex: 1 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	opacity: 0.8;
+}
+
+.monaco-workbench .nexus-terminal-prompt-status.is-problem {
+	color: var(--vscode-errorForeground);
+	opacity: 1;
+}
+
+.monaco-workbench .nexus-terminal-prompt-keys {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: auto;
+}
+
+.monaco-workbench .nexus-terminal-prompt-hint {
+	opacity: 0.6;
+	white-space: nowrap;
+}
+
+.monaco-workbench .nexus-terminal-prompt-button {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	padding: 1px 8px;
+	border: none;
+	border-radius: 3px;
+	cursor: pointer;
+	font-size: 11px;
+	background: transparent;
+	color: var(--vscode-foreground);
+}
+
+.monaco-workbench .nexus-terminal-prompt-button:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.monaco-workbench .nexus-terminal-prompt-button.is-primary {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+
+.monaco-workbench .nexus-terminal-prompt-button.is-primary:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.monaco-workbench .nexus-terminal-prompt-key {
+	opacity: 0.7;
+	font-size: 10px;
+}
+
+/* Said once, when the command lands. Never drawn. */
+.monaco-workbench .nexus-terminal-prompt-announcer {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/* The workbench's own setting cannot be read from here as a media query, so both are honoured. */
+@media (prefers-reduced-motion: reduce) {
+	.monaco-workbench .nexus-terminal-prompt-icon.codicon-modifier-spin::before {
+		animation: none;
+	}
+}
+
+.monaco-workbench.monaco-reduce-motion .nexus-terminal-prompt-icon.codicon-modifier-spin::before {
+	animation: none;
+}

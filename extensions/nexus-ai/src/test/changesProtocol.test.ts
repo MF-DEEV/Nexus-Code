@@ -297,7 +297,10 @@ suite('Nexus AI - what the review leans on upstream', () => {
 		assert.deepStrictEqual({
 			menus: Object.keys(JSON.parse(manifest).contributes.menus).sort(),
 			perFile: /nexusAi\.changes\.(keep|undo)File/.test(manifest),
-		}, { menus: ['commandPalette', 'view/title'], perFile: false });
+			// Listed exhaustively on purpose, so that a menu added anywhere has to be looked at here.
+			// `terminal/context` is the two questions about a command that failed, which answer in the
+			// panel and touch nothing in the review.
+		}, { menus: ['commandPalette', 'terminal/context', 'view/title'], perFile: false });
 	});
 
 	// The headline of the whole review surface, and it is not ours: reverting one hunk from the
