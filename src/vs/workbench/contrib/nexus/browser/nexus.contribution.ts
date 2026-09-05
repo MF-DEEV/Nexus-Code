@@ -6,6 +6,7 @@
 import './media/nodeCode.css';
 import './media/inlineEdit.css';
 import './media/modelLibrary.css';
+import './media/sessionChanges.css';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { EditorAction, EditorContributionInstantiation, registerEditorAction, registerEditorContribution, ServicesAccessor } from '../../../../editor/browser/editorExtensions.js';
@@ -21,7 +22,10 @@ import { Range } from '../../../../editor/common/core/range.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INexusLibraryProgress, INexusLibraryState, NexusModelLibrary } from './modelLibrary.js';
+import { INexusMcpWindowState, NexusMcpWindow } from './mcpWindow.js';
+import { INexusSessionState, NexusSessionChanges } from './sessionChanges.js';
 import './nodeCodeCommands.js';
+import './mcpBridge.js';
 
 class TurnSelectionIntoNodeAction extends EditorAction {
 
@@ -96,7 +100,7 @@ class RejectInlineEditAction extends EditorAction {
  * How the extension asks for one. The range is worked out there, against the document as it is at
  * that moment, so nothing here has to search for anything.
  */
-CommandsRegistry.registerCommand('nexus.inlineEdit.propose', async (accessor, resource: string, range: [number, number, number, number], replacement: string) => {
+CommandsRegistry.registerCommand('nexus.inlineEdit.propose', async (accessor, resource: string, range: [number, number, number, number], replacement: string, id?: string) => {
 	const editorService = accessor.get(ICodeEditorService);
 	const uri = URI.parse(resource);
 	const editor = editorService.listCodeEditors().find(one => one.getModel()?.uri.toString() === uri.toString());
@@ -104,7 +108,7 @@ CommandsRegistry.registerCommand('nexus.inlineEdit.propose', async (accessor, re
 	if (!controller) {
 		return false;
 	}
-	controller.propose(new Range(range[0], range[1], range[2], range[3]), replacement);
+	controller.propose(new Range(range[0], range[1], range[2], range[3]), replacement, id);
 	return true;
 });
 
@@ -152,6 +156,45 @@ CommandsRegistry.registerCommand('nexus.modelLibrary.progress', (accessor, progr
 	if (modelLibrary?.isOpen) {
 		modelLibrary.progress(progress);
 	}
+});
+
+let mcpWindow: NexusMcpWindow | undefined;
+
+CommandsRegistry.registerCommand('nexus.mcpServers.open', async accessor => {
+	mcpWindow ??= accessor.get(IInstantiationService).createInstance(NexusMcpWindow);
+	await mcpWindow.show();
+	return true;
+});
+
+CommandsRegistry.registerCommand('nexus.mcpServers.update', (accessor, state: INexusMcpWindowState) => {
+	if (mcpWindow?.isOpen) {
+		mcpWindow.update(state);
+	}
+});
+
+CommandsRegistry.registerCommand('nexus.mcpServers.close', () => {
+	mcpWindow?.hide();
+});
+
+let sessionChanges: NexusSessionChanges | undefined;
+
+function sessionFor(accessor: ServicesAccessor): NexusSessionChanges {
+	sessionChanges ??= accessor.get(IInstantiationService).createInstance(NexusSessionChanges);
+	return sessionChanges;
+}
+
+CommandsRegistry.registerCommand('nexus.sessionChanges.open', async accessor => {
+	await sessionFor(accessor).show();
+});
+
+CommandsRegistry.registerCommand('nexus.sessionChanges.update', (accessor, state: INexusSessionState) => {
+	if (sessionChanges?.isOpen) {
+		sessionChanges.update(state);
+	}
+});
+
+CommandsRegistry.registerCommand('nexus.sessionChanges.close', () => {
+	sessionChanges?.hide();
 });
 
 registerEditorContribution(NodeCodeController.ID, NodeCodeController, EditorContributionInstantiation.AfterFirstRender);

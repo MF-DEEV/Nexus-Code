@@ -605,3 +605,150 @@
 .hc-light .nexus-library-tabs {
 	border-bottom-color: var(--vscode-contrastBorder);
 }
+
+/* --- the MCP window ---------------------------------------------------------------------------
+ *
+ * The same shell as the model library, so a reader who has opened one has opened both. What differs
+ * is what a row is: a server here is a card that can be started and stopped, not a thing to install,
+ * and its tools are a list under it with a switch each.
+ */
+
+/* A column, not the library's card grid: a server is a row that opens into its tools, and a tool
+description has to be readable as prose rather than squeezed into a 330px card. */
+.nexus-mcp-list {
+	display: block;
+	padding: 12px 18px 8px;
+}
+
+.nexus-mcp-empty {
+	padding: 24px 8px;
+	max-width: 60ch;
+	color: var(--vscode-descriptionForeground);
+}
+
+.nexus-mcp-card {
+	margin-bottom: 10px;
+	padding: 10px 12px;
+	background-color: var(--vscode-editor-background);
+	border: 1px solid var(--vscode-editorWidget-border, transparent);
+	border-radius: 8px;
+}
+
+.nexus-mcp-card.is-running {
+	border-color: var(--vscode-charts-green, var(--vscode-editorWidget-border));
+}
+
+.nexus-mcp-card.is-error {
+	border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-editorWidget-border));
+}
+
+.nexus-mcp-head {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.nexus-mcp-name {
+	font-weight: 600;
+}
+
+.nexus-mcp-state {
+	margin-right: auto;
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.9em;
+}
+
+.nexus-mcp-action {
+	padding: 2px 8px;
+	color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+	background-color: var(--vscode-button-secondaryBackground, transparent);
+	border: 1px solid var(--vscode-editorWidget-border, transparent);
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+.nexus-mcp-action:hover {
+	background-color: var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground));
+}
+
+.nexus-mcp-error {
+	margin-top: 6px;
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+	font-size: 0.9em;
+}
+
+.nexus-mcp-origin {
+	margin-top: 4px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.85em;
+	overflow-wrap: anywhere;
+}
+
+.nexus-mcp-toggle {
+	margin-top: 8px;
+	padding: 0;
+	color: var(--vscode-textLink-foreground);
+	background: none;
+	border: none;
+	cursor: pointer;
+}
+
+.nexus-mcp-tools {
+	margin-top: 8px;
+	border-top: 1px solid var(--vscode-editorWidget-border, transparent);
+}
+
+.nexus-mcp-tool {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 8px 0 0;
+}
+
+.nexus-mcp-check {
+	padding: 0;
+	color: var(--vscode-foreground);
+	background: none;
+	border: none;
+	cursor: pointer;
+}
+
+.nexus-mcp-tool-main {
+	min-width: 0;
+}
+
+.nexus-mcp-tool-name {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	font-family: var(--vscode-editor-font-family);
+}
+
+.nexus-mcp-mark {
+	padding: 0 5px;
+	color: var(--vscode-descriptionForeground);
+	border: 1px solid var(--vscode-editorWidget-border, transparent);
+	border-radius: 3px;
+	font-family: var(--vscode-font-family);
+	font-size: 0.8em;
+}
+
+/* In full, and wrapping. This is the text the model is given, and the one place an instruction
+could be hidden - so it is read as written rather than trimmed to a line. */
+.nexus-mcp-tool-said {
+	margin-top: 2px;
+	max-width: 90ch;
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.9em;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.nexus-mcp-meter {
+	margin-left: auto;
+	padding-right: 12px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.9em;
+}

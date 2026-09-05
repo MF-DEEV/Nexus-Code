@@ -284,7 +284,12 @@ export type Delta =
  */
 export function deltaFrom(previous: readonly Block[], next: readonly Block[]): Delta | undefined {
 	const change = changedFrom(previous, next);
-	if (change.blocks.length === 0) {
+	// Nothing new to draw is not the same as nothing to do: an answer that *shrank* to a prefix of
+	// itself has blocks on screen that are no longer in it, and there is no other message that takes
+	// them off. Measured against a live model: `qwen2.5-coder:7b` wrote a tool call as ordinary text,
+	// the rescue scanner took it out of the answer, and the raw JSON stayed on screen under the card
+	// describing the same call - because a delta of no blocks was read as no change at all.
+	if (change.blocks.length === 0 && previous.length === next.length) {
 		return undefined;
 	}
 	const last = next.length - 1;

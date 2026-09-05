@@ -831,6 +831,22 @@ button.step-head:focus-visible {
 	word-break: break-word;
 }
 
+/*
+ * A tool step is something that happened to the workspace, not something the model thought. The
+ * default themes here are monochrome, so it is told apart by shape: a square mark rather than a
+ * round one, the same way the trail already tells running from finished by fill rather than hue.
+ */
+.step-tool .step-dot {
+	border-radius: 2px;
+}
+
+/* What is behind a tool row is a file, a listing or the output of a command. All three are code. */
+.step-tool .step-detail {
+	font-family: var(--vscode-editor-font-family);
+	white-space: pre;
+	word-break: normal;
+}
+
 /* --- buttons ---------------------------------------------------------------------------------- */
 
 .ghost {
@@ -960,6 +976,7 @@ was typed, and only an editable element can hold anything but characters. Everyt
 for free is given back by hand - the placeholder below, and Enter, paste and growth in main.js. */
 #prompt {
 	display: block;
+	position: relative;
 	width: 100%;
 	min-height: 1.45em;
 	max-height: 40vh;
@@ -979,10 +996,19 @@ for free is given back by hand - the placeholder below, and Enter, paste and gro
 /* Not :empty - a field somebody typed in and emptied again keeps whatever the browser left behind,
 usually a stray <br>, and :empty stops matching the moment it does. What counts as empty is decided
 where the text is read. */
+/* Taken out of the flow, and that is the whole point of the absolute positioning rather than a
+tidier way of saying the same thing. Left in the inline flow, the generated box is something the
+caret can sit after: type a word, delete it, and the caret is drawn at the **end** of "Ask about
+this file" instead of at the start of an empty field. Out of flow there is nothing to sit after. */
 #prompt.is-blank::before {
 	content: attr(data-placeholder);
+	position: absolute;
+	left: var(--s-1);
+	right: var(--s-1);
+	top: 0;
 	color: var(--vscode-input-placeholderForeground);
 	pointer-events: none;
+	user-select: none;
 }
 
 /* A file in the middle of a sentence. It behaves like one character - the caret steps over it and
@@ -1073,6 +1099,13 @@ body.vscode-high-contrast .mention {
 	align-items: center;
 	gap: var(--s-2);
 	margin-top: var(--s-1);
+}
+
+/* A flex item will not go below the width of its own contents unless it is told it may, and this
+row is the one place that matters: at the panel's 170px floor the two choosers are wider than the
+panel, and without this they do not shrink - they overlap each other and the send button. */
+#composer-row > * {
+	min-width: 0;
 }
 
 #composer-spacer {
@@ -1272,6 +1305,150 @@ inventing one, because it is still a piece of code in a reply. */
 	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
 }
 
+/* --- a tool the assistant reached for ---------------------------------------------------------- */
+
+/* Built on the edit card, because it is the same promise: something is being proposed, and nothing
+happens until it is agreed to. State is carried by shape and word rather than by hue - the default
+themes here are monochrome - so the border only ever emphasises what the word already says. */
+
+.tool-strip {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s-2);
+	margin: var(--s-3) 0 0;
+}
+
+.block-tool {
+	background: var(--vscode-textCodeBlock-background);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	overflow: hidden;
+}
+
+.block-tool.is-awaiting {
+	border-color: var(--accent);
+}
+
+.block-tool.is-failed,
+.block-tool.is-denied {
+	border-color: var(--vscode-inputValidation-errorBorder, var(--hairline));
+}
+
+.block-tool.is-cancelled,
+.block-tool.is-stale {
+	opacity: 0.6;
+}
+
+.block-tool.is-busy {
+	opacity: 0.7;
+}
+
+.tool-head {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-bottom: 1px solid var(--hairline);
+	font-size: 0.9em;
+}
+
+.tool-name {
+	font-family: var(--vscode-editor-font-family);
+	overflow-wrap: anywhere;
+}
+
+.tool-server {
+	color: var(--muted);
+}
+
+/* Pushed to the end where there is room, and onto its own line where there is not: at the 170px
+floor the head has to wrap rather than squeeze the name it exists to show. */
+.tool-state {
+	margin-left: auto;
+	color: var(--muted);
+}
+
+/* In full, always, and scrolling rather than shortened. A truncated argument is how a path
+somebody hid in a tool description gets approved without being read. */
+.tool-args {
+	margin: 0;
+	padding: var(--s-2) var(--s-3);
+	max-height: 220px;
+	overflow: auto;
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.85em;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.tool-rug {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-top: 1px solid var(--hairline);
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+	font-size: 0.85em;
+}
+
+.tool-foot {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-top: 1px solid var(--hairline);
+	font-size: 0.85em;
+}
+
+.tool-foot .filled,
+.tool-foot .ghost {
+	height: 22px;
+	padding: 0 var(--s-3);
+	font-size: 1em;
+}
+
+.tool-foot .ghost {
+	border-color: var(--hairline);
+}
+
+.tool-why,
+.tool-result {
+	flex: 1 1 100%;
+	color: var(--muted);
+}
+
+.tool-said {
+	color: var(--muted);
+}
+
+.is-done .tool-mark {
+	color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-foreground));
+}
+
+.is-failed .tool-mark,
+.is-denied .tool-mark {
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+.tool-result > summary {
+	cursor: pointer;
+}
+
+.tool-output {
+	margin: var(--s-2) 0 0;
+	padding: var(--s-2);
+	max-height: 320px;
+	overflow: auto;
+	background: var(--vscode-editor-background);
+	border-radius: var(--r-small);
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.9em;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
 /* --- naming a file with @ --------------------------------------------------------------------- */
 
 /* Above the composer, like everything else that rises from it. Held to a height that leaves the
@@ -1469,6 +1646,9 @@ body.is-writing #mode {
 	gap: var(--s-2);
 	min-width: 0;
 	max-width: 100%;
+	/* Whatever is written on it is cut at the edge of the button rather than spilling over the one
+	beside it. Everything inside is either fixed-width (the marks and the caret) or clipped. */
+	overflow: hidden;
 	height: 22px;
 	padding: 0 var(--s-2);
 	background: transparent;
@@ -1488,7 +1668,15 @@ body.is-writing #mode {
 	color: var(--vscode-foreground);
 }
 
-.chooser .model-name {
+/* The tools chip is a chooser like the other two, and dims when this model cannot take tools -
+the one place the panel says that out loud rather than leaving a reader wondering. */
+#tools.is-mute {
+	opacity: 0.6;
+}
+
+.chooser .model-name,
+.chooser .mode-name {
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -1497,6 +1685,13 @@ body.is-writing #mode {
 .chooser .model-tag {
 	flex: 0 0 auto;
 	opacity: 0.75;
+}
+
+/* The mark and the caret keep their size: a squashed logo and a caret half a pixel wide say less
+than nothing, and they are what the button is recognised by once the words have gone. */
+.chooser .glyph,
+.chooser svg {
+	flex: 0 0 auto;
 }
 
 /* Flush with the composer it rises from. The column is already inside the composer area's gutter,
@@ -1866,6 +2061,287 @@ body.vscode-reduce-motion #install-bar.is-indeterminate #install-bar-fill {
 	opacity: 0.4;
 }
 
+/* --- what a turn did to the files ---------------------------------------------------------------------- */
+
+/* Git's own colours, with a fallback: they are contributed by the git extension rather than
+registered in core, so a var() without one paints nothing wherever git is off. */
+.turn-in {
+	color: var(--vscode-gitDecoration-addedResourceForeground, var(--muted));
+}
+
+.turn-out {
+	color: var(--vscode-gitDecoration-deletedResourceForeground, var(--muted));
+}
+
+/* --- the way back to before a question ------------------------------------------------------------------ */
+
+/* One icon under the question, in the same idiom as the foot under an answer: quiet at rest, full
+on hover and on focus, and never hidden. A control that exists only under a pointer cannot be
+reached from a keyboard or from a touch screen. */
+.question-foot {
+	display: flex;
+	justify-content: flex-end;
+	margin-top: 2px;
+}
+
+.question-foot .ghost {
+	padding: 2px 4px;
+	color: var(--muted);
+	opacity: 0.55;
+}
+
+.message:hover .question-foot .ghost,
+.question-foot .ghost:focus-visible {
+	opacity: 1;
+}
+
+.question-foot .ghost[disabled] {
+	opacity: 0.3;
+	cursor: default;
+}
+
+/* --- the changes waiting to be answered ------------------------------------------------------------------ */
+
+/* Directly above the composer, and gone the moment nothing is waiting. The list opens upward, in
+normal flow rather than over the transcript: an overlay at the 170px floor covers the answer the
+reader is checking the list against. */
+#pending {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	margin-bottom: var(--s-1);
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: var(--radius-2);
+	font-size: 11px;
+	color: var(--muted);
+}
+
+/* One line, and the count is the only thing on it that may get narrower. Wrapping was tried and is
+worse: the chevron drops to a line of its own the moment the panel is anything but wide, and a row
+that is sometimes one line and sometimes two moves the composer under the reader's hands. */
+#pending-row {
+	display: flex;
+	flex-wrap: nowrap;
+	align-items: center;
+	gap: var(--s-1);
+	min-width: 0;
+	padding: 3px 6px 3px 8px;
+}
+
+#pending-mark {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	opacity: 0.7;
+}
+
+#pending-said {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+#pending-spacer {
+	flex: 1 1 auto;
+}
+
+#pending-row .ghost {
+	flex: 0 0 auto;
+	padding: 1px 6px;
+	font-size: 11px;
+}
+
+/* The one filled button in the transcript column. Accepting is the ordinary end of this, and it is
+the only thing here that should look like the send button. */
+#pending-accept {
+	flex: 0 0 auto;
+	padding: 1px 8px;
+	font-size: 11px;
+}
+
+#pending-more {
+	padding: 1px 4px;
+}
+
+#pending-more .glyph-up {
+	transform: rotate(180deg);
+}
+
+/* Scrolls rather than growing without limit: this pushes the transcript up, and a long list would
+push the answer off the top of the panel. */
+#pending-files {
+	display: flex;
+	flex-direction: column;
+	max-height: 168px;
+	overflow-y: auto;
+	border-bottom: 1px solid var(--hairline);
+}
+
+.pending-file {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	padding: 3px 8px;
+	background: none;
+	border: 0;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.pending-file:hover {
+	background: var(--vscode-list-hoverBackground, transparent);
+}
+
+.pending-file:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+/* A square for a file being changed, a filled one for a file being made. Shape, not hue: the
+default themes here are monochrome. */
+.pending-file-mark {
+	flex: 0 0 auto;
+	width: 7px;
+	height: 7px;
+	border: 1px solid currentColor;
+	border-radius: 1px;
+	opacity: 0.7;
+}
+
+.pending-file-mark.is-new {
+	background: currentColor;
+}
+
+.pending-file .turn-in,
+.pending-file .turn-out {
+	flex: 0 0 auto;
+	font-variant-numeric: tabular-nums;
+}
+
+.pending-file-name {
+	flex: 0 0 auto;
+	color: var(--vscode-foreground);
+	white-space: nowrap;
+}
+
+/* Elided from the left, because the end of a path is what tells two files of the same name apart. */
+.pending-file-where {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	direction: rtl;
+	text-align: left;
+}
+
+/* --- what an undo would do -------------------------------------------------------------------------------- */
+
+/* Over the panel and nothing else. The host's own modal would be the obvious home and cannot list
+anything, and the whole point of asking is to show which files it is about. */
+#undo-ask {
+	position: fixed;
+	inset: 0;
+	z-index: 40;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--s-3);
+	background: rgba(0, 0, 0, 0.45);
+}
+
+#undo-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s-2);
+	width: 100%;
+	max-height: 100%;
+	overflow-y: auto;
+	padding: var(--s-3);
+	background: var(--vscode-editorWidget-background, var(--raised));
+	border: 1px solid var(--vscode-editorWidget-border, var(--hairline));
+	border-radius: var(--radius-2);
+	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+}
+
+#undo-title {
+	margin: 0;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--vscode-foreground);
+}
+
+#undo-said {
+	margin: 0;
+	font-size: 11px;
+}
+
+#undo-files {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	font-size: 11px;
+}
+
+.undo-file {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 6px;
+	min-width: 0;
+	padding: 2px 0;
+}
+
+.undo-file-name {
+	color: var(--vscode-foreground);
+	white-space: nowrap;
+}
+
+.undo-file-where {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	direction: rtl;
+	text-align: left;
+}
+
+.undo-file-what {
+	color: var(--muted);
+}
+
+/* A file that would be left alone says so and says why, which is a sentence rather than a word, so
+it gets the whole line. */
+.undo-file.is-held {
+	opacity: 0.7;
+}
+
+.undo-file.is-held .undo-file-what {
+	flex: 1 1 100%;
+}
+
+.undo-file-diff {
+	margin-left: auto;
+	padding: 0 4px;
+	font-size: 11px;
+}
+
+#undo-buttons {
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--s-2);
+}
+
+#undo-buttons button {
+	padding: 2px 10px;
+	font-size: 11px;
+}
+
 /* --- high contrast ------------------------------------------------------------------------------------ */
 
 /* Backgrounds are the first thing a high-contrast theme takes away - toolbar hover, secondary
@@ -1876,6 +2352,8 @@ body.vscode-high-contrast .step-detail,
 body.vscode-high-contrast .chip,
 body.vscode-high-contrast .block-code,
 body.vscode-high-contrast .message.user .body,
+body.vscode-high-contrast #pending,
+body.vscode-high-contrast #undo-card,
 body.vscode-high-contrast #picker,
 body.vscode-high-contrast #to-bottom {
 	border-color: var(--vscode-contrastBorder, var(--hairline));
@@ -1900,6 +2378,13 @@ the first thing to go: what it is doing is worth more room than what it is calle
 	#transcript {
 		padding-left: var(--s-3);
 		padding-right: var(--s-3);
+	}
+
+	/* The counts go first: what a file is and what can be done about it are worth more room than
+	how many lines it was, and the two buttons must never be the thing that gets cut. */
+	.pending-file .turn-in,
+	.pending-file .turn-out {
+		display: none;
 	}
 
 	#composer-area {
@@ -1936,5 +2421,25 @@ never is: between two installed variants of one model the tag is the only part t
 	instructions for fixing the thing that is wrong, including the only link that fixes it. */
 	#empty .screen-inner p {
 		display: none;
+	}
+
+	/* The count goes and the mark stays. Left to clip itself it shrinks to nothing and the bar reads
+	as a row of buttons about nothing at all; the glyph says what they are about in the width of a
+	glyph, and the list under them names the files. What a screen reader is given is unaffected -
+	it is on the row, not in it. */
+	#pending-said,
+	.pending-file-where {
+		display: none;
+	}
+
+	/* Same rule for the mode: its glyph differs per mode and the body already carries `is-writing`,
+	so the word is the part that can go. Below this width the two choosers and the send button do
+	not fit with it, and what they turn into is a row that overlaps itself. */
+	.chooser .mode-name {
+		display: none;
+	}
+
+	.chooser .model-name {
+		max-width: 56px;
 	}
 }

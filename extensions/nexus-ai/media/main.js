@@ -29,6 +29,7 @@
 	const sendButton = $('send');
 	const stopButton = $('stop');
 	const modelButton = $('model');
+	const toolsButton = $('tools');
 	const modeButton = $('mode');
 	const modesPanel = $('modes');
 	const modesList = $('modes-list');
@@ -66,6 +67,8 @@
 		// The whole workspace, searched: a magnifier, which is the one shape nobody mistakes.
 		search: 'M6.2 2.4a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zM9.1 9.1l2.7 2.7',
 		down: 'M7 3v8M3.6 7.6L7 11l3.4-3.4',
+		// An arrow turning back on itself: the files as they were before this was asked.
+		undo: 'M5.2 3.2L2.2 6.2l3 3M2.2 6.2h5.4a3 3 0 0 1 0 6H5.4',
 		// One per purpose, because a monochrome theme cannot tell them apart by colour.
 		code: 'M5 3.5L2 7l3 3.5M9 3.5L12 7l-3 3.5',
 		reasoning: 'M7 1.8a3.4 3.4 0 0 0-3 5v1.6h6V6.8a3.4 3.4 0 0 0-3-5zM5.4 10.6h3.2M6 12.2h2',
@@ -78,11 +81,17 @@
 		edit: 'M9.3 2.4l2.3 2.3-6.4 6.4-2.9.6.6-2.9zM8.2 3.5l2.3 2.3',
 		auto: 'M7.9 1.9L3.5 7.6h3.1L6.1 12.1l4.4-5.9H7.4z',
 		plan: 'M5.6 3.6h6.2M5.6 7h6.2M5.6 10.4h6.2M2.2 3.4l.9.9 1.4-1.6M2.2 6.8l.9.9 1.4-1.6M2.2 10.2l.9.9 1.4-1.6',
+		// A prompt and a caret. Agent is the mode that runs things, and it has to be told from the
+		// bolt next to it at 14px in a theme with no colour to help.
+		agent: 'M2.6 3.4l3.2 3.4-3.2 3.4M7.4 10.6h4',
 		// The three things this panel can do that a chat box cannot.
 		blueprint: 'M2.2 3.4h4.2v3H2.2zM7.6 7.6h4.2v3H7.6zM4.3 6.4v2.7h3.3',
 		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
 		bug: 'M4.6 5.4a2.4 2.4 0 0 1 4.8 0v2.8a2.4 2.4 0 0 1-4.8 0zM4.6 6.6H2.4M9.4 6.6h2.2M4.6 8.8H2.6M9.4 8.8h2M5.4 4.4L4.4 3.2M8.6 4.4l1-1.2',
 		file: 'M3.4 1.9h4.3l3 3v7.2H3.4zM7.6 1.9v3.1h3',
+		// A tool the assistant reached for. A plug rather than a spanner: what this means is that
+		// something outside the editor was asked, not that something was repaired.
+		tools: 'M5.2 2.2v3.1M8.8 2.2v3.1M3.6 5.3h6.8v2.1a3.4 3.4 0 0 1-3.4 3.4 3.4 3.4 0 0 1-3.4-3.4zM7 10.8v1.4',
 	};
 
 	/** Shapes that mean the thing itself are filled, as in the Blueprint's entry and throw glyphs. */
@@ -462,6 +471,121 @@
 		return card;
 	}
 
+	/**
+	 * One tool call, from the question to the answer.
+	 *
+	 * The arguments are shown in full and never behind a disclosure while the decision is pending.
+	 * That is the whole point of the card: the protocol says a client should show a tool's inputs
+	 * before it runs, and a truncated argument is exactly how a path somebody slipped into a
+	 * description gets approved. Long ones scroll; they are not shortened.
+	 */
+	function toolCard(call) {
+		const card = document.createElement('div');
+		card.className = `block-tool is-${call.state}`;
+		card.dataset.call = call.id;
+
+		const head = document.createElement('div');
+		head.className = 'tool-head';
+		head.append(glyph('tools'), text('tool-name', call.tool || call.name));
+		if (call.serverName) {
+			head.append(text('tool-server', call.serverName));
+		}
+		head.append(text('tool-state', toolWord(call.state)));
+		card.append(head);
+
+		if (call.state === 'awaiting' || call.state === 'running') {
+			const args = document.createElement('pre');
+			args.className = 'tool-args';
+			args.textContent = call.inputText || '{}';
+			card.append(args);
+		}
+
+		if (call.rug) {
+			const band = document.createElement('div');
+			band.className = 'tool-rug';
+			band.append(glyph('close'), document.createTextNode(`This tool is not what you allowed: ${call.rug}`));
+			card.append(band);
+		}
+
+		card.append(toolFoot(call));
+		return card;
+	}
+
+	function toolWord(state) {
+		return {
+			awaiting: 'waiting for you',
+			running: 'running',
+			done: 'answered',
+			failed: 'failed',
+			denied: 'not allowed',
+			cancelled: 'stopped',
+			stale: 'out of date',
+		}[state] || state;
+	}
+
+	/** What is left to decide about this call, or what came of it. */
+	function toolFoot(call) {
+		const foot = document.createElement('div');
+		foot.className = 'tool-foot';
+
+		if (call.state === 'awaiting') {
+			const allow = document.createElement('button');
+			allow.className = 'filled';
+			allow.type = 'button';
+			allow.textContent = 'Allow';
+			allow.dataset.tool = 'allow';
+			const always = document.createElement('button');
+			always.className = 'ghost';
+			always.type = 'button';
+			always.textContent = 'Always allow';
+			always.dataset.tool = 'always';
+			const deny = document.createElement('button');
+			deny.className = 'ghost';
+			deny.type = 'button';
+			deny.textContent = 'Deny';
+			deny.dataset.tool = 'deny';
+			foot.append(allow, always, deny);
+			if (call.because) {
+				foot.append(text('tool-why', call.because));
+			}
+			return foot;
+		}
+
+		if (call.state === 'running') {
+			foot.append(text('tool-why', call.because || 'Working...'));
+			return foot;
+		}
+
+		// The head already carries the state, so the foot carries what came of it: how much there
+		// was, and - where they differ - how much of it the model was actually shown.
+		foot.append(glyph(call.state === 'done' ? 'check' : 'close', 'tool-mark'));
+		foot.append(text('tool-said', call.because || toolWord(call.state)));
+		// What the tool said, and - where they differ - what the model was actually given. A reader
+		// debugging a wrong answer must not be reading text the model never had.
+		if (call.output) {
+			const details = document.createElement('details');
+			details.className = 'tool-result';
+			const summary = document.createElement('summary');
+			summary.textContent = 'What it said';
+			const body = document.createElement('pre');
+			body.className = 'tool-output';
+			body.textContent = call.output;
+			details.append(summary, body);
+			foot.append(details);
+		}
+		return foot;
+	}
+
+	/** The calls an answer made, drawn under it in the order they happened. */
+	function toolStrip(calls) {
+		const strip = document.createElement('div');
+		strip.className = 'tool-strip';
+		for (const call of calls) {
+			strip.append(toolCard(call));
+		}
+		return strip;
+	}
+
 	/** The sign in a gutter of its own, so the code keeps the indentation it has in the file. */
 	function diffLine(kind, line) {
 		const row = document.createElement('span');
@@ -682,7 +806,7 @@
 
 	transcript.addEventListener('click', event => {
 		const target = event.target;
-		const head = target instanceof HTMLElement ? target.closest('.step-head') : null;
+		const head = target instanceof Element ? target.closest('.step-head') : null;
 		if (!(head instanceof HTMLElement) || head.tagName !== 'BUTTON') {
 			return;
 		}
@@ -708,6 +832,7 @@
 			if ((entry.attached && entry.attached.length) || (entry.left && entry.left.length)) {
 				element.appendChild(contextNote(entry.attached || [], entry.left));
 			}
+			element.appendChild(questionFoot(index, entry.checkpoint));
 		} else {
 			if (entry.steps && entry.steps.length) {
 				element.insertBefore(trailElement(entry.steps), body);
@@ -722,6 +847,9 @@
 			} else if (!entry.text && entry.done) {
 				body.appendChild(quietLine('The model returned nothing.'));
 			}
+			if (entry.calls && entry.calls.length) {
+				element.appendChild(toolStrip(entry.calls));
+			}
 			// A reply still arriving has nothing worth copying and nothing to say about itself yet.
 			if (entry.text || entry.error || entry.done) {
 				element.appendChild(foot(entry, index));
@@ -730,6 +858,38 @@
 
 		transcript.appendChild(element);
 		return { element, body };
+	}
+
+	/**
+	 * The one control on a question: put the files back to how they were before it was asked.
+	 *
+	 * On the question rather than on the answer, because that is what it means - the world as it was
+	 * before this was asked - and there is one of them rather than one per answer, because undoing
+	 * an answer from the middle has to put back everything after it too, which is the same operation
+	 * under a different name. Never hidden until hover: the panel's own rule, and a control that
+	 * exists only under a pointer cannot be reached from a keyboard.
+	 *
+	 * Drawn on every question and disabled where there is nothing to put back, rather than appearing
+	 * and disappearing as the files move under it: a control that comes and goes is one nobody
+	 * learns the position of.
+	 */
+	function questionFoot(index, state) {
+		const row = document.createElement('div');
+		row.className = 'question-foot';
+		const button = document.createElement('button');
+		button.className = 'ghost';
+		button.type = 'button';
+		button.dataset.undo = String(index);
+		const can = !!(state && state.restorable);
+		const label = can
+			? 'Undo the changes made from this message onwards'
+			: 'There is nothing to put back from this message';
+		button.title = label;
+		button.setAttribute('aria-label', label);
+		button.disabled = !can;
+		button.append(glyph('undo'));
+		row.append(button);
+		return row;
 	}
 
 	function contextNote(attached, left) {
@@ -1162,9 +1322,10 @@
 		}
 		prompt.focus();
 		eatBeforeCaret(fileQuery.length);
-		const pill = one.scope ? scopeElement() : mentionElement(one);
-		insertAtCaret(pill);
-		insertAtCaret(document.createTextNode(' '));
+		// A pill is drawn, not written: `insertAtCaret` puts *text* in, so handing it an element
+		// stringifies it and the sentence ends up saying `[object HTMLSpanElement]`.
+		insertDrawnAtCaret(one.scope ? scopeElement() : mentionElement(one));
+		insertAtCaret(' ');
 		closeFiles();
 		prompt.dispatchEvent(new Event('input', { bubbles: true }));
 	}
@@ -1291,11 +1452,254 @@
 		}
 	}
 
+	/** The undo on one question, enabled or disabled as the files under it move. */
+	function updateCheckpoint(index, state) {
+		const entry = messages[index];
+		if (!entry) {
+			return;
+		}
+		entry.checkpoint = state || undefined;
+		const host = transcript.querySelector(`.message[data-index="${index}"]`);
+		if (!(host instanceof HTMLElement)) {
+			return;
+		}
+		const row = host.querySelector('.question-foot');
+		const drawn = questionFoot(index, entry.checkpoint);
+		if (row) {
+			row.replaceWith(drawn);
+		} else {
+			host.appendChild(drawn);
+		}
+	}
+
+	// --- the changes waiting to be answered ----------------------------------------------------------
+
+	/** What the bar is showing, so its own buttons know what they are acting on. */
+	let pending;
+	/** Whether the file list under the bar is open. Kept across redraws; the bar redraws constantly. */
+	let pendingOpen = false;
+
+	/**
+	 * The bar above the composer: everything a model has proposed that nobody has answered yet.
+	 *
+	 * Every word in it was decided extension-side and arrives on `pending`. When there is nothing
+	 * waiting there is no bar - not an empty one, and not one saying zero.
+	 */
+	function drawPending(next) {
+		pending = next || undefined;
+		const bar = $('pending');
+		const list = $('pending-files');
+		if (!pending) {
+			bar.hidden = true;
+			list.hidden = true;
+			list.replaceChildren();
+			pendingOpen = false;
+			$('pending-more').setAttribute('aria-expanded', 'false');
+			return;
+		}
+		bar.hidden = false;
+		// Live again. Both buttons are switched off the moment either is pressed, and a bar drawn
+		// with them still off is a bar that cannot be used a second time - which is exactly what
+		// happens after the first answer is rejected and the next one proposes something.
+		for (const one of $('pending-row').querySelectorAll('button')) {
+			/** @type {HTMLButtonElement} */ (one).disabled = false;
+		}
+		$('pending-row').setAttribute('aria-label', pending.spoken);
+		$('pending-said').textContent = pending.said;
+		$('pending-reject').textContent = pending.reject;
+		$('pending-accept').textContent = pending.accept;
+		$('pending-mark').replaceChildren(glyph('file'));
+		const more = $('pending-more');
+		more.replaceChildren(glyph('chevron', pendingOpen ? 'glyph-down' : 'glyph-up'));
+		more.setAttribute('aria-expanded', String(pendingOpen));
+		more.title = pendingOpen ? 'Hide the files' : 'Show the files';
+		more.setAttribute('aria-label', more.title);
+
+		list.replaceChildren(...pending.files.map(fileRow));
+		list.hidden = !pendingOpen;
+	}
+
+	/** One file waiting, as the expanded list draws it. Clicking it opens the file. */
+	function fileRow(file) {
+		const row = document.createElement('button');
+		row.className = 'pending-file';
+		row.type = 'button';
+		row.setAttribute('role', 'listitem');
+		row.dataset.pendingPath = file.path;
+		row.setAttribute('aria-label', file.spoken);
+		row.title = file.path;
+
+		const mark = document.createElement('span');
+		mark.className = `pending-file-mark${file.created ? ' is-new' : ''}`;
+		row.append(mark);
+		if (file.added) {
+			row.append(text('turn-in', file.added));
+		}
+		if (file.removed) {
+			row.append(text('turn-out', file.removed));
+		}
+		row.append(text('pending-file-name', file.name));
+		if (file.where) {
+			row.append(text('pending-file-where quiet', file.where));
+		}
+		return row;
+	}
+
+	$('pending-reject').addEventListener('click', () => answerAll('rejectAll'));
+	$('pending-accept').addEventListener('click', () => answerAll('acceptAll'));
+	$('pending-more').addEventListener('click', () => {
+		pendingOpen = !pendingOpen;
+		drawPending(pending);
+	});
+	$('pending-files').addEventListener('click', event => {
+		const target = event.target;
+		const row = target instanceof Element ? target.closest('[data-pending-path]') : null;
+		if (row instanceof HTMLElement) {
+			vscode.postMessage({ type: 'openPending', path: row.dataset.pendingPath });
+		}
+	});
+
+	/**
+	 * Both of the bar's buttons. Off the moment either is pressed: answering re-reads every file
+	 * named, and two clicks in the time one round trip takes would run it twice.
+	 */
+	function answerAll(type) {
+		for (const one of $('pending-row').querySelectorAll('button')) {
+			/** @type {HTMLButtonElement} */ (one).disabled = true;
+		}
+		vscode.postMessage({ type });
+	}
+
+	// --- what an undo would do, asked before it happens ------------------------------------------------
+
+	/** Which question the open dialog is about, or nothing while it is closed. */
+	let asking;
+	/** Where the keyboard was before the dialog took it, so it can be put back. */
+	let askedFrom;
+
+	// Element, not HTMLElement. This button is a glyph and nothing else, so a real click reports an
+	// SVGElement as its target - which is an Element and is not an HTMLElement, and the guard that
+	// shipped threw away every click anybody would actually make. A programmatic click on the button
+	// itself reports the button and passes, which is exactly why the end-to-end run did not catch it.
+	transcript.addEventListener('click', event => {
+		const target = event.target;
+		const button = target instanceof Element ? target.closest('[data-undo]') : null;
+		if (!(button instanceof HTMLElement) || /** @type {HTMLButtonElement} */ (button).disabled) {
+			return;
+		}
+		askedFrom = button;
+		asking = Number(button.dataset.undo);
+		// Opened empty and filled when the answer comes back, rather than after: a dialog that
+		// appears a beat after the click reads as a click that did nothing.
+		showUndo({ title: 'Undo these changes?', said: 'Working out what this would do…', files: [], confirm: 'Undo', cancel: 'Cancel', canConfirm: false });
+		vscode.postMessage({ type: 'undoPreview', index: asking });
+	});
+
+	function showUndo(preview) {
+		const ask = $('undo-ask');
+		$('undo-title').textContent = preview.title;
+		$('undo-said').textContent = preview.said;
+		$('undo-files').replaceChildren(...preview.files.map(undoRow));
+		const cancel = /** @type {HTMLButtonElement} */ ($('undo-cancel'));
+		const confirm = /** @type {HTMLButtonElement} */ ($('undo-confirm'));
+		cancel.textContent = preview.cancel;
+		confirm.textContent = preview.confirm;
+		confirm.disabled = !preview.canConfirm;
+		ask.hidden = false;
+		// On Cancel, not on Undo: this is the one control here that cannot be taken back, and the
+		// keyboard should not be resting on it when the dialog opens.
+		cancel.focus();
+	}
+
+	function undoRow(file) {
+		const row = document.createElement('div');
+		row.className = `undo-file is-${file.action}`;
+		row.setAttribute('role', 'listitem');
+		row.setAttribute('aria-label', file.spoken);
+		row.append(text('undo-file-name', file.name));
+		if (file.where) {
+			row.append(text('undo-file-where quiet', file.where));
+		}
+		row.append(text('undo-file-what', file.what));
+		if (file.added) {
+			row.append(text('turn-in', file.added));
+		}
+		if (file.removed) {
+			row.append(text('turn-out', file.removed));
+		}
+		if (file.canDiff) {
+			const diff = document.createElement('button');
+			diff.className = 'ghost undo-file-diff';
+			diff.type = 'button';
+			diff.textContent = 'View Diff';
+			diff.title = `See what changed in ${file.name}`;
+			diff.setAttribute('aria-label', diff.title);
+			diff.addEventListener('click', () => vscode.postMessage({ type: 'undoDiff', index: asking }));
+			row.append(diff);
+		}
+		return row;
+	}
+
+	function closeUndo() {
+		$('undo-ask').hidden = true;
+		asking = undefined;
+		if (askedFrom instanceof HTMLElement && askedFrom.isConnected) {
+			askedFrom.focus();
+		}
+		askedFrom = undefined;
+	}
+
+	$('undo-cancel').addEventListener('click', closeUndo);
+	$('undo-confirm').addEventListener('click', () => {
+		const index = asking;
+		closeUndo();
+		if (index !== undefined) {
+			vscode.postMessage({ type: 'restoreCheckpoint', index });
+		}
+	});
+	// The scrim itself, never a click that started inside the card.
+	$('undo-ask').addEventListener('mousedown', event => {
+		if (event.target === $('undo-ask')) {
+			closeUndo();
+		}
+	});
+
+	// Escape closes it and Tab stays inside it. Both by hand: this is drawn in a webview, which has
+	// no dialog of its own, and a modal you can Tab out of is a modal in name only.
+	document.addEventListener('keydown', event => {
+		if ($('undo-ask').hidden) {
+			return;
+		}
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			closeUndo();
+			return;
+		}
+		if (event.key !== 'Tab') {
+			return;
+		}
+		const reachable = [...$('undo-card').querySelectorAll('button:not([disabled])')];
+		if (reachable.length === 0) {
+			return;
+		}
+		const first = reachable[0];
+		const last = reachable[reachable.length - 1];
+		const at = document.activeElement;
+		if (event.shiftKey && (at === first || !$('undo-card').contains(at))) {
+			event.preventDefault();
+			last.focus();
+		} else if (!event.shiftKey && (at === last || !$('undo-card').contains(at))) {
+			event.preventDefault();
+			first.focus();
+		}
+	}, true);
+
 	// Apply and Discard, wherever in the transcript they are. Delegated because a card is redrawn
 	// every time its state changes, and a listener on each one would be a listener on each one.
 	transcript.addEventListener('click', event => {
 		const target = event.target;
-		const button = target instanceof HTMLElement ? target.closest('[data-edit]') : null;
+		const button = target instanceof Element ? target.closest('[data-edit]') : null;
 		if (!(button instanceof HTMLElement)) {
 			return;
 		}
@@ -1316,6 +1720,86 @@
 			block: Number(card.dataset.block),
 		});
 	});
+
+	// Allow, Always allow and Deny, delegated for the same reason the edit buttons are: a card is
+	// redrawn every time its state changes.
+	transcript.addEventListener('click', event => {
+		const target = event.target;
+		const button = target instanceof Element ? target.closest('[data-tool]') : null;
+		if (!(button instanceof HTMLElement)) {
+			return;
+		}
+		const card = button.closest('.block-tool');
+		if (!(card instanceof HTMLElement)) {
+			return;
+		}
+		for (const one of card.querySelectorAll('button')) {
+			/** @type {HTMLButtonElement} */ (one).disabled = true;
+		}
+		card.classList.add('is-busy');
+		vscode.postMessage({ type: 'toolDecision', call: card.dataset.call, decision: button.dataset.tool });
+	});
+
+	/**
+	 * The tools chip.
+	 *
+	 * Says the number, and - where the budget bit - says how many were held back and which. That
+	 * second half is the whole point of it: every product in this field truncates a long tool list,
+	 * and the complaint is never the limit, it is that nothing on screen says what went.
+	 */
+	function drawTools(state) {
+		toolsButton.replaceChildren();
+		if (!state.available) {
+			toolsButton.hidden = !state.because;
+			if (state.because) {
+				toolsButton.append(glyph('tools'), text('mode-name', 'no tools'));
+				toolsButton.title = state.because;
+				toolsButton.classList.add('is-mute');
+			}
+			return;
+		}
+		toolsButton.classList.remove('is-mute');
+		const count = state.count || 0;
+		if (count === 0) {
+			toolsButton.hidden = false;
+			// A mode that does not call tools is not a machine with no servers on it. Said the same
+			// way round, somebody watching a server they started is told to connect one. Why this
+			// mode calls none of them is written extension-side, because Plan and Agent are given
+			// none for opposite reasons.
+			if (state.withheld && (state.connected || 0) > 0) {
+				toolsButton.append(glyph('tools'), text('mode-name', 'not used here'));
+				toolsButton.title = (state.connected === 1 ? '1 tool is connected' : state.connected + ' tools are connected')
+					+ '. ' + state.withheld + '\nClick to manage your servers.';
+				toolsButton.classList.add('is-mute');
+				return;
+			}
+			toolsButton.append(glyph('tools'), text('mode-name', 'connect a server'));
+			toolsButton.title = 'No MCP server is connected. Click to add one.';
+			return;
+		}
+		toolsButton.hidden = false;
+		const deferred = (state.deferred || []).length;
+		toolsButton.append(glyph('tools'), text('mode-name', deferred ? `${count} tools, ${deferred} held` : `${count} tools`));
+		const said = [
+			`${count} tools from ${state.servers} ${state.servers === 1 ? 'server' : 'servers'}`,
+			`about ${Math.round((state.tokens || 0) / 100) / 10}k of ${Math.round((state.budget || 0) / 100) / 10}k tokens`,
+		];
+		if (deferred) {
+			said.push('', 'Held back until asked for:', ...(state.deferred || []).slice(0, 12));
+			if (deferred > 12) {
+				said.push(`and ${deferred - 12} more`);
+			}
+		}
+		if ((state.revoked || []).length) {
+			said.push('', 'No longer allowed without asking, because they changed:', ...state.revoked);
+		}
+		if (!state.native) {
+			said.push('', 'This model has no tool API, so calls are read out of what it writes.');
+		}
+		toolsButton.title = said.join('\n');
+	}
+
+	toolsButton.addEventListener('click', () => vscode.postMessage({ type: 'mcp' }));
 
 	function openPicker() {
 		picker.hidden = false;
@@ -1532,13 +2016,100 @@
 		updateFiles();
 	});
 
+	/**
+	 * Gives the caret somewhere to be.
+	 *
+	 * A contenteditable that has never been typed into has no child nodes at all, and clicking it
+	 * anchors the selection on the `<div>` itself. `insertText` does nothing in that state - not an
+	 * error, nothing - while `insertLineBreak` and ordinary typing both work, which is why it looks
+	 * like only pasting is broken. Measured: click the empty composer, press Ctrl+V, and the text
+	 * on the clipboard goes nowhere; do it again after typing one character and it pastes.
+	 *
+	 * An empty text node counts as somewhere. It reads as no text, so `is-blank` still holds and the
+	 * placeholder stays up.
+	 */
+	function caretSomewhere() {
+		if (prompt.firstChild) {
+			return;
+		}
+		prompt.appendChild(document.createTextNode(''));
+		const range = document.createRange();
+		range.setStart(prompt.firstChild, 0);
+		range.collapse(true);
+		const selection = document.getSelection();
+		selection.removeAllRanges();
+		selection.addRange(range);
+	}
+
+	/**
+	 * Puts text where the caret is, whatever the browser thinks of the field.
+	 *
+	 * `insertText` is tried first and is what normally runs, because it is the only route that puts
+	 * the change on the browser's own undo stack - one Ctrl+Z takes a paste back out, which is the
+	 * whole reason paste is intercepted rather than left alone. But it **returns false and does
+	 * nothing** on a field that has never held anything, and a paste that silently vanishes is worse
+	 * than a paste that cannot be undone in one press. So the range is written to by hand when that
+	 * happens, and the field is told it changed either way - `input` does not fire for a change the
+	 * page made itself, and without it the placeholder stays up over the text that was just pasted.
+	 */
+	function insertAtCaret(text) {
+		caretSomewhere();
+		if (document.execCommand('insertText', false, text)) {
+			return;
+		}
+		const selection = document.getSelection();
+		if (!selection.rangeCount) {
+			return;
+		}
+		const range = selection.getRangeAt(0);
+		range.deleteContents();
+		const written = document.createTextNode(text);
+		range.insertNode(written);
+		range.setStartAfter(written);
+		range.collapse(true);
+		selection.removeAllRanges();
+		selection.addRange(range);
+	}
+
+	/**
+	 * Puts something drawn - a pill - where the caret is.
+	 *
+	 * The twin of `insertAtCaret`, and it has to be a twin rather than an argument: that one takes
+	 * a string and a pill is an element, so passing one to the other writes the words
+	 * `[object HTMLSpanElement]` into the sentence. It happened, and it is the kind of mistake the
+	 * type system in a plain script cannot make for us, so the two are named for what they carry.
+	 *
+	 * `insertHTML` for the same reason the other one uses `insertText`: it is the only route that
+	 * puts the change on the browser's own undo stack, so one Ctrl+Z takes the pill back out again.
+	 * It fails on a field that has never held anything, exactly as `insertText` does, so the range
+	 * is written to by hand when that happens.
+	 */
+	function insertDrawnAtCaret(node) {
+		caretSomewhere();
+		if (document.execCommand('insertHTML', false, node.outerHTML)) {
+			return;
+		}
+		const selection = document.getSelection();
+		if (!selection.rangeCount) {
+			return;
+		}
+		const range = selection.getRangeAt(0);
+		range.deleteContents();
+		range.insertNode(node);
+		range.setStartAfter(node);
+		range.collapse(true);
+		selection.removeAllRanges();
+		selection.addRange(range);
+	}
+
 	// A rich field takes whatever is dropped on it, styles and all. Only the words are wanted, and
 	// insertText rather than a node so that one Ctrl+Z takes it back out.
 	prompt.addEventListener('paste', event => {
 		event.preventDefault();
 		const written = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
 		if (written) {
-			document.execCommand('insertText', false, written);
+			insertAtCaret(written);
+			prompt.dispatchEvent(new Event('input', { bubbles: true }));
 		}
 	});
 	prompt.addEventListener('blur', () => setTimeout(closeFiles, 120));
@@ -1667,6 +2238,29 @@
 				updateEdits(message.index, message.edits || {});
 				break;
 
+			case 'checkpoint':
+				updateCheckpoint(message.index, message.checkpoint);
+				break;
+
+			case 'pending':
+				drawPending(message.pending);
+				break;
+
+			case 'undoPreview':
+				// Only where the dialog is still open on the question it was asked about: the
+				// answer takes a moment, and by then the reader may have closed it or opened
+				// another.
+				if (asking === message.index) {
+					showUndo(message.preview);
+				}
+				break;
+
+			case 'restored':
+				// Said once, here, rather than left to the transcript: the transcript is not a live
+				// region, so a redraw says nothing at all.
+				announce([message.said, ...(message.held || [])].filter(Boolean).join(' '));
+				break;
+
 			case 'steps': {
 				const entry = messages[message.index];
 				const host = trailOf(message.index);
@@ -1691,6 +2285,40 @@
 				break;
 			}
 
+			// What the tools chip says. Sent rather than worked out here: the budget and the deferral
+			// are one answer, in pure/toolBudget.ts, and a second copy in the panel is a second answer.
+			case 'tools': {
+				drawTools(message);
+				break;
+			}
+
+			case 'tool': {
+				const entry = messages[message.index];
+				if (!entry) {
+					break;
+				}
+				const calls = (entry.calls || []).filter(one => one.id !== message.call.id);
+				entry.calls = [...calls, message.call];
+				const host = transcript.querySelector(`.message[data-index="${message.index}"]`);
+				if (host instanceof HTMLElement) {
+					const strip = host.querySelector('.tool-strip');
+					const drawn = toolStrip(entry.calls);
+					if (strip) {
+						strip.replaceWith(drawn);
+					} else {
+						const before = host.querySelector('.message-foot');
+						host.insertBefore(drawn, before);
+					}
+				}
+				if (message.call.state === 'awaiting') {
+					// Said once, when it happens. The transcript itself is not a live region: a
+					// streaming reply is redrawn many times a second and would be read out each time.
+					announce(`${message.call.tool || message.call.name} is waiting for you to allow it`);
+				}
+				save();
+				break;
+			}
+
 			case 'restore': {
 				// This view was just built - which happens every time the sidebar shows it again -
 				// and the extension is telling it what the conversation actually is. That is the
@@ -1706,6 +2334,11 @@
 					error: turn.error,
 					edits: turn.edits,
 					steps: turn.steps,
+					// Named, not spread: everything here is copied field by field, and a field left
+					// out of this list is one that vanishes every time the sidebar is hidden - with
+					// nothing on screen to say it ever existed.
+					calls: turn.calls,
+					checkpoint: turn.checkpoint,
 				}));
 				modes = message.modes || modes;
 				if (typeof message.expandThoughts === 'boolean') {
@@ -1714,6 +2347,7 @@
 				mode = message.mode || mode;
 				drawMode();
 				render();
+				drawPending(message.pending);
 				if (message.working && messages.length) {
 					const element = /** @type {HTMLElement} */ (transcript.querySelector('.message:last-child'));
 					live = {
@@ -1896,6 +2530,8 @@
 				live = null;
 				setWorking(false);
 				closeHistory();
+				drawPending(undefined);
+				closeUndo();
 				render();
 				save();
 				say('', false);

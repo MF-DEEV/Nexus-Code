@@ -7,7 +7,8 @@
 // This is the ONLY file that knows about Ollama's HTTP API and its base URL.
 
 import { ChatMessage, CompletionOptions, CompletionStats, EmbedOptions, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
-import { canEmbedFromShow, canInfillFromShow, contextLimitFromShow, IOllamaShowResponse } from '../pure/fimFamilies';
+import { canEmbedFromShow, canInfillFromShow, contextLimitFromShow, IOllamaShowResponse, toolsFromShow } from '../pure/fimFamilies';
+import { ollamaCall, toOllamaMessages, toOllamaTools } from '../pure/toolWire';
 
 interface IOllamaTagsResponse {
 	readonly models?: ReadonlyArray<{
@@ -22,8 +23,21 @@ interface IOllamaTagsResponse {
 	}>;
 }
 
+interface IOllamaToolCall {
+	readonly function?: { readonly name?: string; readonly arguments?: unknown };
+}
+
 interface IOllamaChatChunk {
-	readonly message?: { readonly content?: string; readonly thinking?: string };
+	readonly message?: {
+		readonly content?: string;
+		readonly thinking?: string;
+		/**
+		 * A whole call per chunk, with `arguments` already an object - not fragments to join, and
+		 * not a JSON string, which is what the OpenAI wire sends. Some builds send a string all the
+		 * same, so both are read.
+		 */
+		readonly tool_calls?: readonly IOllamaToolCall[];
+	};
 	readonly done?: boolean;
 	readonly error?: string;
 	/** Durations arrive in nanoseconds on the final chunk only. */
@@ -135,12 +149,13 @@ export class OllamaProvider implements ModelProvider {
 		const response = await this.fetchImpl(`${this.baseUrl}/api/chat`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ model, messages, stream: true, ...toOllamaOptions(options) }),
+			body: JSON.stringify({ model, messages: toOllamaMessages(messages), stream: true, ...toOllamaOptions(options) }),
 			signal,
 		});
 		if (!response.ok || !response.body) {
 			throw new Error(await describeFailure('/api/chat', response));
 		}
+		let called = 0;
 		for await (const chunk of this.readNdjson<IOllamaChatChunk>(response.body)) {
 			if (chunk.error) {
 				throw new Error(chunk.error);
@@ -152,6 +167,13 @@ export class OllamaProvider implements ModelProvider {
 			const thought = chunk.message?.thinking;
 			if (thought) {
 				options?.onThought?.(thought);
+			}
+			for (const raw of chunk.message?.tool_calls ?? []) {
+				const call = ollamaCall(raw, called);
+				if (call) {
+					called++;
+					options?.onToolCall?.(call);
+				}
 			}
 			if (chunk.done) {
 				return statsFrom(chunk);
@@ -166,7 +188,7 @@ export class OllamaProvider implements ModelProvider {
 		const response = await this.fetchImpl(`${this.baseUrl}/api/chat`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ model, messages, stream: false, ...toOllamaOptions(options) }),
+			body: JSON.stringify({ model, messages: toOllamaMessages(messages), stream: false, ...toOllamaOptions(options) }),
 			signal,
 		});
 		if (!response.ok) {
@@ -293,6 +315,17 @@ export class OllamaProvider implements ModelProvider {
 	}
 
 	/**
+	 * Whether the model can be handed tools, asked of the server for the same reason `canInfill` is.
+	 *
+	 * Ollama derives this from the template it loaded and lists it among the model's capabilities,
+	 * and there is no reading it off a name: `qwen2.5-coder` and `qwen3` share a maker and disagree.
+	 * It rides the same `/api/show` cache, and inherits its rule that a failed read is not kept.
+	 */
+	async supportsTools(model: string): Promise<boolean> {
+		return toolsFromShow(await this.show(model));
+	}
+
+	/**
 	 * What the server says about a model, asked once per model and then remembered.
 	 *
 	 * Remembered because a model's template and its architecture do not change under a fixed name,
@@ -406,6 +439,11 @@ function toOllamaOptions(options: CompletionOptions | undefined): Record<string,
 	// Top level rather than inside `options`: Ollama reads it off the request, not the model.
 	if (options.keepAlive !== undefined) {
 		body.keep_alive = options.keepAlive;
+	}
+	// Left out entirely when there is nothing to offer. An empty `tools` array is not the same as
+	// no tools: it changes how some models answer, for a turn that had none to give them.
+	if (options.tools && options.tools.length > 0) {
+		body.tools = toOllamaTools(options.tools);
 	}
 	return body;
 }

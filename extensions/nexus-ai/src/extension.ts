@@ -6,7 +6,13 @@
 // Nexus Code - Nexus AI extension entry point.
 
 import * as vscode from 'vscode';
+import { SNAPSHOT_SCHEME } from './changesReview';
+import { CheckpointStore } from './checkpointStore';
 import { ChatViewProvider } from './chatViewProvider';
+import { McpBridge } from './mcpBridge';
+import { showMcpServers } from './mcpServers';
+import { McpWindow } from './mcpWindow';
+import { ToolRuntime } from './toolRuntime';
 import { CompletionContext } from './completionContext';
 import { NexusInlineCompletionProvider } from './inlineCompletionProvider';
 import { InlineModelChooser } from './inlineModel';
@@ -40,10 +46,25 @@ export function activate(context: vscode.ExtensionContext): void {
 		context.globalState,
 		() => vscode.workspace.getConfiguration('nexusAi').get<boolean>('models.browseOnline', true),
 	);
+	// The editor's own MCP client, reached over the bridge in contrib/nexus. Built unconditionally:
+	// it costs nothing where there is no bridge and no servers, and asking first would mean asking
+	// on every window open.
+	const mcp = new McpBridge();
+	const tools = new ToolRuntime(mcp, context.workspaceState);
+	void mcp.refreshState();
+
+	// A copy of every file taken just before the assistant first writes to it, so a whole answer can
+	// be reviewed and put back. Read once here; everything after that is answered from memory.
+	const checkpoints = new CheckpointStore(context);
+	void checkpoints.load().then(() => checkpoints.prune());
+
 	// The whole-workspace search. Constructed idle: nothing is read, nothing is embedded and nothing
-	// is written until somebody puts @codebase in a message or asks for it from the palette.
+	// is written until somebody puts @codebase in a message, the agent calls for it, or it is asked
+	// for from the palette.
 	const index = new RepoIndex(context, provider);
-	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), index);
+
+	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints, tools, index);
+	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode);
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
 		choose: model => chatView.chooseModel(model),
@@ -73,8 +94,13 @@ export function activate(context: vscode.ExtensionContext): void {
 		...indexStatus.register(),
 		vscode.commands.registerCommand('nexusAi.searchCodebase', () => searchCodebase(index)),
 		vscode.commands.registerCommand('nexusAi.index.rebuild', () => index.rebuild()),
+		mcp,
+		mcpWindow,
+		// The chip in the composer says how many tools there are, so it follows the servers.
+		mcp.onDidChange(() => chatView.refreshTools()),
 		installer,
 		connections,
+		{ dispose: () => chatView.disposeAgent() },
 		completions,
 		...completionContext.register(),
 		...inlineStatus.register(),
@@ -91,18 +117,55 @@ export function activate(context: vscode.ExtensionContext): void {
 		...library.register(),
 		// How the editor says a change was accepted or rejected in the file, so the card in the
 		// panel stops offering something that has already been decided.
-		vscode.commands.registerCommand('nexusAi.inlineEditSettled', (uri: string, applied: boolean) => inline.settledInEditor(uri, applied)),
+		vscode.commands.registerCommand('nexusAi.inlineEditSettled', (id: string, applied: boolean) => inline.settledInEditor(id, applied)),
+		checkpoints,
+		// The copy of a file as it was, served read-only so the diff editor offers Revert Block on
+		// the side that is the real file.
+		vscode.workspace.registerTextDocumentContentProvider(SNAPSHOT_SCHEME, chatView.review),
+		// A file that has moved is still the file the checkpoint is about. Without this, every
+		// rename turns into a file held back on the next undo, for a reason that is not true.
+		vscode.workspace.onDidRenameFiles(event => {
+			for (const one of event.files) {
+				const was = relativeTo(one.oldUri);
+				const now = relativeTo(one.newUri);
+				if (was && now) {
+					checkpoints.renamed(was, now);
+				}
+			}
+		}),
+		...chatView.session.register(),
+		vscode.commands.registerCommand('nexusAi.changes.review', () => chatView.reviewEverything()),
+		vscode.commands.registerCommand('nexusAi.changes.acceptAll', () => chatView.acceptEverything()),
+		vscode.commands.registerCommand('nexusAi.changes.rejectAll', () => chatView.rejectEverything()),
+		vscode.commands.registerCommand('nexusAi.changes.undoAll', () => chatView.undoEverything()),
+		vscode.commands.registerCommand('nexusAi.changes.session', () => chatView.openSessionWindow()),
 		// Deliberately not retainContextWhenHidden: the panel is rebuilt from the extension's own
 		// transcript when it comes back, which costs no memory while it is away and, unlike a
 		// retained view, does not lose an answer that arrived while it was hidden.
 		vscode.window.registerWebviewViewProvider(ChatViewProvider.viewType, chatView),
 		vscode.commands.registerCommand('nexusAi.refreshModels', () => chatView.refreshModels()),
 		vscode.commands.registerCommand('nexusAi.newChat', () => chatView.newChat()),
+		vscode.commands.registerCommand('nexusAi.mcpServers', () => showMcpServers(mcp, mcpWindow)),
 		vscode.commands.registerCommand('nexusAi.showHistory', () => chatView.toggleHistory()),
 		vscode.commands.registerCommand('nexusAi.filterGraph', () => filterGraphFromDescription(provider)),
 		vscode.commands.registerCommand('nexusAi.mapFileIntoNodes', () => mapFileIntoNodes(provider, () => resolveModel(provider))),
 		vscode.commands.registerCommand('nexusAi.changeFunction', (target?: ChangeTarget) => changeFunction(provider, () => resolveModel(provider), target)),
 	);
+}
+
+/**
+ * A file as the checkpoints name it: workspace-relative, forward slashes, or nothing outside one.
+ *
+ * Compared without case, because on Windows the same file arrives written both ways - the workspace
+ * folder normalises its drive letter to lower case and a URI handed over elsewhere need not.
+ */
+function relativeTo(uri: vscode.Uri): string | undefined {
+	const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+	if (!root || uri.scheme !== root.scheme) {
+		return undefined;
+	}
+	const base = (root.path.endsWith('/') ? root.path : `${root.path}/`);
+	return uri.path.toLowerCase().startsWith(base.toLowerCase()) ? uri.path.slice(base.length) : undefined;
 }
 
 /**

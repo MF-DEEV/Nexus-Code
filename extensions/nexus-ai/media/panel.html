@@ -65,6 +65,23 @@
 	<footer id="composer-area">
 		<button id="to-bottom" class="ghost" title="Jump to the newest message" aria-label="Jump to the newest message"></button>
 		<div id="composer-column">
+		<!-- The one place a proposed change is answered for the whole conversation at once.
+		It is a queue, not a history: it holds what nobody has said yes or no to yet, and the moment
+		the last one is answered it is gone on its own. A bar that goes on listing files after every
+		change in them has been accepted is a bar you dismiss, and a thing you dismiss is a thing you
+		stop reading. It sits in the composer stack rather than in a title bar, because this panel
+		draws no bar of its own. -->
+		<div id="pending" hidden>
+			<div id="pending-files" hidden role="list"></div>
+			<div id="pending-row" role="group" aria-label="Changes waiting to be accepted or rejected">
+				<span id="pending-mark"></span>
+				<span id="pending-said"></span>
+				<span id="pending-spacer"></span>
+				<button id="pending-reject" class="ghost" type="button"></button>
+				<button id="pending-accept" class="filled" type="button"></button>
+				<button id="pending-more" class="ghost" type="button" aria-expanded="false" aria-controls="pending-files"></button>
+			</div>
+		</div>
 		<div id="composer">
 			<div id="attachments" hidden></div>
 			<div id="prompt" contenteditable="true" role="textbox" aria-multiline="true"
@@ -72,6 +89,7 @@
 			<div id="composer-row">
 				<button id="mode" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="What Nexus AI may do with an answer (Shift+Tab)"></button>
 				<button id="model" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="Choose the model that answers"></button>
+				<button id="tools" class="chooser" hidden title="The tools your MCP servers offer"></button>
 				<span id="composer-spacer"></span>
 				<button id="stop" class="ghost" hidden title="Stop generating (Escape)" aria-label="Stop generating"></button>
 				<button id="send" class="filled" title="Send (Enter)" aria-label="Send"></button>
@@ -81,6 +99,22 @@
 		<!-- Always present, never empty for long: a live region that is display:none when it has
 		nothing to say is a live region that is never announced. -->
 		<div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+
+		<!-- What putting a message's changes back would do, before it is done. Named file by file
+		rather than counted: "undo 3 files" is a sentence somebody agrees to without knowing what
+		they agreed to. It is the panel's own dialog rather than the host's for one reason only -
+		the host's cannot list anything. -->
+		<div id="undo-ask" hidden role="dialog" aria-modal="true" aria-labelledby="undo-title">
+			<div id="undo-card">
+				<h2 id="undo-title"></h2>
+				<p id="undo-said" class="quiet"></p>
+				<div id="undo-files" role="list"></div>
+				<div id="undo-buttons">
+					<button id="undo-cancel" class="ghost" type="button"></button>
+					<button id="undo-confirm" class="filled" type="button"></button>
+				</div>
+			</div>
+		</div>
 
 		<!-- The files in this workspace, offered while somebody is typing @. Choosing one draws it in
 		the message as a pill where it was typed - the path travels on the pill rather than in the

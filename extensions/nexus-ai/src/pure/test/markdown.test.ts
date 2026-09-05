@@ -143,6 +143,23 @@ suite('Nexus AI - reading a reply', () => {
 		assert.deepStrictEqual(deltaFrom(before, after), { kind: 'append', index: 1, text: 'const b = 2;\n' });
 	});
 
+	// An answer can get *shorter*. A tool call the model wrote as ordinary text is taken back out of
+	// the reply once it has been read as a call, and nothing else tells the panel to stop drawing it:
+	// a delta of no new blocks used to be read as no change, so the raw JSON stayed on screen under
+	// the card describing the very same call. Measured against `qwen2.5-coder:7b` in a real window.
+	test('an answer that shrank says so, so the blocks it lost come off the screen', () => {
+		const before = blocksFrom('Reading that file.\n\n{"name": "files__read_text_file"}');
+		const wholeAnswerWent = blocksFrom('');
+
+		assert.deepStrictEqual({
+			lostItsTail: deltaFrom(before, blocksFrom('Reading that file.')),
+			lostEverything: deltaFrom(before, wholeAnswerWent),
+		}, {
+			lostItsTail: { kind: 'replace', from: 1, blocks: [] },
+			lostEverything: { kind: 'replace', from: 0, blocks: [] },
+		});
+	});
+
 	test('anything else is a replacement, and nothing new is nothing at all', () => {
 		const one = blocksFrom('# Title\n\nfirst');
 		const two = blocksFrom('# Title\n\nfirst and more');

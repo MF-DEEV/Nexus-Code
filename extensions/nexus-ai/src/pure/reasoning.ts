@@ -5,7 +5,7 @@
 
 export type StepState = 'running' | 'done' | 'failed';
 
-export type StepKind = 'context' | 'thought' | 'answer' | 'edit' | 'retry';
+export type StepKind = 'context' | 'thought' | 'answer' | 'edit' | 'retry' | 'tool';
 
 export interface Step {
 	readonly kind: StepKind;
@@ -216,6 +216,54 @@ export function stoppedStep(ms: number): Step {
 	return { kind: 'answer', label: 'Stopped', ms, state: 'done' };
 }
 
+/**
+ * The project's own instructions, named on the answer that was written under them.
+ *
+ * Same rule as the context note: an assistant that quietly reads more than you offered it is one
+ * you stop trusting, and standing instructions are the part of a prompt a reader is least likely to
+ * remember is there. Naming the file is also the only way a rule that is being followed and a rule
+ * that was cut off can be told apart from an answer that looks slightly wrong.
+ */
+export function rulesStep(files: readonly { path: string; cut?: boolean }[], dropped: readonly string[] = []): Step | undefined {
+	if (files.length === 0 && dropped.length === 0) {
+		return undefined;
+	}
+	// Found and sent nowhere. It has one cause - a budget too small to be worth spending - and
+	// without this row it reads from the answer exactly like a project whose rules are ignored.
+	if (files.length === 0) {
+		const what = dropped.length === 1 ? dropped[0] : plural(dropped.length, 'instruction file');
+		return { kind: 'context', label: `No room for ${what}`, items: dropped, state: 'done' };
+	}
+	const label = files.length === 1 ? `Following ${files[0].path}` : `Following ${plural(files.length, 'instruction file')}`;
+	return {
+		kind: 'context',
+		label,
+		items: [
+			...files.map(one => (one.cut ? `${one.path} — too long to read all of it` : one.path)),
+			// A file found and then not sent is the one thing here that could go wrong in silence.
+			...dropped.map(one => `${one} — no room left for it`),
+		],
+		state: 'done',
+	};
+}
+
+/**
+ * The same files, found and deliberately not read. A workspace nobody has trusted is one whose code
+ * is not run and whose instructions are not followed, and saying which file that was is the whole
+ * difference between a rule that is being ignored and a rule that is waiting on a decision.
+ */
+export function untrustedStep(paths: readonly string[]): Step | undefined {
+	if (paths.length === 0) {
+		return undefined;
+	}
+	return {
+		kind: 'context',
+		label: `Not following ${paths.length === 1 ? paths[0] : plural(paths.length, 'instruction file')}: this workspace is not trusted`,
+		items: paths,
+		state: 'done',
+	};
+}
+
 export function retryStep(paths: readonly string[]): Step | undefined {
 	if (paths.length === 0) {
 		return undefined;
@@ -226,6 +274,56 @@ export function retryStep(paths: readonly string[]): Step | undefined {
 		items: paths.map(one => `${one} — the lines it quoted are not in the file`),
 		state: 'done',
 	};
+}
+
+/** One call the answer made, as the trail names it. */
+export interface ToolOutcome {
+	readonly name: string;
+	readonly state: string;
+	readonly ms?: number;
+	readonly because?: string;
+}
+
+/**
+ * What the answer reached for.
+ *
+ * Rebuilt on every change rather than appended to, for the reason the edit step already gives: a
+ * trail still saying "ran read_file" would be describing a decision the reader has since reversed
+ * from the card. Every row is something that happened and was measured - a call that is still
+ * waiting on the reader says so, rather than being left out until it resolves.
+ */
+export function toolStep(outcomes: readonly ToolOutcome[]): Step | undefined {
+	if (outcomes.length === 0) {
+		return undefined;
+	}
+	const waiting = outcomes.filter(one => one.state === 'awaiting' || one.state === 'running').length;
+	const failed = outcomes.some(one => one.state === 'failed');
+	const label = waiting > 0
+		? `Waiting on you for ${plural(waiting, 'tool call')}`
+		: `Used ${plural(outcomes.length, 'tool')}`;
+	const items = outcomes.map(one => {
+		const timing = one.ms !== undefined && one.state !== 'awaiting' ? ` in ${Math.round(one.ms)}ms` : '';
+		const why = one.because ? `: ${one.because}` : '';
+		return `${one.name} — ${toolWordFor(one.state)}${timing}${why}`;
+	});
+	return {
+		kind: 'tool',
+		label,
+		items,
+		state: waiting > 0 ? 'running' : failed ? 'failed' : 'done',
+	};
+}
+
+function toolWordFor(state: string): string {
+	switch (state) {
+		case 'awaiting': return 'waiting for you';
+		case 'running': return 'running';
+		case 'done': return 'answered';
+		case 'failed': return 'failed';
+		case 'denied': return 'not allowed';
+		case 'cancelled': return 'stopped';
+		default: return state;
+	}
 }
 
 export function editStep(outcomes: readonly EditOutcome[]): Step | undefined {
