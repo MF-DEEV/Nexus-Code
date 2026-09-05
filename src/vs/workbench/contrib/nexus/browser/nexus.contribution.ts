@@ -5,21 +5,25 @@
 
 import './media/nodeCode.css';
 import './media/inlineEdit.css';
+import './media/inlinePrompt.css';
 import './media/modelLibrary.css';
 import './media/sessionChanges.css';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { EditorAction, EditorContributionInstantiation, registerEditorAction, registerEditorContribution, ServicesAccessor } from '../../../../editor/browser/editorExtensions.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
-import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
-import { localize2 } from '../../../../nls.js';
+import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { localize, localize2 } from '../../../../nls.js';
 import { NodeCodeController } from './nodeCodeController.js';
 import { NexusInlineEditController, NEXUS_INLINE_EDIT_VISIBLE } from './inlineEditController.js';
+import { deliver, NexusInlinePromptController } from './inlinePrompt.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
+import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INexusLibraryProgress, INexusLibraryState, NexusModelLibrary } from './modelLibrary.js';
 import { INexusSessionState, NexusSessionChanges } from './sessionChanges.js';
@@ -48,6 +52,91 @@ class TurnSelectionIntoNodeAction extends EditorAction {
 		NodeCodeController.get(editor)?.createFromSelection();
 	}
 }
+
+/**
+ * NEXUS PATCH: the prompt bar - a sentence about the lines in front of you, and the change in them.
+ *
+ * The keys are the two every editor in this class has taken, and they are not equal. Ctrl+I is
+ * free and is always bound. Ctrl+K is the one people reach for, and it is also the key every Ctrl+K
+ * chord in this editor starts with: bound as a key of its own it wins over all of them while the
+ * editor has focus, which is the trade Cursor makes and the reason `nexus.inlinePrompt.useCtrlK`
+ * exists. Turned off, the chords come back and Ctrl+I still opens the bar.
+ */
+class StartInlinePromptAction extends EditorAction {
+
+	constructor() {
+		super({
+			id: 'nexus.inlinePrompt.start',
+			label: localize2('nexus.inlinePrompt.start', "Edit with Nexus AI…"),
+			precondition: EditorContextKeys.writable,
+			kbOpts: {
+				kbExpr: EditorContextKeys.editorTextFocus,
+				primary: KeyMod.CtrlCmd | KeyCode.KeyI,
+				weight: KeybindingWeight.EditorContrib,
+			},
+			contextMenuOpts: {
+				group: '1_modification',
+				order: 9,
+			},
+		});
+	}
+
+	run(_accessor: ServicesAccessor, editor: ICodeEditor): void {
+		NexusInlinePromptController.get(editor)?.start();
+	}
+}
+
+/**
+ * Ctrl+K, and the one number in this file that had to be measured rather than reasoned about.
+ *
+ * Ctrl+K is the first half of every Ctrl+K chord this editor has, and the resolver takes the
+ * highest-weighted binding whose first chord matches - so a single-key binding only ever fires if
+ * it outweighs all of them. At `EditorContrib` and again at `WorkbenchContrib + 50` the key did
+ * nothing at all in a running window, and the keybinding log said why: "From 104 keybinding
+ * entries, awaiting 1 more chord(s) ... source: built-in extension vscode.git". A built-in
+ * extension's keybindings weigh `BuiltinExtension`, which is more than either. Above
+ * `ExternalExtension` no default outweighs this one; a keybinding the reader writes themselves
+ * still does, since those are applied after the defaults whatever their weight.
+ */
+KeybindingsRegistry.registerKeybindingRule({
+	id: 'nexus.inlinePrompt.start',
+	weight: KeybindingWeight.ExternalExtension + 10,
+	when: ContextKeyExpr.and(
+		EditorContextKeys.editorTextFocus,
+		EditorContextKeys.writable,
+		// The setting itself, read as a context key. Off, this rule stops matching and the chords
+		// underneath it come back - which is the whole reason the setting exists, since taking
+		// Ctrl+K takes `Ctrl+K Ctrl+C`, `Ctrl+K Ctrl+F` and the rest with it.
+		ContextKeyExpr.notEquals('config.nexusAi.inlinePrompt.useCtrlK', false)),
+	primary: KeyMod.CtrlCmd | KeyCode.KeyK,
+});
+
+// Registered here rather than in the extension's package.json because a keybinding's `when` is
+// resolved in the workbench, long before an extension is asked anything - but under the same
+// `nexusAi` heading as every other setting in this product, so it is where a reader looks for it.
+Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
+	id: 'nexusAi',
+	order: 100,
+	title: localize('nexus.configuration', "Nexus AI"),
+	type: 'object',
+	properties: {
+		'nexusAi.inlinePrompt.useCtrlK': {
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('nexusAi.inlinePrompt.useCtrlK', "Open the Nexus AI prompt bar with Ctrl+K (Cmd+K on macOS) while the editor has focus. Ctrl+K is also the key every Ctrl+K chord starts with, so while this is on those chords do not fire in the editor. Ctrl+I opens the bar either way."),
+		},
+	},
+});
+
+/**
+ * How the extension hands over what it has written so far. One command per request rather than a
+ * stream, because a command is the only channel there is - and the request's own id is what says
+ * which editor it belongs to, since two files being worked on at once is ordinary.
+ */
+CommandsRegistry.registerCommand('nexus.inlinePrompt.progress', (_accessor, id: string, code: string) => {
+	deliver(id, code);
+});
 
 /**
  * A change proposed by Nexus AI, shown where it lands. NEXUS PATCH: the panel used to draw the
@@ -179,7 +268,9 @@ CommandsRegistry.registerCommand('nexus.sessionChanges.close', () => {
 
 registerEditorContribution(NodeCodeController.ID, NodeCodeController, EditorContributionInstantiation.AfterFirstRender);
 registerEditorContribution(NexusInlineEditController.ID, NexusInlineEditController, EditorContributionInstantiation.Lazy);
+registerEditorContribution(NexusInlinePromptController.ID, NexusInlinePromptController, EditorContributionInstantiation.Lazy);
 registerEditorAction(TurnSelectionIntoNodeAction);
 registerEditorAction(ToggleNodeAction);
 registerEditorAction(AcceptInlineEditAction);
 registerEditorAction(RejectInlineEditAction);
+registerEditorAction(StartInlinePromptAction);
