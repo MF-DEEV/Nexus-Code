@@ -102,7 +102,22 @@ export class CliProvider implements ModelProvider {
 		throw new Error(`${this.displayName} answers where it is signed in — there is nothing to download.`);
 	}
 
+	/**
+	 * These are coding agents, not model APIs. They carry their own tools, their own MCP servers and
+	 * their own permission rules, and there is no field on a one-shot run that takes ours - so this
+	 * is answered false rather than approximated, and the panel says as much rather than leaving a
+	 * reader wondering why the tools they connected do nothing on this model.
+	 */
+	async supportsTools(): Promise<boolean> {
+		return false;
+	}
+
 	async chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
+		if (options?.tools && options.tools.length > 0) {
+			// Refused outright rather than stripped. Silently dropping them would leave the model
+			// asked to use tools it was never given, which reads as the model failing.
+			throw new Error(`${this.displayName} runs its own tools; it will not take Nexus's.`);
+		}
 		const started = Date.now();
 		const asked = promptFrom(messages, options);
 		const reader = readerFor(this.wire, onToken, options?.onThought);

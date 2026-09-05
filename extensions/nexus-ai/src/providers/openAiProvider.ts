@@ -16,11 +16,29 @@
 
 import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
 import { describeFailure, readEvents } from './stream';
+import { looksToolless, OpenAiCallAccumulator, toOpenAiMessages, toOpenAiTools } from '../pure/toolWire';
+
+interface IToolCallFragment {
+	readonly index?: number;
+	readonly id?: string;
+	readonly function?: { readonly name?: string; readonly arguments?: string };
+}
 
 interface IChatChunk {
 	readonly choices?: ReadonlyArray<{
-		readonly delta?: { readonly content?: string | null; readonly reasoning_content?: string | null; readonly reasoning?: string | null };
+		readonly delta?: {
+			readonly content?: string | null;
+			readonly reasoning_content?: string | null;
+			readonly reasoning?: string | null;
+			/**
+			 * Fragments, keyed by `index`, whose `arguments` are string pieces to join - except on
+			 * Google's compatibility endpoint, which sends the whole call at once and omits the
+			 * index. `OpenAiCallAccumulator` is where that is handled.
+			 */
+			readonly tool_calls?: readonly IToolCallFragment[];
+		};
 		readonly message?: { readonly content?: string | null };
+		readonly finish_reason?: string | null;
 	}>;
 	readonly usage?: { readonly prompt_tokens?: number; readonly completion_tokens?: number } | null;
 	readonly error?: { readonly message?: string } | string;
@@ -112,10 +130,14 @@ export class OpenAiProvider implements ModelProvider {
 
 		let promptTokens: number | undefined;
 		let replyTokens: number | undefined;
+		const calls = new OpenAiCallAccumulator();
 		for await (const chunk of readEvents<IChatChunk>(response.body)) {
 			const failure = errorIn(chunk);
 			if (failure) {
 				throw new Error(failure);
+			}
+			for (const fragment of chunk.choices?.[0]?.delta?.tool_calls ?? []) {
+				calls.add(fragment);
 			}
 			const token = chunk.choices?.[0]?.delta?.content;
 			if (token) {
@@ -129,6 +151,9 @@ export class OpenAiProvider implements ModelProvider {
 				promptTokens = chunk.usage.prompt_tokens ?? promptTokens;
 				replyTokens = chunk.usage.completion_tokens ?? replyTokens;
 			}
+		}
+		for (const call of calls.finish()) {
+			options?.onToolCall?.(call);
 		}
 		const totalMs = Date.now() - started;
 		return { promptTokens, replyTokens, totalMs, replyMs: totalMs };
@@ -155,8 +180,12 @@ export class OpenAiProvider implements ModelProvider {
 	private body(model: string, messages: readonly ChatMessage[], options: CompletionOptions | undefined): Record<string, unknown> {
 		const body: Record<string, unknown> = {
 			model,
-			messages: messages.map(one => ({ role: one.role, content: one.content })),
+			messages: toOpenAiMessages(messages),
 		};
+		if (options?.tools && options.tools.length > 0) {
+			body.tools = toOpenAiTools(options.tools);
+			body.tool_choice = options.toolChoice ?? 'auto';
+		}
 		if (options?.maxTokens !== undefined) {
 			body.max_tokens = options.maxTokens;
 		}
@@ -176,6 +205,17 @@ export class OpenAiProvider implements ModelProvider {
 		// `contextWindow` has no equivalent here, and needs none: these backends do not silently
 		// truncate a prompt to a default window the way Ollama does.
 		return body;
+	}
+
+	/**
+	 * Whether the model takes tools.
+	 *
+	 * There is nothing to ask on this wire - `/models` returns ids and nothing about what they can
+	 * do - so the answer is yes for everything but the handful of models known to reject the field,
+	 * which is the one guess in this file and is named as one in `MODELS_WITHOUT_TOOLS`.
+	 */
+	async supportsTools(model: string): Promise<boolean> {
+		return !looksToolless(model);
 	}
 }
 

@@ -28,7 +28,17 @@
 // call to a tool that was then called `search`. The model asked to change a file and the loop went
 // and searched for the old lines instead. Nesting is handled below as well, but two things that
 // cannot collide cannot collide in a way nobody thought of either.
-export type ToolName = 'read_file' | 'list_files' | 'search_files' | 'get_problems' | 'run_command' | 'edit_file' | 'write_file';
+export type BuiltInToolName = 'read_file' | 'list_files' | 'search_files' | 'get_problems' | 'run_command' | 'edit_file' | 'write_file';
+
+/**
+ * A tool the agent may call, built in or reached through MCP.
+ *
+ * A string rather than the union, because the tools of a connected server are named
+ * `server__tool` and are known only at runtime. What keeps that safe is unchanged and is the rule
+ * this file is built on: a call is a call only if its name is one of the tools that were *offered*,
+ * and the offered list is passed in rather than assumed.
+ */
+export type ToolName = BuiltInToolName | (string & {});
 
 export interface ToolParam {
 	readonly name: string;
@@ -48,6 +58,21 @@ export interface ToolSpec {
 	 * paid for once.
 	 */
 	readonly example: string;
+	/**
+	 * Other names this same tool answers to.
+	 *
+	 * A server's tool is taught by its qualified name, and a model writes the short one anyway -
+	 * measured, `qwen2.5-coder:7b` was taught `files__get_file_info` and wrote `<get_file_info>`,
+	 * which is not a call, so the run ended having done nothing. The same finding the bridge
+	 * already acts on, where a tool is found by its real name, its flattened one or its id. An
+	 * alias is only ever set where exactly one tool would answer to it.
+	 */
+	readonly aliases?: readonly string[];
+}
+
+/** Every name a tool answers to, its own first. */
+export function namesOf(spec: ToolSpec): string[] {
+	return [spec.name, ...(spec.aliases ?? [])];
 }
 
 export const TOOLS: readonly ToolSpec[] = [
@@ -140,10 +165,10 @@ export const TOOLS: readonly ToolSpec[] = [
 	},
 ];
 
-const BY_NAME = new Map<string, ToolSpec>(TOOLS.map(one => [one.name, one]));
-
-export function toolNamed(name: string): ToolSpec | undefined {
-	return BY_NAME.get(name.trim().toLowerCase());
+export function toolNamed(name: string, available: readonly ToolSpec[] = TOOLS): ToolSpec | undefined {
+	const wanted = name.trim().toLowerCase();
+	return available.find(one => one.name.toLowerCase() === wanted)
+		?? available.find(one => namesOf(one).some(alias => alias.toLowerCase() === wanted));
 }
 
 export interface ToolCall {
@@ -165,8 +190,8 @@ export interface ToolCall {
  * that constantly. Taking the first and cutting the stream there costs a little latency on a
  * strong model and is the difference between coherent and not on a weak one.
  */
-export function firstToolCall(text: string): ToolCall | undefined {
-	const found = [tagCall(text), hermesCall(text), jsonCall(text)]
+export function firstToolCall(text: string, available: readonly ToolSpec[] = TOOLS): ToolCall | undefined {
+	const found = [tagCall(text, available), hermesCall(text, available), jsonCall(text, available)]
 		.filter((one): one is ToolCall => one !== undefined)
 		.sort((left, right) => left.start - right.start);
 	return found[0];
@@ -199,9 +224,37 @@ function withoutOpenFence(text: string): string {
 	return open < 0 ? text : lines.slice(0, open).join('\n');
 }
 
-const OPENERS = [...TOOLS.map(one => `${one.name}>`), 'tool_call>'];
+function openersOf(available: readonly ToolSpec[]): string[] {
+	return [...available.flatMap(namesOf).map(one => `${one}>`), 'tool_call>'];
+}
 
-const OPENS_A_LINE = new RegExp(`^[ \\t]*<(${[...TOOLS.map(one => one.name), 'tool_call'].join('|')})\\s*>`, 'im');
+function opensALine(available: readonly ToolSpec[]): RegExp {
+	return new RegExp(`^[ \\t]*<(${[...available.flatMap(namesOf).map(escapeName), 'tool_call'].join('|')})\\s*>`, 'im');
+}
+
+/** A tool's name inside a pattern. Built-in names are word characters; a server's may not be. */
+function escapeName(name: string): string {
+	return name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * The opening patterns, kept.
+ *
+ * `firstToolCall` runs twice on every streamed token, over the whole answer so far, and used to
+ * compile one regex per name each time. Measured over a 1500-token turn: 16ms with the six built-in
+ * tools, 150ms with those plus twenty-four from a server. The names are fixed for the length of a
+ * run, so the patterns are built once per name and kept.
+ */
+const openPatterns = new Map<string, RegExp>();
+
+function openPattern(name: string): RegExp {
+	let pattern = openPatterns.get(name);
+	if (!pattern) {
+		pattern = new RegExp(`<${escapeName(name)}\\s*>`, 'i');
+		openPatterns.set(name, pattern);
+	}
+	return pattern;
+}
 
 /**
  * The answer with a tool call that never finished arriving cut off the end of it.
@@ -245,9 +298,9 @@ export function withoutFakeResults(text: string): string {
 	return (half ? out.slice(0, half.index) : out).trimEnd();
 }
 
-export function withoutUnfinishedCall(text: string): string {
-	const at = OPENS_A_LINE.exec(text);
-	if (!at || firstToolCall(text.slice(at.index))) {
+export function withoutUnfinishedCall(text: string, available: readonly ToolSpec[] = TOOLS): string {
+	const at = opensALine(available).exec(text);
+	if (!at || firstToolCall(text.slice(at.index), available)) {
 		return text;
 	}
 	return text.slice(0, at.index).trimEnd();
@@ -260,7 +313,7 @@ export function withoutUnfinishedCall(text: string): string {
  * Without this the reader watches `<read_f` appear in the answer and vanish again a frame later,
  * which is the same thing `splitReasoning` holds back a half-written `<think>` for.
  */
-export function withoutPartialCall(text: string): string {
+export function withoutPartialCall(text: string, available: readonly ToolSpec[] = TOOLS): string {
 	const cut = text.lastIndexOf('<');
 	if (cut < 0) {
 		return text;
@@ -269,7 +322,7 @@ export function withoutPartialCall(text: string): string {
 	if (tail.includes('>') || tail.includes('\n')) {
 		return text;
 	}
-	return OPENERS.some(one => one.startsWith(tail)) ? text.slice(0, cut) : text;
+	return openersOf(available).some(one => one.toLowerCase().startsWith(tail)) ? text.slice(0, cut) : text;
 }
 
 /**
@@ -281,19 +334,22 @@ export function withoutPartialCall(text: string): string {
  * not a second call. Taking the first *complete* tag instead is what turned a half-arrived
  * `edit_file` into a call to something else entirely.
  */
-function tagCall(text: string): ToolCall | undefined {
-	let first: { spec: ToolSpec; at: number; length: number } | undefined;
-	for (const spec of TOOLS) {
-		const open = new RegExp(`<${spec.name}\\s*>`, 'i').exec(text);
-		if (open && (!first || open.index < first.at)) {
-			first = { spec, at: open.index, length: open[0].length };
+function tagCall(text: string, available: readonly ToolSpec[]): ToolCall | undefined {
+	let first: { spec: ToolSpec; written: string; at: number; length: number } | undefined;
+	for (const spec of available) {
+		for (const written of namesOf(spec)) {
+			const open = openPattern(written).exec(text);
+			if (open && (!first || open.index < first.at)) {
+				first = { spec, written, at: open.index, length: open[0].length };
+			}
 		}
 	}
 	if (!first) {
 		return undefined;
 	}
 	const bodyAt = first.at + first.length;
-	const closed = new RegExp(`</${first.spec.name}\\s*>`, 'i').exec(text.slice(bodyAt));
+	// Closed by the name it was opened with. A call written short closes short.
+	const closed = new RegExp(`</${escapeName(first.written)}\\s*>`, 'i').exec(text.slice(bodyAt));
 	if (!closed) {
 		return undefined;
 	}
@@ -312,12 +368,20 @@ function tagCall(text: string): ToolCall | undefined {
 function paramsFrom(spec: ToolSpec, body: string): Record<string, string> {
 	const args: Record<string, string> = {};
 	for (const param of spec.params) {
-		const open = new RegExp(`<${param.name}\\s*>`, 'i').exec(body);
+		// Escaped, and matched case-insensitively at both ends. Neither mattered while the only
+		// parameters were the seven built-in tools' own, which are lowercase words; a server's are
+		// whatever its schema says, and MCP schemas are routinely camelCase. Lowercasing the
+		// haystack and not the needle meant `<perPage>` opened and never closed, so the value became
+		// the whole rest of the call - markup and all - and every check downstream passed it: the
+		// key is there and it is a string. And an unescaped `(` in a property name threw out of a
+		// function that runs on every streamed token.
+		const name = escapeName(param.name);
+		const open = new RegExp(`<${name}\\s*>`, 'i').exec(body);
 		if (!open) {
 			continue;
 		}
 		const rest = body.slice(open.index + open[0].length);
-		const close = rest.toLowerCase().lastIndexOf(`</${param.name}>`);
+		const close = rest.toLowerCase().lastIndexOf(`</${param.name.toLowerCase()}>`);
 		args[param.name] = trimEdges(close < 0 ? rest : rest.slice(0, close));
 	}
 	return args;
@@ -333,7 +397,7 @@ function trimEdges(value: string): string {
 }
 
 /** `<tool_call>{"name": "read_file", "arguments": {…}}</tool_call>` — what Qwen was trained on. */
-function hermesCall(text: string): ToolCall | undefined {
+function hermesCall(text: string, available: readonly ToolSpec[]): ToolCall | undefined {
 	const open = /<tool_call\s*>/i.exec(text);
 	if (!open) {
 		return undefined;
@@ -344,19 +408,19 @@ function hermesCall(text: string): ToolCall | undefined {
 		return undefined;
 	}
 	const parsed = objectIn(text.slice(bodyAt, bodyAt + closed.index));
-	const call = parsed ? fromObject(parsed) : undefined;
+	const call = parsed ? fromObject(parsed, available) : undefined;
 	return call ? { ...call, start: open.index, end: bodyAt + closed.index + closed[0].length } : undefined;
 }
 
 /** A bare or fenced JSON object, which is where a model told to write tags often ends up anyway. */
-function jsonCall(text: string): ToolCall | undefined {
+function jsonCall(text: string, available: readonly ToolSpec[]): ToolCall | undefined {
 	for (let at = text.indexOf('{'); at >= 0; at = text.indexOf('{', at + 1)) {
 		const whole = balanced(text, at);
 		if (!whole) {
 			continue;
 		}
 		const parsed = safeParse(whole);
-		const call = parsed ? fromObject(parsed) : undefined;
+		const call = parsed ? fromObject(parsed, available) : undefined;
 		if (call) {
 			return { ...call, start: at, end: at + whole.length };
 		}
@@ -414,15 +478,15 @@ function safeParse(text: string): Record<string, unknown> | undefined {
 }
 
 /** `{name, arguments}`, `{tool, …}`, `{tool_name, parameters}`, `{function: {name}}` — the shapes seen in the wild. */
-function fromObject(object: Record<string, unknown>): Omit<ToolCall, 'start' | 'end'> | undefined {
+function fromObject(object: Record<string, unknown>, available: readonly ToolSpec[]): Omit<ToolCall, 'start' | 'end'> | undefined {
 	const candidates = [object['name'], object['tool'], object['tool_name'], object['function']];
 	const named = candidates
 		.map(one => typeof one === 'string' ? one : nameOf(one))
-		.find((one): one is string => typeof one === 'string' && toolNamed(one) !== undefined);
+		.find((one): one is string => typeof one === 'string' && toolNamed(one, available) !== undefined);
 	if (!named) {
 		return undefined;
 	}
-	const spec = toolNamed(named)!;
+	const spec = toolNamed(named, available)!;
 	const nested = [object['arguments'], object['parameters'], object['args'], object['input'], argumentsOf(object['function'])]
 		.find(one => one !== undefined && one !== null && typeof one === 'object') as Record<string, unknown> | undefined;
 	const source = nested ?? object;

@@ -129,6 +129,19 @@ export function canInfillFromShow(show: IOllamaShowResponse | undefined): boolea
 }
 
 /**
+ * Whether the model can be handed tools, from what the server says about it.
+ *
+ * Only `capabilities` answers this. There is no template fallback of the kind `canInfillFromShow`
+ * keeps: a chat template mentioning `.Tools` is present on models whose weights were never trained
+ * to use them, and offering tools to one of those produces a turn of invented JSON rather than a
+ * call - so a server too old to report capabilities is treated as unable, and the prompted floor
+ * covers it instead.
+ */
+export function toolsFromShow(show: IOllamaShowResponse | undefined): boolean {
+	return show?.capabilities?.includes('tools') === true;
+}
+
+/**
  * How many tokens the model holds, from the architecture-prefixed key the server reports
  * (`qwen2.context_length`, `llama.context_length`, ...). The prefix is the architecture's, so it
  * is matched by suffix rather than listed.

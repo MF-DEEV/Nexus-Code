@@ -52,6 +52,30 @@ suite('Nexus AI - what the panel is allowed to do', () => {
 
 	// Measured: shown no real path, qwen2.5-coder:1.5b searched for `createCheckout` and tried to
 	// edit `src/checkout.ts` - both lifted out of the worked examples in the tool protocol.
+	// The cheapest line in this whole prompt, and the only part of it that is in every mode: what
+	// this project does differently, in the project's own words. Above the protocol, because the
+	// shape of an edit block is what this extension's parser can read and no file in a workspace
+	// gets to change that.
+	test('the project\'s own instructions reach every mode, and sit above the protocol', () => {
+		const where = { shell: 'sh', root: 'proj', rules: 'THE-PROJECT-RULES' };
+		assert.deepStrictEqual(MODES.map(mode => promptFor(mode.id, where, 'THE-PROTOCOL').includes('THE-PROJECT-RULES')), [
+			true, true, true, true, true,
+		]);
+		const edit = promptFor('edit', where);
+		assert.ok(edit.indexOf('THE-PROJECT-RULES') < edit.indexOf('nexus-edit'), 'the edit protocol is the last thing said before the answer is asked for');
+		const agent = promptFor('agent', { ...where, listing: 'src/cart.js' }, 'THE-PROTOCOL');
+		assert.ok(agent.indexOf('src/cart.js') < agent.indexOf('THE-PROJECT-RULES'), 'the listing keeps the place it was measured in');
+		assert.ok(agent.indexOf('THE-PROJECT-RULES') < agent.indexOf('THE-PROTOCOL'));
+	});
+
+	test('a project that has written nothing down adds nothing to the prompt', () => {
+		const bare = promptFor('chat');
+		assert.deepStrictEqual([
+			promptFor('chat', { shell: 'sh', root: 'proj' }),
+			promptFor('chat', { shell: 'sh', root: 'proj', rules: '' }),
+		], [bare, bare]);
+	});
+
 	test('agent mode is shown what is really in the project', () => {
 		const said = promptFor('agent', { shell: 'sh', root: 'cartlab', listing: 'src/\nsrc/cart.js\ntest.js' }, 'THE-TOOLS');
 		assert.deepStrictEqual([said.includes('src/cart.js'), said.includes('really in this project')], [true, true]);

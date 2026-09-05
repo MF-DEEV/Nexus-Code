@@ -7,9 +7,35 @@
 // All AI backends (Ollama, LM Studio, ...) implement this interface; the rest of the
 // extension talks ONLY to ModelProvider and never to a concrete backend.
 
+import { ToolCall, ToolDefinition } from '../pure/toolWire';
+
+export type { ToolCall, ToolDefinition };
+
+/**
+ * One turn of the conversation.
+ *
+ * The tool fields are optional rather than a discriminated union on purpose: every consumer in
+ * this extension is typed `ChatMessage[]` and reads `.content`, and a union would force narrowing
+ * at each of them for a field most of them will never see. What a union would have bought - the
+ * next role added being a compile error - is bought instead by the exhaustive switches in
+ * `pure/toolWire.ts`, which is the only place a role has to be understood.
+ */
 export interface ChatMessage {
-	readonly role: 'system' | 'user' | 'assistant';
+	readonly role: 'system' | 'user' | 'assistant' | 'tool';
 	readonly content: string;
+	/** On an assistant turn: the tools it asked for. */
+	readonly toolCalls?: readonly ToolCall[];
+	/** On a `tool` turn: which call this answers. */
+	readonly toolCallId?: string;
+	/** On a `tool` turn: what was called, since Ollama matches results by name and not by id. */
+	readonly toolName?: string;
+	/** On a `tool` turn: whether the tool reported its own failure. Not a transport failure. */
+	readonly isError?: boolean;
+	/**
+	 * Reasoning a wire insists on seeing replayed beside the calls it made - DeepSeek V3.2 rejects
+	 * an assistant turn carrying tool calls without it. Opaque, and never shown to anybody.
+	 */
+	readonly reasoning?: string;
 }
 
 export interface ModelInfo {
@@ -95,6 +121,21 @@ export interface CompletionOptions {
 	readonly keepAlive?: string;
 	readonly topP?: number;
 	readonly onThought?: (text: string) => void;
+	/**
+	 * The tools the model may ask for. Left out entirely rather than sent empty: an empty `tools`
+	 * array changes how some models answer, so a turn with nothing to offer must not carry one.
+	 */
+	readonly tools?: readonly ToolDefinition[];
+	readonly toolChoice?: 'auto' | 'none';
+	/**
+	 * Called once per tool the model asked for, as the answer finishes arriving.
+	 *
+	 * A side channel rather than a field on `CompletionStats`, for the same reason `onThought` is
+	 * one: two of the three wires spell "the answer ended in tool calls" differently and the third
+	 * does not say it reliably at all, so the loop counts what arrived here instead of reading a
+	 * stop reason it would have to translate three ways.
+	 */
+	readonly onToolCall?: (call: ToolCall) => void;
 }
 
 export interface ModelProvider {
@@ -134,6 +175,16 @@ export interface ModelProvider {
 
 	/** Whether that model can fill a hole - measured against the backend, never guessed from the name. */
 	canInfill?(model: string): Promise<boolean>;
+
+	/**
+	 * Whether that model can be handed tools.
+	 *
+	 * Optional and asked rather than assumed, exactly as `canInfill` is. Ollama answers it from the
+	 * template it loaded (`/api/show` lists `tools` among the capabilities); the remote wires answer
+	 * from what their service supports; and a backend that runs its own tool loop - the signed-in
+	 * CLIs - answers false, because handing it ours is not something it can do.
+	 */
+	supportsTools?(model: string): Promise<boolean>;
 
 	/** How many tokens the model itself can hold, as the backend reports it. */
 	contextLimit?(model: string): Promise<number | undefined>;
