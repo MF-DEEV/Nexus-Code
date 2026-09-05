@@ -123,21 +123,32 @@ export function agentToolsFromMcp(tools: readonly ToolDefinition[], most = MOST_
 	// How many of them would answer to each short name. A model taught `files__get_file_info`
 	// writes `<get_file_info>` anyway - measured against `qwen2.5-coder:7b`, and the run then ended
 	// having done nothing, because that is not a call. So the short name is an alias, but only
-	// where exactly one tool would answer to it and it is not one of the six built-in names:
-	// guessing which server a shared name meant is the one thing that must never be guessed.
+	// where exactly one tool would answer to it: guessing which server a shared name meant is the
+	// one thing that must never be guessed.
 	const bare = new Map<string, number>();
 	for (const one of taken) {
 		const short = one.tool.toLowerCase();
 		bare.set(short, (bare.get(short) ?? 0) + 1);
 	}
 
-	return taken.map(one => {
-		const spec = specFromMcp(one);
-		const short = one.tool;
-		const unique = bare.get(short.toLowerCase()) === 1
+	const specs = taken.map(specFromMcp);
+
+	// **No name here may be a parameter name**, which is the rule `tools.ts` states outright and has
+	// already paid for once: `edit_file` takes a `<search>`, and a tool called `search` turned a
+	// half-arrived edit into a call to something else. A server may name a tool `path` or `search`
+	// as easily as anything else, and while the earliest-opening-tag rule happens to hold for a
+	// well-formed call, a parameter tag written on its own before one is read as a call to it. The
+	// qualified name is unaffected; only the short alias is given up, and the model is still taught
+	// the real name.
+	const parameters = new Set([...TOOLS, ...specs].flatMap(one => one.params.map(param => param.name.toLowerCase())));
+
+	return specs.map((spec, at) => {
+		const short = taken[at].tool;
+		const usable = bare.get(short.toLowerCase()) === 1
 			&& !builtIn.has(short.toLowerCase())
+			&& !parameters.has(short.toLowerCase())
 			&& short.toLowerCase() !== spec.name.toLowerCase();
-		return unique ? { ...spec, aliases: [short] } : spec;
+		return usable ? { ...spec, aliases: [short] } : spec;
 	});
 }
 

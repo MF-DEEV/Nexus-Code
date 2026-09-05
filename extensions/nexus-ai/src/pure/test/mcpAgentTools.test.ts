@@ -96,6 +96,32 @@ suite('Nexus AI - a server tool taught the way the agent already asks', () => {
 		});
 	});
 
+	// The rule `tools.ts` states outright and has already paid for once: no tool may share a name
+	// with any parameter. `edit_file` takes a `<search>`, and a tool called `search` turned a
+	// half-arrived edit into a call to something else. A server may name a tool `path` as easily as
+	// anything else, so the short alias is the thing that gives way - never the real name.
+	test('a short name that is also a parameter name is not offered as one', () => {
+		const specs = agentToolsFromMcp([
+			mcp({ name: 's__path', tool: 'path' }),
+			mcp({ name: 's__search', tool: 'search' }),
+			mcp({ name: 's__fine', tool: 'fine' }),
+		]);
+
+		assert.deepStrictEqual(specs.map(one => [one.name, one.aliases]), [
+			['s__path', undefined],
+			['s__search', undefined],
+			['s__fine', ['fine']],
+		]);
+	});
+
+	test('no name any tool answers to is also a parameter of any tool', () => {
+		const available = [...TOOLS, ...agentToolsFromMcp([mcp(), mcp({ name: 's__path', tool: 'path' })])];
+		const parameters = new Set(available.flatMap(one => one.params.map(param => param.name.toLowerCase())));
+		const answersTo = available.flatMap(one => [one.name, ...(one.aliases ?? [])]);
+
+		assert.deepStrictEqual(answersTo.filter(one => parameters.has(one.toLowerCase())), []);
+	});
+
 	// `read_file` has to go on meaning the editor's own, or the agent's whole file-reading path
 	// quietly starts going through somebody's server.
 	test('a server may not shadow one of the built-in tools', () => {
