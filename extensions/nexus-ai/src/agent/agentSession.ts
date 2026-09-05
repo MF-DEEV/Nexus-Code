@@ -29,7 +29,7 @@
 
 import { ChatMessage, CompletionOptions, CompletionStats, ModelProvider } from '../providers/modelProvider';
 import { adviseCall, budgetFor, callKey, fitTranscript, outOfStepsMessage, refusalMessage, resultMessage, ToolExecutor, ToolOutcome } from '../pure/agentLoop';
-import { firstToolCall, proseBefore, withoutFakeResults, withoutPartialCall, withoutUnfinishedCall } from '../pure/tools';
+import { firstToolCall, proseBefore, TOOLS, ToolSpec, withoutFakeResults, withoutPartialCall, withoutUnfinishedCall } from '../pure/tools';
 import { splitReasoning } from '../pure/reasoning';
 
 export interface AgentStep {
@@ -63,6 +63,15 @@ export interface AgentLimits {
 	readonly maxSteps: number;
 	readonly contextWindow: number;
 	readonly replyTokens: number;
+	/**
+	 * Every tool this run was taught, built in and from the servers alike.
+	 *
+	 * Passed rather than assumed because the parser's one safety rule is that a call is a call only
+	 * if it names a tool that was *offered* - so the list the prompt taught and the list the parser
+	 * reads against have to be the same list, or a server's tool is written by the model and then
+	 * read as prose.
+	 */
+	readonly tools?: readonly ToolSpec[];
 }
 
 export class AgentSession {
@@ -79,6 +88,8 @@ export class AgentSession {
 		hooks: AgentHooks,
 		signal: AbortSignal,
 	): Promise<AgentOutcome> {
+		// What the prompt taught, which is what the parser must read against.
+		const known = limits.tools ?? TOOLS;
 		const transcript: ChatMessage[] = [...messages];
 		const steps: AgentStep[] = [];
 		const seen: string[] = [];
@@ -101,7 +112,7 @@ export class AgentSession {
 			let raw = '';
 
 			const show = () => {
-				const visible = withoutPartialCall(proseBefore(raw, firstToolCall(raw)));
+				const visible = withoutPartialCall(proseBefore(raw, firstToolCall(raw, known)), known);
 				hooks.onText(withoutFakeResults(joined(settled, visible)));
 			};
 
@@ -113,7 +124,7 @@ export class AgentSession {
 				};
 				stats = await this.provider.chat(model, fitTranscript(transcript, budget), token => {
 					raw += token;
-					if (!cutting && firstToolCall(raw)) {
+					if (!cutting && firstToolCall(raw, known)) {
 						cutting = true;
 						turn.abort();
 					}
@@ -131,13 +142,13 @@ export class AgentSession {
 				signal.removeEventListener('abort', relay);
 			}
 
-			const call = firstToolCall(raw);
+			const call = firstToolCall(raw, known);
 			const prose = proseBefore(raw, call);
 			if (!call) {
 				// No call, so this is the answer. Everything the model wrote this turn is kept.
 				// Said outright rather than through `show()`: this turn's prose has just become
 				// part of `settled`, and `show()` would put it after itself a second time.
-				settled = withoutFakeResults(withoutUnfinishedCall(joined(settled, prose)));
+				settled = withoutFakeResults(withoutUnfinishedCall(joined(settled, prose), known));
 				hooks.onText(settled);
 				break;
 			}
@@ -247,22 +258,23 @@ export class AgentSession {
 		settled: string,
 		signal: AbortSignal,
 	): Promise<{ text: string; stats?: CompletionStats }> {
+		const known = limits.tools ?? TOOLS;
 		let raw = '';
 		try {
 			const stats = await this.provider.chat(model, fitTranscript(transcript, budget), token => {
 				raw += token;
-				const visible = withoutPartialCall(proseBefore(raw, firstToolCall(raw)));
+				const visible = withoutPartialCall(proseBefore(raw, firstToolCall(raw, known)), known);
 				hooks.onText(withoutFakeResults(joined(settled, visible)));
 			}, signal, {
 				contextWindow: limits.contextWindow,
 				maxTokens: limits.replyTokens,
 				onThought: hooks.onThought,
 			});
-			const prose = proseBefore(raw, firstToolCall(raw));
-			return { text: withoutFakeResults(withoutUnfinishedCall(joined(settled, prose))), stats };
+			const prose = proseBefore(raw, firstToolCall(raw, known));
+			return { text: withoutFakeResults(withoutUnfinishedCall(joined(settled, prose), known)), stats };
 		} catch {
-			const prose = proseBefore(raw, firstToolCall(raw));
-			return { text: withoutFakeResults(withoutUnfinishedCall(joined(settled, prose))) };
+			const prose = proseBefore(raw, firstToolCall(raw, known));
+			return { text: withoutFakeResults(withoutUnfinishedCall(joined(settled, prose), known)) };
 		}
 	}
 }

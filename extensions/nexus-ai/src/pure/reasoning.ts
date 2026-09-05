@@ -257,6 +257,56 @@ export function retryStep(paths: readonly string[]): Step | undefined {
 	};
 }
 
+/** One call the answer made, as the trail names it. */
+export interface ToolOutcome {
+	readonly name: string;
+	readonly state: string;
+	readonly ms?: number;
+	readonly because?: string;
+}
+
+/**
+ * What the answer reached for.
+ *
+ * Rebuilt on every change rather than appended to, for the reason the edit step already gives: a
+ * trail still saying "ran read_file" would be describing a decision the reader has since reversed
+ * from the card. Every row is something that happened and was measured - a call that is still
+ * waiting on the reader says so, rather than being left out until it resolves.
+ */
+export function toolStep(outcomes: readonly ToolOutcome[]): Step | undefined {
+	if (outcomes.length === 0) {
+		return undefined;
+	}
+	const waiting = outcomes.filter(one => one.state === 'awaiting' || one.state === 'running').length;
+	const failed = outcomes.some(one => one.state === 'failed');
+	const label = waiting > 0
+		? `Waiting on you for ${plural(waiting, 'tool call')}`
+		: `Used ${plural(outcomes.length, 'tool')}`;
+	const items = outcomes.map(one => {
+		const timing = one.ms !== undefined && one.state !== 'awaiting' ? ` in ${Math.round(one.ms)}ms` : '';
+		const why = one.because ? `: ${one.because}` : '';
+		return `${one.name} — ${toolWordFor(one.state)}${timing}${why}`;
+	});
+	return {
+		kind: 'tool',
+		label,
+		items,
+		state: waiting > 0 ? 'running' : failed ? 'failed' : 'done',
+	};
+}
+
+function toolWordFor(state: string): string {
+	switch (state) {
+		case 'awaiting': return 'waiting for you';
+		case 'running': return 'running';
+		case 'done': return 'answered';
+		case 'failed': return 'failed';
+		case 'denied': return 'not allowed';
+		case 'cancelled': return 'stopped';
+		default: return state;
+	}
+}
+
 export function editStep(outcomes: readonly EditOutcome[]): Step | undefined {
 	if (outcomes.length === 0) {
 		return undefined;
