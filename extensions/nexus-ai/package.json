@@ -202,6 +202,17 @@
           "default": 24000,
           "description": "Maximum number of characters of editor context (selection, named files or active file) sent to the model."
         },
+        "nexusAi.projectRules.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Read this project's own instructions for AI assistants and put them in front of the model with every question. The file is AGENTS.md in the workspace root, the format Codex, Cursor, Copilot, Zed, Windsurf and Gemini CLI all read; a package deeper in the tree may have one of its own, and the nearest one wins. Where a folder has no AGENTS.md, CLAUDE.md and then .cursorrules are read instead, and at the root .github/copilot-instructions.md and .windsurfrules after those. Nothing is read in a workspace you have not trusted."
+        },
+        "nexusAi.projectRules.maxChars": {
+          "type": "number",
+          "default": 8000,
+          "minimum": 0,
+          "description": "How many characters of those instructions are sent. They go with every question, so this is taken out of the context window for the whole conversation. The budget is spent on the nearest file first, and a file that does not fit is cut off and says so."
+        },
         "nexusAi.saveAfterChange": {
           "type": "boolean",
           "default": true,

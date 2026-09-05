@@ -11,6 +11,8 @@ import {
 	gatherStep,
 	readingStep,
 	retryStep,
+	rulesStep,
+	untrustedStep,
 	splitReasoning,
 	Step,
 	stepsDelta,
@@ -168,6 +170,46 @@ suite('Nexus AI - the model thinking out loud', () => {
 		assert.deepStrictEqual(shape([retryStep(['src/a.ts']) as Step]), [
 			{ label: 'Asked again for 1 block that missed', kind: 'retry', state: 'done' },
 		]);
+	});
+
+	// An assistant that quietly reads more than you offered it is one you stop trusting, and
+	// standing instructions are the part of a prompt a reader is least likely to remember is there.
+	test('the instructions an answer was written under are named on it', () => {
+		assert.strictEqual(rulesStep([]), undefined);
+		assert.deepStrictEqual([
+			rulesStep([{ path: 'AGENTS.md' }]),
+			rulesStep([{ path: 'AGENTS.md', cut: true }, { path: 'api/AGENTS.md' }]),
+		], [
+			{ kind: 'context', label: 'Following AGENTS.md', items: ['AGENTS.md'], state: 'done' },
+			{
+				kind: 'context',
+				label: 'Following 2 instruction files',
+				items: ['AGENTS.md — too long to read all of it', 'api/AGENTS.md'],
+				state: 'done',
+			},
+		]);
+		// A file found and then not sent is the one thing here that could go wrong in silence: it
+		// reads, from the answer, exactly like a rule being ignored.
+		assert.deepStrictEqual(rulesStep([{ path: 'api/AGENTS.md' }], ['AGENTS.md'])?.items, [
+			'api/AGENTS.md',
+			'AGENTS.md — no room left for it',
+		]);
+		// A budget too small to spend finds the files and sends none of them, which without a row
+		// of its own is indistinguishable from a project whose rules are being ignored.
+		assert.deepStrictEqual(rulesStep([], ['AGENTS.md']), {
+			kind: 'context',
+			label: 'No room for AGENTS.md',
+			items: ['AGENTS.md'],
+			state: 'done',
+		});
+		// A workspace nobody has trusted is one whose instructions are not followed. Which is a
+		// decision the panel made on the reader's behalf, so it is a decision the panel says.
+		assert.deepStrictEqual([untrustedStep([]), untrustedStep(['AGENTS.md'])], [undefined, {
+			kind: 'context',
+			label: 'Not following AGENTS.md: this workspace is not trusted',
+			items: ['AGENTS.md'],
+			state: 'done',
+		}]);
 	});
 
 	test('how the answer ended is a row of its own', () => {

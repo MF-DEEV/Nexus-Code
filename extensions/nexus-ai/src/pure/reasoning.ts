@@ -197,6 +197,54 @@ export function stoppedStep(ms: number): Step {
 	return { kind: 'answer', label: 'Stopped', ms, state: 'done' };
 }
 
+/**
+ * The project's own instructions, named on the answer that was written under them.
+ *
+ * Same rule as the context note: an assistant that quietly reads more than you offered it is one
+ * you stop trusting, and standing instructions are the part of a prompt a reader is least likely to
+ * remember is there. Naming the file is also the only way a rule that is being followed and a rule
+ * that was cut off can be told apart from an answer that looks slightly wrong.
+ */
+export function rulesStep(files: readonly { path: string; cut?: boolean }[], dropped: readonly string[] = []): Step | undefined {
+	if (files.length === 0 && dropped.length === 0) {
+		return undefined;
+	}
+	// Found and sent nowhere. It has one cause - a budget too small to be worth spending - and
+	// without this row it reads from the answer exactly like a project whose rules are ignored.
+	if (files.length === 0) {
+		const what = dropped.length === 1 ? dropped[0] : plural(dropped.length, 'instruction file');
+		return { kind: 'context', label: `No room for ${what}`, items: dropped, state: 'done' };
+	}
+	const label = files.length === 1 ? `Following ${files[0].path}` : `Following ${plural(files.length, 'instruction file')}`;
+	return {
+		kind: 'context',
+		label,
+		items: [
+			...files.map(one => (one.cut ? `${one.path} — too long to read all of it` : one.path)),
+			// A file found and then not sent is the one thing here that could go wrong in silence.
+			...dropped.map(one => `${one} — no room left for it`),
+		],
+		state: 'done',
+	};
+}
+
+/**
+ * The same files, found and deliberately not read. A workspace nobody has trusted is one whose code
+ * is not run and whose instructions are not followed, and saying which file that was is the whole
+ * difference between a rule that is being ignored and a rule that is waiting on a decision.
+ */
+export function untrustedStep(paths: readonly string[]): Step | undefined {
+	if (paths.length === 0) {
+		return undefined;
+	}
+	return {
+		kind: 'context',
+		label: `Not following ${paths.length === 1 ? paths[0] : plural(paths.length, 'instruction file')}: this workspace is not trusted`,
+		items: paths,
+		state: 'done',
+	};
+}
+
 export function retryStep(paths: readonly string[]): Step | undefined {
 	if (paths.length === 0) {
 		return undefined;
