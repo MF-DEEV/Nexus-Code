@@ -137,7 +137,7 @@ suite('Nexus AI - a server tool taught the way the agent already asks', () => {
 
 suite('Nexus AI - a server names its parameters, and this reads them', () => {
 
-	// The six built-in tools all take lowercase words, which is why this held for so long. An MCP
+	// The seven built-in tools all take lowercase words, which is why this held for so long. An MCP
 	// schema is whatever the server wrote, and camelCase is the common case: the opening tag matched
 	// case-insensitively, the closing one was looked for without lowering the needle, so it never
 	// matched and the value became the whole rest of the call - markup and all. Nothing downstream

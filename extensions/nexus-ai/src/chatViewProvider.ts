@@ -334,6 +334,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					allowedCommands: settings.get<string[]>('agent.allowedCommands', [...DEFAULT_ALLOWED]),
 					commandTimeoutMs: settings.get<number>('agent.commandTimeoutMs', 180000),
 					searchLimit: settings.get<number>('agent.searchLimit', 4000),
+					problems: settings.get<boolean>('agent.problems', true),
+					problemsWaitMs: settings.get<number>('agent.problemsWaitMs', 1500),
 				};
 			},
 			(command, because) => this.askAbout(command, because),
@@ -342,7 +344,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// one of those writes belongs to the question that started it, which is what makes the
 			// whole run reviewable and undoable as one thing.
 			() => this.turns[this.turns.length - 1]?.of,
-			// Anything the six built-in tools do not answer to, which is a tool from a connected
+			// Anything the seven built-in tools do not answer to, which is a tool from a connected
 			// server. Held on the run rather than looked up again here: `offer` is what decided
 			// which tools the prompt named, and a call has to be judged against that same offer.
 			(call, signal) => this.runMcpFromAgent(call, signal),
@@ -1740,7 +1742,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		// Agent mode is taught one protocol, and a server's tools are taught in it rather than
 		// beside it: a model handed two protocols in one prompt writes one inside the other. So the
-		// six built-in tools and the connected ones become one list, and the prompt that teaches it,
+		// seven built-in tools and the connected ones become one list, and the prompt that teaches it,
 		// the parser that reads it back and the runner that answers it are all given that same list.
 		const agentTools = working ? this.agentTools(offered) : TOOLS;
 		this.offeredForAgent = working ? offered : undefined;
@@ -1751,7 +1753,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			{
 				role: 'system',
 				content: working
-					? promptFor(this.mode, where, toolProtocol(agentTools))
+					// The second argument is a promise about what will happen, so it follows the
+					// setting: told that errors arrive without asking while that is switched off,
+					// the model reads the silence that follows as the change having been clean.
+					? promptFor(this.mode, where, toolProtocol(agentTools, vscode.workspace.getConfiguration('nexusAi').get<boolean>('agent.problems', true)))
 					: this.systemPrompt(offered, where),
 			},
 			...this.history,
@@ -2050,7 +2055,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
-	 * The tools this agent run may call: the six built-in ones, and the connected servers' too.
+	 * The tools this agent run may call: the seven built-in ones, and the connected servers' too.
 	 *
 	 * Capped at `MOST_AGENT_TOOLS` and never silently - the tools that did not fit are named in the
 	 * prompt, which is the rule `toolBudget.ts` is built on. There is no `find_tools` here on

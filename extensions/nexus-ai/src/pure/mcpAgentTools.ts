@@ -111,7 +111,7 @@ export function specFromMcp(tool: ToolDefinition): ToolSpec {
  * The tools of the connected servers, as tools the agent may be taught.
  *
  * Capped, and the cap is said out loud by the caller rather than being a silent truncation - the
- * rule `toolBudget.ts` is built on. A name that collides with one of the six built-in tools is
+ * rule `toolBudget.ts` is built on. A name that collides with one of the seven built-in tools is
  * dropped rather than shadowing it: `read_file` must keep meaning the editor's own, or the agent's
  * whole file-reading path silently starts going through somebody's server. Qualified names make
  * that all but impossible, and "all but" is not a thing to leave to a server's choice of id.

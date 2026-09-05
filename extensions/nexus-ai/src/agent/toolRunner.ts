@@ -29,6 +29,8 @@ import { sizeOf } from '../pure/edits';
 import { judgeCommand } from '../pure/commandSafety';
 import { MOST_RESULT_CHARS, ToolExecutor, ToolOutcome, trimResult } from '../pure/agentLoop';
 import { ToolCall } from '../pure/tools';
+import { couldNotLook, countOf, describeProblems, nothingFound, onlyErrors, Problem } from '../pure/diagnostics';
+import { ProblemProbe, ProblemWatch } from './problemWatch';
 
 /** What the reader answered about a command they were shown. */
 export type Approval = 'run' | 'skip' | 'always';
@@ -38,7 +40,30 @@ export interface ToolSettings {
 	readonly commandTimeoutMs: number;
 	/** How many files a search may look through before it says it stopped early. */
 	readonly searchLimit: number;
+	/** Whether a change is followed by the errors it caused, without the model having to ask. */
+	readonly problems: boolean;
+	/** How long the language servers get to catch up before the answer is taken as final. */
+	readonly problemsWaitMs: number;
 }
+
+/** What a change left behind, in the three places a change is spoken about. */
+interface Caused {
+	/** Appended to what the model is told the change did. */
+	readonly body: string;
+	/** Appended to the row in the trail. */
+	readonly label: string;
+	/** The whole list, behind the row. */
+	readonly detail: string;
+	readonly count: number;
+}
+
+/**
+ * How much of what a change broke goes back to the model.
+ *
+ * A third of one result's budget. Errors are worth more per character than most tool output, and
+ * they still must not be able to push the file the model just read out of the window.
+ */
+const MOST_CAUSED_CHARS = Math.floor(MOST_RESULT_CHARS / 3);
 
 /** Folders never worth walking into, whatever the workspace's own excludes say. */
 const SKIP = /(^|\/)(node_modules|\.git|out|dist|build|\.build|coverage|target|__pycache__|\.venv|venv)(\/|$)/;
@@ -78,12 +103,13 @@ export class ToolRunner implements ToolExecutor {
 		 */
 		private readonly turn: () => string | undefined = () => undefined,
 		/**
-		 * Anything the six below do not answer to, which in practice means a tool from a connected
+		 * Anything the seven below do not answer to, which in practice means a tool from a connected
 		 * MCP server. Given as a function rather than as a second executor because the agent must go
 		 * on seeing one list of tools and one protocol: an MCP tool is taught as tags like any other
 		 * and arrives here as an ordinary call, and all that is different is who runs it.
 		 */
 		private readonly elsewhere: (call: ToolCall, signal: AbortSignal) => Promise<ToolOutcome | undefined> = async () => undefined,
+		private readonly watch: ProblemWatch = new ProblemWatch(),
 	) { }
 
 	async run(call: ToolCall, signal: AbortSignal, note?: (label: string) => void): Promise<ToolOutcome> {
@@ -100,9 +126,10 @@ export class ToolRunner implements ToolExecutor {
 			case 'read_file': return await this.readFile(call);
 			case 'list_files': return await this.listFiles(call);
 			case 'search_files': return await this.search(call, signal);
+			case 'get_problems': return await this.getProblems(call, signal);
 			case 'run_command': return await this.runCommand(call, signal);
-			case 'edit_file': return await this.editFile(call);
-			case 'write_file': return await this.writeFile(call);
+			case 'edit_file': return await this.editFile(call, signal);
+			case 'write_file': return await this.writeFile(call, signal);
 		}
 		// A name the parser accepted is a name that was offered, so this is a server's tool. It can
 		// still come back undefined - the servers may have changed under a long run - and that is a
@@ -263,6 +290,104 @@ export class ToolRunner implements ToolExecutor {
 		}
 	}
 
+	/**
+	 * What the editor is already showing, asked for outright.
+	 *
+	 * The cheap half of checking work. `run_command` starts a process and waits seconds for it;
+	 * this reads what the language servers have already worked out while somebody was typing, and
+	 * knows about files no build has been pointed at. It says out loud what it is not, because a
+	 * model that reads "no problems" as "it works" is exactly the confident wrong answer the rest
+	 * of this design is arranged around.
+	 */
+	private async getProblems(call: ToolCall, signal: AbortSignal): Promise<ToolOutcome> {
+		const path = tidyPath(call.args['path'] ?? '');
+		if (!vscode.workspace.workspaceFolders?.[0]) {
+			return { ok: false, body: 'There is no folder open, so there is nothing to check.', label: 'No folder open' };
+		}
+		if (path && !insideWorkspace(path)) {
+			return { ok: false, body: `${path} is outside the workspace and cannot be checked.`, label: `Refused to check ${path}` };
+		}
+		if (path && await this.edits.textOfPath(path) === undefined) {
+			return { ok: false, body: `There is no file at ${path}. Use search_files or list_files to find the right path.`, label: `${path} is not there` };
+		}
+		this.note?.(`Checking what the editor makes of ${path || 'the workspace'}`);
+		const found = await this.watch.look(path || undefined, this.settings().problemsWaitMs, signal);
+		const where = path || 'the workspace';
+		if (found === undefined) {
+			return { ok: false, body: couldNotLook(where), label: `Could not check ${where}` };
+		}
+		if (found.length === 0) {
+			return {
+				ok: true,
+				body: nothingFound(path || undefined),
+				label: `No problems in ${where}`,
+				detail: `nothing reported in ${where}`,
+			};
+		}
+		return {
+			ok: true,
+			body: trimResult(`In ${where} the editor is showing ${describeProblems(found)}`),
+			label: `Checked ${where} — ${countOf(found)}`,
+			detail: describeProblems(found),
+		};
+	}
+
+	/**
+	 * Watching one change go past, or nothing where the reader has turned that off.
+	 *
+	 * The file is put in front of the language servers and waited for **first**, so what they
+	 * already think of it is in the before-picture. Skip that and the first edit to a file is
+	 * reported as having caused every error the file walked in with.
+	 */
+	private async watching(uri: vscode.Uri | undefined, path: string, signal: AbortSignal): Promise<ProblemProbe | undefined> {
+		const settings = this.settings();
+		if (!settings.problems) {
+			return undefined;
+		}
+		if (uri) {
+			// Said out loud, because on the first file of a run this waits for a language server
+			// to start and the row would otherwise sit on "Changing a file" for several seconds
+			// with nothing happening that anybody can see.
+			this.note?.(`Checking what the editor makes of ${path}`);
+			await this.watch.attend(uri, settings.problemsWaitMs, signal);
+		}
+		return this.watch.begin();
+	}
+
+	/**
+	 * The errors a change left behind, said in both directions at once like everything else here.
+	 *
+	 * Errors only, deliberately. A warning after an edit is almost always something the file
+	 * already lived with, and a model handed one goes and reformats code nobody asked it to touch -
+	 * which is the failure Cursor's users report as the agent deleting their comments to make a
+	 * lint rule happy. Warnings are still there for the asking through `get_problems`.
+	 */
+	private async caused(probe: ProblemProbe | undefined, uri: vscode.Uri | undefined, signal: AbortSignal): Promise<Caused | undefined> {
+		if (!probe) {
+			return undefined;
+		}
+		// A file nothing has in a tab is a file no language server checks, so a change to one is
+		// answered with silence. Done after the change rather than before it because a file this
+		// created did not exist to be shown until now.
+		if (uri) {
+			await this.watch.show(uri).catch(() => { /* read-only, gone, or refused: the wait below still stands */ });
+		}
+		const fresh: Problem[] = onlyErrors(await probe.since(this.settings().problemsWaitMs, signal));
+		if (fresh.length === 0) {
+			return undefined;
+		}
+		// Cut to a size, because a language server chooses this and TypeScript is capable of two
+		// kilobytes on one line for a single mismatched object type. Twenty of those is the file
+		// the model has just read being folded away by `fitTranscript` to make room for them.
+		const said = trimResult(describeProblems(fresh), MOST_CAUSED_CHARS);
+		return {
+			body: `\n\nThat left ${said}`,
+			label: ` — left ${countOf(fresh)}`,
+			detail: said,
+			count: fresh.length,
+		};
+	}
+
 	private async runCommand(call: ToolCall, signal: AbortSignal): Promise<ToolOutcome> {
 		const command = (call.args['command'] ?? '').trim().replace(/\r?\n+/g, ' ');
 		if (command.length === 0) {
@@ -334,7 +459,7 @@ export class ToolRunner implements ToolExecutor {
 		return written;
 	}
 
-	private async editFile(call: ToolCall): Promise<ToolOutcome> {
+	private async editFile(call: ToolCall, signal: AbortSignal): Promise<ToolOutcome> {
 		const path = tidyPath(call.args['path']);
 		const edit = { path, search: call.args['search'] ?? '', replace: call.args['replace'] ?? '' };
 		if (edit.search.trim().length === 0) {
@@ -357,22 +482,40 @@ export class ToolRunner implements ToolExecutor {
 				return { ok: false, declined: true, body: `The person said no to changing ${path}.`, label: `Did not change ${path}`, detail: guard.because };
 			}
 		}
-		const done = await this.edits.apply(edit, this.turn());
-		this.unsaved.add(path);
-		if (done.state !== 'applied') {
-			return { ok: false, body: `That edit was not applied: ${done.because}`, label: `Could not change ${path}`, detail: done.because };
+		// Started here rather than at the top of the method on purpose. `weigh` above reads the
+		// file through `openTextDocument`, and opening a file is itself what makes a language
+		// server look at it for the first time - so a picture taken any earlier has the file's own
+		// existing errors arriving inside the window and being blamed on this edit.
+		const probe = await this.watching(this.edits.uriOf(path), path, signal);
+		// The probe holds a subscription, so every way out of here has to give it back - and one
+		// of those ways is `apply` throwing rather than returning a refusal, which the loop above
+		// swallows. A listener leaked there is leaked for the session.
+		try {
+			const done = await this.edits.apply(edit, this.turn());
+			this.unsaved.add(path);
+			if (done.state !== 'applied') {
+				return { ok: false, body: `That edit was not applied: ${done.because}`, label: `Could not change ${path}`, detail: done.because };
+			}
+			const size = sizeOf(edit);
+			const caused = await this.caused(probe, this.edits.uriOf(path), signal);
+			// The change is reported as having worked **before** anything it broke is named. A
+			// result that leads with errors reads to a model as the edit having failed, and it
+			// goes and applies it again - which is a reported failure of exactly this feature in
+			// other tools, not a hypothetical one.
+			return {
+				ok: true,
+				body: `${path} changed: ${size.removed} line${size.removed === 1 ? '' : 's'} replaced with ${size.added}.${done.loose ? ' The lines were found only after ignoring indentation, and the replacement was re-indented to match the file.' : ''}${caused?.body ?? ''}`,
+				label: `Changed ${path}${caused?.label ?? ''}`,
+				detail: `-${size.removed} +${size.added}${caused ? `\n\n${caused.detail}` : ''}`,
+				wrote: path,
+				...(caused ? { newProblems: caused.count } : {}),
+			};
+		} finally {
+			probe?.dispose();
 		}
-		const size = sizeOf(edit);
-		return {
-			ok: true,
-			body: `${path} changed: ${size.removed} line${size.removed === 1 ? '' : 's'} replaced with ${size.added}.${done.loose ? ' The lines were found only after ignoring indentation, and the replacement was re-indented to match the file.' : ''}`,
-			label: `Changed ${path}`,
-			detail: `-${size.removed} +${size.added}`,
-			wrote: path,
-		};
 	}
 
-	private async writeFile(call: ToolCall): Promise<ToolOutcome> {
+	private async writeFile(call: ToolCall, signal: AbortSignal): Promise<ToolOutcome> {
 		const path = tidyPath(call.args['path']);
 		const content = call.args['content'] ?? '';
 		if (!insideWorkspace(path)) {
@@ -390,18 +533,28 @@ export class ToolRunner implements ToolExecutor {
 				return { ok: false, declined: true, body: `The person said no to writing ${path}.`, label: `Did not write ${path}`, detail: guard.because };
 			}
 		}
-		const done = await this.edits.write(path, content, this.turn());
-		this.unsaved.add(path);
-		if (done.state !== 'applied') {
-			return { ok: false, body: `${path} was not written: ${done.because}`, label: `Could not write ${path}`, detail: done.because };
+		// A file that is not there yet cannot be shown, so the baseline for one is simply empty -
+		// which is right: everything wrong with a file this run created, this run caused.
+		const probe = await this.watching(before === undefined ? undefined : this.edits.uriOf(path), path, signal);
+		try {
+			const done = await this.edits.write(path, content, this.turn());
+			this.unsaved.add(path);
+			if (done.state !== 'applied') {
+				return { ok: false, body: `${path} was not written: ${done.because}`, label: `Could not write ${path}`, detail: done.because };
+			}
+			const count = content.length === 0 ? 0 : content.split('\n').length;
+			const caused = await this.caused(probe, this.edits.uriOf(path), signal);
+			return {
+				ok: true,
+				body: `${path} ${before === undefined ? 'created' : 'replaced'} — ${count} line${count === 1 ? '' : 's'}.${caused?.body ?? ''}`,
+				label: `${before === undefined ? 'Created' : 'Rewrote'} ${path}${caused?.label ?? ''}`,
+				...(caused ? { detail: caused.detail } : {}),
+				wrote: path,
+				...(caused ? { newProblems: caused.count } : {}),
+			};
+		} finally {
+			probe?.dispose();
 		}
-		const count = content.length === 0 ? 0 : content.split('\n').length;
-		return {
-			ok: true,
-			body: `${path} ${before === undefined ? 'created' : 'replaced'} — ${count} line${count === 1 ? '' : 's'}.`,
-			label: `${before === undefined ? 'Created' : 'Rewrote'} ${path}`,
-			wrote: path,
-		};
 	}
 }
 

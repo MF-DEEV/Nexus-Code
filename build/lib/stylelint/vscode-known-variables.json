@@ -1003,6 +1003,8 @@
 		"--model-hover-surface-background",
 		"--scroll-shadow-surface",
 		"--vscode-chat-list-background",
+		"--vscode-font-family",
+		"--vscode-editor-font-family",
 		"--vscode-editorCodeLens-fontFamily",
 		"--vscode-editorCodeLens-fontFamilyDefault",
 		"--vscode-editorCodeLens-fontFeatureSettings",
