@@ -2003,7 +2003,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		if (connected.length === 0) {
 			return TOOLS;
 		}
-		return [...TOOLS, ...agentToolsFromMcp(connected)];
+		const fitted = agentToolsFromMcp(connected);
+		const left = connected.length - fitted.length;
+		if (left === 0) {
+			return [...TOOLS, ...fitted];
+		}
+		// Named, never dropped in silence. That is the rule `toolBudget.ts` is built on, and saying
+		// it in a comment while slicing the list is exactly the behaviour this product exists to not
+		// have. It goes on the last tool's summary because a `ToolSpec` is all the prompt is built
+		// from - there is nowhere else for a sentence to live.
+		const last = fitted[fitted.length - 1];
+		const said = `${last.summary} (Your servers offer ${left} more ${left === 1 ? 'tool' : 'tools'} than the ones listed here; say so if you need one and it can be turned on in the MCP window.)`;
+		return [...TOOLS, ...fitted.slice(0, -1), { ...last, summary: said }];
 	}
 
 	/**
@@ -2023,6 +2034,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return undefined;
 		}
 		const started = Date.now();
+		// Both taken *before* the await, exactly as the non-agent loop takes them. Read afterwards,
+		// they are read minutes later - an approval card can sit unanswered for as long as the
+		// reader likes - and by then `this.turns` may be a different conversation entirely: opening
+		// one from the history settles the pending decision and replaces the turns synchronously, so
+		// the card would be recorded onto an answer that never made the call, drawn in the panel,
+		// written into the trail and then remembered.
+		const answerIndex = this.turns.length - 1;
+		const run = this.run;
 		const cancellation = new vscode.CancellationTokenSource();
 		const stopping = () => cancellation.cancel();
 		signal.addEventListener('abort', stopping);
@@ -2040,8 +2059,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// a call rescued from prose - so an agreement the reader gave means what it says.
 				prompted: false,
 				contextTokens: this.contextTokensOf(this.model),
-			}, one => this.askTool(this.turns.length - 1, one), cancellation.token);
-			this.recordCall(this.turns.length - 1, answered);
+			}, one => this.askTool(answerIndex, one), cancellation.token);
+			if (run !== this.run) {
+				// This answer is nobody's any more. Recording it now would put a card under whatever
+				// question is there instead.
+				return { ok: false, body: '', label: '' };
+			}
+			this.recordCall(answerIndex, answered);
 			return {
 				ok: !answered.isError,
 				body: answered.shown ?? answered.output ?? '',

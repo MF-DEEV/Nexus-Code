@@ -230,6 +230,25 @@ function escapeName(name: string): string {
 }
 
 /**
+ * The opening patterns, kept.
+ *
+ * `firstToolCall` runs twice on every streamed token, over the whole answer so far, and used to
+ * compile one regex per name each time. Measured over a 1500-token turn: 16ms with the six built-in
+ * tools, 150ms with those plus twenty-four from a server. The names are fixed for the length of a
+ * run, so the patterns are built once per name and kept.
+ */
+const openPatterns = new Map<string, RegExp>();
+
+function openPattern(name: string): RegExp {
+	let pattern = openPatterns.get(name);
+	if (!pattern) {
+		pattern = new RegExp(`<${escapeName(name)}\\s*>`, 'i');
+		openPatterns.set(name, pattern);
+	}
+	return pattern;
+}
+
+/**
  * The answer with a tool call that never finished arriving cut off the end of it.
  *
  * Only for the settled text, and only for a call that starts its own line. A run that ends while
@@ -305,7 +324,7 @@ function tagCall(text: string, available: readonly ToolSpec[]): ToolCall | undef
 	let first: { spec: ToolSpec; written: string; at: number; length: number } | undefined;
 	for (const spec of available) {
 		for (const written of namesOf(spec)) {
-			const open = new RegExp(`<${escapeName(written)}\\s*>`, 'i').exec(text);
+			const open = openPattern(written).exec(text);
 			if (open && (!first || open.index < first.at)) {
 				first = { spec, written, at: open.index, length: open[0].length };
 			}
@@ -335,12 +354,20 @@ function tagCall(text: string, available: readonly ToolSpec[]): ToolCall | undef
 function paramsFrom(spec: ToolSpec, body: string): Record<string, string> {
 	const args: Record<string, string> = {};
 	for (const param of spec.params) {
-		const open = new RegExp(`<${param.name}\\s*>`, 'i').exec(body);
+		// Escaped, and matched case-insensitively at both ends. Neither mattered while the only
+		// parameters were the six built-in tools' own, which are lowercase words; a server's are
+		// whatever its schema says, and MCP schemas are routinely camelCase. Lowercasing the
+		// haystack and not the needle meant `<perPage>` opened and never closed, so the value became
+		// the whole rest of the call - markup and all - and every check downstream passed it: the
+		// key is there and it is a string. And an unescaped `(` in a property name threw out of a
+		// function that runs on every streamed token.
+		const name = escapeName(param.name);
+		const open = new RegExp(`<${name}\\s*>`, 'i').exec(body);
 		if (!open) {
 			continue;
 		}
 		const rest = body.slice(open.index + open[0].length);
-		const close = rest.toLowerCase().lastIndexOf(`</${param.name}>`);
+		const close = rest.toLowerCase().lastIndexOf(`</${param.name.toLowerCase()}>`);
 		args[param.name] = trimEdges(close < 0 ? rest : rest.slice(0, close));
 	}
 	return args;

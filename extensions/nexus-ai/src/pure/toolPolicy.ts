@@ -84,6 +84,15 @@ export function judgeTool(input: JudgeInput): ToolJudged {
 			return agreed
 				? { verdict: 'allow', because: '' }
 				: { verdict: 'ask', because: '' };
+		// Agent is Edit's rule, not Auto's. It runs unattended for many steps, so an agreement has to
+		// mean something or the reader is asked the same question twenty times in one run - and the
+		// Always allow button records something with no effect in the mode it was pressed in. But it
+		// is not Auto: Auto reads a server's own hints to skip the question for a tool nobody
+		// agreed to, and an unattended loop is the last place to trust a server's word about itself.
+		case 'agent':
+			return agreed
+				? { verdict: 'allow', because: '' }
+				: { verdict: 'ask', because: 'Agent asks before anything reaches outside the editor' };
 		case 'auto':
 			if (agreed) {
 				return { verdict: 'allow', because: '' };

@@ -135,6 +135,40 @@ suite('Nexus AI - a server tool taught the way the agent already asks', () => {
 	});
 });
 
+suite('Nexus AI - a server names its parameters, and this reads them', () => {
+
+	// The six built-in tools all take lowercase words, which is why this held for so long. An MCP
+	// schema is whatever the server wrote, and camelCase is the common case: the opening tag matched
+	// case-insensitively, the closing one was looked for without lowering the needle, so it never
+	// matched and the value became the whole rest of the call - markup and all. Nothing downstream
+	// catches that: the key is there and it is a string, so `argumentsFit` passes it to the server.
+	test('a camelCase parameter is read to its own closing tag', () => {
+		const available = [...TOOLS, ...agentToolsFromMcp([mcp({
+			name: 'gh__create_issue', tool: 'create_issue',
+			inputSchema: {
+				type: 'object',
+				properties: { repoName: { type: 'string' }, title: { type: 'string' } },
+				required: ['repoName', 'title'],
+			},
+		})])];
+		const call = firstToolCall('<gh__create_issue>\n<repoName>nexus</repoName>\n<title>Crash</title>\n</gh__create_issue>', available);
+
+		assert.deepStrictEqual(call?.args, { repoName: 'nexus', title: 'Crash' });
+	});
+
+	// And a property name is as free-form as a tool name, so it is escaped for the same reason. This
+	// threw out of a function that runs twice on every streamed token.
+	test('a parameter whose name holds a regular-expression character is read, not thrown over', () => {
+		const available = [...TOOLS, ...agentToolsFromMcp([mcp({
+			name: 'odata__list', tool: 'list',
+			inputSchema: { type: 'object', properties: { '$filter': { type: 'string' }, 'a(b': { type: 'string' } }, required: ['$filter'] },
+		})])];
+		const call = firstToolCall('<odata__list>\n<$filter>name eq 1</$filter>\n<a(b>two</a(b>\n</odata__list>', available);
+
+		assert.deepStrictEqual(call?.args, { '$filter': 'name eq 1', 'a(b': 'two' });
+	});
+});
+
 suite('Nexus AI - what the tags said, as the tool takes it', () => {
 
 	// A tag holds text; an MCP tool takes typed JSON. A server that declared `tail` a number and is

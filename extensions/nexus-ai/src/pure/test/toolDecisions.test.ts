@@ -156,7 +156,7 @@ suite('Nexus AI - what may be run without asking', () => {
 
 	function verdicts(always: readonly AlwaysAllow[]): Record<string, ToolVerdict> {
 		const table: Record<string, ToolVerdict> = {};
-		for (const mode of ['chat', 'edit', 'auto', 'plan'] as ModeId[]) {
+		for (const mode of ['chat', 'edit', 'auto', 'plan', 'agent'] as ModeId[]) {
 			for (const [shape, annotations] of Object.entries(hints)) {
 				const one = tool({ annotations });
 				table[`${mode}/${shape}`] = judgeTool({
@@ -173,6 +173,9 @@ suite('Nexus AI - what may be run without asking', () => {
 			'edit/none': 'ask', 'edit/read': 'ask', 'edit/write': 'ask', 'edit/destructive': 'ask',
 			// An absent hint is not a safe hint: Auto asks where the server said nothing.
 			'auto/none': 'ask', 'auto/read': 'allow', 'auto/write': 'ask', 'auto/destructive': 'ask',
+			// Agent takes Edit's rule and not Auto's: it runs unattended for many steps, and an
+			// unattended loop is the last place to trust a server's own word that a tool only reads.
+			'agent/none': 'ask', 'agent/read': 'ask', 'agent/write': 'ask', 'agent/destructive': 'ask',
 			'plan/none': 'refuse', 'plan/read': 'refuse', 'plan/write': 'refuse', 'plan/destructive': 'refuse',
 		});
 	});
@@ -184,6 +187,10 @@ suite('Nexus AI - what may be run without asking', () => {
 			'chat/none': 'ask', 'chat/read': 'allow', 'chat/write': 'ask', 'chat/destructive': 'ask',
 			'edit/none': 'allow', 'edit/read': 'allow', 'edit/write': 'allow', 'edit/destructive': 'allow',
 			'auto/none': 'allow', 'auto/read': 'allow', 'auto/write': 'allow', 'auto/destructive': 'allow',
+			// The agreement has to mean something here or a 25-step run asks the same question
+			// twenty times, and the Always allow button records something with no effect in the
+			// mode it was pressed in.
+			'agent/none': 'allow', 'agent/read': 'allow', 'agent/write': 'allow', 'agent/destructive': 'allow',
 			'plan/none': 'refuse', 'plan/read': 'refuse', 'plan/write': 'refuse', 'plan/destructive': 'refuse',
 		});
 	});
