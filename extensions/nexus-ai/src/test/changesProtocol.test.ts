@@ -77,7 +77,7 @@ suite('Nexus AI - a copy is kept before the change, not after it', () => {
 	// functions in one file opens two, and matching on the file settles whichever was held first.
 	test('the editor reports which proposal settled, not which file', () => {
 		assert.ok(read(CORE_INLINE).includes(`executeCommand('nexusAi.inlineEditSettled', id,`));
-		assert.ok(read('extensions/nexus-ai/src/extension.ts').includes(`(id: string, applied: boolean) => inline.settledInEditor(id, applied)`));
+		assert.ok(read('extensions/nexus-ai/src/extension.ts').includes(`inline.settledInEditor(id, applied)`));
 	});
 });
 

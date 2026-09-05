@@ -16,7 +16,9 @@ import { ToolRuntime } from './toolRuntime';
 import { CompletionContext } from './completionContext';
 import { NexusInlineCompletionProvider } from './inlineCompletionProvider';
 import { InlineModelChooser } from './inlineModel';
+import { InlinePromptService } from './inlinePrompt';
 import { InlineStatus } from './inlineStatus';
+import { ProjectRules } from './projectRules';
 import { CloudConnections } from './cloudConnections';
 import { filterGraphFromDescription, resolveModel } from './filterCommand';
 import { ChangeTarget, changeFunction } from './changeFunctionCommand';
@@ -72,6 +74,13 @@ export function activate(context: vscode.ExtensionContext): void {
 	});
 	const inline = chatView.inlineReview;
 
+	// The prompt bar in the editor. The bar itself is drawn in core - a band in the middle of a file
+	// is a view zone, and there are no view zones out here - and this is the half that knows what a
+	// model is. Its own `ProjectRules` rather than the panel's: the two caches answer the same
+	// question from the same files, and sharing one would tie a keystroke in the editor to whatever
+	// the panel happens to be doing.
+	const inlinePrompt = new InlinePromptService(provider, () => chatView.chosenModel, new ProjectRules());
+
 	// Tab completions. A separate model from the panel's, chosen for being able to fill a hole at
 	// all - see `inlineModel.ts` - and asked on every keystroke, which is why nothing below reaches
 	// for anything that has to be built first.
@@ -115,9 +124,15 @@ export function activate(context: vscode.ExtensionContext): void {
 			}
 		}),
 		...library.register(),
+		...inlinePrompt.register(),
 		// How the editor says a change was accepted or rejected in the file, so the card in the
-		// panel stops offering something that has already been decided.
-		vscode.commands.registerCommand('nexusAi.inlineEditSettled', (id: string, applied: boolean) => inline.settledInEditor(id, applied)),
+		// panel stops offering something that has already been decided. Both of the things that put
+		// a proposal in a file are told, by the proposal's own id: neither knows the other's ids, so
+		// the one that did not make this change returns without doing anything.
+		vscode.commands.registerCommand('nexusAi.inlineEditSettled', async (id: string, applied: boolean) => {
+			await inline.settledInEditor(id, applied);
+			await inlinePrompt.settled(id, applied);
+		}),
 		checkpoints,
 		// The copy of a file as it was, served read-only so the diff editor offers Revert Block on
 		// the side that is the real file.

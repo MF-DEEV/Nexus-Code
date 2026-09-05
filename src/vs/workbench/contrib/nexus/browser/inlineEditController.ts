@@ -4,12 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { ICodeEditor, IOverlayWidget, IViewZone } from '../../../../editor/browser/editorBrowser.js';
 import { IEditorContribution } from '../../../../editor/common/editorCommon.js';
 import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
-import { IModelDeltaDecoration } from '../../../../editor/common/model.js';
+import { ITextModel, TrackedRangeStickiness } from '../../../../editor/common/model.js';
 import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -31,13 +32,76 @@ const ADDED = ModelDecorationOptions.register({
 	marginClassName: 'nexus-inline-added-margin',
 });
 
+/**
+ * NEXUS PATCH: where the change actually is, tracked by the document rather than remembered.
+ *
+ * A plain `Range` is a pair of numbers and stops being true the moment anybody types above it -
+ * and there is a path that leaves a proposal on screen while the bar stops watching, which is
+ * exactly when that happens. Reject would then write the original band a line too high, taking a
+ * line of real code with it. A decoration is moved by the model itself on every edit, ours or
+ * anybody's, so it is what the change *is* rather than where it started.
+ */
+const SPAN = ModelDecorationOptions.register({
+	description: 'nexus-inline-edit-span',
+	stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+});
+
 interface Pending {
 	/** NEXUS PATCH: whoever asked for this proposal, so it can be told which one settled. */
 	readonly id: string | undefined;
 	readonly original: string;
 	readonly originalLines: readonly string[];
 	readonly store: DisposableStore;
+	/**
+	 * NEXUS PATCH: whether this proposal draws its own Accept and Reject.
+	 *
+	 * There are two places to answer for a change and no third. A proposal that arrived from the
+	 * panel has no other place, so it draws the floating pair on the change. One the prompt bar
+	 * asked for does: the bar is already sitting on the change with the question in it, and a
+	 * second pair a few pixels away is the duplicate the panel's own header had to have taken back
+	 * out.
+	 */
+	readonly toolbar: boolean;
+	/** Whether it is on screen, so it is neither drawn twice nor left undrawn. */
+	drawn: boolean;
+	/**
+	 * NEXUS PATCH: the document this is a change to.
+	 *
+	 * One editor shows many files over its life, and the range here is a range in *this* one. Left
+	 * unchecked, Reject pressed after a tab switch writes the lines of one file over whatever
+	 * happens to be at those line numbers in another.
+	 */
+	readonly model: ITextModel;
+	/**
+	 * NEXUS PATCH: watches for that document going away.
+	 *
+	 * Kept apart from `store`, which holds what is drawn and is emptied every time the reader looks
+	 * at another file. A closed tab whose changes were discarded disposes the model, and without
+	 * this the entry stayed in the map for the life of the editor with a card in the panel still
+	 * offering a change to a file that no longer exists.
+	 */
+	readonly watch: IDisposable;
+	/** NEXUS PATCH: the decoration on the document that says where the change is now. */
+	spanId: string;
+	/**
+	 * NEXUS PATCH: where the change was when it was last written, as a fallback only.
+	 *
+	 * The truth is the tracked decoration; this is what is used before one exists and if the model
+	 * ever loses it. Never trusted while there is a decoration to read.
+	 */
 	range: Range;
+}
+
+/** NEXUS PATCH: how a proposal is asked for, so a caller that draws its own chrome can say so. */
+export interface ProposeOptions {
+	readonly id?: string;
+	readonly toolbar?: boolean;
+}
+
+/** NEXUS PATCH: what became of a proposal, for whoever is drawing something about it. */
+export interface Settled {
+	readonly id: string | undefined;
+	readonly accepted: boolean;
 }
 
 export class NexusInlineEditController extends Disposable implements IEditorContribution {
@@ -48,9 +112,25 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 		return editor.getContribution<NexusInlineEditController>(NexusInlineEditController.ID);
 	}
 
-	private pending: Pending | undefined;
+	/**
+	 * NEXUS PATCH: one proposal per document, not one per editor.
+	 *
+	 * An answer that changes two files opens two of these, and the panel shows each file in turn to
+	 * put its proposal in - through the *same* editor, because a group has one. Held as a single
+	 * field, the second one overwrote the first: its lines stayed taken out of a file nobody was
+	 * looking at, its card waited for an answer that could no longer be given, and Accept pressed
+	 * on it later reached whichever proposal happened to be in the field. Keyed by the document, it
+	 * is drawn while that document is on screen and waits quietly while it is not.
+	 */
+	private readonly pending = new Map<ITextModel, Pending>();
+	/** Which document the visuals currently belong to, since a model change does not say. */
+	private showing: ITextModel | undefined;
 	private readonly decorations;
 	private readonly visible: IContextKey<boolean>;
+
+	/** NEXUS PATCH: told what became of a proposal, for anything drawing chrome about it. */
+	private readonly _onDidSettle = this._register(new Emitter<Settled>());
+	readonly onDidSettle: Event<Settled> = this._onDidSettle.event;
 
 	constructor(
 		private readonly editor: ICodeEditor,
@@ -59,12 +139,75 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 	) {
 		super();
 		this.decorations = this.editor.createDecorationsCollection();
+		this.showing = this.editor.getModel() ?? undefined;
 		this.visible = NEXUS_INLINE_EDIT_VISIBLE.bindTo(contextKeyService);
-		this._register(toDisposable(() => this.clear()));
+		// NEXUS PATCH: the visuals follow the document, and only the visuals. What is drawn belongs
+		// to the editor - decorations, a view zone, a toolbar placed by line number - so leaving them
+		// up over another file offers Accept and Reject over somebody else's code at the same line
+		// numbers. The proposal itself is untouched and is drawn again on the way back.
+		this._register(this.editor.onDidChangeModel(() => {
+			this.detach();
+			this.showing = this.editor.getModel() ?? undefined;
+			this.attach();
+		}));
+	}
+
+	/** Whether the file on screen has a change waiting to be answered. */
+	/**
+	 * NEXUS PATCH: put back, never merely forgotten. Closing an editor group disposes the widget
+	 * without ever changing its model - `_detachModel` fires no `onDidChangeModel` - so a proposal
+	 * nobody answered would be left in a document that outlives this, with the reader's own lines
+	 * gone from it and hot exit ready to write that to disk.
+	 *
+	 * Here rather than as a registered disposable, and before `super.dispose()`, because the store
+	 * disposes in the order things were added and the settled emitter is a field initializer - so
+	 * registered, this would fire into an emitter already dead.
+	 */
+	override dispose(): void {
+		this.abandonEverything();
+		super.dispose();
 	}
 
 	get hasPending(): boolean {
-		return this.pending !== undefined;
+		return this.current() !== undefined;
+	}
+
+	/** NEXUS PATCH: where that change is now, for anything that has to read or point at it. */
+	get pendingRange(): Range | undefined {
+		const pending = this.current();
+		return pending ? this.rangeOf(pending) : undefined;
+	}
+
+	/** The proposal in the file this editor is showing, where there is one. */
+	private current(): Pending | undefined {
+		const model = this.editor.getModel();
+		return model ? this.pending.get(model) : undefined;
+	}
+
+	/**
+	 * NEXUS PATCH: the change's span as the document has it.
+	 *
+	 * Read back rather than remembered, so an edit somebody else made in the meantime has already
+	 * moved it. A remembered pair of line numbers stops being true the moment anybody types above
+	 * the change, and Reject would then write the original band a line too high - taking a line of
+	 * real code with it. The remembered range is the fallback for the one case a decoration cannot
+	 * cover: the document itself has gone.
+	 */
+	private rangeOf(pending: Pending): Range {
+		if (pending.model.isDisposed()) {
+			return pending.range;
+		}
+		return pending.model.getDecorationRange(pending.spanId) ?? pending.range;
+	}
+
+	/** Where the change now ends, given where it starts and what was written into it. */
+	private static spanOf(start: Range, text: string): Range {
+		const lines = text.split('\n');
+		const endLine = start.startLineNumber + lines.length - 1;
+		const endColumn = lines.length === 1
+			? start.startColumn + text.length
+			: lines[lines.length - 1].length + 1;
+		return new Range(start.startLineNumber, start.startColumn, endLine, endColumn);
 	}
 
 	/**
@@ -72,47 +215,223 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 	 * text, so they are syntax-coloured, selectable and searchable; the lines they replaced sit in a
 	 * zone above, which is how the editor shows a deletion everywhere else.
 	 */
-	propose(range: Range, replacement: string, id?: string): void {
-		const model = this.editor.getModel();
-		if (!model) {
+	propose(range: Range, replacement: string, id?: string, options?: ProposeOptions): void {
+		if (!this.begin(range, { id, ...options })) {
 			return;
 		}
-		this.clear();
+		this.write(replacement);
+		this.settle();
+	}
+
+	/**
+	 * NEXUS PATCH: the same proposal, made a piece at a time.
+	 *
+	 * The useful half of an answer is its first lines, and on a model running on this machine those
+	 * arrive seconds before the last ones do. So the change is put in the file as it is written
+	 * rather than after: `begin` takes what was there and empties the region, `write` replaces it
+	 * with everything received so far, and `settle` draws the answer for it.
+	 *
+	 * Every one of those writes is an edit on the document, and they are deliberately not separated
+	 * by an undo stop - the editor's own edit stack appends to the element it already has while one
+	 * is open, so the whole of a streamed change is a single Ctrl+Z, exactly as one that arrived
+	 * whole is. The stop is pushed once here, before the first of them, so that what the reader was
+	 * typing beforehand stays a change of their own.
+	 */
+	begin(range: Range, options?: ProposeOptions): boolean {
+		const model = this.editor.getModel();
+		if (!model) {
+			return false;
+		}
+		// A proposal already in *this* file that nobody answered is the reader's code taken out of
+		// it, and starting another over the top would leave them no way back but a blind Ctrl+Z.
+		// Only this file: one in another is somebody else's proposal, waiting its turn.
+		const existing = this.pending.get(model);
+		if (existing) {
+			this.abandon(existing);
+		}
 
 		const original = model.getValueInRange(range);
-		this.editor.executeEdits('nexus.inlineEdit', [{ range, text: replacement }]);
+		this.editor.pushUndoStop();
+		this.editor.executeEdits('nexus.inlineEdit', [{ range, text: '' }]);
 
-		const lines = replacement.split('\n');
-		const changed = new Range(
-			range.startLineNumber,
-			1,
-			range.startLineNumber + lines.length - 1,
-			Number.MAX_SAFE_INTEGER);
+		// Exactly where the region was, collapsed - not the whole of its first line. A proposal from
+		// the panel is a span `placeEdit` found, and for a deletion that span both starts and ends
+		// mid-line; writing over the whole line instead took the line below it with it.
+		const emptied = Range.fromPositions(range.getStartPosition());
+		this.pending.set(model, {
+			id: options?.id,
+			watch: model.onWillDispose(() => this.dropped(model)),
+			original,
+			originalLines: original.split('\n'),
+			store: new DisposableStore(),
+			toolbar: options?.toolbar !== false,
+			drawn: false,
+			model,
+			spanId: model.deltaDecorations([], [{ range: emptied, options: SPAN }])[0],
+			range: emptied,
+		});
+		this.showing = model;
+		// The lines that went, shown straight away: the region has already emptied, and a reader
+		// watching an answer arrive where their code used to be needs to see where their code went.
+		this.attach();
+		this.editor.revealRangeInCenterIfOutsideViewport(emptied);
+		return true;
+	}
 
-		const store = new DisposableStore();
-		this.pending = { id, original, originalLines: original.split('\n'), store, range: changed };
-		this.paint();
-		this.visible.set(true);
-		this.editor.revealRangeInCenterIfOutsideViewport(changed);
+	/** Everything of the change received so far, in place of everything written before it. */
+	write(replacement: string): void {
+		const pending = this.current();
+		if (!pending) {
+			return;
+		}
+		const at = this.rangeOf(pending);
+		this.editor.executeEdits('nexus.inlineEdit', [{ range: at, text: replacement }]);
+		// Re-marked rather than left: replacing everything a decoration covers collapses it, so the
+		// span has to be told where the change now reaches.
+		pending.range = NexusInlineEditController.spanOf(at, replacement);
+		pending.spanId = pending.model.deltaDecorations(
+			[pending.spanId], [{ range: pending.range, options: SPAN }])[0];
+		this.paint(pending.range);
+		this.editor.revealRangeInCenterIfOutsideViewport(
+			new Range(pending.range.endLineNumber, 1, pending.range.endLineNumber, 1));
+	}
+
+	/** Nothing more is coming. Draws the answer for it, where this proposal draws its own. */
+	settle(): void {
+		if (this.current()?.toolbar) {
+			this.showToolbar();
+		}
+	}
+
+	/**
+	 * Draws Accept and Reject on the change whether or not it asked for them.
+	 *
+	 * For whoever was drawing its own and has stopped. A change left in somebody's buffer with
+	 * nothing anywhere offering to accept or reject it is one they can only get rid of by undoing,
+	 * and they have to work out that that is what they are looking at first.
+	 */
+	showToolbar(model?: ITextModel): void {
+		const target = model ?? this.editor.getModel();
+		const pending = target ? this.pending.get(target) : undefined;
+		if (!pending || pending.drawn) {
+			return;
+		}
+		pending.drawn = true;
+		// Remembered on the proposal rather than drawn on the spot, because the file it is in may not
+		// be the file on screen: the bar lets go of it as the reader navigates away, and what has to
+		// survive that is the fact that nothing else is offering to answer it. `attach` draws it
+		// again on the way back.
+		if (this.editor.getModel() === target) {
+			pending.store.add(this.addToolbar(pending));
+		}
 	}
 
 	/** Keeps the change. */
 	accept(): void {
-		const id = this.pending?.id;
-		this.clear();
-		this.report(id, true);
+		const pending = this.current();
+		if (!pending) {
+			return;
+		}
+		this.forget(pending);
+		// Closes the element the change was written into, so what is typed next is a change of the
+		// reader's own rather than more of this one.
+		this.editor.pushUndoStop();
+		this.report(pending.id, true);
 	}
 
 	/** Puts back what was there. */
 	reject(): void {
-		const pending = this.pending;
-		const model = this.editor.getModel();
-		if (!pending || !model) {
+		const pending = this.current();
+		if (!pending) {
 			return;
 		}
-		this.editor.executeEdits('nexus.inlineEdit', [{ range: pending.range, text: pending.original }]);
-		this.clear();
+		this.editor.executeEdits('nexus.inlineEdit', [{ range: this.rangeOf(pending), text: pending.original }]);
+		this.forget(pending);
+		this.editor.pushUndoStop();
 		this.report(pending.id, false);
+	}
+
+	/**
+	 * NEXUS PATCH: nobody is going to answer this one, so the file goes back as it was.
+	 *
+	 * Written through the document rather than the editor, which may be pointed somewhere else by
+	 * now, and reported as not taken - so a card in the panel that was offering it stops offering,
+	 * and the prompt bar comes down with it.
+	 */
+	private abandon(pending: Pending): void {
+		if (!pending.model.isDisposed()) {
+			pending.model.pushEditOperations(null, [{ range: this.rangeOf(pending), text: pending.original }], () => null);
+		}
+		this.forget(pending);
+		this.report(pending.id, false);
+	}
+
+	/**
+	 * The document holding a proposal has gone - a tab closed, its changes discarded. There is
+	 * nothing to put back and nothing to put it back into, but whoever asked for it is still
+	 * waiting, so it is reported as not taken.
+	 */
+	private dropped(model: ITextModel): void {
+		const pending = this.pending.get(model);
+		if (pending) {
+			this.forget(pending);
+			this.report(pending.id, false);
+		}
+	}
+
+	private abandonEverything(): void {
+		for (const pending of [...this.pending.values()]) {
+			this.abandon(pending);
+		}
+	}
+
+	/** Lets go of a proposal, whatever became of it, and takes down anything drawn for it. */
+	private forget(pending: Pending): void {
+		pending.watch.dispose();
+		pending.store.dispose();
+		if (!pending.model.isDisposed()) {
+			pending.model.deltaDecorations([pending.spanId], []);
+		}
+		this.pending.delete(pending.model);
+		if (this.showing === pending.model) {
+			this.decorations.clear();
+			this.visible.set(false);
+		}
+	}
+
+	/** Takes down what is drawn for the document being left, and nothing else. */
+	private detach(): void {
+		if (this.showing) {
+			this.pending.get(this.showing)?.store.clear();
+		}
+		this.decorations.clear();
+	}
+
+	/** Draws whatever the document now on screen has waiting, and nothing for any other. */
+	private attach(): void {
+		const pending = this.current();
+		this.visible.set(pending !== undefined);
+		if (!pending) {
+			this.decorations.clear();
+			return;
+		}
+		pending.store.clear();
+		const span = this.rangeOf(pending);
+		this.paint(span);
+		if (pending.original.length > 0) {
+			pending.store.add(this.addRemovedZone(pending, span.startLineNumber));
+		}
+		if (pending.drawn) {
+			pending.store.add(this.addToolbar(pending));
+		}
+	}
+
+	/** The lines the change now covers, coloured as an insertion. */
+	private paint(span: Range): void {
+		this.decorations.set([{
+			range: new Range(span.startLineNumber, 1, span.endLineNumber, Number.MAX_SAFE_INTEGER),
+			options: ADDED,
+		}]);
 	}
 
 	/**
@@ -125,34 +444,13 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 	 * side happened to hold first.
 	 */
 	private report(id: string | undefined, accepted: boolean): void {
+		// Fired whatever asked for the change, and before the extension is told: the prompt bar is
+		// drawn over this editor and has to come down in the same frame the change settles in.
+		this._onDidSettle.fire({ id, accepted });
 		if (!id) {
 			return;
 		}
 		this.commandService.executeCommand('nexusAi.inlineEditSettled', id, accepted).then(undefined, () => { });
-	}
-
-	private clear(): void {
-		this.pending?.store.dispose();
-		this.pending = undefined;
-		this.decorations.clear();
-		this.visible.set(false);
-	}
-
-	private paint(): void {
-		const pending = this.pending;
-		if (!pending) {
-			return;
-		}
-
-		const added: IModelDeltaDecoration[] = [{ range: pending.range, options: ADDED }];
-		this.decorations.set(added);
-
-		// The lines that went, above the lines that arrived - the way a deletion is shown everywhere
-		// else in this editor. Nothing is drawn at all where the change only added lines.
-		if (pending.original.length > 0) {
-			pending.store.add(this.addRemovedZone(pending));
-		}
-		pending.store.add(this.addToolbar(pending));
 	}
 
 	/**
@@ -167,8 +465,13 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 	 * one thing an overlay would buy - view-zone dom never receives clicks - is worth nothing here;
 	 * the toolbar below is the part that needs it, and it is still an overlay.
 	 */
-	private addRemovedZone(pending: Pending): IDisposable {
+	private addRemovedZone(pending: Pending, startLine: number): IDisposable {
 		const node = $('.nexus-inline-removed-host');
+		// NEXUS PATCH: the file's own tab width. These are lines out of a document, written with the
+		// tabs that document uses, and a browser's default tab stop is eight columns - so in a file
+		// indented four, every removed line sat a level to the right of the line that replaced it,
+		// which reads as the change having moved code it never touched.
+		node.style.tabSize = String(this.editor.getModel()?.getOptions().tabSize ?? 4);
 		const body = append(node, $('.nexus-inline-removed'));
 		for (const line of pending.originalLines) {
 			// textContent, never markup: this is a line out of somebody's file.
@@ -177,7 +480,7 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 
 		const store = new DisposableStore();
 		const zone: IViewZone = {
-			afterLineNumber: pending.range.startLineNumber - 1,
+			afterLineNumber: startLine - 1,
 			heightInLines: pending.originalLines.length,
 			domNode: node,
 		};
@@ -220,7 +523,7 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 		// Pinned to the first line of the change and moved with it, rather than left where the
 		// change happened to start when it arrived.
 		const place = () => {
-			const top = this.editor.getTopForLineNumber(pending.range.startLineNumber) - this.editor.getScrollTop();
+			const top = this.editor.getTopForLineNumber(this.rangeOf(pending).startLineNumber) - this.editor.getScrollTop();
 			const info = this.editor.getLayoutInfo();
 			const lineHeight = this.editor.getOption(EditorOption.lineHeight);
 			// NEXUS PATCH: hidden when the change is off screen, never pinned to the top edge. It

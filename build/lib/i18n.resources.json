@@ -163,11 +163,11 @@
 			"project": "vscode-workbench"
 		},
 		{
-			"name": "vs/workbench/contrib/nexus",
+			"name": "vs/workbench/contrib/notebook",
 			"project": "vscode-workbench"
 		},
 		{
-			"name": "vs/workbench/contrib/notebook",
+			"name": "vs/workbench/contrib/nexus",
 			"project": "vscode-workbench"
 		},
 		{

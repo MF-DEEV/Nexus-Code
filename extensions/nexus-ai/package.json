@@ -22,7 +22,9 @@
     "tabInputMultiDiff"
   ],
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onCommand:nexusAi.inlinePrompt.describe",
+    "onCommand:nexusAi.inlinePrompt.run"
   ],
   "main": "./out/extension",
   "scripts": {
@@ -489,6 +491,36 @@
           "type": "string",
           "default": "30m",
           "description": "How long Ollama keeps the completion model in memory. Loading it takes seconds and answering takes a fraction of one, so this is the difference between the feature working and the feature being unusable."
+        },
+        "nexusAi.inlinePrompt.model": {
+          "type": "string",
+          "default": "",
+          "description": "Which model answers the prompt bar in the editor (Ctrl+K). Empty uses the model the Nexus AI panel is set to, and where nothing has been chosen there either, the first installed model that can answer a question at all."
+        },
+        "nexusAi.inlinePrompt.contextChars": {
+          "type": "number",
+          "default": 3000,
+          "minimum": 0,
+          "description": "How much of the file either side of the selection the model is shown, in characters. The nearest code is kept: what is above the change is cut from its top, what is below it from its bottom. The editor sends at most 120 lines or 6000 characters either way, so a larger value than that changes nothing; 0 sends no surrounding code at all."
+        },
+        "nexusAi.inlinePrompt.maxTokens": {
+          "type": "number",
+          "default": 2048,
+          "minimum": 64,
+          "description": "The longest reply the prompt bar accepts. A small model that starts repeating itself does so until something stops it, and this is where that stops."
+        },
+        "nexusAi.inlinePrompt.timeoutMs": {
+          "type": "number",
+          "default": 90000,
+          "minimum": 1000,
+          "description": "How long to wait for the prompt bar's answer before giving up."
+        },
+        "nexusAi.inlinePrompt.temperature": {
+          "type": "number",
+          "default": 0.1,
+          "minimum": 0,
+          "maximum": 2,
+          "description": "How much the model is allowed to improvise when rewriting a selection. Near zero: what is wanted is the change that was asked for, not an interesting one."
         },
         "nexusAi.index.enabled": {
           "type": "boolean",
