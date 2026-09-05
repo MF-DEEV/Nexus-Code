@@ -34,6 +34,7 @@
 // is asked about anyway. A model explaining what it *would* do therefore costs a question, not an
 // action.
 
+import { FIND_TOOLS_NAME } from './toolBudget';
 import { ToolCall, ToolDefinition, parseToolInput } from './toolWire';
 
 const FENCE = /```nexus-tool[ \t]+([A-Za-z0-9_-]+)[ \t]*\r?\n([\s\S]*?)```/g;
@@ -72,6 +73,13 @@ export function mcpToolProtocol(tools: readonly ToolDefinition[]): string {
 		'',
 		'The tools:',
 		...shown.map(tool => `- ${tool.name}: ${tool.description} Arguments: ${JSON.stringify(tool.inputSchema)}`),
+		// Said, never silent. Every product in this field truncates a long tool list and the
+		// complaint is never the limit, it is that nothing says what went - which is the whole
+		// argument `toolBudget.ts` is built on, and this list was quietly dropping the fortieth
+		// tool onwards on its own.
+		...(tools.length > shown.length
+			? ['', `There are ${tools.length - shown.length} more tools than the ones listed. Ask ${FIND_TOOLS_NAME} for them by name if none of these fit.`]
+			: []),
 	].join('\n');
 }
 

@@ -11,7 +11,7 @@
 // the two field by field - the same arrangement, for the same reason, as the model library.
 
 import { ToolDefinition } from './toolWire';
-import { qualifyTool, usableServerId } from './toolNames';
+import { distinctToolName, qualifyTool, usableServerId } from './toolNames';
 
 export interface McpToolHints {
 	readonly title: string;
@@ -124,9 +124,19 @@ export function offeredServers(state: McpState, disabled: readonly string[]): Mc
  */
 export function toolsOf(state: McpState, disabled: readonly string[], disabledTools: readonly string[]): ToolDefinition[] {
 	const tools: ToolDefinition[] = [];
+	// Which server a qualified name belongs to, so a second one claiming it is caught here rather
+	// than by whichever sorts first. A server id is `${collection}.${name}` and the dot is folded to
+	// an underscore, so `github mcp` and `github.mcp` in one mcp.json qualify identically - and a
+	// call on that name would run on whichever came first, which is the one thing `toolNames.ts`
+	// says must never be guessed at.
+	const claimed = new Map<string, string>();
 	for (const server of offeredServers(state, disabled)) {
 		for (const tool of server.tools) {
-			const name = qualifyTool(server.id, tool.name);
+			const plain = qualifyTool(server.id, tool.name);
+			const taken = claimed.get(plain);
+			const name = taken === undefined || taken === server.id ? plain : distinctToolName(server.id, tool.name);
+			claimed.set(name, server.id);
+			claimed.set(plain, taken ?? server.id);
 			if (disabledTools.includes(name)) {
 				continue;
 			}

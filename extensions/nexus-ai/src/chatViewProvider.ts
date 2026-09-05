@@ -93,6 +93,13 @@ interface Turn {
 	/** Set when the reader stopped this answer, so it still says so after the panel is rebuilt. */
 	stopped?: boolean;
 	/**
+	 * What the model thought on the way to this turn's tool calls, where a backend reported it apart
+	 * from the answer. Kept only on a turn that made calls, and only because DeepSeek V3.2 rejects
+	 * replaying those calls without it - so a conversation that used a tool could otherwise not be
+	 * retried or reopened at all. It is never drawn from here; the trail has its own steps.
+	 */
+	reasoning?: string;
+	/**
 	 * For an answer that proposed changes: what became of each, by the index of its block. Kept on
 	 * the turn so a panel rebuilt after the sidebar hid it does not offer to apply something that
 	 * was applied ten minutes ago.
@@ -264,6 +271,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * would be a feature that sometimes does not work.
 	 */
 	private readonly awaiting = new Map<string, (decision: Decision) => void>();
+	/**
+	 * Tools whose agreement was dropped because the tool is not what it was when it was allowed.
+	 *
+	 * Kept until the chip has drawn them rather than passed straight through: they are reported by
+	 * the one call that drops them, and that call happens while a question is being answered - long
+	 * before the next time anything asks what the chip should say.
+	 */
+	private revoked: readonly string[] = [];
 	/**
 	 * What Agent mode runs commands with, and the loop that drives it. Both are built once and kept:
 	 * the runner owns the terminal everything it runs is mirrored into, and a fresh one per question
@@ -1565,6 +1580,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const native = await this.provider.supportsTools?.(this.model) ?? false;
 		const offer = await this.mcpTools.offer(this.mode, settings);
 		const usable = native || settings.promptedFallback;
+		const revoked = [...new Set([...this.revoked, ...offer.revoked])];
+		// Only once it has somewhere to be drawn. Cleared on a post that went nowhere, a tool that
+		// stopped being what the reader allowed would be dropped with nothing ever saying so.
+		if (this.view) {
+			this.revoked = [];
+		}
 		this.post({
 			type: 'tools',
 			available: usable,
@@ -1581,7 +1602,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			tokens: offer.selection.tokens,
 			budget: offer.selection.budget,
 			deferred: offer.selection.deferred.map(one => one.name),
-			revoked: offer.revoked,
+			revoked,
 			native,
 		});
 	}
@@ -1729,6 +1750,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 
 		const rawAtEnd = this.stream?.raw ?? '';
+		const thoughtAtEnd = this.stream?.thought ?? '';
 		const settledSplit = splitReasoning(rawAtEnd, true);
 		const reply = settledSplit.answer;
 		// Somebody has since started a new chat or asked something else. This answer is nobody's
@@ -1758,6 +1780,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		const answer = this.turns[this.turns.length - 1];
 		if (answer?.role === 'assistant') {
+			// Only where there are calls to replay it with, because that is the only thing that
+			// needs it - and it is several times the length of the answer.
+			if (answer.calls?.length) {
+				answer.reasoning = thoughtAtEnd || settledSplit.thinking || undefined;
+			}
 			answer.text = reply;
 			answer.stats = stats;
 			answer.error = failure;
@@ -1788,6 +1815,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return nothing;
 		}
 		const offer = await this.mcpTools.offer(this.mode, settings);
+		// `offer` is destructive: an agreement whose tool has changed since is dropped from the
+		// workspace there and then, and reported here once. Nobody read it, so the rug-pull defence
+		// fired in silence - the reader was asked again with no hint that anything had changed, and
+		// by the time the chip next asked, `revoked` was empty. Held until the chip has said it.
+		this.revoked = [...new Set([...this.revoked, ...offer.revoked])];
+		if (offer.revoked.length > 0) {
+			this.sendToolsSoon();
+		}
 		if (offer.all.length === 0) {
 			return nothing;
 		}
@@ -1958,7 +1993,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return { calls: [], prompted: false };
 		}
 		const said = this.stream.raw.slice(before);
-		const rescued = rescueToolCalls(splitReasoning(said, true).answer, offered.offer.selection.offered);
+		// Against everything connected, not only what fitted the budget. `find_tools` exists to make
+		// a deferred tool reachable and hands the model its name and its schema; matched against the
+		// offered list alone, the block naming it is not a call, is not cut out of the reply, and
+		// the reader is left looking at the raw JSON. The native path already resolves against
+		// `all` - `ToolRuntime.run` does - and this is the same rule on the prompted floor.
+		const rescued = rescueToolCalls(splitReasoning(said, true).answer, offered.offer.all);
 		if (rescued.calls.length === 0) {
 			return { calls: [], prompted: false };
 		}

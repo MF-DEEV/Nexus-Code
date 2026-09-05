@@ -474,6 +474,24 @@ suite('Nexus AI - the conversation the model is told about', () => {
 	});
 });
 
+	// DeepSeek V3.2 rejects an assistant turn carrying tool calls whose reasoning was not replayed
+	// with them (`toolWire.ts` handles it on the way out). Dropped when the conversation is rebuilt,
+	// that turn could not be retried or reopened at all - the wire had it and the replay did not.
+	test('the reasoning that went with a turn\'s calls is replayed with them', () => {
+		const done: ToolTurn = {
+			id: 'call_1', server: 's', serverName: 'files', name: 'files__read', tool: 'read',
+			input: {}, inputText: '{}', state: 'done', output: 'x', shown: 'x',
+		};
+		const replayed = historyFrom([
+			{ role: 'user', text: 'read it' },
+			{ role: 'assistant', text: 'Reading.', calls: [done], reasoning: 'I should read the file.' },
+		]);
+
+		assert.deepStrictEqual(
+			replayed.map(one => [one.role, one.reasoning ?? null]),
+			[['user', null], ['assistant', 'I should read the file.'], ['tool', null]]);
+	});
+
 suite('Nexus AI - what a conversation is worth writing down', () => {
 
 	function call(over: Partial<ToolTurn> = {}): ToolTurn {

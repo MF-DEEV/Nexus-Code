@@ -33,6 +33,9 @@ const DISABLED_TOOLS = 'nexusAi.mcp.disabledTools';
 
 export type Decision = 'allow' | 'always' | 'deny';
 
+/** The most tools one `find_tools` may answer with, whatever it asked for. Each carries a schema. */
+const FIND_TOOLS_MOST = 25;
+
 /** What the panel does with a call that has to be asked about. */
 export type Ask = (call: ToolTurn) => Promise<Decision>;
 
@@ -197,10 +200,15 @@ export class ToolRuntime {
 		// process that has never heard of it.
 		if (call.name === FIND_TOOLS_NAME) {
 			const query = typeof call.input.query === 'string' ? call.input.query : '';
-			const limit = typeof call.input.limit === 'number' ? call.input.limit : 10;
-			const found = searchTools(context.offer.selection.deferred, query, limit);
+			const asked = typeof call.input.limit === 'number' ? call.input.limit : 10;
+			// Capped, and budgeted like every other result. This answers with whole schemas, so a
+			// model asking for two hundred of them is handed back exactly the payload the budget
+			// deferred them to avoid - and asked with no real word in the query, it matches
+			// everything.
+			const found = searchTools(context.offer.selection.deferred, query, Math.min(Math.max(1, asked), FIND_TOOLS_MOST));
 			const output = describeFound(found);
-			return { ...base, state: 'done', output, shown: output, ms: Date.now() - started };
+			const budgeted = budgetOutput(output, limitFor(context.contextTokens, context.settings.outputShare, context.settings.outputCeiling));
+			return { ...base, state: 'done', output, shown: budgeted.shown, droppedChars: budgeted.droppedChars, ms: Date.now() - started };
 		}
 
 		const server = this.bridge.state.servers.find(one => one.id === tool?.server);

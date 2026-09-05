@@ -67,6 +67,21 @@ export function fitToolName(server: string, tool: string): string {
 	return `${cleanServer.slice(0, serverRoom)}${SEPARATOR}${cleanTool.slice(0, toolRoom)}${suffix}`;
 }
 
+/**
+ * The same name, made different from another server's.
+ *
+ * `tidy` folds everything outside `[a-zA-Z0-9_-]` to an underscore, and a server id is
+ * `${collection}.${name}`, so two servers named `github mcp` and `github.mcp` in one mcp.json
+ * qualify to exactly the same thing - and `fitToolName` does not separate them either, because its
+ * mark is taken of the *tidied* name and so is equally the same. This one marks the raw id, which
+ * is the only thing about them that still differs.
+ */
+export function distinctToolName(server: string, tool: string): string {
+	const suffix = `${SEPARATOR}${mark(server)}`;
+	const full = `${tidy(server)}${SEPARATOR}${tidy(tool)}${suffix}`;
+	return full.length <= NAME_LIMIT ? full : `${fitToolName(server, tool).slice(0, NAME_LIMIT - suffix.length)}${suffix}`;
+}
+
 export interface SplitName {
 	readonly server: string;
 	readonly tool: string;

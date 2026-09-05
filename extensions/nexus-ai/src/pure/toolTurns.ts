@@ -56,12 +56,20 @@ export interface Turnish {
 	readonly role: 'user' | 'assistant';
 	readonly text: string;
 	readonly calls?: readonly ToolTurn[];
+	/**
+	 * What the model thought on the way to these calls, where a backend reported it apart from the
+	 * answer. Replayed only with the calls, and only because it has to be: DeepSeek V3.2 rejects an
+	 * assistant turn carrying tool calls whose reasoning was not replayed with them, so a
+	 * conversation that used a tool could not be retried or reopened at all.
+	 */
+	readonly reasoning?: string;
 }
 
 export interface HistoryMessage {
 	readonly role: 'system' | 'user' | 'assistant' | 'tool';
 	readonly content: string;
 	readonly toolCalls?: readonly ToolCall[];
+	readonly reasoning?: string;
 	readonly toolCallId?: string;
 	readonly toolName?: string;
 	readonly isError?: boolean;
@@ -122,6 +130,9 @@ export function historyFrom(turns: readonly Turnish[]): HistoryMessage[] {
 			role: 'assistant',
 			content: turn.text,
 			toolCalls: calls.map(call => ({ id: call.id, name: call.name, input: call.input, rawInput: call.inputText })),
+			// Only where there is any. A key present and undefined is not the same as no key, and
+			// every test here compares these messages whole.
+			...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
 		});
 		for (const call of calls) {
 			history.push({
