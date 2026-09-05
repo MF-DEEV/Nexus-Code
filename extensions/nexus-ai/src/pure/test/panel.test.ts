@@ -146,3 +146,85 @@ suite('Nexus AI - the panel\'s own chrome', () => {
 		assert.deepStrictEqual(used, [...new Set(used)]);
 	});
 });
+
+suite('Nexus AI - pasting a picture into the composer', () => {
+
+	// The page and the extension are separate compilations, so a message one side sends and the
+	// other has never heard of is not a type error - it is a picture that silently never arrives.
+	test('both halves of the picture protocol are handled on the other side', () => {
+		const drawn = read('media', 'main.js');
+		const extension = read('src', 'chatViewProvider.ts');
+
+		assert.deepStrictEqual({
+			// Sent by the page.
+			sent: ['attachImage', 'dropImage'].filter(one => drawn.includes(`type: '${one}'`)),
+			handled: ['attachImage', 'dropImage'].filter(one => extension.includes(`case '${one}':`)),
+			// Sent by the extension.
+			posted: ['draftImages', 'imageRefused'].filter(one => extension.includes(`type: '${one}'`)),
+			drawnBack: ['draftImages', 'imageRefused'].filter(one => drawn.includes(`case '${one}':`)),
+		}, {
+			sent: ['attachImage', 'dropImage'],
+			handled: ['attachImage', 'dropImage'],
+			posted: ['draftImages', 'imageRefused'],
+			drawnBack: ['draftImages', 'imageRefused'],
+		});
+	});
+
+	// The page is the only place in this product with an image decoder, so the scaling has to happen
+	// there - but what "too big" means is decided in `pure/images.ts`, and a second copy of those
+	// numbers in a script nothing type-checks is a second answer that drifts in silence.
+	test('the limits the page scales against are sent to it, not written down twice', () => {
+		const drawn = read('media', 'main.js');
+		const extension = read('src', 'chatViewProvider.ts');
+
+		assert.deepStrictEqual({
+			sentOnRestore: /imageLimits: \{ enabled: [^,]+, most: MOST_IMAGES, mostBytes: MOST_IMAGE_BYTES, mostEdge: MOST_IMAGE_EDGE, types: IMAGE_TYPES \}/.test(extension),
+			takenOnRestore: drawn.includes('imageLimits = message.imageLimits || imageLimits'),
+			// Read through the object every time rather than copied into locals at load, or the
+			// values that hold before the first `restore` are the values that hold forever.
+			// Every field that is sent is read, or it is a field nobody noticed stopped arriving.
+			readFromIt: ['imageLimits.most', 'imageLimits.mostBytes', 'imageLimits.mostEdge', 'imageLimits.types', 'imageLimits.enabled'].every(one => drawn.includes(one)),
+		}, {
+			sentOnRestore: true,
+			takenOnRestore: true,
+			readFromIt: true,
+		});
+	});
+
+	// A picture the reader attached has no URL anywhere - it came off a clipboard - so a data URL is
+	// the only way it reaches the page. `img-src` is the one directive widened for it: `data:` on
+	// script-src or style-src is the classic way to lose a strict CSP entirely, and what a CSP drops
+	// it drops silently, which is how the watermark shipped invisible.
+	test('the CSP allows a data URL for images and for nothing else', () => {
+		const csp = /const csp = `([^`]+)`/.exec(read('src', 'chatViewProvider.ts'))?.[1] ?? '';
+		const directives = Object.fromEntries(csp.slice(csp.indexOf('content="') + 9, csp.lastIndexOf('"'))
+			.split(';').map(one => one.trim()).filter(Boolean)
+			.map(one => [one.slice(0, one.indexOf(' ')), one.slice(one.indexOf(' ') + 1)]));
+
+		assert.deepStrictEqual({
+			images: directives['img-src']?.includes('data:'),
+			elsewhere: ['default-src', 'style-src', 'font-src', 'script-src'].filter(one => directives[one]?.includes('data:')),
+			stillNoInlineStyle: !csp.includes('unsafe-inline'),
+		}, {
+			images: true,
+			elsewhere: [],
+			stillNoInlineStyle: true,
+		});
+	});
+
+	// Pasting from a browser regularly carries an image file *and* the HTML around it, and a
+	// screenshot tool carries an image and nothing else. Both halves are read; `text/html` never is.
+	test('a paste is read for words and for pictures, and never for markup', () => {
+		const handler = /addEventListener\('paste'[\s\S]{0,600}?\n\t\}\);/.exec(read('media', 'main.js'))?.[0] ?? '';
+
+		assert.deepStrictEqual({
+			words: handler.includes(`getData('text/plain')`),
+			pictures: handler.includes('takeImages(clipboard.files)'),
+			noMarkup: !handler.includes('text/html'),
+		}, {
+			words: true,
+			pictures: true,
+			noMarkup: true,
+		});
+	});
+});

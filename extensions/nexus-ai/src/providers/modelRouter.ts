@@ -154,6 +154,17 @@ export class ModelRouter implements ModelProvider {
 		return provider.canInfill ? provider.canInfill(this.nameFor(model)) : false;
 	}
 
+	/**
+	 * Whether that model can look at a picture, asked of the backend holding it.
+	 *
+	 * False for a backend that does not answer the question, exactly as `supportsTools` is - and the
+	 * panel refuses the question rather than sending it with the pictures quietly left off.
+	 */
+	async supportsVision(model: string): Promise<boolean> {
+		const provider = this.providerFor(model);
+		return provider.supportsVision ? provider.supportsVision(this.nameFor(model)) : false;
+	}
+
 	async contextLimit(model: string): Promise<number | undefined> {
 		const provider = this.providerFor(model);
 		return provider.contextLimit ? provider.contextLimit(this.nameFor(model)) : undefined;

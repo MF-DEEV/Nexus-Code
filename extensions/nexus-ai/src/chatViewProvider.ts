@@ -38,6 +38,8 @@ import { describeRung } from './pure/index/retrieval';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider, ToolCall } from './providers/modelProvider';
+import { AttachedImage, ChatImage, IMAGE_TYPES, MOST_IMAGES, MOST_IMAGE_BYTES, MOST_IMAGE_EDGE, NOT_AN_IMAGE, cannotSee, describeImages, dataUrl, base64From, imageNote, mediaTypeOf, megabytes, refuseImage, withImageBudget, withoutImages } from './pure/images';
+import { ImageStore } from './imageStore';
 import { historyFrom, rememberable, ToolTurn } from './pure/toolTurns';
 import { mcpToolProtocol, rescueToolCalls } from './pure/toolProtocol';
 import { Decision, nextCallId, Offer, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
@@ -73,6 +75,15 @@ const MOST_REPLY_TOKENS = 4096;
 
 /** How many are kept. Beyond this the oldest goes, which is what nobody was going back to. */
 const REMEMBERED = 30;
+
+/**
+ * How many installed models are asked whether they can read a picture, to word one refusal.
+ *
+ * There is nothing to ask a remote wire, so this only ever counts local models, and it sits behind
+ * the `/api/show` cache - but a machine with a hundred of them should not pay a hundred round trips
+ * for a sentence that names two.
+ */
+const MOST_MODELS_ASKED = 20;
 
 /** How often the panel is told about a growing reply. Long enough to coalesce a fast local model
  * into one repaint a frame, short enough that nobody sees it arrive in steps. */
@@ -159,6 +170,14 @@ interface Turn {
 	changes?: TurnChanges;
 	/** For a question: whether there is a way back to before it was asked. */
 	checkpoint?: { restorable: boolean; because?: string };
+	/**
+	 * For a question: the pictures it carried, as references.
+	 *
+	 * References rather than bytes, because a turn is written into `workspaceState` and read back
+	 * whole on every message after it - a megabyte of base64 in here is a megabyte re-serialised
+	 * thirty conversations over. The bytes live under their own hash in `imageStore.ts`.
+	 */
+	images?: readonly AttachedImage[];
 }
 
 /**
@@ -224,6 +243,8 @@ type FromPanel =
 	| { type: 'cancelPull' }
 	| { type: 'browse' }
 	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; codebase?: boolean; terminal?: boolean }
+	| { type: 'attachImage'; name: string; url: string }
+	| { type: 'dropImage'; id: string }
 	| { type: 'stop' }
 	| { type: 'pick'; model: string }
 	| { type: 'insert'; text: string }
@@ -349,6 +370,24 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private readonly rules = new ProjectRules();
 	private readonly tools: ToolRunner;
 	private readonly agent: AgentSession;
+	/** Where the bytes of a picture live, keyed by their own hash. */
+	private readonly pictureStore: ImageStore;
+	/**
+	 * The bytes of every picture this session has in hand, by hash.
+	 *
+	 * The turns carry references and the wires need bytes, so this is where the two meet. Filled
+	 * when an image is attached (the bytes are already in hand) and when a conversation is reopened
+	 * (read back from the store, once, before the history is rebuilt from it). A reference with
+	 * nothing here is a picture whose copy is gone, and `historyFrom` says so rather than quietly
+	 * sending the question without it.
+	 */
+	private readonly pictures = new Map<string, ChatImage>();
+	/** What the composer is holding but has not sent. Cleared by the question that carries it. */
+	private draftImages: AttachedImage[] = [];
+	/** The one read of the store, and the one sweep of it. See `picturesReady`. */
+	private loadingPictures: Promise<void> | undefined;
+	/** Which draft post is the current one. See `sendDraftImages`. */
+	private draftPost = 0;
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -380,6 +419,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	) {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
+		this.pictureStore = new ImageStore(context);
 		// Before the tool runner, which writes through the same EditService and so has to be handed
 		// the one that keeps copies.
 		this.edits = new EditService(checkpoints);
@@ -587,7 +627,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * described files that have since been edited, and replaying it would describe a past that is
 	 * no longer true.
 	 */
-	private open(id: string): void {
+	private async open(id: string): Promise<void> {
 		const found = this.conversations().find(one => one.id === id);
 		if (!found) {
 			return;
@@ -612,7 +652,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// holds an assistant turn that declared one and never got its answer, and replaying that as
 		// it stands is a flat 400 from Anthropic and a silent hole everywhere else. An assistant turn
 		// that only made calls has no text of its own, so it is kept by its calls.
-		this.history = historyFrom(this.turns.filter(turn => turn.role === 'user' || turn.text.length > 0 || (turn.calls?.length ?? 0) > 0));
+		// The bytes first, then the history: `historyFrom` resolves a picture against what is in hand
+		// and says so where it cannot, so a history built before the copies were read would tell the
+		// model every image in the conversation had been lost - permanently, until it was reopened.
+		const run = this.run;
+		await this.readPictures(this.turns);
+		// Reading the copies is the first await this method has ever had, and `receive` does not
+		// serialise its handlers: a question asked while the blobs are being read runs `chat` to
+		// completion, and without this guard the lines below then overwrite the history that
+		// question is being answered from, mid-stream.
+		if (run !== this.run) {
+			return;
+		}
+		this.history = historyFrom(this.turns.filter(turn => turn.role === 'user' || turn.text.length > 0 || (turn.calls?.length ?? 0) > 0), this.pictures);
 		this.nameView();
 		void this.refreshChanges().then(() => {
 			this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
@@ -651,7 +703,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** The conversation in the shape the panel draws it. */
 	private drawable(): unknown[] {
-		return this.turns.map(turn => ({ ...turn, blocks: turn.role === 'assistant' ? blocksFrom(turn.text, { final: true }) : undefined }));
+		return this.turns.map(turn => ({
+			...turn,
+			blocks: turn.role === 'assistant' ? blocksFrom(turn.text, { final: true }) : undefined,
+			// The bytes travel with the drawing rather than being fetched by the page: a webview
+			// cannot read the extension's storage, and a picture whose copy is gone comes through
+			// with no url at all, which is what the chip draws as "no longer here" rather than as
+			// a broken image.
+			images: turn.images?.map(one => ({ ...one, url: this.urlFor(one), size: megabytes(one.bytes) })),
+		}));
 	}
 
 	private post(message: unknown): void {
@@ -698,11 +758,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					// pure/modes.ts, and a second copy in the webview is a second answer to it.
 					modes: MODES,
 					expandThoughts: vscode.workspace.getConfiguration('nexusAi').get<boolean>('reasoning.expandWhileThinking', true),
+					// The numbers the page scales a pasted picture against. Sent rather than written
+					// down twice: the page owns the only decoder in this product and so has to do the
+					// scaling, but what "too big" means is decided in `pure/images.ts` alone.
+					imageLimits: { enabled: this.imagesAllowed, most: MOST_IMAGES, mostBytes: MOST_IMAGE_BYTES, mostEdge: MOST_IMAGE_EDGE, types: IMAGE_TYPES },
 				});
 				this.sendIconFont();
 				this.sendHistory();
 				await this.sendStatusAndModels();
 				await this.sendAttachments();
+				await this.sendDraftImages();
 				await this.sendTools();
 				return;
 			case 'refresh':
@@ -720,6 +785,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			case 'chat':
 				await this.chat(message.model, message.text, message.attachments, message.named ?? [], message.codebase ?? false, message.terminal ?? false);
 				return;
+			case 'attachImage':
+				await this.attachImage(message.name, message.url);
+				return;
+			case 'dropImage':
+				this.dropImage(message.id);
+				return;
 			case 'stop':
 				this.chatAbort?.abort();
 				this.settleAwaiting();
@@ -729,6 +800,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.model = message.model;
 				void this.context.globalState.update(CHOSEN_MODEL, message.model);
 				this.describeView();
+				// Whether the new model can see is worth saying now, while there is still time to
+				// pick another one. Said only where something is attached; asked of the backend, so
+				// it rides the `/api/show` cache and costs nothing after the first time.
+				void this.sendDraftImages();
 				return;
 			case 'insert':
 				await this.insert(message.text);
@@ -793,7 +868,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.sendHistory();
 				return;
 			case 'open':
-				this.open(message.id);
+				await this.open(message.id);
 				return;
 			case 'forget':
 				this.forget(message.id);
@@ -1749,6 +1824,240 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		});
 	}
 
+	// --- pictures ---------------------------------------------------------------------------------
+
+	/**
+	 * Read once, and the folder tidied while we are there.
+	 *
+	 * Lazy rather than at activation because a reader who never attaches an image should never pay
+	 * a directory listing for the feature. Everything that touches a picture goes through here
+	 * first, so the sweep has happened before anything can be looked up or kept.
+	 */
+	private picturesReady(): Promise<void> {
+		this.loadingPictures ??= (async () => {
+			await this.pictureStore.load();
+			await this.pictureStore.sweep(this.heldPictures());
+		})();
+		return this.loadingPictures;
+	}
+
+	/**
+	 * Every picture anything can still reach: the remembered conversations, the one on screen, and
+	 * whatever is sitting in the composer unsent.
+	 *
+	 * All three, because the sweep deletes what is not in here. The conversation on screen is not in
+	 * the remembered list until it is written down, so leaving it out would delete the pictures of
+	 * the question being asked right now.
+	 */
+	private heldPictures(): Set<string> {
+		const held = new Set<string>();
+		for (const conversation of this.conversations()) {
+			for (const turn of conversation.turns) {
+				for (const image of turn.images ?? []) {
+					held.add(image.id);
+				}
+			}
+		}
+		for (const turn of this.turns) {
+			for (const image of turn.images ?? []) {
+				held.add(image.id);
+			}
+		}
+		for (const image of this.draftImages) {
+			held.add(image.id);
+		}
+		return held;
+	}
+
+	/** The bytes for every picture on these turns, into the cache the history is resolved against. */
+	private async readPictures(turns: readonly Turn[]): Promise<void> {
+		const wanted = turns.flatMap(turn => turn.images ?? []).filter(one => !this.pictures.has(one.id));
+		if (wanted.length === 0) {
+			return;
+		}
+		await this.picturesReady();
+		for (const image of wanted) {
+			const found = await this.pictureStore.read(image);
+			if (found) {
+				this.pictures.set(image.id, found);
+			}
+		}
+	}
+
+	/**
+	 * Takes a picture off the composer's hands.
+	 *
+	 * The bytes arrive as a data URL because that is what a canvas produces and the webview is the
+	 * only place with a decoder - so the scaling happens there, against limits this side sent it,
+	 * and what arrives here is already within them. They are checked again anyway: `refuseImage` is
+	 * the one place that decides, and a check that lives only in the drawing layer is a check.
+	 *
+	 * A refusal is said out loud. The alternative - an image quietly not attached, with the question
+	 * sent as though it had been - is the failure this whole feature has to avoid.
+	 */
+	private async attachImage(name: string, url: string): Promise<void> {
+		if (!this.imagesAllowed) {
+			// The page hides the button and drops a paste when this is off, so reaching here means
+			// the setting changed under an open panel. Said rather than ignored.
+			this.post({ type: 'imageRefused', because: vscode.l10n.t('Attaching images is turned off in settings (nexusAi.images.enabled).') });
+			return;
+		}
+		const payload = base64From(url);
+		const bytes = payload ? Buffer.from(payload, 'base64') : undefined;
+		// What the page said it was is not consulted. That string is whatever the operating system
+		// handed the clipboard, and a `.png` that is really a JPEG is a flat 400 from Anthropic
+		// naming a field the reader has never heard of. The first bytes of the file are the only
+		// thing that has to be true, so they are what decides.
+		const mediaType = bytes ? mediaTypeOf(bytes) : undefined;
+		if (!payload || !bytes || !mediaType) {
+			// The same sentence `refuseImage` gives for a type it does not know, from the same place.
+			// Two spellings of one refusal is two answers to "what may I attach".
+			this.post({ type: 'imageRefused', because: NOT_AN_IMAGE });
+			return;
+		}
+		const image: ChatImage = { mediaType, data: payload };
+		await this.picturesReady();
+		const id = this.pictureStore.idFor(image);
+		// The same picture twice is one picture. Pasting it again is not a request for two copies of
+		// it, and a model handed the same screenshot twice answers about it twice.
+		//
+		// Settled *before* the limits are checked, and that order matters: asked the other way
+		// round, re-pasting a picture the question already carries is refused for being one too
+		// many - a refusal about a change that was never going to happen.
+		if (this.draftImages.some(one => one.id === id)) {
+			// The bytes go back in hand even though the chip is already there. After a reopen whose
+			// copy could not be read, that chip is drawn as "no longer here" and re-pasting the
+			// same picture is exactly how a reader fixes it - which only works if this line runs.
+			this.pictures.set(id, image);
+			await this.sendDraftImages();
+			return;
+		}
+		// Decided before anything is written. Keeping first and refusing after leaves a blob on disk
+		// for every picture that was too big or one too many, and the sweep that would collect it
+		// has already run for this session.
+		const because = refuseImage({ mediaType, bytes: bytes.length }, this.draftImages.length,
+			this.draftImages.reduce((total, one) => total + one.bytes, 0));
+		if (because) {
+			this.post({ type: 'imageRefused', because });
+			return;
+		}
+		const kept = await this.pictureStore.keep(image, name);
+		this.pictures.set(kept.id, image);
+		this.draftImages = [...this.draftImages, kept];
+		await this.sendDraftImages();
+	}
+
+	private dropImage(id: string): void {
+		this.draftImages = this.draftImages.filter(one => one.id !== id);
+		void this.sendDraftImages();
+	}
+
+	/**
+	 * What the composer is holding, drawn from here so a view rebuilt by the sidebar hiding it gets
+	 * its pictures back - the same reason the transcript lives here and not in the webview.
+	 *
+	 * Whether the chosen model can look at them travels with the list, because that is the moment it
+	 * is worth knowing: after the question has gone out it is too late to pick another model, and
+	 * before anything is attached it is not news.
+	 */
+	private async sendDraftImages(): Promise<void> {
+		// Numbered, because this suspends. `blindTo` can be a round trip and, on the refusal path,
+		// twenty of them - so two removals in quick succession finish out of order and the earlier
+		// post lands last, putting a chip the reader just removed back on screen while
+		// `draftImages` no longer holds it. A panel and an extension disagreeing about what is
+		// attached is the one thing this split exists to prevent.
+		const mine = ++this.draftPost;
+		const blind = await this.blindTo(this.model, this.draftImages.length);
+		if (mine !== this.draftPost) {
+			return;
+		}
+		this.post({
+			type: 'draftImages',
+			images: this.draftImages.map(one => ({ ...one, url: this.urlFor(one), size: megabytes(one.bytes) })),
+			blind,
+		});
+	}
+
+	/** The picture as a page can draw it, or nothing where the copy is gone. */
+	private urlFor(image: AttachedImage): string | undefined {
+		const found = this.pictures.get(image.id);
+		return found ? dataUrl(found) : undefined;
+	}
+
+	/**
+	 * Why this model cannot be asked about a picture, or nothing.
+	 *
+	 * Asked of the backend rather than read off the name: `gemma3` sees and `gemma2` does not, and
+	 * they are one character apart. A backend that does not answer the question at all is treated as
+	 * unable, which costs a refusal a reader can act on rather than the backend's own - measured on
+	 * Ollama 0.32.15, that is HTTP 400 "Multimodal data provided, but model does not support
+	 * multimodal requests", which is true and names nothing to do about it.
+	 */
+	private async canSee(model: string): Promise<boolean> {
+		if (!model) {
+			return true;
+		}
+		try {
+			return await this.provider.supportsVision?.(model) === true;
+		} catch {
+			// The backend could not be asked. Nothing is claimed either way and the question goes
+			// out: a service that cannot read the picture says so in its own words, which is better
+			// than a refusal invented here out of a failed lookup.
+			return true;
+		}
+	}
+
+	private async blindTo(model: string, count: number): Promise<string | undefined> {
+		if (!model || count === 0 || await this.canSee(model)) {
+			return undefined;
+		}
+		return cannotSee(model, count, this.installed.find(one => one.name === model)?.remote === true, await this.othersThatSee(model));
+	}
+
+	/**
+	 * Which installed models would have been able to read the picture.
+	 *
+	 * Asked of the backend, one model at a time, and not read off the names. Reading the names is
+	 * what this did first, from the same `faceOf` the picker draws with, and it does not work: that
+	 * pattern matches `llava` and `moondream` and matches neither `gemma3` nor `qwen2.5vl` - which
+	 * are two of the three models the fallback sentence tells the reader to go and install. A reader
+	 * with `gemma3` already on disk was told to download it.
+	 *
+	 * And no widening of the pattern fixes it, which is why this asks instead: `gemma3:4b` reads
+	 * pictures and `gemma3:270m` cannot, so the tag decides and the family says nothing.
+	 *
+	 * Only local models are asked. The remote wires answer `true` for everything - they have nothing
+	 * to ask - so including them would list an account's entire catalogue as the suggestion. This is
+	 * on the refusal path alone, behind the `/api/show` cache, and capped: a machine with a hundred
+	 * models is not worth a hundred round trips to word one sentence.
+	 */
+	private async othersThatSee(besides: string): Promise<string[]> {
+		const asking = this.installed.filter(one => !one.remote && one.name !== besides).slice(0, MOST_MODELS_ASKED);
+		const seeing: string[] = [];
+		for (const one of asking) {
+			try {
+				if (await this.provider.supportsVision?.(one.name)) {
+					seeing.push(one.name);
+				}
+			} catch {
+				// Not reachable, or the server would not say. It contributes nothing to the sentence.
+			}
+		}
+		return seeing;
+	}
+
+	/**
+	 * Whether a picture may be attached at all.
+	 *
+	 * There is a switch for this and not for every gesture in the panel, because this is the one
+	 * that sends bytes somewhere. With a service connected in the Cloud tab an attached image is
+	 * uploaded like any other part of the question, and a workspace where a screenshot must not
+	 * leave the machine needs a way to say so that does not depend on nobody pressing Ctrl+V.
+	 */
+	private get imagesAllowed(): boolean {
+		return vscode.workspace.getConfiguration('nexusAi').get<boolean>('images.enabled', true);
+	}
+
 	private showsReasoning(): boolean {
 		return vscode.workspace.getConfiguration('nexusAi').get<boolean>('reasoning.show', true);
 	}
@@ -1798,7 +2107,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				vscode.l10n.t('Nexus AI is still answering. Wait for it to finish, or press Stop in the panel.'));
 			return;
 		}
-		await this.chat(this.model, question, undefined, [], false, options.terminal === true);
+		// An empty list of pictures rather than none at all, and the difference is the whole point.
+		// `chat()` reads "no pictures handed in" as "take whatever the composer is holding, and
+		// clear it" - which is right for a question somebody typed there, and wrong for one fired
+		// from the palette: a screenshot staged for the half-written question would be swallowed by
+		// a question about the terminal and cleared out of the composer on the way. Handing in an
+		// empty list takes none and leaves the draft alone.
+		await this.chat(this.model, question, undefined, [], false, options.terminal === true, []);
 	}
 
 	/**
@@ -1828,7 +2143,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		await this.ask(questionAbout(one, intent), { terminal: true });
 	}
 
-	private async chat(model: string, text: string, attachments: readonly string[] | undefined, named: readonly string[] = [], codebase = false, terminal = false): Promise<void> {
+	/**
+	 * The one place a question becomes a turn.
+	 *
+	 * Two optional tails, added by two features that never meet: `terminal` says the reader asked
+	 * for the terminal to be read, and `replaying` hands back the pictures a retry is repeating.
+	 * Both are last and both default, so neither can be handed the other's value by a caller that
+	 * counts arguments.
+	 */
+	private async chat(model: string, text: string, attachments: readonly string[] | undefined, named: readonly string[] = [], codebase = false, terminal = false, replaying?: readonly AttachedImage[]): Promise<void> {
 		this.chatAbort?.abort();
 		this.settleAwaiting();
 		this.stopStream();
@@ -1841,7 +2164,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// It is created here rather than optimistically in the panel so there is one author of what
 		// the conversation is: two transcripts agree until the first retry, and then disagree in a
 		// way nobody can see.
-		const question: Turn = { role: 'user', text, asked: attachments, named, codebase, terminal, id: newId() };
+		// Taken off the composer here rather than sent up with the message: the extension owns them,
+		// exactly as it owns the transcript, so a view destroyed by the sidebar hiding it cannot lose
+		// them and cannot disagree with what was sent.
+		// A retry hands its own pictures in; everything else takes what the composer is holding, and
+		// clears it in the same breath so the next question does not carry the last one's screenshot.
+		const pictures = replaying ? [...replaying] : this.draftImages;
+		if (!replaying) {
+			this.draftImages = [];
+			void this.sendDraftImages();
+		}
+		const question: Turn = { role: 'user', text, asked: attachments, named, codebase, terminal, id: newId(), ...(pictures.length ? { images: pictures } : {}) };
 		this.turns.push(question);
 		this.turns.push({ role: 'assistant', text: '', model, of: question.id });
 		// Opened here and never closed: a change held for review may be applied ten minutes and two
@@ -1849,7 +2182,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// down until a file is actually touched.
 		this.checkpoints.begin(this.conversation, question.id!, titleOf(text));
 		this.nameView();
-		this.post({ type: 'begin', text, model });
+		this.post({ type: 'begin', text, model, images: pictures.map(one => ({ ...one, url: this.urlFor(one), size: megabytes(one.bytes) })) });
 		const askedAt = Date.now();
 		this.stream = { raw: '', reply: '', thought: '', blocks: [], tools: [], askedAt };
 		const answerIndex = this.turns.length - 1;
@@ -1912,6 +2245,37 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// Worked out once and given to whichever prompt is built below. The listing inside it is
 		// Agent's alone; the project's own instructions are every mode's, which is the point of them.
 		const where = await this.surroundings(working, rules.prompt);
+		// The bytes for this turn's pictures, and only the ones actually in hand. A reference whose
+		// blob is gone - swept, or a write that failed - must not be counted anywhere below: named
+		// in the words as attached, refused over, or promised to a model that will not receive it.
+		const carried = pictures.map(one => this.pictures.get(one.id)).filter((one): one is ChatImage => !!one);
+		const sending = pictures.filter(one => this.pictures.has(one.id));
+		const lost = pictures.length - sending.length;
+
+		// Whether this model can look at a picture at all, asked once the model is known and before
+		// anything is sent. `supportsVision` rides the same `/api/show` cache as the tools question,
+		// so it costs one round trip per model per session and nothing after that.
+		//
+		// Asked about the whole request rather than about this turn, and that is not a nicety. A
+		// conversation *keeps* its pictures, so switching to a model with no vision and typing a
+		// plain follow-up would carry the earlier screenshots to a model that cannot read them -
+		// measured on Ollama 0.32.15, an HTTP 400 naming no way out, for a question the reader
+		// attached nothing to. What this turn carries decides whether to refuse; what the history
+		// carries decides whether to strip.
+		//
+		// Asked *here* rather than beside the send, and that placement is the whole of it: every
+		// guard in this method has to sit above the `setInterval` below, because a return past that
+		// point is outside the `try`/`finally` that stops it - and a flush timer nobody cancelled
+		// redraws a reply nobody is waiting for, for the life of the window.
+		const anyPictures = sending.length > 0 || this.history.some(one => one.images?.length);
+		const sees = anyPictures ? await this.canSee(model) : true;
+		if (run !== this.run || !this.stream) {
+			return;
+		}
+		const blind = !sees && sending.length > 0 ? await this.blindTo(model, sending.length) : undefined;
+		if (run !== this.run || !this.stream) {
+			return;
+		}
 		const messages: ChatMessage[] = [
 			{
 				role: 'system',
@@ -1922,15 +2286,44 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					? promptFor(this.mode, where, toolProtocol(agentTools, vscode.workspace.getConfiguration('nexusAi').get<boolean>('agent.problems', true)))
 					: this.systemPrompt(offered, where),
 			},
-			...this.history,
+			// Stripped for a model that cannot read them, and the turns that had them say so - rather
+			// than sending pictures that come back as a 400, or removing them in silence and
+			// leaving the model to answer "what about the one below it?" from nothing.
+			...(sees ? this.history : withoutImages(this.history)),
 		];
 		const asked = context ? `${context.text}\n\n${text}` : text;
-		messages.push({ role: 'user', content: asked });
+		// Several pictures are numbered in the words, because nothing on any of the three wires gives
+		// an image a name and "the second screenshot" has otherwise nothing to resolve against. One
+		// picture gets nothing at all: a note on it was tried, measured against a live model, and
+		// changed only the wording of the answer - see `imageNote`.
+		// Built from what is actually going, never from what the turn remembers. A picture whose copy
+		// is gone is not named as attached - saying "3 images, in this order" while sending two is
+		// the failure this whole file is written against - and where one was lost, that is said.
+		const note = imageNote(sending);
+		const missing = lost > 0 ? `[${describeImages(lost)} attached to this message could not be read back and ${lost === 1 ? 'is' : 'are'} not included.]` : '';
+		const preface = [note, missing].filter(Boolean).join('\n');
+		const said = preface ? `${preface}\n\n${asked}` : asked;
+		messages.push({ role: 'user', content: said, ...(carried.length ? { images: carried } : {}) });
 		// The history keeps the question and a note of what was read, never the whole context block.
 		// A workspace search attaches several thousand characters, and left in the transcript that one
 		// search would be paid for again on every later turn - crowding out the answers it was meant
 		// to help with, and describing a workspace that has since been edited.
-		this.history.push({ role: 'user', content: remembered(text, question.attached ?? [], context?.hits ?? []) });
+		//
+		// The pictures do stay, because a follow-up about them is the most ordinary thing there is:
+		// "and the button below it?" is a question about the screenshot, not about the sentence. What
+		// stops that growing without bound is `withImageBudget`, which lets the oldest go and says so.
+		this.history.push({
+			role: 'user',
+			content: preface ? `${preface}\n\n${remembered(text, question.attached ?? [], context?.hits ?? [])}` : remembered(text, question.attached ?? [], context?.hits ?? []),
+			// Not where the model cannot see them. A refused question that put its pictures in the
+			// history anyway poisons every later turn with the same model: the next plain question
+			// carries them and comes back a 400, about an image nobody attached to it.
+			...(carried.length && sees ? { images: carried } : {}),
+		});
+		// The oldest pictures in the conversation are let go here, not when they were attached: what
+		// can be afforded depends on what has been asked since, and the turn they are let go from
+		// says so in its own text. Done in place because the tool loop appends to this same array.
+		messages.splice(0, messages.length, ...withImageBudget(messages));
 		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
 
 		let stats: CompletionStats = {};
@@ -1944,7 +2337,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// answer pay a cold model load - which is worse than having no index at all.
 		const hold = this.index?.hold();
 		try {
-			if (working && isAgentItself(model)) {
+			if (blind) {
+				// Refused before it is sent, and the question is left in the transcript with its
+				// pictures on it - so picking a model that can see and pressing Ask again is the
+				// whole of the way out. The alternative, sending the words with the pictures quietly
+				// left off, is the one failure here that looks exactly like a success.
+				failure = blind;
+			} else if (working && isAgentItself(model)) {
 				// Said here rather than left to the model, because what comes back otherwise is the
 				// vendor's own agent politely explaining that it does not recognise this conversation -
 				// which reads as a bug in the panel.
@@ -2496,15 +2895,27 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// The transcript as well as the drawing. Left alone, the rejected exchange is still what the
 		// next answer is built on - which used to cost a duplicated turn and, with tool calls in it,
 		// costs a declared call whose answer is nowhere.
-		this.history = historyFrom(this.turns);
+		this.history = historyFrom(this.turns, this.pictures);
+		// The pictures are read back and handed straight to `chat`, never staged on the composer.
+		// Staged there they would replace whatever the reader had attached and not yet sent - the
+		// draft *text* survives a retry, because it lives in the webview, and the pictures must not
+		// be the one part of a draft that a retry silently throws away.
+		await this.readPictures([question]);
 		await this.refreshSession();
 		this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
+		// The model the chooser names, where there was nothing to reproduce. An answer that arrived is
+		// worth asking of the same model again - that is what makes two attempts comparable - but an
+		// answer that *failed* has nothing to repeat, and the thing most likely to have changed since
+		// is which model is chosen. Measured in a running window: a question with a screenshot on it
+		// is refused by a model that cannot read one, the refusal says to pick a model that can and
+		// ask again, and Ask again asked the model that had just refused. Every time.
+		//
 		// `question.asked` and not `question.asked ?? []`, because those are opposite instructions.
 		// The gatherer reads `undefined` as "everything the editor is offering" and `[]` as "none of
 		// it", so the `??` silently stripped the open file, the selection, the enclosing function
 		// and the workspace map from every retry of a question asked through `ask()` - which is
 		// every question the two terminal commands put in the transcript.
-		await this.chat(answer.model ?? this.model, question.text, question.asked, question.named ?? [], question.codebase ?? false, question.terminal ?? false);
+		await this.chat(answer.error ? this.model : (answer.model ?? this.model), question.text, question.asked, question.named ?? [], question.codebase ?? false, question.terminal ?? false, question.images);
 	}
 
 	/**
@@ -2532,7 +2943,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private html(webview: vscode.Webview): string {
 		const media = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', name));
 		const nonce = generateNonce();
-		const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource}; style-src ${webview.cspSource}; font-src ${webview.cspSource}; script-src 'nonce-${nonce}';">`;
+		// `data:` on img-src and nowhere else. A picture the reader attached has no URL anywhere -
+		// it came off a clipboard - so a data URL is the only way it reaches the page, and this is
+		// the one directive widened for it. Not `blob:`, and not on any other directive: `data:` on
+		// script-src or style-src is the classic way to lose a strict CSP entirely, and the watermark
+		// bug in this same file is the reminder that what the CSP drops, it drops silently.
+		const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} data:; style-src ${webview.cspSource}; font-src ${webview.cspSource}; script-src 'nonce-${nonce}';">`;
 
 		// The markup is a file rather than a string here so the design harness can render exactly
 		// what ships. A preview that has drifted from the panel is worse than no preview.

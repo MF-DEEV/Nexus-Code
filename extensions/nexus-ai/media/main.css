@@ -1169,6 +1169,111 @@ panel, and without this they do not shrink - they overlap each other and the sen
 }
 
 
+/* --- pictures ------------------------------------------------------------------------------------- */
+
+/* A row that wraps, above the words it belongs to. Thumbnails rather than names: the reader is
+attaching a picture precisely because the picture is the thing they mean, and a chip reading
+"Screenshot 2026-09-06 at 14.22.11.png" identifies nothing when there are three of them. */
+#images,
+.image-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--s-2);
+	margin-bottom: var(--s-2);
+}
+
+.image-row {
+	margin-bottom: var(--s-2);
+	margin-top: 0;
+}
+
+#images[hidden] {
+	display: none;
+}
+
+/* The browser's own file dialog, reached from the button beside it. Never drawn: a bare file input
+is the one control in this panel that cannot be made to look like the rest of it. */
+#attach-input {
+	display: none;
+}
+
+.image-chip {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-small);
+}
+
+/* A fixed height and a free width, so a wide screenshot and a tall one both read as themselves
+rather than being squared off into two identical grey tiles. `contain` rather than `cover` for the
+same reason: what matters in a screenshot of a stack trace is usually at one of its edges. */
+.image-chip img {
+	display: block;
+	height: 52px;
+	max-width: 140px;
+	width: auto;
+	object-fit: contain;
+}
+
+.image-missing {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s-2);
+	height: 52px;
+	padding: 0 var(--s-3);
+	font-size: 0.85em;
+	color: var(--muted);
+}
+
+.image-chip.is-missing {
+	border-style: dashed;
+}
+
+/* Over the corner of the picture rather than beside it: a row of thumbnails each with a button next
+to it is twice as wide and reads as a list of controls. Always present, never hover-only - the
+panel's own rule, and a control that exists only under a pointer cannot be reached from a keyboard. */
+.image-drop {
+	position: absolute;
+	top: 2px;
+	right: 2px;
+	height: 16px;
+	min-width: 16px;
+	padding: 0;
+	background: var(--vscode-editor-background);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-small);
+}
+
+.image-drop .glyph {
+	width: 8px;
+	height: 8px;
+}
+
+/* Why the chosen model cannot look at what has just been attached, said while there is still time
+to pick another one. Warning-coloured rather than error-coloured: nothing has gone wrong yet. */
+#images-blind {
+	margin-bottom: var(--s-2);
+	padding: 0 var(--s-1);
+	font-size: 0.85em;
+	color: var(--vscode-inputValidation-warningForeground, var(--muted));
+}
+
+#images-blind[hidden] {
+	display: none;
+}
+
+/* Something is being dragged over the composer and would land in it. The whole box, because the
+drop is handled on the whole box - a highlight narrower than the target teaches the wrong shape. */
+#composer.is-dropping {
+	border-color: var(--accent);
+	outline: 1px dashed var(--accent);
+}
+
+
 /* --- a change to a file --------------------------------------------------------------------------- */
 
 /* Drawn as something to do rather than something to read: what it touches at the top, what it does

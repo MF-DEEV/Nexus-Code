@@ -166,6 +166,24 @@ export function toolsFromShow(show: IOllamaShowResponse | undefined): boolean {
 }
 
 /**
+ * Whether the model can look at a picture, from what the server says about it.
+ *
+ * Asked rather than read off a name, for the same reason `canInfillFromShow` is - and here the
+ * names are worse, not better. `gemma3` sees and `gemma2` does not, one character apart and with
+ * neither of them saying so; `llava` sees; `qwen2.5vl` sees and `qwen2.5-coder` does not. Ollama
+ * knows because it knows whether it loaded a vision projector alongside the weights.
+ *
+ * Only `capabilities` answers this, exactly as with tools, and there is no older-server fallback:
+ * a server too old to report capabilities is treated as unable. That costs a reader on an old
+ * Ollama a refusal they can act on, and buys the reader on a current one a sentence naming a model
+ * that would work - where the server's own answer (measured on 0.32.15) is HTTP 400 "Multimodal
+ * data provided, but model does not support multimodal requests", which names nothing to do next.
+ */
+export function visionFromShow(show: IOllamaShowResponse | undefined): boolean {
+	return show?.capabilities?.includes('vision') === true;
+}
+
+/**
  * How many tokens the model holds, from the architecture-prefixed key the server reports
  * (`qwen2.context_length`, `llama.context_length`, ...). The prefix is the architecture's, so it
  * is matched by suffix rather than listed.

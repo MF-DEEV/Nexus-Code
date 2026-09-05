@@ -201,14 +201,35 @@ suite('Nexus AI - asking the panel about a terminal', () => {
 		assert.ok(!body.includes('describeTerminal('), 'the log is built into the question instead of travelling beside it');
 	});
 
+	// Two features that never met until a merge put them in the same function. `chat()` reads "no
+	// pictures handed in" as "take the composer's draft and clear it", so a question fired from the
+	// palette would swallow a screenshot staged for the half-written question in the box.
+	test('a question from the palette leaves the composer\'s picture alone', () => {
+		const panel = read(PANEL);
+		const at = panel.indexOf('async ask(question: string');
+		assert.ok(at >= 0, 'ask() moved and this test is no longer reading it');
+		const body = panel.slice(at, panel.indexOf('\n\t}', at));
+		assert.ok(/options\.terminal === true, \[\]\)/.test(body),
+			'ask() hands in no pictures, so it takes and clears the composer\'s draft');
+	});
+
 	// A retry replays the turn. Forgetting this flag asks the same question again with the one
 	// thing the reader went out of their way to add silently missing - which is the bug `codebase`
 	// already had and the reason it is kept on the turn at all.
 	test('a retry asks again with the terminal, as it does with the codebase', () => {
 		const panel = read(PANEL);
-		const at = panel.indexOf('await this.chat(answer.model ?? this.model, question.text');
+		// Anchored on the arguments rather than on which model the retry picks, because that choice
+		// belongs to another feature and has already moved once underneath this test.
+		const at = panel.indexOf('question.text, question.asked');
 		assert.ok(at >= 0, 'the retry moved and this test is no longer reading it');
-		assert.ok(panel.slice(at, at + 220).includes('question.terminal ?? false'));
+		const call = panel.slice(at, at + 260);
+		assert.deepStrictEqual({
+			terminal: call.includes('question.terminal ?? false'),
+			// `question.asked` and never `question.asked ?? []`: the gatherer reads `undefined` as
+			// "everything the editor offers" and `[]` as "none of it", so the `??` silently strips
+			// every editor part from a retry of anything asked through `ask()`.
+			everythingOffered: !call.includes('question.asked ?? []'),
+		}, { terminal: true, everythingOffered: true });
 	});
 
 	// Three places have to agree or the pill is drawn and means nothing: the composer reads it out

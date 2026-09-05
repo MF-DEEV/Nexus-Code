@@ -16,6 +16,7 @@
 // *text*, with the call summarised in prose. The model then knows a tool was used and that the
 // answer is gone, which is the truth, rather than being handed an incomplete exchange.
 
+import { AttachedImage, ChatImage } from './images';
 import { ToolCall } from './toolWire';
 
 /** What became of one call, as the panel drew it. */
@@ -63,6 +64,8 @@ export interface Turnish {
 	 * conversation that used a tool could not be retried or reopened at all.
 	 */
 	readonly reasoning?: string;
+	/** On a question: the pictures it carried, as references. The bytes live in `imageStore.ts`. */
+	readonly images?: readonly AttachedImage[];
 }
 
 export interface HistoryMessage {
@@ -73,6 +76,8 @@ export interface HistoryMessage {
 	readonly toolCallId?: string;
 	readonly toolName?: string;
 	readonly isError?: boolean;
+	/** Resolved, unlike the reference on the turn: this is what goes on the wire. */
+	readonly images?: readonly ChatImage[];
 }
 
 /** A call that finished, one way or another, and so has something to say back to the model. */
@@ -110,11 +115,20 @@ function inProse(turn: Turnish): string {
  * Every assistant turn either carries all of its calls with all of their results, or none of them.
  * There is no middle: a half-replayed exchange is the failure this exists to prevent.
  */
-export function historyFrom(turns: readonly Turnish[]): HistoryMessage[] {
+export function historyFrom(turns: readonly Turnish[], pictures?: ReadonlyMap<string, ChatImage>): HistoryMessage[] {
 	const history: HistoryMessage[] = [];
 	for (const turn of turns) {
 		if (turn.role === 'user') {
-			history.push({ role: 'user', content: turn.text });
+			// A picture whose bytes are gone - the copy was swept, the storage folder was cleared -
+			// is *said* rather than silently left off. A model asked a follow-up about "the error in
+			// the screenshot", with no screenshot and nothing telling it there was meant to be one,
+			// answers about an error it has invented.
+			const found = (turn.images ?? []).map(one => pictures?.get(one.id)).filter((one): one is ChatImage => !!one);
+			const lost = (turn.images ?? []).length - found.length;
+			const content = lost > 0
+				? `${turn.text}\n\n[${lost === 1 ? 'An image' : `${lost} images`} attached to this message ${lost === 1 ? 'is' : 'are'} no longer available.]`
+				: turn.text;
+			history.push(found.length > 0 ? { role: 'user', content, images: found } : { role: 'user', content });
 			continue;
 		}
 		const calls = turn.calls ?? [];
