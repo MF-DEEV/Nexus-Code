@@ -77,6 +77,13 @@ export class ToolRunner implements ToolExecutor {
 		 * needs one.
 		 */
 		private readonly turn: () => string | undefined = () => undefined,
+		/**
+		 * Anything the six below do not answer to, which in practice means a tool from a connected
+		 * MCP server. Given as a function rather than as a second executor because the agent must go
+		 * on seeing one list of tools and one protocol: an MCP tool is taught as tags like any other
+		 * and arrives here as an ordinary call, and all that is different is who runs it.
+		 */
+		private readonly elsewhere: (call: ToolCall, signal: AbortSignal) => Promise<ToolOutcome | undefined> = async () => undefined,
 	) { }
 
 	async run(call: ToolCall, signal: AbortSignal, note?: (label: string) => void): Promise<ToolOutcome> {
@@ -97,6 +104,15 @@ export class ToolRunner implements ToolExecutor {
 			case 'edit_file': return await this.editFile(call);
 			case 'write_file': return await this.writeFile(call);
 		}
+		// A name the parser accepted is a name that was offered, so this is a server's tool. It can
+		// still come back undefined - the servers may have changed under a long run - and that is a
+		// thing to tell the model rather than to throw past it.
+		const answered = await this.elsewhere(call, signal);
+		return answered ?? {
+			ok: false,
+			body: `There is no tool called ${call.name} any more. Use one of the tools you were given, or say what you could not do.`,
+			label: `${call.name} is not connected`,
+		};
 	}
 
 	private async readFile(call: ToolCall): Promise<ToolOutcome> {

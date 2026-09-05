@@ -40,10 +40,12 @@ import { mcpToolProtocol, rescueToolCalls } from './pure/toolProtocol';
 import { Decision, nextCallId, Offer, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
 import { AgentSession, AgentStep } from './agent/agentSession';
 import { Approval, ToolRunner } from './agent/toolRunner';
+import { ToolOutcome } from './pure/agentLoop';
 import { CommandRunner, shellName } from './agent/commandRunner';
 import { DEFAULT_ALLOWED, prefixOf } from './pure/commandSafety';
 import { whyNoTools } from './pure/toolPolicy';
-import { toolProtocol } from './pure/tools';
+import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure/tools';
+import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
 import { isAgentItself } from './pure/cloud';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
@@ -280,6 +282,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 */
 	private revoked: readonly string[] = [];
 	/**
+	 * The offer the running agent turn was given, held for the length of that turn.
+	 *
+	 * A call has to be judged against the tools that were actually taught, not against whatever the
+	 * servers happen to be offering by the time it arrives - a run lasts minutes, and a tool that
+	 * appeared halfway through was never in the prompt and is not what the reader agreed to.
+	 */
+	private offeredForAgent: Offered | undefined;
+	/**
 	 * What Agent mode runs commands with, and the loop that drives it. Both are built once and kept:
 	 * the runner owns the terminal everything it runs is mirrored into, and a fresh one per question
 	 * would leave a trail of dead terminal tabs behind every conversation.
@@ -326,6 +336,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// one of those writes belongs to the question that started it, which is what makes the
 			// whole run reviewable and undoable as one thing.
 			() => this.turns[this.turns.length - 1]?.of,
+			// Anything the six built-in tools do not answer to, which is a tool from a connected
+			// server. Held on the run rather than looked up again here: `offer` is what decided
+			// which tools the prompt named, and a call has to be judged against that same offer.
+			(call, signal) => this.runMcpFromAgent(call, signal),
 		);
 		this.agent = new AgentSession(provider, this.tools);
 	}
@@ -1668,11 +1682,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		if (run !== this.run || !this.stream) {
 			return;
 		}
+		// Agent mode is taught one protocol, and a server's tools are taught in it rather than
+		// beside it: a model handed two protocols in one prompt writes one inside the other. So the
+		// six built-in tools and the connected ones become one list, and the prompt that teaches it,
+		// the parser that reads it back and the runner that answers it are all given that same list.
+		const agentTools = working ? this.agentTools(offered) : TOOLS;
+		this.offeredForAgent = working ? offered : undefined;
 		const messages: ChatMessage[] = [
 			{
 				role: 'system',
 				content: working
-					? promptFor(this.mode, await this.surroundings(), toolProtocol())
+					? promptFor(this.mode, await this.surroundings(), toolProtocol(agentTools))
 					: this.systemPrompt(offered),
 			},
 			...this.history,
@@ -1701,6 +1721,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				maxSteps: vscode.workspace.getConfiguration('nexusAi').get<number>('agent.maxSteps', 25),
 				contextWindow: this.windowFor(model),
 				replyTokens: MOST_REPLY_TOKENS,
+				tools: agentTools,
 			}, {
 				onText: whole => {
 					if (this.stream) {
@@ -1963,6 +1984,74 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.stream.raw += `\n\nI stopped after ${offered.settings.maxSteps} tool calls without finishing. Ask again if you want me to carry on.`;
 			}
 			return { stats, committed, cancelled: false };
+		} finally {
+			signal.removeEventListener('abort', stopping);
+			cancellation.dispose();
+		}
+	}
+
+	/**
+	 * The tools this agent run may call: the six built-in ones, and the connected servers' too.
+	 *
+	 * Capped at `MOST_AGENT_TOOLS` and never silently - the tools that did not fit are named in the
+	 * prompt, which is the rule `toolBudget.ts` is built on. There is no `find_tools` here on
+	 * purpose: the agent already searches and reads by itself, and a second way to look things up
+	 * is a second thing for a 7b model to get wrong.
+	 */
+	private agentTools(offered: Offered): readonly ToolSpec[] {
+		const connected = offered.offer?.all ?? [];
+		if (connected.length === 0) {
+			return TOOLS;
+		}
+		return [...TOOLS, ...agentToolsFromMcp(connected)];
+	}
+
+	/**
+	 * A call the agent made to a tool that is not one of its own.
+	 *
+	 * The whole of the difference between this and a built-in tool is who runs it and what it is
+	 * asked first: an MCP tool goes through `ToolRuntime.run`, so it is judged by the same rules,
+	 * asked about with the same card and budgeted the same way as it is in Chat, Edit and Auto. The
+	 * arguments arrive as text out of tags and are turned into what the tool's own schema says it
+	 * takes, because a server told `limit` is a number and handed "10" answers with a schema error
+	 * the model then has to guess its way out of.
+	 */
+	private async runMcpFromAgent(call: AgentToolCall, signal: AbortSignal): Promise<ToolOutcome | undefined> {
+		const offered = this.offeredForAgent;
+		const tool = offered?.offer?.all.find(one => one.name === call.name);
+		if (!this.mcpTools || !offered?.offer || !tool) {
+			return undefined;
+		}
+		const started = Date.now();
+		const cancellation = new vscode.CancellationTokenSource();
+		const stopping = () => cancellation.cancel();
+		signal.addEventListener('abort', stopping);
+		try {
+			const answered = await this.mcpTools.run({
+				id: nextCallId(),
+				name: call.name,
+				input: mcpInputFromTags(tool.inputSchema, call.args),
+				rawInput: JSON.stringify(call.args),
+			}, {
+				mode: this.mode,
+				offer: offered.offer,
+				settings: offered.settings,
+				// Read out of tags the prompt taught, which is the agent's own protocol rather than
+				// a call rescued from prose - so an agreement the reader gave means what it says.
+				prompted: false,
+				contextTokens: this.contextTokensOf(this.model),
+			}, one => this.askTool(this.turns.length - 1, one), cancellation.token);
+			this.recordCall(this.turns.length - 1, answered);
+			return {
+				ok: !answered.isError,
+				body: answered.shown ?? answered.output ?? '',
+				label: `${tool.tool} — ${tool.serverName}`,
+				detail: answered.because,
+				ms: Date.now() - started,
+				// A refusal by the reader ends the run rather than the step, exactly as it does for
+				// a command: an agent told no and left running asks again in a different shape.
+				declined: answered.state === 'denied',
+			};
 		} finally {
 			signal.removeEventListener('abort', stopping);
 			cancellation.dispose();

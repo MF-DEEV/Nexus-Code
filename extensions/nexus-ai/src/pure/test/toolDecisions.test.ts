@@ -126,12 +126,12 @@ suite('Nexus AI - what may be run without asking', () => {
 	test('the modes that are given tools are the modes that can use them', () => {
 		const given = (['chat', 'edit', 'auto', 'plan', 'agent'] as ModeId[])
 			.filter(mode => toolsAllowedIn(mode));
-		assert.deepStrictEqual(given, ['chat', 'edit', 'auto']);
+		assert.deepStrictEqual(given, ['chat', 'edit', 'auto', 'agent']);
 	});
 
-	// The two are given no tools for opposite reasons, and three surfaces say which: the chip, the
-	// MCP window, and this refusal. Said once as "does not use them", the chip told somebody in Plan
-	// that Plan works with tools of its own, which is Agent's reason.
+	// Only Plan is left, and the sentence for it is said by three surfaces: the chip, the MCP window,
+	// and this refusal. Agent is given tools - taught in its own tag protocol rather than beside it -
+	// so it judges them like every other mode that has them.
 	test('a mode given no tools says why, and refuses a call that arrives anyway', () => {
 		const asked = (['chat', 'plan', 'agent'] as ModeId[]).map(mode => [
 			mode,
@@ -142,7 +142,8 @@ suite('Nexus AI - what may be run without asking', () => {
 		assert.deepStrictEqual(asked, [
 			['chat', '', 'ask'],
 			['plan', 'Plan works out the steps', 'refuse'],
-			['agent', 'Agent works with tools o', 'refuse'],
+			// Agent is given tools now, taught in its own tag protocol, so it asks like the rest.
+			['agent', '', 'ask'],
 		]);
 	});
 

@@ -151,18 +151,11 @@ export function toolsAllowedIn(mode: ModeId): boolean {
 /**
  * Why this mode is given no tools, in the words every surface uses. Empty where it is given them.
  *
- * One sentence per mode, in one place, because three surfaces say it: the chip in the composer, the
- * MCP window, and the refusal a call gets if one ever arrives anyway. Said as a single "this mode
- * does not use them", the chip told somebody in Plan mode that Plan works with tools of its own -
- * which is Agent's reason, and the opposite of Plan's.
+ * In one place because three surfaces say it: the chip in the composer, the MCP window, and the
+ * refusal a call gets if one ever arrives anyway. Only Plan is left, and Agent is not: a server's
+ * tools are taught to it *in its own tag protocol* rather than beside it, so there are not two
+ * protocols in one prompt and there is nothing to keep apart.
  */
 export function whyNoTools(mode: ModeId): string {
-	switch (modeOf(mode).id) {
-		case 'plan':
-			return 'Plan works out the steps and calls nothing.';
-		case 'agent':
-			return 'Agent works with tools of its own, which it is taught as tags: a model handed two protocols at once writes one inside the other.';
-		default:
-			return '';
-	}
+	return modeOf(mode).id === 'plan' ? 'Plan works out the steps and calls nothing.' : '';
 }
