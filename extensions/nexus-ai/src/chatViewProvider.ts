@@ -42,6 +42,7 @@ import { AgentSession, AgentStep } from './agent/agentSession';
 import { Approval, ToolRunner } from './agent/toolRunner';
 import { CommandRunner, shellName } from './agent/commandRunner';
 import { DEFAULT_ALLOWED, prefixOf } from './pure/commandSafety';
+import { toolsAllowedIn } from './pure/toolPolicy';
 import { toolProtocol } from './pure/tools';
 import { isAgentItself } from './pure/cloud';
 
@@ -1540,6 +1541,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			on: usable && offer.all.length > 0,
 			available: usable,
 			because: usable ? '' : `${this.model} cannot be handed tools.`,
+			// What is connected, and whether this mode calls it, are two different questions. Asked
+			// as one, a mode that offers no tools tells somebody with a server running to connect a
+			// server.
+			connected: this.mcpTools.connectedTools().length,
+			inMode: toolsAllowedIn(this.mode),
 			servers: new Set(offer.all.map(one => one.serverName)).size,
 			count: offer.all.length,
 			offered: offer.selection.offered.length,

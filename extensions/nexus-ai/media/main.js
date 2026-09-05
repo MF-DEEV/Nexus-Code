@@ -1711,6 +1711,17 @@
 		const count = state.count || 0;
 		if (count === 0) {
 			toolsButton.hidden = false;
+			// A mode that does not call tools is not a machine with no servers on it. Said the same
+			// way round, somebody watching a server they started is told to connect one.
+			if (!state.inMode && (state.connected || 0) > 0) {
+				const here = (modes.find(one => one.id === mode) || {}).label || mode;
+				toolsButton.append(glyph('tools'), text('mode-name', 'not used here'));
+				toolsButton.title = (state.connected === 1 ? '1 tool is connected' : state.connected + ' tools are connected')
+					+ ', and ' + here + ' does not call them: it works with tools of its own.'
+					+ '\nClick to manage your servers.';
+				toolsButton.classList.add('is-mute');
+				return;
+			}
 			toolsButton.append(glyph('tools'), text('mode-name', 'connect a server'));
 			toolsButton.title = 'No MCP server is connected. Click to add one.';
 			return;

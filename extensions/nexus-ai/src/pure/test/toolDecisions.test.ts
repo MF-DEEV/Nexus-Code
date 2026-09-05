@@ -10,7 +10,7 @@ import {
 } from '../toolBudget';
 import { budgetOutput, describeResult, limitFor, normaliseResult } from '../toolOutput';
 import { AlwaysAllow, describeInWords, describePinChange, pinOf, revoked, stableStringify, stillAgreed } from '../toolPin';
-import { argumentsFit, judgeTool, ToolVerdict } from '../toolPolicy';
+import { argumentsFit, judgeTool, toolsAllowedIn, ToolVerdict } from '../toolPolicy';
 import { mcpToolProtocol, parseToolBlocks, rescueToolCalls } from '../toolProtocol';
 import { historyFrom, orphanedCalls, ToolTurn } from '../toolTurns';
 import { ToolAnnotations, ToolDefinition } from '../toolWire';
@@ -118,6 +118,16 @@ suite('Nexus AI - how many tools the model is given', () => {
 });
 
 suite('Nexus AI - what may be run without asking', () => {
+
+	// Which modes get MCP tools at all, in one place. Plan writes nothing and calls nothing. Agent
+	// drives its own loop with its own tools, taught as tags, and a model handed both protocols in
+	// one prompt writes one inside the other - so it is left out here rather than being offered
+	// tools that never arrive.
+	test('the modes that are given tools are the modes that can use them', () => {
+		const given = (['chat', 'edit', 'auto', 'plan', 'agent'] as ModeId[])
+			.filter(mode => toolsAllowedIn(mode));
+		assert.deepStrictEqual(given, ['chat', 'edit', 'auto']);
+	});
 
 	const hints = {
 		none: undefined,

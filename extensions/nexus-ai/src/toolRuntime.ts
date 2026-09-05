@@ -20,7 +20,7 @@ import { ModeId } from './pure/modes';
 import { describeFound, FIND_TOOLS_NAME, searchTools, selectTools, Selection } from './pure/toolBudget';
 import { budgetOutput, describeResult, limitFor, normaliseResult } from './pure/toolOutput';
 import { AlwaysAllow, pinOf, revoked } from './pure/toolPin';
-import { argumentsFit, judgeTool, ToolVerdict } from './pure/toolPolicy';
+import { argumentsFit, judgeTool, toolsAllowedIn, ToolVerdict } from './pure/toolPolicy';
 import { ToolTurn } from './pure/toolTurns';
 import { ToolCall, ToolDefinition } from './pure/toolWire';
 
@@ -99,16 +99,12 @@ export class ToolRuntime {
 			selection: { mode: 'all', offered: [], deferred: [], tokens: 0, budget: settings.tokenBudget, note: '' },
 			all: [], instructions: '', revoked: [],
 		};
-		// Plan writes nothing and calls nothing. Agent drives its own loop with its own tools, taught
-		// as tags: a model handed both protocols in one prompt writes one inside the other, so the
-		// two are kept apart and the MCP window says so rather than offering tools that never arrive.
-		if (!settings.enabled || mode === 'plan' || mode === 'agent') {
+		if (!settings.enabled || !toolsAllowedIn(mode)) {
 			return empty;
 		}
 		const state = this.bridge.state;
 		const disabledServers = this.memory.get<string[]>(DISABLED_SERVERS, []);
-		const disabledTools = this.memory.get<string[]>(DISABLED_TOOLS, []);
-		const all = toolsOf(state, disabledServers, disabledTools);
+		const all = this.connectedTools();
 		if (all.length === 0) {
 			return empty;
 		}
@@ -128,6 +124,20 @@ export class ToolRuntime {
 			instructions: instructionsOf(state, disabledServers),
 			revoked: dropped.map(one => one.name),
 		};
+	}
+
+	/**
+	 * Everything connected, whatever the mode would do with it.
+	 *
+	 * Apart from `offer` because the chip has to tell those two cases apart: no server connected at
+	 * all, and servers connected that this mode does not call. Counting the offer for both says
+	 * "connect a server" to somebody looking at a server they have already connected and started.
+	 */
+	connectedTools(): readonly ToolDefinition[] {
+		return toolsOf(
+			this.bridge.state,
+			this.memory.get<string[]>(DISABLED_SERVERS, []),
+			this.memory.get<string[]>(DISABLED_TOOLS, []));
 	}
 
 	always(): AlwaysAllow[] {

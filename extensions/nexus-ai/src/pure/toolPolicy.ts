@@ -136,7 +136,14 @@ export function argumentsFit(schema: Record<string, unknown> | undefined, input:
 	return true;
 }
 
-/** What the model may be told about tools in this mode at all. */
+/**
+ * What the model may be told about tools in this mode at all.
+ *
+ * Plan writes nothing and calls nothing. Agent drives its own loop with its own tools, taught as
+ * tags: a model handed both protocols in one prompt writes one inside the other, so MCP stays out
+ * of it and the window says so rather than offering tools that never arrive.
+ */
 export function toolsAllowedIn(mode: ModeId): boolean {
-	return modeOf(mode).id !== 'plan';
+	const id = modeOf(mode).id;
+	return id !== 'plan' && id !== 'agent';
 }
