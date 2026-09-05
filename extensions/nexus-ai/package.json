@@ -316,6 +316,18 @@
           "minimum": 1000,
           "description": "How long a command the agent runs may take before it is killed and reported as timed out."
         },
+        "nexusAi.agent.problems": {
+          "type": "boolean",
+          "default": true,
+          "description": "After the agent changes a file, hand it the errors the change caused — the same red underlines you see — so it can fix them without waiting for a build. Only errors that were not there before the change are reported, and only errors: a warning the file already lived with is not something the agent should be sent to tidy. A language server only checks files that are open, so a file being checked or changed is opened in a preview tab without taking the focus."
+        },
+        "nexusAi.agent.problemsWaitMs": {
+          "type": "number",
+          "default": 1500,
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "How long the language servers may take to catch up after a change before the agent is told what broke. It returns as soon as they go quiet, so this is a ceiling rather than a delay; raise it on a large project where the type-checker is slow, because a value that is too low reports nothing rather than something wrong. 0 turns the waiting off and reads whatever is there already."
+        },
         "nexusAi.agent.searchLimit": {
           "type": "number",
           "default": 4000,

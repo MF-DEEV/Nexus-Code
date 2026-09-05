@@ -46,6 +46,16 @@ export interface ToolOutcome {
 	readonly ms?: number;
 	/** The file this changed, where it changed one. */
 	readonly wrote?: string;
+	/**
+	 * How many new errors the change left behind, where this was a change and the editor was asked.
+	 *
+	 * A count rather than the text, because the text is already in `body` where the model will read
+	 * it. What the loop wants to know is only whether this makes a run of them: one edit that does
+	 * not compile is ordinary, three in a row is a model going round in circles, and telling those
+	 * apart is the difference between this feature and the unbounded lint loop it is modelled on
+	 * not repeating.
+	 */
+	readonly newProblems?: number;
 	/** True where the reader was asked and said no, which ends the run rather than the step. */
 	readonly declined?: boolean;
 }

@@ -258,6 +258,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					allowedCommands: settings.get<string[]>('agent.allowedCommands', [...DEFAULT_ALLOWED]),
 					commandTimeoutMs: settings.get<number>('agent.commandTimeoutMs', 180000),
 					searchLimit: settings.get<number>('agent.searchLimit', 4000),
+					problems: settings.get<boolean>('agent.problems', true),
+					problemsWaitMs: settings.get<number>('agent.problemsWaitMs', 1500),
 				};
 			},
 			(command, because) => this.askAbout(command, because),
@@ -1483,7 +1485,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 		const working = modeOf(this.mode).tools === true;
 		const messages: ChatMessage[] = [
-			{ role: 'system', content: promptFor(this.mode, working ? await this.surroundings() : undefined, toolProtocol()) },
+			{ role: 'system', content: promptFor(this.mode, working ? await this.surroundings() : undefined, toolProtocol(undefined, vscode.workspace.getConfiguration('nexusAi').get<boolean>('agent.problems', true))) },
 			...this.history,
 		];
 		const asked = context ? `${context.text}\n\n${text}` : text;

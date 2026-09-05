@@ -8,6 +8,7 @@ import { AgentHooks, AgentSession, AgentStep } from '../agent/agentSession';
 import { ToolExecutor, ToolOutcome } from '../pure/agentLoop';
 import { ToolCall } from '../pure/tools';
 import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus } from '../providers/modelProvider';
+import { problemNote } from '../pure/diagnostics';
 
 /**
  * A model that says what it was told to say, one scripted reply per turn, a character at a time.
@@ -292,5 +293,85 @@ suite('Nexus AI - the agent loop', () => {
 			{ label: 'Waiting for you to allow `git init`', state: 'running' },
 		]);
 		assert.deepStrictEqual(outcome.steps.map(one => one.label), ['Ran `git init` — exited 0'], 'and the finished row says what happened, not what it was waiting for');
+	});
+
+	// The lint loop. Cursor tells its own agent in as many words not to go round more than three
+	// times on linter errors, and an unbounded loop of them is still among the most-reported things
+	// its agent does - because a sentence in a system prompt is a request. Counted by the loop and
+	// said on the result the model is actually reading, it is a different kind of instruction.
+	test('three changes in a row that leave errors are told to stop editing, and the first two are not', async () => {
+		const edit = (at: number) => `<edit_file>\n<path>src/a.ts</path>\n<search>line ${at}</search>\n<replace>line ${at} fixed</replace>\n</edit_file>`;
+		const model = new Scripted([edit(1), edit(2), edit(3), 'I cannot get this to compile.']);
+		const bench = new Bench(() => ({
+			ok: true,
+			body: 'src/a.ts changed: 1 line replaced with 1.\n\nThat left 1 error:\n\nsrc/a.ts\n- error at line 4: Cannot find name \'x\'.',
+			label: 'Changed src/a.ts — left 1 error',
+			wrote: 'src/a.ts',
+			newProblems: 1,
+		}));
+		await new AgentSession(model, bench).run('m', [{ role: 'user', content: 'q' }], LIMITS, collect().hooks, new AbortController().signal);
+
+		const told = model.asked[model.asked.length - 1]
+			.filter(one => one.role === 'user' && one.content.startsWith('<tool_result'))
+			.map(one => one.content.includes('Stop editing'));
+		assert.deepStrictEqual(told, [false, false, true]);
+	});
+
+	test('a change that leaves nothing behind clears the run, so the fourth try is not blamed for the first three', async () => {
+		const edit = (at: number) => `<edit_file>\n<path>src/a.ts</path>\n<search>line ${at}</search>\n<replace>line ${at} fixed</replace>\n</edit_file>`;
+		const model = new Scripted([edit(1), edit(2), edit(3), edit(4), 'Done.']);
+		const bench = new Bench((_call, at) => at === 1
+			? { ok: true, body: 'src/a.ts changed.', label: 'Changed src/a.ts', wrote: 'src/a.ts' }
+			: { ok: true, body: 'src/a.ts changed.\n\nThat left 1 error:', label: 'Changed src/a.ts — left 1 error', wrote: 'src/a.ts', newProblems: 1 });
+		await new AgentSession(model, bench).run('m', [{ role: 'user', content: 'q' }], LIMITS, collect().hooks, new AbortController().signal);
+
+		const told = model.asked[model.asked.length - 1]
+			.filter(one => one.role === 'user' && one.content.startsWith('<tool_result'))
+			.map(one => one.content.includes('Stop editing'));
+		assert.deepStrictEqual(told, [false, false, false, false], 'the clean change in the middle put the count back to nothing');
+	});
+
+	test('a step the editor had nothing to say about carries no note at all', async () => {
+		const model = new Scripted(['<read_file>\n<path>src/a.ts</path>\n</read_file>', 'It reads fine.']);
+		const bench = new Bench(() => ok('export const a = 1;', 'Read src/a.ts'));
+		await new AgentSession(model, bench).run('m', [{ role: 'user', content: 'q' }], LIMITS, collect().hooks, new AbortController().signal);
+
+		const result = model.asked[1].find(one => one.content.startsWith('<tool_result'));
+		assert.strictEqual(result?.content, '<tool_result tool="read_file">\nexport const a = 1;\n</tool_result>');
+	});
+
+	test('a step that changed nothing does not clear the run, so a read between two bad edits still counts', async () => {
+		// Only a change resets the count. A model that reads the file between two failed edits is
+		// doing the right thing and is still going round in circles, and a reset there is how the
+		// bounded loop quietly becomes an unbounded one.
+		const edit = (at: number) => `<edit_file>\n<path>src/a.ts</path>\n<search>line ${at}</search>\n<replace>line ${at} fixed</replace>\n</edit_file>`;
+		const model = new Scripted([edit(1), '<read_file>\n<path>src/a.ts</path>\n</read_file>', edit(2), edit(3), 'I cannot get this to compile.']);
+		const bench = new Bench(call => call.name === 'read_file'
+			? ok('line 1 fixed', 'Read src/a.ts')
+			: { ok: true, body: 'src/a.ts changed.', label: 'Changed src/a.ts — left 1 error', wrote: 'src/a.ts', newProblems: 1 });
+		await new AgentSession(model, bench).run('m', [{ role: 'user', content: 'q' }], LIMITS, collect().hooks, new AbortController().signal);
+
+		const told = model.asked[model.asked.length - 1]
+			.filter(one => one.role === 'user' && one.content.startsWith('<tool_result'))
+			.map(one => one.content.includes('Stop editing'));
+		assert.deepStrictEqual(told, [false, false, false, true]);
+	});
+
+	test('a change that repeats an earlier one and leaves errors again is told both things', async () => {
+		const edit = '<edit_file>\n<path>src/a.ts</path>\n<search>line 1</search>\n<replace>line 1 fixed</replace>\n</edit_file>';
+		const model = new Scripted([edit, edit, 'I give up.']);
+		const bench = new Bench(() => ({ ok: true, body: 'src/a.ts changed.', label: 'Changed src/a.ts — left 1 error', wrote: 'src/a.ts', newProblems: 1 }));
+		await new AgentSession(model, bench).run('m', [{ role: 'user', content: 'q' }], LIMITS, collect().hooks, new AbortController().signal);
+
+		const second = model.asked[2].filter(one => one.role === 'user' && one.content.startsWith('<tool_result'))[1];
+		assert.strictEqual(second.content, [
+			'<tool_result tool="edit_file">',
+			'src/a.ts changed.',
+			'',
+			'(You already asked for exactly this. The answer has not changed — do something else.)',
+			'',
+			problemNote(2),
+			'</tool_result>',
+		].join('\n'));
 	});
 });
