@@ -27,11 +27,13 @@ import { ChangesState, PendingChanges, SessionChanges, TurnChanges, UndoFile, Un
 import { CurrentFile, OMISSIONS, TurnSummary, planRestore, stillChanged, summarise } from './pure/checkpoints';
 import { SessionState, SessionTurn, SessionWindow } from './sessionWindow';
 import { InlineReview } from './inlineReview';
+import { ProjectRules, Read } from './projectRules';
+import { DEFAULT_RULE_CHARS } from './pure/projectRules';
 import { ModelInstaller } from './modelInstaller';
 import { EditBlock, sizeOf } from './pure/edits';
 import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
-import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps } from './pure/reasoning';
+import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, rulesStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps, untrustedStep } from './pure/reasoning';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider } from './providers/modelProvider';
@@ -173,6 +175,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		thought: string;
 		blocks: readonly Block[];
 		context?: Step;
+		/** The project's own instructions, where there are any. Read once, before the question goes out. */
+		rules?: Step;
 		/** What the agent has done this turn. Empty in every mode but Agent. */
 		tools: readonly AgentStep[];
 		askedAt: number;
@@ -226,6 +230,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * would leave a trail of dead terminal tabs behind every conversation.
 	 */
 	private readonly commands = new CommandRunner(() => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
+	/** What this project says about how it is built, tested and written. Read again for every question. */
+	private readonly rules = new ProjectRules();
 	private readonly tools: ToolRunner;
 	private readonly agent: AgentSession;
 
@@ -675,6 +681,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 
 		try {
+			// Deliberately without the project's own instructions: this is not a question about the
+			// project, it is one block of text to copy accurately out of another, and a page of
+			// standing conventions is only something else for a small model to weigh.
 			const asked = retryPrompt(proposal.edit.path, proposal.edit.search, nearestRegion(text, proposal.edit.search));
 			const reply = await this.provider.complete(
 				model,
@@ -1234,18 +1243,55 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * Where the agent is standing, for the part of the prompt that tells it. Two folders deep and
 	 * capped at 200 entries: enough for the first call to name a file that exists, small enough
 	 * that a large repository does not spend the window on a directory tree.
+	 *
+	 * It also carries what the project says about itself, which every mode gets - hence the flag:
+	 * this is asked for in Chat as well, where the listing would be a page of paths nobody can act on.
 	 */
-	private async surroundings(): Promise<Surroundings | undefined> {
+	private async surroundings(listing: boolean, rules: string): Promise<Surroundings | undefined> {
 		const root = vscode.workspace.workspaceFolders?.[0];
 		if (!root) {
 			return undefined;
 		}
-		const found = await this.tools.listing('', 2, 200);
+		// The listing is Agent mode's alone: it is what stops the first tool call opening a file out
+		// of a worked example, and in a mode with no tools it is a page of paths nobody can act on.
+		// The project's own instructions are in every mode, which is the whole point of them.
+		const found = listing ? await this.tools.listing('', 2, 200) : [];
 		return {
 			shell: shellName(),
 			root: root.name,
 			listing: found.length ? found.join('\n') : undefined,
+			rules: rules || undefined,
 		};
+	}
+
+	/**
+	 * What this project says about itself, for the question about to go out.
+	 *
+	 * Turned off, or given no room, nothing is read at all: this is a file in the workspace reaching
+	 * the model on every question, and a reader who does not want that must be able to say so.
+	 */
+	private async projectRules(): Promise<Read> {
+		const settings = vscode.workspace.getConfiguration('nexusAi');
+		if (!settings.get<boolean>('projectRules.enabled', true)) {
+			return { prompt: '', files: [], dropped: [] };
+		}
+
+		// The file the reader was last in, not whichever is leftmost: asking a question takes the
+		// focus out of the editor, so by the time this runs there is often no active editor at all.
+		// It decides which nested files count as near, and nothing else - the root of the workspace
+		// is read whether or not anything is open.
+		const editor = vscode.window.activeTextEditor
+			?? (this.lastEditor && !this.lastEditor.document.isClosed ? this.lastEditor : undefined);
+		// Nothing is read out of a workspace the reader has not trusted. Everywhere else here an
+		// untrusted workspace is one whose *code* is not run; this would be the first thing to take
+		// text out of one and put it in the system prompt, above the reader's own question and
+		// beside the rules about what may be run - and Restricted Mode exists to say that opening a
+		// repository to look at it is not agreeing to what is written in it. The file is still named
+		// on the trail, so the panel is not quiet about a decision it made on the reader's behalf.
+		return this.rules.read(
+			editor?.document.uri,
+			settings.get<number>('projectRules.maxChars', DEFAULT_RULE_CHARS),
+			vscode.workspace.isTrusted);
 	}
 
 	/**
@@ -1390,6 +1436,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		if (stream?.context) {
 			steps.push(stream.context);
 		}
+		if (stream?.rules) {
+			steps.push(stream.rules);
+		}
 		const thinking = [split.thinking, stream?.thought ?? ''].filter(Boolean).join('\n\n');
 		const wrote = split.answer.trim().length > 0;
 		steps.push(...thoughtSteps(thinking, !ended && !wrote));
@@ -1474,6 +1523,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		question.attached = context?.included ?? [];
 		question.left = context?.dropped ?? [];
 		this.post({ type: 'attached', included: question.attached, dropped: question.left });
+		// Read here rather than where the system prompt is built, so a file that is being followed is
+		// named on the trail beside everything else that was read for this question.
+		const rules = await this.projectRules();
+		if (run !== this.run || !this.stream) {
+			return;
+		}
+		this.stream.rules = rules.blocked ? untrustedStep(rules.dropped) : rulesStep(rules.files, rules.dropped);
 		this.stream.context = gatherStep({
 			included: question.attached,
 			dropped: question.left,
@@ -1483,7 +1539,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 		const working = modeOf(this.mode).tools === true;
 		const messages: ChatMessage[] = [
-			{ role: 'system', content: promptFor(this.mode, working ? await this.surroundings() : undefined, toolProtocol()) },
+			{ role: 'system', content: promptFor(this.mode, await this.surroundings(working, rules.prompt), toolProtocol()) },
 			...this.history,
 		];
 		const asked = context ? `${context.text}\n\n${text}` : text;
