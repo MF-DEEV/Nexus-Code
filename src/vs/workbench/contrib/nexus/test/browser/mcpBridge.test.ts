@@ -1,0 +1,299 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { observableValue } from '../../../../../base/common/observable.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { MCP } from '../../../../../platform/mcp/common/modelContextProtocol.js';
+import { ContributionEnablementState } from '../../../chat/common/enablement.js';
+import { IMcpServer, IMcpService, IMcpTool, McpConnectionState, McpServerCacheState, McpConnectionFailedError, MpcResponseError, UserInteractionRequiredError } from '../../../mcp/common/mcpTypes.js';
+import {
+	annotationsOf, contentOf, INexusMcpCall, INexusMcpResult, INexusMcpState, messageOf, needsOf,
+	NexusMcpBridge, progressOf, resultOf, toolOf,
+} from '../../browser/mcpBridge.js';
+
+function toolDefinition(over: Partial<MCP.Tool> = {}): MCP.Tool {
+	return {
+		name: 'repo.search',
+		description: 'Find text in the repository.',
+		inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+		...over,
+	} as MCP.Tool;
+}
+
+interface IFakeTool extends IMcpTool {
+	calls: number;
+}
+
+function fakeTool(definition: MCP.Tool, answer: () => Promise<MCP.CallToolResult>): IFakeTool {
+	const tool: IFakeTool = {
+		id: `mcpx_${definition.name.replace(/\./g, '_')}`,
+		referenceName: definition.name.replace(/\./g, '_'),
+		icons: {},
+		definition,
+		visibility: 3,
+		calls: 0,
+		call: async () => {
+			tool.calls++;
+			return answer();
+		},
+		callWithProgress: async (_params: Record<string, unknown>, _progress: unknown, _context: unknown, token?: CancellationToken) => {
+			tool.calls++;
+			if (token?.isCancellationRequested) {
+				throw new Error('canceled');
+			}
+			return answer();
+		},
+	} as unknown as IFakeTool;
+	return tool;
+}
+
+interface IFakeServer extends IMcpServer {
+	starts: number;
+	startFails?: Error;
+}
+
+function fakeServer(tools: IMcpTool[], over: { id?: string; label?: string; state?: McpConnectionState; startFails?: Error } = {}): IFakeServer {
+	const server = {
+		collection: { id: 'workspace', label: 'Workspace', order: 0 },
+		definition: { id: over.id ?? 'filesystem', label: over.label ?? 'filesystem' },
+		enablement: observableValue('enablement', ContributionEnablementState.EnabledProfile),
+		connection: observableValue('connection', undefined),
+		connectionState: observableValue<McpConnectionState>('state', over.state ?? { state: McpConnectionState.Kind.Stopped }),
+		serverMetadata: observableValue('metadata', { serverInstructions: 'Ask before writing.', icons: {} }),
+		cacheState: observableValue('cache', McpServerCacheState.Cached),
+		tools: observableValue<readonly IMcpTool[]>('tools', tools),
+		prompts: observableValue<readonly never[]>('prompts', []),
+		capabilities: observableValue('capabilities', undefined),
+		starts: 0,
+		startFails: over.startFails,
+		readDefinitions: () => observableValue('definitions', {
+			server: { presentation: { origin: { uri: URI.file('/w/.vscode/mcp.json') } } },
+			collection: undefined,
+		}),
+		showOutput: async () => { },
+		start: async () => {
+			server.starts++;
+			if (server.startFails) {
+				throw server.startFails;
+			}
+			return { state: McpConnectionState.Kind.Running };
+		},
+		stop: async () => { },
+		resources: () => [][Symbol.iterator]() as never,
+		resourceTemplates: async () => [],
+		dispose: () => { },
+	} as unknown as IFakeServer;
+	return server;
+}
+
+suite('Nexus - the bridge from core MCP to the panel', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function bridgeWith(servers: IMcpServer[], sent: { id: string; args: unknown[] }[] = []) {
+		const instantiation = store.add(new TestInstantiationService());
+		const list = observableValue<readonly IMcpServer[]>('servers', servers);
+		instantiation.stub(IMcpService, {
+			servers: list,
+			resetCaches: () => { },
+			resetTrust: () => { },
+		} as unknown as IMcpService);
+		instantiation.stub(ICommandService, {
+			executeCommand: async (id: string, ...args: unknown[]) => {
+				sent.push({ id, args });
+				return undefined;
+			},
+		} as unknown as ICommandService);
+		instantiation.stub(IConfigurationService, new TestConfigurationService({ chat: { mcp: { access: 'all' } } }));
+		const bridge = store.add(instantiation.createInstance(NexusMcpBridge));
+		return { bridge, list, sent, instantiation };
+	}
+
+	async function callOn(bridge: NexusMcpBridge, call: Partial<INexusMcpCall> = {}): Promise<INexusMcpResult> {
+		const request: INexusMcpCall = {
+			callId: 'call_1',
+			serverId: 'filesystem',
+			toolName: 'repo.search',
+			input: { query: 'checkout' },
+			...call,
+		};
+		return (bridge as unknown as { call(c: INexusMcpCall): Promise<INexusMcpResult> }).call(request);
+	}
+
+	test('every content block reaches the panel, and an unknown one is described rather than dropped', () => {
+		const blocks: MCP.ContentBlock[] = [
+			{ type: 'text', text: 'hello' },
+			{ type: 'image', data: 'AAA', mimeType: 'image/png' },
+			{ type: 'audio', data: 'BBB', mimeType: 'audio/wav' },
+			{ type: 'resource_link', uri: 'file:///w/main.rs', name: 'main.rs', mimeType: 'text/x-rust' },
+			{ type: 'resource', resource: { uri: 'file:///w/a.txt', mimeType: 'text/plain', text: 'body' } },
+			{ type: 'resource', resource: { uri: 'file:///w/a.bin', mimeType: 'application/octet-stream', blob: 'CCC' } },
+			{ type: 'tool_use', id: 'x', name: 'y', input: {} } as unknown as MCP.ContentBlock,
+		];
+		assert.deepStrictEqual(blocks.map(contentOf).map(one => ({ type: one.type, text: one.text, data: one.data, uri: one.uri, mimeType: one.mimeType })), [
+			{ type: 'text', text: 'hello', data: '', uri: '', mimeType: '' },
+			{ type: 'image', text: '', data: 'AAA', uri: '', mimeType: 'image/png' },
+			{ type: 'audio', text: '', data: 'BBB', uri: '', mimeType: 'audio/wav' },
+			{ type: 'resource_link', text: '', data: '', uri: 'file:///w/main.rs', mimeType: 'text/x-rust' },
+			{ type: 'resource', text: 'body', data: '', uri: 'file:///w/a.txt', mimeType: 'text/plain' },
+			{ type: 'resource', text: '', data: 'CCC', uri: 'file:///w/a.bin', mimeType: 'application/octet-stream' },
+			{ type: 'text', text: '{"type":"tool_use","id":"x","name":"y","input":{}}', data: '', uri: '', mimeType: '' },
+		]);
+	});
+
+	test('a tool is carried with its schema and its hints, and an undeclared hint is not a safe hint', () => {
+		assert.deepStrictEqual(toolOf(fakeTool(toolDefinition(), async () => ({ content: [] }))), {
+			id: 'mcpx_repo_search',
+			name: 'repo.search',
+			referenceName: 'repo_search',
+			title: '',
+			description: 'Find text in the repository.',
+			inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+			annotations: { title: '', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false, declared: false },
+		});
+		assert.deepStrictEqual(annotationsOf(toolDefinition({ annotations: { readOnlyHint: true } })), {
+			title: '', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false, declared: true,
+		});
+	});
+
+	test('progress is reported as a percentage only where the server gave one', () => {
+		assert.deepStrictEqual(progressOf('call_1', { message: 'reading', progress: 0.25 }), { callId: 'call_1', message: 'reading', percent: 25 });
+		assert.deepStrictEqual(progressOf('call_1', { message: undefined }), { callId: 'call_1', message: '', percent: -1 });
+		assert.deepStrictEqual(progressOf('call_1', { message: { value: 'md', isTrusted: false, supportThemeIcons: false } as never }), { callId: 'call_1', message: 'md', percent: -1 });
+	});
+
+	test('a failing tool is a result the model can read, never a rejection', async () => {
+		const failures = [
+			new MpcResponseError('no such path', -32602, undefined),
+			new McpConnectionFailedError('the server went away'),
+			new Error('something else'),
+		];
+		for (const failure of failures) {
+			const tool = fakeTool(toolDefinition(), async () => { throw failure; });
+			const { bridge } = bridgeWith([fakeServer([tool])]);
+			const result = await callOn(bridge);
+			assert.strictEqual(result.isError, true, failure.message);
+			assert.strictEqual(result.content[0].text, messageOf(failure));
+		}
+	});
+
+	test('a tool reporting its own failure keeps that shape - isError is a result', async () => {
+		const tool = fakeTool(toolDefinition(), async () => ({ content: [{ type: 'text', text: 'path not found' }], isError: true }));
+		const { bridge } = bridgeWith([fakeServer([tool])]);
+		assert.deepStrictEqual(await callOn(bridge), resultOf('call_1', { content: [{ type: 'text', text: 'path not found' }], isError: true }));
+	});
+
+	test('a server needing the reader is refused before the tool is touched, so no modal can appear', async () => {
+		const tool = fakeTool(toolDefinition(), async () => ({ content: [] }));
+		const server = fakeServer([tool], { startFails: new UserInteractionRequiredError('serverTrust') });
+		const { bridge } = bridgeWith([server]);
+		const result = await callOn(bridge);
+		assert.strictEqual(result.isError, true);
+		assert.strictEqual(result.needs, 'serverTrust');
+		assert.strictEqual(tool.calls, 0);
+	});
+
+	test('the tool is found by its real name, its reference name or its id, and a miss says what there is', async () => {
+		const tool = fakeTool(toolDefinition(), async () => ({ content: [{ type: 'text', text: 'found' }] }));
+		const { bridge } = bridgeWith([fakeServer([tool])]);
+		for (const name of ['repo.search', 'repo_search', 'mcpx_repo_search']) {
+			assert.strictEqual((await callOn(bridge, { toolName: name })).content[0].text, 'found', name);
+		}
+		const missed = await callOn(bridge, { toolName: 'nope' });
+		assert.strictEqual(missed.isError, true);
+		assert.ok(missed.content[0].text.includes('repo.search'), missed.content[0].text);
+	});
+
+	test('an unknown server names the servers there are', async () => {
+		const { bridge } = bridgeWith([fakeServer([fakeTool(toolDefinition(), async () => ({ content: [] }))])]);
+		const result = await callOn(bridge, { serverId: 'github' });
+		assert.strictEqual(result.isError, true);
+		assert.ok(result.content[0].text.includes('filesystem'), result.content[0].text);
+	});
+
+	test('a cancelled call comes back as a result, and leaves nothing behind', async () => {
+		let release: () => void = () => { };
+		const held = new Promise<void>(resolve => { release = resolve; });
+		const tool = fakeTool(toolDefinition(), async () => {
+			await held;
+			throw new Error('canceled');
+		});
+		const { bridge } = bridgeWith([fakeServer([tool])]);
+		const pending = callOn(bridge);
+		await Promise.resolve();
+		await (bridge as unknown as { calls: Map<string, unknown> }).calls.has('call_1');
+		assert.strictEqual((bridge as unknown as { calls: Map<string, unknown> }).calls.size, 1);
+		await bridgeCancel(bridge, 'call_1');
+		release();
+		const result = await pending;
+		assert.strictEqual(result.isError, true);
+		assert.strictEqual((bridge as unknown as { calls: Map<string, unknown> }).calls.size, 0);
+	});
+
+	test('the same state is never pushed twice, and a changed one always is', async () => {
+		const tool = fakeTool(toolDefinition(), async () => ({ content: [] }));
+		const server = fakeServer([tool]);
+		const sent: { id: string; args: unknown[] }[] = [];
+		bridgeWith([server], sent);
+		const pushes = () => sent.filter(one => one.id === 'nexusAi.mcp.update').length;
+		assert.strictEqual(pushes(), 1);
+		(server.cacheState as ReturnType<typeof observableValue<McpServerCacheState>>).set(McpServerCacheState.Cached, undefined);
+		assert.strictEqual(pushes(), 1);
+		(server.cacheState as ReturnType<typeof observableValue<McpServerCacheState>>).set(McpServerCacheState.Live, undefined);
+		assert.strictEqual(pushes(), 2);
+	});
+
+	test('the state the panel is pushed says where a server came from and whether its tools are live', () => {
+		const tool = fakeTool(toolDefinition(), async () => ({ content: [] }));
+		const sent: { id: string; args: unknown[] }[] = [];
+		bridgeWith([fakeServer([tool], { state: { state: McpConnectionState.Kind.Error, message: 'exited 1' } })], sent);
+		const state = sent.find(one => one.id === 'nexusAi.mcp.update')!.args[0] as INexusMcpState;
+		assert.deepStrictEqual({ ...state, servers: state.servers.map(one => ({ ...one, tools: one.tools.length })) }, {
+			access: 'all',
+			servers: [{
+				id: 'filesystem',
+				label: 'filesystem',
+				collectionId: 'workspace',
+				collectionLabel: 'Workspace',
+				origin: URI.file('/w/.vscode/mcp.json').toString(),
+				state: 'error',
+				error: 'exited 1',
+				enabled: true,
+				toolsAreLive: false,
+				instructions: 'Ask before writing.',
+				tools: 1,
+			}],
+		});
+	});
+
+	test('the words for a needed interaction are the words core throws', () => {
+		assert.strictEqual(needsOf(new UserInteractionRequiredError('variables')), 'variables');
+		assert.strictEqual(needsOf(new Error('plain')), '');
+	});
+
+	async function bridgeCancel(bridge: NexusMcpBridge, callId: string): Promise<void> {
+		(bridge as unknown as { calls: Map<string, { cancel(): void }> }).calls.get(callId)?.cancel();
+		await Promise.resolve();
+	}
+
+	test('a token is passed to the tool, so a server that honours it can stop', async () => {
+		let seen: CancellationToken | undefined;
+		const tool = fakeTool(toolDefinition(), async () => ({ content: [] }));
+		(tool as { callWithProgress: unknown }).callWithProgress = async (_params: Record<string, unknown>, _progress: unknown, _context: unknown, token?: CancellationToken) => {
+			seen = token;
+			return { content: [] };
+		};
+		const { bridge } = bridgeWith([fakeServer([tool])]);
+		await callOn(bridge);
+		assert.ok(seen, 'the tool was called without a token');
+	});
+});

@@ -6,8 +6,9 @@
 // Nexus Code — Ollama implementation of ModelProvider.
 // This is the ONLY file that knows about Ollama's HTTP API and its base URL.
 
-import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
-import { canInfillFromShow, contextLimitFromShow, IOllamaShowResponse } from '../pure/fimFamilies';
+import { ChatMessage, CompletionOptions, CompletionStats, EmbedOptions, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
+import { canEmbedFromShow, canInfillFromShow, contextLimitFromShow, IOllamaShowResponse, toolsFromShow } from '../pure/fimFamilies';
+import { ollamaCall, toOllamaMessages, toOllamaTools } from '../pure/toolWire';
 
 interface IOllamaTagsResponse {
 	readonly models?: ReadonlyArray<{
@@ -22,8 +23,21 @@ interface IOllamaTagsResponse {
 	}>;
 }
 
+interface IOllamaToolCall {
+	readonly function?: { readonly name?: string; readonly arguments?: unknown };
+}
+
 interface IOllamaChatChunk {
-	readonly message?: { readonly content?: string; readonly thinking?: string };
+	readonly message?: {
+		readonly content?: string;
+		readonly thinking?: string;
+		/**
+		 * A whole call per chunk, with `arguments` already an object - not fragments to join, and
+		 * not a JSON string, which is what the OpenAI wire sends. Some builds send a string all the
+		 * same, so both are read.
+		 */
+		readonly tool_calls?: readonly IOllamaToolCall[];
+	};
 	readonly done?: boolean;
 	readonly error?: string;
 	/** Durations arrive in nanoseconds on the final chunk only. */
@@ -135,12 +149,13 @@ export class OllamaProvider implements ModelProvider {
 		const response = await this.fetchImpl(`${this.baseUrl}/api/chat`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ model, messages, stream: true, ...toOllamaOptions(options) }),
+			body: JSON.stringify({ model, messages: toOllamaMessages(messages), stream: true, ...toOllamaOptions(options) }),
 			signal,
 		});
 		if (!response.ok || !response.body) {
 			throw new Error(await describeFailure('/api/chat', response));
 		}
+		let called = 0;
 		for await (const chunk of this.readNdjson<IOllamaChatChunk>(response.body)) {
 			if (chunk.error) {
 				throw new Error(chunk.error);
@@ -152,6 +167,13 @@ export class OllamaProvider implements ModelProvider {
 			const thought = chunk.message?.thinking;
 			if (thought) {
 				options?.onThought?.(thought);
+			}
+			for (const raw of chunk.message?.tool_calls ?? []) {
+				const call = ollamaCall(raw, called);
+				if (call) {
+					called++;
+					options?.onToolCall?.(call);
+				}
 			}
 			if (chunk.done) {
 				return statsFrom(chunk);
@@ -166,7 +188,7 @@ export class OllamaProvider implements ModelProvider {
 		const response = await this.fetchImpl(`${this.baseUrl}/api/chat`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ model, messages, stream: false, ...toOllamaOptions(options) }),
+			body: JSON.stringify({ model, messages: toOllamaMessages(messages), stream: false, ...toOllamaOptions(options) }),
 			signal,
 		});
 		if (!response.ok) {
@@ -236,8 +258,71 @@ export class OllamaProvider implements ModelProvider {
 		return canInfillFromShow(await this.show(model));
 	}
 
+	/**
+	 * Vectors for a batch of passages, in the order they were given.
+	 *
+	 * `/api/embed` takes an array and answers with an array, which is the whole reason to use it
+	 * over the older singular endpoint: the index behind this has tens of thousands of passages to
+	 * get through and a request each would be dominated by round trips.
+	 *
+	 * `truncate` is on because the alternative is worse. Ollama pins some embedders well below what
+	 * they were trained for - its `nomic-embed-text` runs at 2048 tokens against the model's own
+	 * 8192 - and without this an over-long passage fails the whole batch with "input length exceeds
+	 * the context length" rather than being cut. Chunks arrive far below either number anyway; this
+	 * is for the one that does not.
+	 *
+	 * The row count is checked against what was asked for. A short answer would otherwise shift
+	 * every vector after it by one, which is an index that is confidently and permanently wrong
+	 * about which passage is which, with nothing on screen to say so.
+	 */
+	async embed(model: string, texts: readonly string[], signal: AbortSignal, options?: EmbedOptions): Promise<Float32Array[]> {
+		if (texts.length === 0) {
+			return [];
+		}
+		const response = await this.fetchImpl(`${this.baseUrl}/api/embed`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				model,
+				input: [...texts],
+				truncate: options?.truncate ?? true,
+				keep_alive: options?.keepAlive,
+				options: options?.contextWindow ? { num_ctx: options.contextWindow } : undefined,
+			}),
+			signal,
+		});
+		if (!response.ok) {
+			throw new Error(await describeFailure('/api/embed', response));
+		}
+		const body = await response.json() as { embeddings?: number[][]; error?: string };
+		if (body.error) {
+			throw new Error(body.error);
+		}
+		const embeddings = body.embeddings ?? [];
+		if (embeddings.length !== texts.length) {
+			throw new Error(`Asked ${model} for ${texts.length} vectors and got ${embeddings.length}.`);
+		}
+		return embeddings.map(one => Float32Array.from(one));
+	}
+
+	/** Whether the model produces vectors, asked of the server rather than guessed from the name. */
+	async canEmbed(model: string): Promise<boolean> {
+		return canEmbedFromShow(await this.show(model));
+	}
+
 	async contextLimit(model: string): Promise<number | undefined> {
 		return contextLimitFromShow(await this.show(model));
+	}
+
+	/**
+	 * Whether the model can be handed tools, asked of the server for the same reason `canInfill` is.
+	 *
+	 * Ollama derives this from the template it loaded and lists it among the model's capabilities,
+	 * and there is no reading it off a name: `qwen2.5-coder` and `qwen3` share a maker and disagree.
+	 * It rides the same `/api/show` cache, and inherits its rule that a failed read is not kept.
+	 */
+	async supportsTools(model: string): Promise<boolean> {
+		return toolsFromShow(await this.show(model));
 	}
 
 	/**
@@ -354,6 +439,11 @@ function toOllamaOptions(options: CompletionOptions | undefined): Record<string,
 	// Top level rather than inside `options`: Ollama reads it off the request, not the model.
 	if (options.keepAlive !== undefined) {
 		body.keep_alive = options.keepAlive;
+	}
+	// Left out entirely when there is nothing to offer. An empty `tools` array is not the same as
+	// no tools: it changes how some models answer, for a turn that had none to give them.
+	if (options.tools && options.tools.length > 0) {
+		body.tools = toOllamaTools(options.tools);
 	}
 	return body;
 }

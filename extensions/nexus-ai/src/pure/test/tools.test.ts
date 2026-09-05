@@ -172,4 +172,15 @@ suite('Nexus AI - reading a tool call', () => {
 			assert.strictEqual(parsed?.missing, undefined, `${spec.name}'s example leaves out a required parameter`);
 		}
 	});
+	// Seen in a real window: a run that ended while the model was writing a result of its own left
+	// `<tool_result tool="get` in the answer, because the opener needs its own `>` to be recognised
+	// as one. The same shape `withoutUnfinishedCall` handles for a call.
+	test('an envelope the model was still half-way through writing goes too', () => {
+		assert.strictEqual(withoutFakeResults('All done.\n<tool_result tool="get'), 'All done.');
+		assert.strictEqual(withoutFakeResults('All done.\n<tool_result'), 'All done.');
+		assert.strictEqual(
+			withoutFakeResults('It is fine.\nThe function <tool_result is what the harness writes.'),
+			'It is fine.\nThe function <tool_result is what the harness writes.',
+			'and prose that merely mentions one mid-sentence is left alone, as it is for a call');
+	});
 });

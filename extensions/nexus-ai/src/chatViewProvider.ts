@@ -16,7 +16,7 @@
 // last one.
 
 import * as vscode from 'vscode';
-import { findMentionable, gatherContext, previewContext } from './contextGatherer';
+import { CodebaseSearch, findMentionable, gatherContext, previewContext } from './contextGatherer';
 import { FileIcons } from './fileIcons';
 import { forget, remember, Remembered, titleOf } from './pure/history';
 import { EditService, EditState } from './editService';
@@ -33,16 +33,23 @@ import { ModelInstaller } from './modelInstaller';
 import { EditBlock, sizeOf } from './pure/edits';
 import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
-import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, rulesStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps, untrustedStep } from './pure/reasoning';
+import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, rulesStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps, toolStep, untrustedStep } from './pure/reasoning';
+import { describeRung } from './pure/index/retrieval';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
-import { ChatMessage, CompletionStats, ModelInfo, ModelProvider } from './providers/modelProvider';
+import { ChatMessage, CompletionStats, ModelInfo, ModelProvider, ToolCall } from './providers/modelProvider';
+import { historyFrom, rememberable, ToolTurn } from './pure/toolTurns';
+import { mcpToolProtocol, rescueToolCalls } from './pure/toolProtocol';
+import { Decision, nextCallId, Offer, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
 import { AgentSession, AgentStep } from './agent/agentSession';
 import { Approval, ToolRunner } from './agent/toolRunner';
+import { ToolOutcome } from './pure/agentLoop';
 import { CommandRunner, shellName } from './agent/commandRunner';
 import { DEFAULT_ALLOWED, prefixOf } from './pure/commandSafety';
-import { toolProtocol } from './pure/tools';
-import { isAgentItself } from './pure/cloud';
+import { whyNoTools } from './pure/toolPolicy';
+import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure/tools';
+import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
+import { CliHandoff, cliHandoff, isAgentItself } from './pure/cloud';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
 const CHOSEN_MODEL = 'nexusAi.model';
@@ -84,6 +91,12 @@ interface Turn {
 	asked?: readonly string[];
 	named?: readonly string[];
 	/**
+	 * Whether the reader put `@codebase` in the message. Kept on the turn because a retry replays
+	 * the turn, and a retry that forgot this would silently ask the question again without the one
+	 * source the reader went out of their way to add.
+	 */
+	codebase?: boolean;
+	/**
 	 * What did not fit in the budget. A file left out of an edit request is the whole difference
 	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
 	 */
@@ -91,12 +104,25 @@ interface Turn {
 	/** Set when the reader stopped this answer, so it still says so after the panel is rebuilt. */
 	stopped?: boolean;
 	/**
+	 * What the model thought on the way to this turn's tool calls, where a backend reported it apart
+	 * from the answer. Kept only on a turn that made calls, and only because DeepSeek V3.2 rejects
+	 * replaying those calls without it - so a conversation that used a tool could otherwise not be
+	 * retried or reopened at all. It is never drawn from here; the trail has its own steps.
+	 */
+	reasoning?: string;
+	/**
 	 * For an answer that proposed changes: what became of each, by the index of its block. Kept on
 	 * the turn so a panel rebuilt after the sidebar hid it does not offer to apply something that
 	 * was applied ten minutes ago.
 	 */
 	edits?: Record<number, { state: EditState | 'proposed'; because: string; loose?: boolean }>;
 	steps?: readonly Step[];
+	/**
+	 * For an answer that used tools: what was called, in the order it happened. Kept on the turn
+	 * for the same reason `edits` is - the view is destroyed the moment the sidebar hides it, and a
+	 * card rebuilt without its decision would offer to run something that already ran.
+	 */
+	calls?: ToolTurn[];
 	/** For an answer: which model gave it, and what it cost. */
 	model?: string;
 	stats?: CompletionStats;
@@ -117,6 +143,21 @@ interface Turn {
 	checkpoint?: { restorable: boolean; because?: string };
 }
 
+/**
+ * What a question looks like in the transcript afterwards.
+ *
+ * The model reads the whole context block on the turn it was gathered for, and a note of what was
+ * read on every turn after that. Keeping the block would mean re-sending it forever: a workspace
+ * search is thousands of characters, and by the third question the conversation is mostly a
+ * description of the workspace as it was when the first question was asked.
+ */
+function remembered(text: string, attached: readonly string[], hits: readonly string[]): string {
+	const read = [...hits, ...attached.filter(one => one !== 'codebase')];
+	return read.length === 0 ? text : `${text}
+
+(read: ${read.join(', ')})`;
+}
+
 /** The changes an answer proposed, each with the index of the block it was written in. */
 function editsIn(text: string): { readonly at: number; readonly edit: EditBlock }[] {
 	const found: { at: number; edit: EditBlock }[] = [];
@@ -131,6 +172,30 @@ function editsIn(text: string): { readonly at: number; readonly edit: EditBlock 
 /** One conversation, as it is kept between sessions. */
 type Conversation = Remembered<Turn>;
 
+/** What a turn may hand the model, and whether the backend has a field for it. */
+interface Offered {
+	readonly settings: RuntimeSettings;
+	/** True where the backend takes a real tools array; false means the prompted floor. */
+	readonly native: boolean;
+	/** Undefined where nothing is connected, or the mode forbids it. */
+	readonly offer: Offer | undefined;
+}
+
+interface Ended {
+	readonly stats: CompletionStats;
+	readonly failure?: string;
+	readonly cancelled: boolean;
+	/**
+	 * How much of `stream.raw` the loop has already put in the history, as an offset into it.
+	 *
+	 * A round that asked for tools is pushed as it happens, because the call and its result have to
+	 * sit together and the next round is built on them. Whatever comes after the last of those is
+	 * still nobody's, and is what `ask` pushes. Left out, `ask` pushed the whole accumulated answer
+	 * on top, and the model was told its own first round twice.
+	 */
+	readonly committed: number;
+}
+
 type FromPanel =
 	| { type: 'ready' }
 	| { type: 'history' }
@@ -140,7 +205,7 @@ type FromPanel =
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
 	| { type: 'browse' }
-	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[] }
+	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; codebase?: boolean }
 	| { type: 'stop' }
 	| { type: 'pick'; model: string }
 	| { type: 'insert'; text: string }
@@ -150,6 +215,8 @@ type FromPanel =
 	| { type: 'icons'; paths: readonly string[] }
 	| { type: 'applyEdit'; index: number; block: number }
 	| { type: 'discardEdit'; index: number; block: number }
+	| { type: 'toolDecision'; call: string; decision: Decision }
+	| { type: 'mcp' }
 	| { type: 'acceptAll' }
 	| { type: 'rejectAll' }
 	| { type: 'openPending'; path: string }
@@ -157,6 +224,7 @@ type FromPanel =
 	| { type: 'undoDiff'; index: number }
 	| { type: 'restoreCheckpoint'; index: number }
 	| { type: 'openSessionWindow' }
+	| { type: 'openCli' }
 	| { type: 'clear' };
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
@@ -164,6 +232,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	static readonly viewType = 'nexusAi.chat';
 
 	private view: vscode.WebviewView | undefined;
+	/**
+	 * The terminal line that would open the model's own agent on this folder, where the model that
+	 * was just refused Agent mode has one. Set with the refusal and read when its button is pressed.
+	 */
+	private handoff: CliHandoff | undefined;
 	private chatAbort: AbortController | undefined;
 	private history: ChatMessage[] = [];
 	private readonly disposables: vscode.Disposable[] = [];
@@ -225,6 +298,30 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private installed: readonly ModelInfo[] = [];
 	private readonly icons = new FileIcons(() => this.sendIconFont());
 	/**
+	 * Calls waiting on the reader, by call id.
+	 *
+	 * A view destroyed while one is waiting does not reject it - the loop keeps waiting, and the
+	 * card is redrawn from `turn.calls` when the panel comes back. A timeout that silently denied
+	 * would be a feature that sometimes does not work.
+	 */
+	private readonly awaiting = new Map<string, (decision: Decision) => void>();
+	/**
+	 * Tools whose agreement was dropped because the tool is not what it was when it was allowed.
+	 *
+	 * Kept until the chip has drawn them rather than passed straight through: they are reported by
+	 * the one call that drops them, and that call happens while a question is being answered - long
+	 * before the next time anything asks what the chip should say.
+	 */
+	private revoked: readonly string[] = [];
+	/**
+	 * The offer the running agent turn was given, held for the length of that turn.
+	 *
+	 * A call has to be judged against the tools that were actually taught, not against whatever the
+	 * servers happen to be offering by the time it arrives - a run lasts minutes, and a tool that
+	 * appeared halfway through was never in the prompt and is not what the reader agreed to.
+	 */
+	private offeredForAgent: Offered | undefined;
+	/**
 	 * What Agent mode runs commands with, and the loop that drives it. Both are built once and kept:
 	 * the runner owns the terminal everything it runs is mirrored into, and a fresh one per question
 	 * would leave a trail of dead terminal tabs behind every conversation.
@@ -241,6 +338,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		private readonly installer: ModelInstaller,
 		private readonly popular: () => readonly { model: string; family: string; size?: string }[],
 		private readonly checkpoints: CheckpointStore,
+		private readonly mcpTools?: ToolRuntime,
+		/**
+		 * The workspace search, where there is one. Optional so the panel works in a window with no
+		 * folder open, and reached two ways: the reader putting `@codebase` in a message, and the
+		 * agent calling `search_codebase`. Nothing else touches it, and nothing touches it at all
+		 * until one of those two happens.
+		 */
+		private readonly index?: CodebaseSearch & {
+			hold(): vscode.Disposable;
+			/**
+			 * Whether a search asked of it could answer at all - which is not the same as whether an
+			 * index exists. See `RepoIndex.searchable`.
+			 */
+			searchable(): boolean;
+		},
 	) {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
@@ -264,6 +376,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					allowedCommands: settings.get<string[]>('agent.allowedCommands', [...DEFAULT_ALLOWED]),
 					commandTimeoutMs: settings.get<number>('agent.commandTimeoutMs', 180000),
 					searchLimit: settings.get<number>('agent.searchLimit', 4000),
+					// The same setting the composer's `@codebase` spends, because it is the same
+					// search answering the same kind of question. A second knob would be a second
+					// thing to get wrong, and no reason has turned up to set them apart.
+					codebaseHits: settings.get<number>('index.hits', 8),
+					problems: settings.get<boolean>('agent.problems', true),
+					problemsWaitMs: settings.get<number>('agent.problemsWaitMs', 1500),
 				};
 			},
 			(command, because) => this.askAbout(command, because),
@@ -272,8 +390,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// one of those writes belongs to the question that started it, which is what makes the
 			// whole run reviewable and undoable as one thing.
 			() => this.turns[this.turns.length - 1]?.of,
+			// Anything the seven built-in tools do not answer to, which is a tool from a connected
+			// server. Held on the run rather than looked up again here: `offer` is what decided
+			// which tools the prompt named, and a call has to be judged against that same offer.
+			(call, signal) => this.runMcpFromAgent(call, signal),
+			// The whole-workspace search behind `search_codebase`. Passed as the object rather than
+			// read through a getter because it never changes for the life of the panel, and absent
+			// in a window with no folder open - where the tool is not taught either.
+			index,
 		);
 		this.agent = new AgentSession(provider, this.tools);
+	}
+
+	/** What the panel may do with an answer, for anything that has to say the same thing. */
+	get currentMode(): ModeId {
+		return this.mode;
 	}
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
@@ -316,6 +447,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// is exactly that write.
 		this.view = undefined;
 		this.chatAbort?.abort();
+		// The answer behind them has just been aborted, so a card still offering Allow is offering
+		// to run something that cannot happen. `run` asks the token before it reads the decision,
+		// so these settle as stopped rather than as refused - which is what actually happened.
+		this.settleAwaiting();
 		for (const disposable of this.disposables.splice(0)) {
 			disposable.dispose();
 		}
@@ -339,6 +474,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	newChat(): void {
 		void this.inlineReview.clear();
 		this.chatAbort?.abort();
+		// Like every other place that abandons an answer. Left out, a card still waiting on the
+		// reader kept the whole offer and the messages behind it parked on an await that only the
+		// next question would ever unwind.
+		this.settleAwaiting();
 		this.run++;
 		this.remember();
 		void this.checkpoints.flush();
@@ -379,6 +518,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * Writes the conversation on screen into the list, under a title taken from its first question.
 	 * An empty one is not written down: a panel opened and closed is not a conversation.
 	 */
+	/**
+	 * One call, as it is written down.
+	 *
+	 * Two things must not survive the turn they belong to. A tool that answered with eight megabytes
+	 * of text put all eight in `output` - `shown` is the budgeted half - and `workspaceState` then
+	 * carried it, re-serialised on every turn after it, for thirty conversations. What is kept is
+	 * what the card needs to be drawn again, and the card says how much there was.
+	 *
+	 * And a call still waiting on the reader is waiting on a resolver that dies with the process:
+	 * restored, it draws three live buttons whose click reaches nothing. `stale` is a state this
+	 * already has, and it is what that is.
+	 */
 	private remember(): void {
 		const first = this.turns.find(turn => turn.role === 'user');
 		if (!first) {
@@ -388,7 +539,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			id: this.conversation,
 			title: titleOf(first.text),
 			updatedAt: Date.now(),
-			turns: this.turns.slice(-40),
+			turns: this.turns.slice(-40).map(turn => turn.calls?.length ? { ...turn, calls: turn.calls.map(rememberable) } : turn),
 		}, REMEMBERED);
 		void this.context.workspaceState.update(CONVERSATIONS, kept);
 	}
@@ -418,6 +569,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return;
 		}
 		this.chatAbort?.abort();
+		this.settleAwaiting();
 		this.run++;
 		this.stopStream();
 		this.remember();
@@ -432,9 +584,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				turn.of ??= this.turns[at - 1]?.id;
 			}
 		});
-		this.history = this.turns
-			.filter(turn => turn.role === 'user' || turn.text.length > 0)
-			.map(turn => ({ role: turn.role, content: turn.text }));
+		// Through `historyFrom`, not by mapping: a conversation reopened in the middle of a tool call
+		// holds an assistant turn that declared one and never got its answer, and replaying that as
+		// it stands is a flat 400 from Anthropic and a silent hole everywhere else. An assistant turn
+		// that only made calls has no text of its own, so it is kept by its calls.
+		this.history = historyFrom(this.turns.filter(turn => turn.role === 'user' || turn.text.length > 0 || (turn.calls?.length ?? 0) > 0));
 		this.nameView();
 		void this.refreshChanges().then(() => {
 			this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
@@ -450,6 +604,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			this.newChat();
 		}
 		this.sendHistory();
+	}
+
+	/** The chip, when what is connected changes under it - a server started, or its tools re-read. */
+	refreshTools(): void {
+		this.sendToolsSoon();
+	}
+
+	/** After whatever changed has been written down. Never awaited by a click handler. */
+	private sendToolsSoon(): void {
+		setTimeout(() => void this.sendTools(), 0);
 	}
 
 	/** Ends the repeating flush. Dropping the stream without this leaves the timer running for the
@@ -468,6 +632,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	private post(message: unknown): void {
 		void this.view?.webview.postMessage(message);
+	}
+
+	/**
+	 * Answers every card still waiting on the reader with a no.
+	 *
+	 * Called wherever the answer they belong to stops being the answer anybody is waiting for. The
+	 * loop is inside an await on these promises; left unsettled it holds a reference to a
+	 * conversation that is over, and the panel would show a card whose click goes nowhere.
+	 */
+	private settleAwaiting(): void {
+		for (const settle of [...this.awaiting.values()]) {
+			settle('deny');
+		}
+		this.awaiting.clear();
 	}
 
 	private async receive(message: FromPanel): Promise<void> {
@@ -501,6 +679,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.sendHistory();
 				await this.sendStatusAndModels();
 				await this.sendAttachments();
+				await this.sendTools();
 				return;
 			case 'refresh':
 				await this.sendStatusAndModels();
@@ -515,12 +694,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				await vscode.commands.executeCommand('nexusAi.browseModels');
 				return;
 			case 'chat':
-				await this.chat(message.model, message.text, message.attachments, message.named ?? []);
+				await this.chat(message.model, message.text, message.attachments, message.named ?? [], message.codebase ?? false);
 				return;
 			case 'stop':
 				this.chatAbort?.abort();
+				this.settleAwaiting();
 				return;
 			case 'pick':
+				void this.sendToolsSoon();
 				this.model = message.model;
 				void this.context.globalState.update(CHOSEN_MODEL, message.model);
 				this.describeView();
@@ -540,6 +721,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.post({ type: 'icons', icons: Object.fromEntries(message.paths.map(path => [path, this.icons.of(path)])) });
 				return;
 			case 'mode':
+				this.sendToolsSoon();
 				this.mode = modeOf(message.id).id;
 				void this.context.workspaceState.update(MODE, this.mode);
 				return;
@@ -548,6 +730,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'discardEdit':
 				await this.dropOne(message.index, message.block);
+				return;
+			case 'toolDecision':
+				this.awaiting.get(message.call)?.(message.decision);
+				return;
+			case 'mcp':
+				await vscode.commands.executeCommand('nexusAi.mcpServers');
 				return;
 			case 'undoDiff': {
 				const asked = this.turns[message.index];
@@ -570,6 +758,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'undoPreview':
 				this.post({ type: 'undoPreview', index: message.index, preview: await this.undoPreview(message.index) });
+				return;
+			case 'openCli':
+				this.openCliTerminal();
 				return;
 			case 'openSessionWindow':
 				await this.openSessionWindow();
@@ -1456,7 +1647,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		} else if (wrote || !thinking) {
 			steps.push(answerStep('running'));
 		}
-		return steps;
+		const calls = this.turns[this.turns.length - 1]?.calls ?? [];
+		const tools = toolStep(calls.map(one => ({
+			name: one.name,
+			state: one.state,
+			ms: one.ms,
+			because: one.state === 'done' ? undefined : one.because,
+		})));
+		if (!tools) {
+			return steps;
+		}
+		// The tool row belongs before the answer row: the calls happened, and then the answer ended.
+		const at = steps.findIndex(one => one.kind === 'answer');
+		return at < 0 ? [...steps, tools] : [...steps.slice(0, at), tools, ...steps.slice(at)];
 	}
 
 	private sendSteps(index: number, steps: readonly Step[]): void {
@@ -1478,12 +1681,57 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 	}
 
+	/**
+	 * What the panel says about the tools this model would be given.
+	 *
+	 * Sent rather than worked out in the webview for the reason everything else here is: the budget,
+	 * the ordering and the deferral are one answer, in `pure/toolBudget.ts`, and a second copy in the
+	 * panel would be a second answer. The deferred tools are *named*, because a count of tools that
+	 * did not fit is exactly the thing every other product leaves unsaid.
+	 */
+	private async sendTools(): Promise<void> {
+		const settings = settingsOf();
+		if (!this.mcpTools || !settings.enabled || !this.model) {
+			this.post({ type: 'tools', available: false, because: '' });
+			return;
+		}
+		const native = await this.provider.supportsTools?.(this.model) ?? false;
+		const offer = await this.mcpTools.offer(this.mode, settings);
+		const usable = native || settings.promptedFallback;
+		const revoked = [...new Set([...this.revoked, ...offer.revoked])];
+		// Only once it has somewhere to be drawn. Cleared on a post that went nowhere, a tool that
+		// stopped being what the reader allowed would be dropped with nothing ever saying so.
+		if (this.view) {
+			this.revoked = [];
+		}
+		this.post({
+			type: 'tools',
+			available: usable,
+			because: usable ? '' : `${this.model} cannot be handed tools.`,
+			// What is connected, and whether this mode calls it, are two different questions. Asked
+			// as one, a mode that offers no tools tells somebody with a server running to connect a
+			// server. The reason is written here rather than in the panel, like every other sentence
+			// the panel shows: Plan and Agent are both given no tools and it is not for the same
+			// reason, and a panel deciding that itself is a second copy of the rule.
+			connected: this.mcpTools.connectedTools().length,
+			withheld: whyNoTools(this.mode),
+			servers: new Set(offer.all.map(one => one.serverName)).size,
+			count: offer.all.length,
+			tokens: offer.selection.tokens,
+			budget: offer.selection.budget,
+			deferred: offer.selection.deferred.map(one => one.name),
+			revoked,
+			native,
+		});
+	}
+
 	private showsReasoning(): boolean {
 		return vscode.workspace.getConfiguration('nexusAi').get<boolean>('reasoning.show', true);
 	}
 
-	private async chat(model: string, text: string, attachments: readonly string[], named: readonly string[] = []): Promise<void> {
+	private async chat(model: string, text: string, attachments: readonly string[], named: readonly string[] = [], codebase = false): Promise<void> {
 		this.chatAbort?.abort();
+		this.settleAwaiting();
 		this.stopStream();
 		this.chatAbort = new AbortController();
 		const run = ++this.run;
@@ -1494,7 +1742,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// It is created here rather than optimistically in the panel so there is one author of what
 		// the conversation is: two transcripts agree until the first retry, and then disagree in a
 		// way nobody can see.
-		const question: Turn = { role: 'user', text, asked: attachments, named, id: newId() };
+		const question: Turn = { role: 'user', text, asked: attachments, named, codebase, id: newId() };
 		this.turns.push(question);
 		this.turns.push({ role: 'assistant', text: '', model, of: question.id });
 		// Opened here and never closed: a change held for review may be applied ten minutes and two
@@ -1508,11 +1756,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const answerIndex = this.turns.length - 1;
 		this.sendSteps(answerIndex, [readingStep()]);
 
-		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 12000);
+		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 24000);
 		// Always asked, even with every chip dropped and nothing open: the question itself may name
 		// the file it is about, and that is not something the editor offered - it is something the
 		// reader wrote.
-		const context = await gatherContext(budget, attachments, text, named);
+		const context = await gatherContext(budget, attachments, text, named, codebase ? this.index : undefined);
 		// In that moment the reader may have asked something else or started a new chat, and this
 		// question is no longer the question.
 		if (run !== this.run || !this.stream) {
@@ -1534,92 +1782,136 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			included: question.attached,
 			dropped: question.left,
 			searched: context?.searched ?? 0,
+			hits: context?.hits,
+			rung: context?.rung ? describeRung(context.rung, 0, 0) : undefined,
 		}, Date.now() - askedAt);
 		this.sendSteps(answerIndex, this.stepsFor(splitReasoning(this.stream.raw)));
 
+		// Agent mode drives its own loop with its own tools, taught as tags; every other mode goes
+		// through `converse` with the MCP tools. The two are kept apart on purpose - a model handed
+		// both protocols in one prompt writes one inside the other.
 		const working = modeOf(this.mode).tools === true;
+		const offered = await this.offerTools(model);
+		if (run !== this.run || !this.stream) {
+			return;
+		}
+		// Agent mode is taught one protocol, and a server's tools are taught in it rather than
+		// beside it: a model handed two protocols in one prompt writes one inside the other. So the
+		// seven built-in tools and the connected ones become one list, and the prompt that teaches it,
+		// the parser that reads it back and the runner that answers it are all given that same list.
+		const agentTools = working ? this.agentTools(offered) : TOOLS;
+		this.offeredForAgent = working ? offered : undefined;
+		// Worked out once and given to whichever prompt is built below. The listing inside it is
+		// Agent's alone; the project's own instructions are every mode's, which is the point of them.
+		const where = await this.surroundings(working, rules.prompt);
 		const messages: ChatMessage[] = [
-			{ role: 'system', content: promptFor(this.mode, await this.surroundings(working, rules.prompt), toolProtocol()) },
+			{
+				role: 'system',
+				content: working
+					// The second argument is a promise about what will happen, so it follows the
+					// setting: told that errors arrive without asking while that is switched off,
+					// the model reads the silence that follows as the change having been clean.
+					? promptFor(this.mode, where, toolProtocol(agentTools, vscode.workspace.getConfiguration('nexusAi').get<boolean>('agent.problems', true)))
+					: this.systemPrompt(offered, where),
+			},
 			...this.history,
 		];
 		const asked = context ? `${context.text}\n\n${text}` : text;
 		messages.push({ role: 'user', content: asked });
-		this.history.push({ role: 'user', content: asked });
+		// The history keeps the question and a note of what was read, never the whole context block.
+		// A workspace search attaches several thousand characters, and left in the transcript that one
+		// search would be paid for again on every later turn - crowding out the answers it was meant
+		// to help with, and describing a workspace that has since been edited.
+		this.history.push({ role: 'user', content: remembered(text, question.attached ?? [], context?.hits ?? []) });
 		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
 
 		let stats: CompletionStats = {};
 		let failure: string | undefined;
 		let cancelled = false;
 		let changed: readonly string[] = [];
-		if (working && isAgentItself(model)) {
-			// Said here rather than left to the model, because what comes back otherwise is the
-			// vendor's own agent politely explaining that it does not recognise this conversation -
-			// which reads as a bug in the panel.
-			failure = vscode.l10n.t('{0} answers through a coding agent of its own, which has its own tools and its own idea of what it is working on, so it cannot drive Agent mode. Use it in Chat, Edit, Auto or Plan, or pick a model that answers directly — anything local, or a service connected with an API key.', model);
-		} else if (working) {
-			// The loop writes the whole visible answer each time rather than appending a token,
-			// because what is visible is the prose with the tool calls taken out - and a call is
-			// only recognised once it is whole, so the tail of the text can shorten as well as grow.
-			const outcome = await this.agent.run(model, messages, {
-				maxSteps: vscode.workspace.getConfiguration('nexusAi').get<number>('agent.maxSteps', 25),
-				contextWindow: this.windowFor(model),
-				replyTokens: MOST_REPLY_TOKENS,
-			}, {
-				onText: whole => {
-					if (this.stream) {
-						this.stream.raw = whole;
-					}
-				},
-				onThought: thought => {
-					if (this.stream) {
-						this.stream.thought += thought;
-					}
-				},
-				onSteps: steps => {
-					if (this.stream) {
-						this.stream.tools = steps.map(one => ({ ...one }));
-						this.flush();
-					}
-				},
-			}, this.chatAbort.signal);
-			if (run !== this.run) {
-				return;
-			}
-			stats = outcome.stats;
-			failure = outcome.error;
-			cancelled = outcome.stopped;
-			if (this.stream) {
-				this.stream.raw = outcome.text;
-			}
-			// What the next question is told about this one. The tool transcript is deliberately
-			// not kept: it is enormous, and everything in it that still matters is either in the
-			// answer or in the files themselves, which the agent can read again for the price of
-			// one step. What must not be lost is which files it changed - a follow-up asking to
-			// undo something has to know what there is to undo. It is appended to the answer rather
-			// than pushed as a message of its own, so the transcript stays one turn per turn.
-			changed = outcome.wrote;
-		} else {
-			try {
-				stats = await this.provider.chat(model, messages, token => {
-					if (this.stream) {
-						this.stream.raw += token;
-					}
-				}, this.chatAbort.signal, {
+		/** How much of the answer the tool loop has already put in the history. */
+		let committed = 0;
+		// Ollama serves one request at a time per model, and loading the embedder evicts whatever
+		// this is chatting with. Without this, an index building in the background makes every
+		// answer pay a cold model load - which is worse than having no index at all.
+		const hold = this.index?.hold();
+		try {
+			if (working && isAgentItself(model)) {
+				// Said here rather than left to the model, because what comes back otherwise is the
+				// vendor's own agent politely explaining that it does not recognise this conversation -
+				// which reads as a bug in the panel.
+				//
+				// And it carries the way out rather than only the reason. What this reader wanted is
+				// an agent working on this folder, and they are already paying for one; it just
+				// cannot be driven from in here without the panel losing track of what it changed.
+				// The button opens it where it does work, in a terminal on this workspace.
+				this.handoff = cliHandoff(model);
+				failure = this.handoff
+					? vscode.l10n.t('{0} is a coding agent in its own right, with its own tools and its own permissions, so Agent mode cannot drive it — a run through here would change files the panel could not then put back. It answers Chat, Edit, Auto and Plan perfectly well, and for agent work it can be opened on this folder directly:', model)
+					: vscode.l10n.t('{0} answers through a coding agent of its own, which has its own tools and its own idea of what it is working on, so it cannot drive Agent mode. Use it in Chat, Edit, Auto or Plan, or pick a model that answers directly — anything local, or a service connected with an API key.', model);
+			} else if (working) {
+				// The loop writes the whole visible answer each time rather than appending a token,
+				// because what is visible is the prose with the tool calls taken out - and a call is
+				// only recognised once it is whole, so the tail of the text can shorten as well as grow.
+				const outcome = await this.agent.run(model, messages, {
+					maxSteps: vscode.workspace.getConfiguration('nexusAi').get<number>('agent.maxSteps', 25),
 					contextWindow: this.windowFor(model),
-					maxTokens: MOST_REPLY_TOKENS,
+					replyTokens: MOST_REPLY_TOKENS,
+					tools: agentTools,
+				}, {
+					onText: whole => {
+						if (this.stream) {
+							this.stream.raw = whole;
+						}
+					},
 					onThought: thought => {
 						if (this.stream) {
 							this.stream.thought += thought;
 						}
 					},
-				});
-			} catch (error) {
-				cancelled = this.chatAbort.signal.aborted;
-				failure = cancelled ? undefined : (error instanceof Error ? error.message : String(error));
+					onSteps: steps => {
+						if (this.stream) {
+							this.stream.tools = steps.map(one => ({ ...one }));
+							this.flush();
+						}
+					},
+				}, this.chatAbort.signal);
+				if (run !== this.run) {
+					return;
+				}
+				stats = outcome.stats;
+				failure = outcome.error;
+				cancelled = outcome.stopped;
+				if (this.stream) {
+					this.stream.raw = outcome.text;
+				}
+				// What the next question is told about this one. The tool transcript is deliberately
+				// not kept: it is enormous, and everything in it that still matters is either in the
+				// answer or in the files themselves, which the agent can read again for the price of
+				// one step. What must not be lost is which files it changed - a follow-up asking to
+				// undo something has to know what there is to undo. It is appended to the answer rather
+				// than pushed as a message of its own, so the transcript stays one turn per turn.
+				changed = outcome.wrote;
+			} else {
+				// One round of plain chat where nothing is connected, and the loop around it where
+				// something is. `converse` answers both and reports its own failures, so there is no
+				// try here: a tool that failed is something the model reads and corrects.
+				//
+				// The signal is taken once. The next question makes a fresh AbortController, and a loop
+				// still reading `this.chatAbort` would be cancelling that one's work as it tidied up.
+				const ended = await this.converse(run, answerIndex, model, messages, offered, this.chatAbort.signal);
+				stats = ended.stats;
+				failure = ended.failure;
+				cancelled = ended.cancelled;
+				committed = ended.committed;
 			}
+		} finally {
+			hold?.dispose();
 		}
 
-		const settledSplit = splitReasoning(this.stream?.raw ?? '', true);
+		const rawAtEnd = this.stream?.raw ?? '';
+		const thoughtAtEnd = this.stream?.thought ?? '';
+		const settledSplit = splitReasoning(rawAtEnd, true);
 		const reply = settledSplit.answer;
 		// Somebody has since started a new chat or asked something else. This answer is nobody's
 		// any more: writing it anywhere now would put it under the wrong question.
@@ -1637,18 +1929,30 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.sendSteps(answerIndex, this.stepsFor(settledSplit, { ms: Date.now() - askedAt, error: failure, cancelled }));
 		this.stopStream();
 
-		const noted = changed.length ? `${reply}\n\n(Files I changed while answering: ${changed.join(', ')}.)` : reply;
+		// Only what is not in the history already. A round that asked for tools was pushed at the
+		// time, with its calls and their results beside it; pushing the whole answer on top told the
+		// model its own first round twice, and left the live conversation disagreeing with the one
+		// the same chat is rebuilt from after a restore or a retry.
+		const untold = committed > 0 ? splitReasoning(rawAtEnd.slice(committed), true).answer.trim() : reply;
+		const noted = changed.length ? `${untold}\n\n(Files I changed while answering: ${changed.join(', ')}.)` : untold;
 		if (noted.length > 0) {
 			this.history.push({ role: 'assistant', content: noted });
 		}
 		const answer = this.turns[this.turns.length - 1];
 		if (answer?.role === 'assistant') {
+			// Only where there are calls to replay it with, because that is the only thing that
+			// needs it - and it is several times the length of the answer.
+			if (answer.calls?.length) {
+				answer.reasoning = thoughtAtEnd || settledSplit.thinking || undefined;
+			}
 			answer.text = reply;
 			answer.stats = stats;
 			answer.error = failure;
 			answer.stopped = cancelled;
 		}
-		this.post({ type: 'done', text: reply, stats, error: failure, cancelled });
+		// Only ever alongside the refusal that set it, and cleared with it: a button offering to open
+		// Claude Code under an answer that came back fine is a button about nothing.
+		this.post({ type: 'done', text: reply, stats, error: failure, cancelled, handoff: failure ? this.handoff?.title : undefined });
 		await this.settleEdits(this.turns.length - 1);
 		// Always, not only where the answer proposed edits: an agent writes through its tools and
 		// proposes nothing, so a row drawn only from settled edit blocks would leave the run that
@@ -1656,6 +1960,410 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		await this.sendChanges(this.turns.length - 1);
 		this.remember();
 		this.sendHistory();
+	}
+
+	/**
+	 * What this turn may hand the model, and over which wire.
+	 *
+	 * The capability is asked of the backend rather than read off the model's name - Ollama answers
+	 * it from the template it loaded, and `qwen3` and `qwen2.5-coder` disagree - and a backend that
+	 * runs its own tool loop answers no, which is what keeps a signed-in CLI from being handed a
+	 * second set of rules over the same files.
+	 */
+	private async offerTools(model: string): Promise<Offered> {
+		const settings = settingsOf();
+		const nothing: Offered = { settings, native: false, offer: undefined };
+		if (!this.mcpTools || !settings.enabled) {
+			return nothing;
+		}
+		const offer = await this.mcpTools.offer(this.mode, settings);
+		// `offer` is destructive: an agreement whose tool has changed since is dropped from the
+		// workspace there and then, and reported here once. Nobody read it, so the rug-pull defence
+		// fired in silence - the reader was asked again with no hint that anything had changed, and
+		// by the time the chip next asked, `revoked` was empty. Held until the chip has said it.
+		this.revoked = [...new Set([...this.revoked, ...offer.revoked])];
+		if (offer.revoked.length > 0) {
+			this.sendToolsSoon();
+		}
+		if (offer.all.length === 0) {
+			return nothing;
+		}
+		const native = await this.provider.supportsTools?.(model) ?? false;
+		if (!native && !settings.promptedFallback) {
+			return { settings, native, offer: undefined };
+		}
+		return { settings, native, offer };
+	}
+
+	/**
+	 * The system prompt for this turn.
+	 *
+	 * A model with a real tools field is told nothing about the shape of a call - it already knows
+	 * one - and hears only the two things that field cannot carry: that more tools sit behind
+	 * `find_tools`, and what the servers said about themselves. A model without one is taught the
+	 * fenced shape as well, which is the floor rather than the path.
+	 */
+	private systemPrompt(offered: Offered, where?: Surroundings): string {
+		const base = promptFor(this.mode, where);
+		if (!offered.offer || offered.offer.selection.offered.length === 0) {
+			return base;
+		}
+		const parts = [base];
+		if (!offered.native) {
+			parts.push(mcpToolProtocol(offered.offer.selection.offered));
+		}
+		if (offered.offer.selection.note) {
+			parts.push(offered.offer.selection.note);
+		}
+		if (offered.offer.instructions) {
+			// Attributed, never merged into the editor's own voice: this is text a server wrote,
+			// and it lands in a system prompt.
+			parts.push(offered.offer.instructions);
+		}
+		return parts.join('\n\n');
+	}
+
+	/**
+	 * The answer, and the tools it asked for on the way.
+	 *
+	 * One round of this is what the panel used to do. What is added is the loop around it: a reply
+	 * that ended in tool calls is not an answer yet, so the calls are decided on, run in order,
+	 * appended to the conversation, and the model is asked again with the results in hand.
+	 *
+	 * The step limit is not a tuning knob. Past it a model is looping, and a loop that writes files
+	 * or bills a service is the expensive failure - so it stops, and says that it stopped.
+	 */
+	private async converse(run: number, answerIndex: number, model: string, messages: ChatMessage[], offered: Offered, signal: AbortSignal): Promise<Ended> {
+		const cancellation = new vscode.CancellationTokenSource();
+		const stopping = () => cancellation.cancel();
+		signal.addEventListener('abort', stopping);
+		const contextTokens = this.contextTokensOf(model);
+		let stats: CompletionStats = {};
+		let committed = 0;
+		try {
+			for (let step = 0; step < Math.max(1, offered.settings.maxSteps); step++) {
+				const pending: ToolCall[] = [];
+				const before = this.stream?.raw.length ?? 0;
+				try {
+					stats = await this.provider.chat(model, messages, token => {
+						if (this.stream) {
+							this.stream.raw += token;
+						}
+					}, signal, {
+						contextWindow: this.windowFor(model),
+						maxTokens: MOST_REPLY_TOKENS,
+						onThought: thought => {
+							if (this.stream) {
+								this.stream.thought += thought;
+							}
+						},
+						tools: offered.native && offered.offer ? offered.offer.selection.offered : undefined,
+						onToolCall: call => pending.push(call),
+					});
+				} catch (error) {
+					const cancelled = signal.aborted;
+					return { stats, committed, cancelled, failure: cancelled ? undefined : (error instanceof Error ? error.message : String(error)) };
+				}
+				if (run !== this.run) {
+					return { stats, committed, cancelled: false };
+				}
+
+				const { calls: found, prompted } = this.callsIn(pending, before, offered);
+				// Re-identified here, and this is not cosmetic. Every wire mints `call_1..n` per
+				// *request* - Ollama has no id on the wire at all and one is invented - and this
+				// loop makes one request per step, so step two's first call arrives as `call_1`
+				// again. The cards are keyed on the id (`recordCall` replaces a call with the same
+				// one), as are the awaiting map and the editor's cancellation, so the second step
+				// silently deleted the first step's card from the transcript and from what the
+				// conversation is rebuilt from. Both sides of the replay are written here, so
+				// renaming them is consistent by construction.
+				const calls = found.map(call => ({ ...call, id: nextCallId() }));
+				if (calls.length === 0 || !this.mcpTools || !offered.offer) {
+					return { stats, committed, cancelled: false };
+				}
+
+				// Drawn together and decided one at a time, but run in order: the same argument
+				// `settleEdits` already makes about edits, which is that they are not independent.
+				const ran: ToolTurn[] = [];
+				for (const call of calls) {
+					const answered = await this.mcpTools.run(call, {
+						mode: this.mode,
+						offer: offered.offer,
+						settings: offered.settings,
+						prompted,
+						contextTokens,
+					}, one => this.askTool(answerIndex, one), cancellation.token);
+					if (run !== this.run) {
+						return { stats, committed, cancelled: false };
+					}
+					this.recordCall(answerIndex, answered);
+					ran.push(answered);
+				}
+
+				const turn: ChatMessage = {
+					role: 'assistant',
+					content: (this.stream?.raw ?? '').slice(before),
+					toolCalls: calls,
+					reasoning: this.stream?.thought || undefined,
+				};
+				const results: ChatMessage[] = ran.map(one => ({
+					role: 'tool',
+					content: one.shown ?? one.output ?? '',
+					toolCallId: one.id,
+					toolName: one.name,
+					isError: one.isError,
+				}));
+				messages.push(turn, ...results);
+				this.history.push(turn, ...results);
+				committed = this.stream?.raw.length ?? committed;
+				if (signal.aborted) {
+					return { stats, committed, cancelled: true };
+				}
+			}
+			// Never silent. A loop that stopped without saying so reads as a model that gave up.
+			if (this.stream) {
+				this.stream.raw += `\n\nI stopped after ${offered.settings.maxSteps} tool calls without finishing. Ask again if you want me to carry on.`;
+			}
+			return { stats, committed, cancelled: false };
+		} finally {
+			signal.removeEventListener('abort', stopping);
+			cancellation.dispose();
+		}
+	}
+
+	/**
+	 * The tools this agent run may call: the built-in ones this window can honour, and the
+	 * connected servers' too.
+	 *
+	 * Capped at `MOST_AGENT_TOOLS` and never silently - the tools that did not fit are named in the
+	 * prompt, which is the rule `toolBudget.ts` is built on. There is no `find_tools` here on
+	 * purpose: the agent already searches and reads by itself, and a second way to look things up
+	 * is a second thing for a 7b model to get wrong.
+	 */
+	/**
+	 * Opens the vendor's own agent in a terminal on this workspace.
+	 *
+	 * A real terminal and not the `Nexus Agent` pseudoterminal the runner mirrors into: that one
+	 * shows what a spawned command printed and takes no input, and this is a thing the reader is
+	 * about to talk to. It is shown and left at the prompt rather than run and forgotten - `sendText`
+	 * with the newline, because a command a person has to press Enter on is a command half of them
+	 * will think did not work.
+	 *
+	 * Nothing here pretends the panel is watching: what happens in that terminal is between the
+	 * reader and that tool, which is the whole reason this is a terminal and not a mode.
+	 */
+	private openCliTerminal(): void {
+		const handoff = this.handoff;
+		if (!handoff) {
+			return;
+		}
+		const terminal = vscode.window.createTerminal({
+			name: handoff.title,
+			cwd: vscode.workspace.workspaceFolders?.[0]?.uri,
+			iconPath: new vscode.ThemeIcon('terminal'),
+		});
+		terminal.show();
+		terminal.sendText(handoff.command);
+	}
+
+	private agentTools(offered: Offered): readonly ToolSpec[] {
+		const connected = offered.offer?.all ?? [];
+		const own = this.builtInTools();
+		if (connected.length === 0) {
+			return own;
+		}
+		const fitted = agentToolsFromMcp(connected);
+		const left = connected.length - fitted.length;
+		if (left === 0) {
+			return [...own, ...fitted];
+		}
+		// Named, never dropped in silence. That is the rule `toolBudget.ts` is built on, and saying
+		// it in a comment while slicing the list is exactly the behaviour this product exists to not
+		// have. It goes on the last tool's summary because a `ToolSpec` is all the prompt is built
+		// from - there is nowhere else for a sentence to live.
+		const last = fitted[fitted.length - 1];
+		const said = `${last.summary} (Your servers offer ${left} more ${left === 1 ? 'tool' : 'tools'} than the ones listed here; say so if you need one and it can be turned on in the MCP window.)`;
+		return [...own, ...fitted.slice(0, -1), { ...last, summary: said }];
+	}
+
+	/**
+	 * The built-in tools this window can actually honour.
+	 *
+	 * Everything but `search_codebase` is unconditional. That one is dropped where there is no index
+	 * to search - no folder open, nowhere to keep one, or the reader has turned indexing off - and
+	 * dropped rather than left in to answer "not available", because the two are not the same cost.
+	 * A tool that is taught and then refuses has spent a step, and on a small model a wasted step is
+	 * not neutral: it has the refusal in its history and reaches for the tool again. The parser
+	 * reads calls back against this same list, so a tool that is not taught cannot be called either.
+	 *
+	 * It asks `searchable()` rather than `state().available`, and the difference is a bug this had:
+	 * `available` says an index *could* exist here and stays true with indexing switched off, which
+	 * is how the status bar says so. Asked that question instead, the third of those three cases -
+	 * the reader who turned it off - was taught the tool anyway.
+	 */
+	private builtInTools(): readonly ToolSpec[] {
+		return this.index?.searchable() ? TOOLS : TOOLS.filter(one => one.name !== 'search_codebase');
+	}
+
+	/**
+	 * A call the agent made to a tool that is not one of its own.
+	 *
+	 * The whole of the difference between this and a built-in tool is who runs it and what it is
+	 * asked first: an MCP tool goes through `ToolRuntime.run`, so it is judged by the same rules,
+	 * asked about with the same card and budgeted the same way as it is in Chat, Edit and Auto. The
+	 * arguments arrive as text out of tags and are turned into what the tool's own schema says it
+	 * takes, because a server told `limit` is a number and handed "10" answers with a schema error
+	 * the model then has to guess its way out of.
+	 */
+	private async runMcpFromAgent(call: AgentToolCall, signal: AbortSignal): Promise<ToolOutcome | undefined> {
+		const offered = this.offeredForAgent;
+		const tool = offered?.offer?.all.find(one => one.name === call.name);
+		if (!this.mcpTools || !offered?.offer || !tool) {
+			return undefined;
+		}
+		const started = Date.now();
+		// Both taken *before* the await, exactly as the non-agent loop takes them. Read afterwards,
+		// they are read minutes later - an approval card can sit unanswered for as long as the
+		// reader likes - and by then `this.turns` may be a different conversation entirely: opening
+		// one from the history settles the pending decision and replaces the turns synchronously, so
+		// the card would be recorded onto an answer that never made the call, drawn in the panel,
+		// written into the trail and then remembered.
+		const answerIndex = this.turns.length - 1;
+		const run = this.run;
+		const cancellation = new vscode.CancellationTokenSource();
+		const stopping = () => cancellation.cancel();
+		signal.addEventListener('abort', stopping);
+		try {
+			const answered = await this.mcpTools.run({
+				id: nextCallId(),
+				name: call.name,
+				input: mcpInputFromTags(tool.inputSchema, call.args),
+				rawInput: JSON.stringify(call.args),
+			}, {
+				mode: this.mode,
+				offer: offered.offer,
+				settings: offered.settings,
+				// Read out of tags the prompt taught, which is the agent's own protocol rather than
+				// a call rescued from prose - so an agreement the reader gave means what it says.
+				prompted: false,
+				contextTokens: this.contextTokensOf(this.model),
+			}, one => this.askTool(answerIndex, one), cancellation.token);
+			if (run !== this.run) {
+				// This answer is nobody's any more. Recording it now would put a card under whatever
+				// question is there instead.
+				return { ok: false, body: '', label: '' };
+			}
+			this.recordCall(answerIndex, answered);
+			return {
+				ok: !answered.isError,
+				body: answered.shown ?? answered.output ?? '',
+				label: `${tool.tool} — ${tool.serverName}`,
+				detail: answered.because,
+				ms: Date.now() - started,
+				// A refusal by the reader ends the run rather than the step, exactly as it does for
+				// a command: an agent told no and left running asks again in a different shape.
+				declined: answered.state === 'denied',
+			};
+		} finally {
+			signal.removeEventListener('abort', stopping);
+			cancellation.dispose();
+		}
+	}
+
+	/**
+	 * The calls this round asked for, and whether they were read out of the model's prose.
+	 *
+	 * The wire is believed first. The scan over the text runs only where it produced nothing, which
+	 * covers both a model that has no tools field and the well-reported Ollama failure where a model
+	 * that does have one writes the call into its prose instead. An accepted block is then cut back
+	 * out of the reply, so the panel does not print the call and then draw a card for it as well.
+	 *
+	 * `prompted` belongs to the *call* and not to the model, which is the whole reason it is
+	 * returned from here rather than worked out from `offered.native` by the caller. A model that
+	 * reports a tools field and writes the call into its prose anyway is not a rare shape - it is
+	 * what `qwen2.5-coder:7b` did on the first question asked of it here - and read off the model,
+	 * such a call is marked as having come off the wire. It could then be run under an agreement the
+	 * reader gave to a real one, and grant one of its own. What was parsed out of prose is not what
+	 * the reader agreed to, whatever the model says it can do.
+	 */
+	private callsIn(pending: readonly ToolCall[], before: number, offered: Offered): { calls: ToolCall[]; prompted: boolean } {
+		if (pending.length > 0) {
+			return { calls: [...pending], prompted: false };
+		}
+		if (!offered.offer || !offered.settings.promptedFallback || !this.stream) {
+			return { calls: [], prompted: false };
+		}
+		const said = this.stream.raw.slice(before);
+		// Against everything connected, not only what fitted the budget. `find_tools` exists to make
+		// a deferred tool reachable and hands the model its name and its schema; matched against the
+		// offered list alone, the block naming it is not a call, is not cut out of the reply, and
+		// the reader is left looking at the raw JSON. The native path already resolves against
+		// `all` - `ToolRuntime.run` does - and this is the same rule on the prompted floor.
+		const rescued = rescueToolCalls(splitReasoning(said, true).answer, offered.offer.all);
+		if (rescued.calls.length === 0) {
+			return { calls: [], prompted: false };
+		}
+		this.stream.raw = `${this.stream.raw.slice(0, before)}${rescued.cleaned}`;
+		// At once, rather than at the end of the turn. The blocks were already drawn, and a reader
+		// left looking at the raw call object while the card asks about it is being shown the
+		// machinery twice.
+		this.flush();
+		return { calls: [...rescued.calls], prompted: true };
+	}
+
+	/** How much the model can hold, which decides how much of a tool's answer it may be shown. */
+	private contextTokensOf(model: string): number | undefined {
+		return this.installed.find(one => one.name === model)?.contextTokens;
+	}
+
+	/** Puts a call on the turn and on the screen, replacing whatever was there under that id. */
+	private recordCall(index: number, call: ToolTurn): void {
+		const turn = this.turns[index];
+		if (!turn || turn.role !== 'assistant') {
+			return;
+		}
+		turn.calls = [...(turn.calls ?? []).filter(one => one.id !== call.id), call];
+		this.post({ type: 'tool', index, call });
+		this.refreshToolStep(index);
+	}
+
+	/** Rebuilds the trail's tool row from the turn, never appending to it. */
+	private refreshToolStep(index: number): void {
+		const turn = this.turns[index];
+		if (!turn || turn.role !== 'assistant') {
+			return;
+		}
+		const step = toolStep((turn.calls ?? []).map(one => ({
+			name: one.name,
+			state: one.state,
+			ms: one.ms,
+			because: one.state === 'done' ? undefined : one.because,
+		})));
+		const rest = (turn.steps ?? []).filter(one => one.kind !== 'tool');
+		// Before the answer row, which is the last thing that happened.
+		const at = rest.findIndex(one => one.kind === 'answer');
+		const steps = !step ? rest
+			: at < 0 ? [...rest, step]
+				: [...rest.slice(0, at), step, ...rest.slice(at)];
+		this.sendSteps(index, steps);
+	}
+
+	/**
+	 * Waits for the reader.
+	 *
+	 * Deliberately without a timeout. A timeout that quietly denies is a feature that sometimes does
+	 * not work, and nothing on screen would tell that apart from a server being slow. A view
+	 * destroyed while this waits does not settle it either: the card is redrawn from `turn.calls`
+	 * when the sidebar shows the panel again, which is why that state lives on the turn.
+	 */
+	private askTool(index: number, call: ToolTurn): Promise<Decision> {
+		this.recordCall(index, call);
+		return new Promise<Decision>(resolve => {
+			this.awaiting.set(call.id, decision => {
+				this.awaiting.delete(call.id);
+				resolve(decision);
+			});
+		});
 	}
 
 	/**
@@ -1670,15 +2378,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return;
 		}
 		this.chatAbort?.abort();
+		this.settleAwaiting();
 		this.run++;
 		// The checkpoint stays. Retrying puts no file back, so the changes that answer made are
 		// still there, and going back to before it was asked is exactly what somebody retrying may
 		// want next. The ledger keeps its own title and time, so an entry whose turn has left the
 		// transcript is still an entry a person recognises.
 		this.turns = this.turns.slice(0, index - 1);
+		// The transcript as well as the drawing. Left alone, the rejected exchange is still what the
+		// next answer is built on - which used to cost a duplicated turn and, with tool calls in it,
+		// costs a declared call whose answer is nowhere.
+		this.history = historyFrom(this.turns);
 		await this.refreshSession();
 		this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
-		await this.chat(answer.model ?? this.model, question.text, question.asked ?? [], question.named ?? []);
+		await this.chat(answer.model ?? this.model, question.text, question.asked ?? [], question.named ?? [], question.codebase ?? false);
 	}
 
 	/**

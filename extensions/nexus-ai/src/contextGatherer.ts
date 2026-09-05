@@ -14,6 +14,7 @@ import * as vscode from 'vscode';
 import { getBlueprintApi } from './blueprintBridge';
 import { getGraphApi } from './graphBridge';
 import { assembleContext, ContextPart, describeCode, describeFunction, describeNeighbourhood } from './pure/context';
+import { citationOf, describePassages, Hit, Passage, Rung } from './pure/index/retrieval';
 import { namesToRead } from './pure/mentions';
 
 /** How the structure is divided up when there is room for all of it. */
@@ -21,6 +22,14 @@ const FUNCTION_SHARE = 0.35;
 const WORKSPACE_SHARE = 0.15;
 /** Each file the question named. Named files are the subject, so they get the largest share. */
 const MENTION_SHARE = 0.5;
+/**
+ * The share a workspace search may take.
+ *
+ * Enough for eight passages of a few dozen lines, and no more: the retrieved passages are the part
+ * of the message most likely to be nearly-right rather than right, and SWE-bench found that giving a
+ * model more retrieved context *lowered* its success rate even as recall went up.
+ */
+const SEARCH_SHARE = 0.3;
 
 /**
  * Long enough for an answer that is already computed, short enough that nobody waits on it. The
@@ -48,6 +57,20 @@ export interface GatheredContext {
 	 */
 	readonly dropped: readonly string[];
 	readonly searched: number;
+	/** Where a whole-workspace search landed, as `path:line`, for the trail and for the history. */
+	readonly hits?: readonly string[];
+	/** Which search answered: by meaning as well as words, by words alone, or not at all. */
+	readonly rung?: Rung;
+}
+
+/**
+ * The workspace search, as this module needs it.
+ *
+ * An interface rather than the class, so the gatherer goes on knowing nothing about how an index is
+ * built, and so a test can hand it a fixed set of hits.
+ */
+export interface CodebaseSearch {
+	search(query: string, limit: number): Promise<{ hits: readonly Hit[]; rung: Rung; literal: boolean }>;
 }
 
 /** One thing the editor is offering to hand over, named before it is handed over. */
@@ -159,6 +182,54 @@ async function mentionedParts(question: string, picked: readonly string[], budge
  * name that could never be read is not worth offering, and the shortest path first: the one nearest
  * the root of the workspace is the one people mean when several files share a name.
  */
+/**
+ * What a whole-workspace search found, read back off disk rather than out of the index.
+ *
+ * The index keeps coordinates and never content, so this is where a passage becomes text again -
+ * from the file as it is now, not as it was when it was indexed. A snippet can therefore never
+ * disagree with the file the reader is looking at, and the `path:line` beside it is a real citation
+ * rather than a claim about a stale copy.
+ *
+ * Pre-trimmed to its share rather than handed over whole: the assembler drops a part *entirely*
+ * when it will not fit, so one oversized block would vanish and the only trace would be the word
+ * "codebase" in the list of what did not fit.
+ */
+async function searchPart(question: string, budget: number, search: CodebaseSearch): Promise<{ part?: ContextPart; hits: string[]; rung: Rung }> {
+	const most = vscode.workspace.getConfiguration('nexusAi').get<number>('index.hits', 8);
+	const found = await search.search(question, most);
+	if (found.hits.length === 0) {
+		return { hits: [], rung: found.rung };
+	}
+
+	const passages: Passage[] = [];
+	for (const hit of found.hits) {
+		const uri = await resolveHit(hit.path);
+		if (!uri) {
+			continue;
+		}
+		try {
+			const document = await vscode.workspace.openTextDocument(uri);
+			const last = Math.max(0, Math.min(hit.endLine, document.lineCount) - 1);
+			const range = new vscode.Range(Math.max(0, hit.startLine - 1), 0, last, document.lineAt(last).text.length);
+			passages.push({ hit, text: document.getText(range) });
+		} catch {
+			// Deleted, unreadable, or binary since it was indexed. A hit nobody can read is not one.
+		}
+	}
+
+	const body = describePassages(passages, budget, found.literal);
+	return {
+		part: body ? { title: 'codebase', body } : undefined,
+		hits: passages.map(one => citationOf(one.hit)),
+		rung: found.rung,
+	};
+}
+
+async function resolveHit(path: string): Promise<vscode.Uri | undefined> {
+	const found = await withinTime(Promise.resolve(vscode.workspace.findFiles(path, undefined, 1)), GRAPH_PATIENCE_MS);
+	return found?.[0];
+}
+
 export async function findMentionable(query: string, most = 12): Promise<{ path: string; name: string }[]> {
 	if (!vscode.workspace.workspaceFolders?.length) {
 		return [];
@@ -240,7 +311,7 @@ async function functionName(editor: vscode.TextEditor): Promise<string | undefin
  * `wanted` is the set of parts the reader left attached. A part they dropped is not gathered at
  * all, rather than gathered and discarded, so dropping the file is also what makes the message fast.
  */
-export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[]): Promise<GatheredContext | undefined> {
+export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[], search?: CodebaseSearch): Promise<GatheredContext | undefined> {
 	const editor = vscode.window.activeTextEditor;
 	const asked = (id: string) => !wanted || wanted.includes(id);
 
@@ -251,13 +322,25 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 		: { parts: [], searched: 0 };
 	const named = mentioned.parts;
 
-	// Nothing open and nothing named: there is no context, which is different from an empty one.
+	// Only where the reader put @codebase in the message. Nothing here searches the workspace on its
+	// own: reading the file somebody has open is one thing, and reading every file they have is
+	// another, and the second is theirs to ask for.
+	const found = search && question
+		? await searchPart(question, Math.floor(budget * SEARCH_SHARE), search)
+		: undefined;
+
+	// Nothing open, nothing named and nothing found: there is no context, which is different from
+	// an empty one.
 	if (!editor) {
-		if (named.length === 0) {
+		const alone = [...named, ...(found?.part ? [found.part] : [])];
+		if (alone.length === 0) {
 			return undefined;
 		}
-		const only = assembleContext(named, budget);
-		return only.text === '' ? undefined : { text: `Context:\n${only.text}`, included: only.included, dropped: only.dropped, searched: mentioned.searched };
+		const only = assembleContext(alone, budget);
+		return only.text === '' ? undefined : {
+			text: `Context:\n${only.text}`, included: only.included, dropped: only.dropped,
+			searched: mentioned.searched, hits: found?.hits, rung: found?.rung,
+		};
 	}
 
 	const selection = editor.selection;
@@ -268,6 +351,11 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	const shortName = fileName.length > 40 ? fileName.split(/[\\/]/).pop() ?? fileName : fileName;
 
 	const parts: ContextPart[] = [...named];
+	// After the files the question named and before everything the editor offered: a passage the
+	// reader went looking for outranks the file that happens to be open behind the panel.
+	if (found?.part) {
+		parts.push(found.part);
+	}
 	// A selection is a deliberate act: the reader is pointing at something, so it goes first and
 	// the structure around it only fills whatever room is left.
 	if (usingSelection) {
@@ -298,5 +386,8 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	if (assembled.text === '') {
 		return undefined;
 	}
-	return { text: `Context:\n${assembled.text}`, included: assembled.included, dropped: assembled.dropped, searched: mentioned.searched };
+	return {
+		text: `Context:\n${assembled.text}`, included: assembled.included, dropped: assembled.dropped,
+		searched: mentioned.searched, hits: found?.hits, rung: found?.rung,
+	};
 }

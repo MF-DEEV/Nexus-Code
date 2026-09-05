@@ -26,8 +26,10 @@ import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurati
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INexusLibraryProgress, INexusLibraryState, NexusModelLibrary } from './modelLibrary.js';
+import { INexusMcpWindowState, NexusMcpWindow } from './mcpWindow.js';
 import { INexusSessionState, NexusSessionChanges } from './sessionChanges.js';
 import './nodeCodeCommands.js';
+import './mcpBridge.js';
 
 class TurnSelectionIntoNodeAction extends EditorAction {
 
@@ -243,6 +245,24 @@ CommandsRegistry.registerCommand('nexus.modelLibrary.progress', (accessor, progr
 	if (modelLibrary?.isOpen) {
 		modelLibrary.progress(progress);
 	}
+});
+
+let mcpWindow: NexusMcpWindow | undefined;
+
+CommandsRegistry.registerCommand('nexus.mcpServers.open', async accessor => {
+	mcpWindow ??= accessor.get(IInstantiationService).createInstance(NexusMcpWindow);
+	await mcpWindow.show();
+	return true;
+});
+
+CommandsRegistry.registerCommand('nexus.mcpServers.update', (accessor, state: INexusMcpWindowState) => {
+	if (mcpWindow?.isOpen) {
+		mcpWindow.update(state);
+	}
+});
+
+CommandsRegistry.registerCommand('nexus.mcpServers.close', () => {
+	mcpWindow?.hide();
 });
 
 let sessionChanges: NexusSessionChanges | undefined;

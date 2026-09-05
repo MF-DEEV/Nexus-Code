@@ -9,6 +9,10 @@ import * as vscode from 'vscode';
 import { SNAPSHOT_SCHEME } from './changesReview';
 import { CheckpointStore } from './checkpointStore';
 import { ChatViewProvider } from './chatViewProvider';
+import { McpBridge } from './mcpBridge';
+import { showMcpServers } from './mcpServers';
+import { McpWindow } from './mcpWindow';
+import { ToolRuntime } from './toolRuntime';
 import { CompletionContext } from './completionContext';
 import { NexusInlineCompletionProvider } from './inlineCompletionProvider';
 import { InlineModelChooser } from './inlineModel';
@@ -22,6 +26,9 @@ import { mapFileIntoNodes } from './mapFileCommand';
 import { ModelCatalog } from './modelCatalog';
 import { ModelInstaller } from './modelInstaller';
 import { ModelLibrary } from './modelLibrary';
+import { IndexStatus } from './indexStatus';
+import { RepoIndex } from './repoIndex';
+import { searchCodebase } from './searchCommand';
 import { ModelRouter } from './providers/modelRouter';
 import { OllamaProvider } from './providers/ollamaProvider';
 
@@ -41,11 +48,25 @@ export function activate(context: vscode.ExtensionContext): void {
 		context.globalState,
 		() => vscode.workspace.getConfiguration('nexusAi').get<boolean>('models.browseOnline', true),
 	);
+	// The editor's own MCP client, reached over the bridge in contrib/nexus. Built unconditionally:
+	// it costs nothing where there is no bridge and no servers, and asking first would mean asking
+	// on every window open.
+	const mcp = new McpBridge();
+	const tools = new ToolRuntime(mcp, context.workspaceState);
+	void mcp.refreshState();
+
 	// A copy of every file taken just before the assistant first writes to it, so a whole answer can
 	// be reviewed and put back. Read once here; everything after that is answered from memory.
 	const checkpoints = new CheckpointStore(context);
 	void checkpoints.load().then(() => checkpoints.prune());
-	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints);
+
+	// The whole-workspace search. Constructed idle: nothing is read, nothing is embedded and nothing
+	// is written until somebody puts @codebase in a message, the agent calls for it, or it is asked
+	// for from the palette.
+	const index = new RepoIndex(context, provider);
+
+	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints, tools, index);
+	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode);
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
 		choose: model => chatView.chooseModel(model),
@@ -67,6 +88,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const inlineModels = new InlineModelChooser(provider);
 	const completions = new NexusInlineCompletionProvider(provider, inlineModels, completionContext);
 	const inlineStatus = new InlineStatus(completions, provider, installer);
+	const indexStatus = new IndexStatus(index, installer);
 
 	// What was connected last time, put back. Not awaited: activation must not wait on a keychain,
 	// and `onChanged` redraws whatever is on screen once it has.
@@ -77,6 +99,14 @@ export function activate(context: vscode.ExtensionContext): void {
 	}
 
 	context.subscriptions.push(
+		index,
+		...indexStatus.register(),
+		vscode.commands.registerCommand('nexusAi.searchCodebase', () => searchCodebase(index)),
+		vscode.commands.registerCommand('nexusAi.index.rebuild', () => index.rebuild()),
+		mcp,
+		mcpWindow,
+		// The chip in the composer says how many tools there are, so it follows the servers.
+		mcp.onDidChange(() => chatView.refreshTools()),
 		installer,
 		connections,
 		{ dispose: () => chatView.disposeAgent() },
@@ -130,6 +160,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.window.registerWebviewViewProvider(ChatViewProvider.viewType, chatView),
 		vscode.commands.registerCommand('nexusAi.refreshModels', () => chatView.refreshModels()),
 		vscode.commands.registerCommand('nexusAi.newChat', () => chatView.newChat()),
+		vscode.commands.registerCommand('nexusAi.mcpServers', () => showMcpServers(mcp, mcpWindow)),
 		vscode.commands.registerCommand('nexusAi.showHistory', () => chatView.toggleHistory()),
 		vscode.commands.registerCommand('nexusAi.filterGraph', () => filterGraphFromDescription(provider)),
 		vscode.commands.registerCommand('nexusAi.mapFileIntoNodes', () => mapFileIntoNodes(provider, () => resolveModel(provider))),

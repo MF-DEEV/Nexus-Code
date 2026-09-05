@@ -29,6 +29,7 @@
 	const sendButton = $('send');
 	const stopButton = $('stop');
 	const modelButton = $('model');
+	const toolsButton = $('tools');
 	const modeButton = $('mode');
 	const modesPanel = $('modes');
 	const modesList = $('modes-list');
@@ -63,6 +64,8 @@
 		insert: 'M7 2v7M4.4 6.4L7 9l2.6-2.6M2.5 12h9',
 		close: 'M3.5 3.5l7 7M10.5 3.5l-7 7',
 		chevron: 'M3.5 5.5L7 9l3.5-3.5',
+		// The whole workspace, searched: a magnifier, which is the one shape nobody mistakes.
+		search: 'M6.2 2.4a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zM9.1 9.1l2.7 2.7',
 		down: 'M7 3v8M3.6 7.6L7 11l3.4-3.4',
 		// An arrow turning back on itself: the files as they were before this was asked.
 		undo: 'M5.2 3.2L2.2 6.2l3 3M2.2 6.2h5.4a3 3 0 0 1 0 6H5.4',
@@ -86,6 +89,9 @@
 		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
 		bug: 'M4.6 5.4a2.4 2.4 0 0 1 4.8 0v2.8a2.4 2.4 0 0 1-4.8 0zM4.6 6.6H2.4M9.4 6.6h2.2M4.6 8.8H2.6M9.4 8.8h2M5.4 4.4L4.4 3.2M8.6 4.4l1-1.2',
 		file: 'M3.4 1.9h4.3l3 3v7.2H3.4zM7.6 1.9v3.1h3',
+		// A tool the assistant reached for. A plug rather than a spanner: what this means is that
+		// something outside the editor was asked, not that something was repaired.
+		tools: 'M5.2 2.2v3.1M8.8 2.2v3.1M3.6 5.3h6.8v2.1a3.4 3.4 0 0 1-3.4 3.4 3.4 3.4 0 0 1-3.4-3.4zM7 10.8v1.4',
 	};
 
 	/** Shapes that mean the thing itself are filled, as in the Blueprint's entry and throw glyphs. */
@@ -230,6 +236,20 @@
 		return pill;
 	}
 
+	// The whole workspace, standing in a sentence exactly as a file does. It has no path, so nothing
+	// on the file-icon path is asked about it and `promptFiles` steps over it; what it carries is a
+	// single flag on the message.
+	function scopeElement() {
+		const pill = document.createElement('span');
+		pill.className = 'mention mention-scope';
+		pill.contentEditable = 'false';
+		pill.dataset.scope = 'codebase';
+		pill.title = 'Search the whole workspace for passages about this question';
+		pill.append(glyph('search', 'mention-mark'));
+		pill.append(text('mention-name', 'codebase'));
+		return pill;
+	}
+
 	function promptParts() {
 		const parts = [];
 		const add = (written) => {
@@ -247,6 +267,8 @@
 			for (const child of node.childNodes) {
 				if (child.nodeType === 3) {
 					add(child.nodeValue);
+				} else if (child instanceof HTMLElement && child.dataset.scope === 'codebase') {
+					parts.push({ kind: 'scope', scope: 'codebase' });
 				} else if (child instanceof HTMLElement && child.classList.contains('mention')) {
 					parts.push({ kind: 'file', path: child.dataset.path, name: child.dataset.name, icon: child.dataset.icon ? JSON.parse(child.dataset.icon) : undefined });
 				} else if (child instanceof HTMLElement) {
@@ -265,7 +287,19 @@
 	// with. Which file that is travels beside the message as an exact path; the name is only what
 	// makes the sentence read like one.
 	function promptText() {
-		return promptParts().map(one => one.kind === 'file' ? one.name : one.text).join('');
+		return promptParts().map(one => {
+			if (one.kind === 'file') {
+				return one.name;
+			}
+			// A phrase rather than a name, because that is what it stands for: "where is X handled in
+			// the codebase" has to read as a sentence, and "codebase" on its own does not.
+			return one.kind === 'scope' ? 'the codebase' : one.text;
+		}).join('');
+	}
+
+	/** Whether the reader asked for the workspace to be searched. */
+	function promptCodebase() {
+		return promptParts().some(one => one.kind === 'scope');
 	}
 
 	function promptFiles() {
@@ -281,7 +315,13 @@
 	function setPrompt(parts) {
 		prompt.replaceChildren();
 		for (const one of parts || []) {
-			prompt.append(one.kind === 'file' ? mentionElement(one) : document.createTextNode(one.text));
+			if (one.kind === 'file') {
+				prompt.append(mentionElement(one));
+			} else if (one.kind === 'scope') {
+				prompt.append(scopeElement());
+			} else {
+				prompt.append(document.createTextNode(one.text));
+			}
 		}
 		refreshEmpty();
 	}
@@ -292,7 +332,7 @@
 	}
 
 	function refreshEmpty() {
-		prompt.classList.toggle('is-blank', promptText().trim() === '' && promptFiles().length === 0);
+		prompt.classList.toggle('is-blank', promptText().trim() === '' && promptFiles().length === 0 && !promptCodebase());
 	}
 
 	function say(text, isError) {
@@ -429,6 +469,121 @@
 
 		card.append(editFoot(state, status));
 		return card;
+	}
+
+	/**
+	 * One tool call, from the question to the answer.
+	 *
+	 * The arguments are shown in full and never behind a disclosure while the decision is pending.
+	 * That is the whole point of the card: the protocol says a client should show a tool's inputs
+	 * before it runs, and a truncated argument is exactly how a path somebody slipped into a
+	 * description gets approved. Long ones scroll; they are not shortened.
+	 */
+	function toolCard(call) {
+		const card = document.createElement('div');
+		card.className = `block-tool is-${call.state}`;
+		card.dataset.call = call.id;
+
+		const head = document.createElement('div');
+		head.className = 'tool-head';
+		head.append(glyph('tools'), text('tool-name', call.tool || call.name));
+		if (call.serverName) {
+			head.append(text('tool-server', call.serverName));
+		}
+		head.append(text('tool-state', toolWord(call.state)));
+		card.append(head);
+
+		if (call.state === 'awaiting' || call.state === 'running') {
+			const args = document.createElement('pre');
+			args.className = 'tool-args';
+			args.textContent = call.inputText || '{}';
+			card.append(args);
+		}
+
+		if (call.rug) {
+			const band = document.createElement('div');
+			band.className = 'tool-rug';
+			band.append(glyph('close'), document.createTextNode(`This tool is not what you allowed: ${call.rug}`));
+			card.append(band);
+		}
+
+		card.append(toolFoot(call));
+		return card;
+	}
+
+	function toolWord(state) {
+		return {
+			awaiting: 'waiting for you',
+			running: 'running',
+			done: 'answered',
+			failed: 'failed',
+			denied: 'not allowed',
+			cancelled: 'stopped',
+			stale: 'out of date',
+		}[state] || state;
+	}
+
+	/** What is left to decide about this call, or what came of it. */
+	function toolFoot(call) {
+		const foot = document.createElement('div');
+		foot.className = 'tool-foot';
+
+		if (call.state === 'awaiting') {
+			const allow = document.createElement('button');
+			allow.className = 'filled';
+			allow.type = 'button';
+			allow.textContent = 'Allow';
+			allow.dataset.tool = 'allow';
+			const always = document.createElement('button');
+			always.className = 'ghost';
+			always.type = 'button';
+			always.textContent = 'Always allow';
+			always.dataset.tool = 'always';
+			const deny = document.createElement('button');
+			deny.className = 'ghost';
+			deny.type = 'button';
+			deny.textContent = 'Deny';
+			deny.dataset.tool = 'deny';
+			foot.append(allow, always, deny);
+			if (call.because) {
+				foot.append(text('tool-why', call.because));
+			}
+			return foot;
+		}
+
+		if (call.state === 'running') {
+			foot.append(text('tool-why', call.because || 'Working...'));
+			return foot;
+		}
+
+		// The head already carries the state, so the foot carries what came of it: how much there
+		// was, and - where they differ - how much of it the model was actually shown.
+		foot.append(glyph(call.state === 'done' ? 'check' : 'close', 'tool-mark'));
+		foot.append(text('tool-said', call.because || toolWord(call.state)));
+		// What the tool said, and - where they differ - what the model was actually given. A reader
+		// debugging a wrong answer must not be reading text the model never had.
+		if (call.output) {
+			const details = document.createElement('details');
+			details.className = 'tool-result';
+			const summary = document.createElement('summary');
+			summary.textContent = 'What it said';
+			const body = document.createElement('pre');
+			body.className = 'tool-output';
+			body.textContent = call.output;
+			details.append(summary, body);
+			foot.append(details);
+		}
+		return foot;
+	}
+
+	/** The calls an answer made, drawn under it in the order they happened. */
+	function toolStrip(calls) {
+		const strip = document.createElement('div');
+		strip.className = 'tool-strip';
+		for (const call of calls) {
+			strip.append(toolCard(call));
+		}
+		return strip;
 	}
 
 	/** The sign in a gutter of its own, so the code keeps the indentation it has in the file. */
@@ -692,6 +847,9 @@
 			} else if (!entry.text && entry.done) {
 				body.appendChild(quietLine('The model returned nothing.'));
 			}
+			if (entry.calls && entry.calls.length) {
+				element.appendChild(toolStrip(entry.calls));
+			}
 			// A reply still arriving has nothing worth copying and nothing to say about itself yet.
 			if (entry.text || entry.error || entry.done) {
 				element.appendChild(foot(entry, index));
@@ -746,12 +904,28 @@
 		return note;
 	}
 
-	function errorLine(text) {
+	function errorLine(text, handoff) {
 		// Whatever did arrive stays: an answer cut short is still most of an answer, and throwing it
 		// away to show a message is the thing every chat panel gets wrong.
 		const line = document.createElement('div');
 		line.className = 'block-paragraph block-error';
 		line.append(glyph('close'), document.createTextNode(text));
+		// A refusal that names the way out draws it. `handoff` is the service's own name, decided
+		// extension-side like everything else here - the panel is told there is somewhere to go and
+		// what to call it, and never how to get there.
+		if (handoff) {
+			const open = document.createElement('button');
+			open.type = 'button';
+			open.className = 'filled';
+			open.textContent = `Open ${handoff} in a terminal here`;
+			open.addEventListener('click', () => vscode.postMessage({ type: 'openCli' }));
+			// A row of its own. The message is a paragraph, and at the 170px floor a button beside
+			// it is a button two characters wide.
+			const actions = document.createElement('div');
+			actions.className = 'error-actions';
+			actions.appendChild(open);
+			line.appendChild(actions);
+		}
 		return line;
 	}
 
@@ -828,7 +1002,7 @@
 	 * Sends the question. The exchange itself is not drawn here: the extension owns the transcript
 	 * and answers with `begin`, so there is only ever one account of what was asked.
 	 */
-	function ask(text, attachedOverride, filesOverride) {
+	function ask(text, attachedOverride, filesOverride, codebaseOverride) {
 		const trimmed = text.trim();
 		if (!trimmed || working || !current) {
 			if (!current) {
@@ -838,6 +1012,7 @@
 		}
 		const attached = attachedOverride || attachments.filter(one => !one.off).map(one => one.id);
 		const files = filesOverride || promptFiles();
+		const searching = codebaseOverride !== undefined ? codebaseOverride : promptCodebase();
 		clearPrompt();
 		setWorking(true);
 		say('', false);
@@ -846,7 +1021,7 @@
 		atBottom = true;
 		document.body.classList.remove('is-adrift');
 		save();
-		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files });
+		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files, codebase: searching });
 	}
 
 	/**
@@ -1119,6 +1294,17 @@
 		fileAsk = setTimeout(() => vscode.postMessage({ type: 'findFiles', query: here.query }), 90);
 	}
 
+	// The workspace itself, offered in the same list as the files, because that is where somebody
+	// typing `@` is already looking. First, since it is one row against a hundred and is the only one
+	// that is not a file.
+	function withCodebase(files, query) {
+		const asked = (query || '').toLowerCase();
+		if (asked && !'codebase'.startsWith(asked)) {
+			return files;
+		}
+		return [{ scope: 'codebase', name: 'codebase', path: 'search the whole workspace' }, ...files];
+	}
+
 	function drawFiles() {
 		filesList.replaceChildren();
 		fileChoice = Math.max(0, Math.min(fileChoice, fileMatches.length - 1));
@@ -1130,7 +1316,10 @@
 			button.type = 'button';
 			button.setAttribute('role', 'option');
 			button.setAttribute('aria-selected', String(at === fileChoice));
-			button.append(kindMark(one.name, one.icon), text('file-name', one.name), text('file-path', one.path));
+			button.append(
+				one.scope ? glyph('search', 'file-mark') : kindMark(one.name, one.icon),
+				text('file-name', one.name),
+				text('file-path', one.path));
 			button.addEventListener('click', () => chooseFile(at));
 			item.append(button);
 			filesList.append(item);
@@ -1151,7 +1340,7 @@
 		eatBeforeCaret(fileQuery.length);
 		// A pill is drawn, not written: `insertAtCaret` puts *text* in, so handing it an element
 		// stringifies it and the sentence ends up saying `[object HTMLSpanElement]`.
-		insertDrawnAtCaret(mentionElement(one));
+		insertDrawnAtCaret(one.scope ? scopeElement() : mentionElement(one));
 		insertAtCaret(' ');
 		closeFiles();
 		prompt.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1547,6 +1736,86 @@
 			block: Number(card.dataset.block),
 		});
 	});
+
+	// Allow, Always allow and Deny, delegated for the same reason the edit buttons are: a card is
+	// redrawn every time its state changes.
+	transcript.addEventListener('click', event => {
+		const target = event.target;
+		const button = target instanceof Element ? target.closest('[data-tool]') : null;
+		if (!(button instanceof HTMLElement)) {
+			return;
+		}
+		const card = button.closest('.block-tool');
+		if (!(card instanceof HTMLElement)) {
+			return;
+		}
+		for (const one of card.querySelectorAll('button')) {
+			/** @type {HTMLButtonElement} */ (one).disabled = true;
+		}
+		card.classList.add('is-busy');
+		vscode.postMessage({ type: 'toolDecision', call: card.dataset.call, decision: button.dataset.tool });
+	});
+
+	/**
+	 * The tools chip.
+	 *
+	 * Says the number, and - where the budget bit - says how many were held back and which. That
+	 * second half is the whole point of it: every product in this field truncates a long tool list,
+	 * and the complaint is never the limit, it is that nothing on screen says what went.
+	 */
+	function drawTools(state) {
+		toolsButton.replaceChildren();
+		if (!state.available) {
+			toolsButton.hidden = !state.because;
+			if (state.because) {
+				toolsButton.append(glyph('tools'), text('mode-name', 'no tools'));
+				toolsButton.title = state.because;
+				toolsButton.classList.add('is-mute');
+			}
+			return;
+		}
+		toolsButton.classList.remove('is-mute');
+		const count = state.count || 0;
+		if (count === 0) {
+			toolsButton.hidden = false;
+			// A mode that does not call tools is not a machine with no servers on it. Said the same
+			// way round, somebody watching a server they started is told to connect one. Why this
+			// mode calls none of them is written extension-side, because Plan and Agent are given
+			// none for opposite reasons.
+			if (state.withheld && (state.connected || 0) > 0) {
+				toolsButton.append(glyph('tools'), text('mode-name', 'not used here'));
+				toolsButton.title = (state.connected === 1 ? '1 tool is connected' : state.connected + ' tools are connected')
+					+ '. ' + state.withheld + '\nClick to manage your servers.';
+				toolsButton.classList.add('is-mute');
+				return;
+			}
+			toolsButton.append(glyph('tools'), text('mode-name', 'connect a server'));
+			toolsButton.title = 'No MCP server is connected. Click to add one.';
+			return;
+		}
+		toolsButton.hidden = false;
+		const deferred = (state.deferred || []).length;
+		toolsButton.append(glyph('tools'), text('mode-name', deferred ? `${count} tools, ${deferred} held` : `${count} tools`));
+		const said = [
+			`${count} tools from ${state.servers} ${state.servers === 1 ? 'server' : 'servers'}`,
+			`about ${Math.round((state.tokens || 0) / 100) / 10}k of ${Math.round((state.budget || 0) / 100) / 10}k tokens`,
+		];
+		if (deferred) {
+			said.push('', 'Held back until asked for:', ...(state.deferred || []).slice(0, 12));
+			if (deferred > 12) {
+				said.push(`and ${deferred - 12} more`);
+			}
+		}
+		if ((state.revoked || []).length) {
+			said.push('', 'No longer allowed without asking, because they changed:', ...state.revoked);
+		}
+		if (!state.native) {
+			said.push('', 'This model has no tool API, so calls are read out of what it writes.');
+		}
+		toolsButton.title = said.join('\n');
+	}
+
+	toolsButton.addEventListener('click', () => vscode.postMessage({ type: 'mcp' }));
 
 	function openPicker() {
 		picker.hidden = false;
@@ -1976,7 +2245,7 @@
 				// The query is carried back so a slow answer for an older prefix cannot draw itself
 				// over a newer one, and so a list that arrived after the @ was deleted is dropped.
 				if (fileQuery && message.query === fileQuery.query) {
-					fileMatches = message.files || [];
+					fileMatches = withCodebase(message.files || [], message.query);
 					drawFiles();
 				}
 				break;
@@ -2032,6 +2301,40 @@
 				break;
 			}
 
+			// What the tools chip says. Sent rather than worked out here: the budget and the deferral
+			// are one answer, in pure/toolBudget.ts, and a second copy in the panel is a second answer.
+			case 'tools': {
+				drawTools(message);
+				break;
+			}
+
+			case 'tool': {
+				const entry = messages[message.index];
+				if (!entry) {
+					break;
+				}
+				const calls = (entry.calls || []).filter(one => one.id !== message.call.id);
+				entry.calls = [...calls, message.call];
+				const host = transcript.querySelector(`.message[data-index="${message.index}"]`);
+				if (host instanceof HTMLElement) {
+					const strip = host.querySelector('.tool-strip');
+					const drawn = toolStrip(entry.calls);
+					if (strip) {
+						strip.replaceWith(drawn);
+					} else {
+						const before = host.querySelector('.message-foot');
+						host.insertBefore(drawn, before);
+					}
+				}
+				if (message.call.state === 'awaiting') {
+					// Said once, when it happens. The transcript itself is not a live region: a
+					// streaming reply is redrawn many times a second and would be read out each time.
+					announce(`${message.call.tool || message.call.name} is waiting for you to allow it`);
+				}
+				save();
+				break;
+			}
+
 			case 'restore': {
 				// This view was just built - which happens every time the sidebar shows it again -
 				// and the extension is telling it what the conversation actually is. That is the
@@ -2050,6 +2353,7 @@
 					// Named, not spread: everything here is copied field by field, and a field left
 					// out of this list is one that vanishes every time the sidebar is hidden - with
 					// nothing on screen to say it ever existed.
+					calls: turn.calls,
 					checkpoint: turn.checkpoint,
 				}));
 				modes = message.modes || modes;
@@ -2177,7 +2481,7 @@
 					entry.done = true;
 					live.body.querySelector('.thinking')?.remove();
 					if (message.error) {
-						live.body.appendChild(errorLine(message.error));
+						live.body.appendChild(errorLine(message.error, message.handoff));
 					} else if (!entry.text) {
 						live.body.appendChild(quietLine(message.cancelled ? 'Stopped before it said anything.' : 'The model returned nothing.'));
 					}

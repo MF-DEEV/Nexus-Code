@@ -28,7 +28,17 @@
 // call to a tool that was then called `search`. The model asked to change a file and the loop went
 // and searched for the old lines instead. Nesting is handled below as well, but two things that
 // cannot collide cannot collide in a way nobody thought of either.
-export type ToolName = 'read_file' | 'list_files' | 'search_files' | 'run_command' | 'edit_file' | 'write_file';
+export type BuiltInToolName = 'read_file' | 'list_files' | 'search_files' | 'search_codebase' | 'get_problems' | 'run_command' | 'edit_file' | 'write_file';
+
+/**
+ * A tool the agent may call, built in or reached through MCP.
+ *
+ * A string rather than the union, because the tools of a connected server are named
+ * `server__tool` and are known only at runtime. What keeps that safe is unchanged and is the rule
+ * this file is built on: a call is a call only if its name is one of the tools that were *offered*,
+ * and the offered list is passed in rather than assumed.
+ */
+export type ToolName = BuiltInToolName | (string & {});
 
 export interface ToolParam {
 	readonly name: string;
@@ -48,6 +58,21 @@ export interface ToolSpec {
 	 * paid for once.
 	 */
 	readonly example: string;
+	/**
+	 * Other names this same tool answers to.
+	 *
+	 * A server's tool is taught by its qualified name, and a model writes the short one anyway -
+	 * measured, `qwen2.5-coder:7b` was taught `files__get_file_info` and wrote `<get_file_info>`,
+	 * which is not a call, so the run ended having done nothing. The same finding the bridge
+	 * already acts on, where a tool is found by its real name, its flattened one or its id. An
+	 * alias is only ever set where exactly one tool would answer to it.
+	 */
+	readonly aliases?: readonly string[];
+}
+
+/** Every name a tool answers to, its own first. */
+export function namesOf(spec: ToolSpec): string[] {
+	return [spec.name, ...(spec.aliases ?? [])];
 }
 
 export const TOOLS: readonly ToolSpec[] = [
@@ -79,6 +104,36 @@ export const TOOLS: readonly ToolSpec[] = [
 			{ name: 'regex', required: false, note: 'true to read the query as a regular expression' },
 		],
 		example: '<search_files>\n<query>createCheckout</query>\n<glob>src/**/*.ts</glob>\n</search_files>',
+	},
+	{
+		name: 'search_codebase',
+		// The one line that decides whether it is ever reached. A model that has `search_files` will
+		// use `search_files` for everything unless it is told, in the same breath, what the other one
+		// is *for* - so the summary is a contrast rather than a description, and it names the shape of
+		// question this answers, which is the one nobody can grep for.
+		summary: 'Find code by what it does, in your own words, when you cannot guess the identifier to grep for. Ask it "where is X handled?" and it answers with passages from anywhere in the workspace. Use search_files instead when you know the exact name.',
+		params: [
+			{ name: 'query', required: true, note: 'the question in plain words, as you would ask a colleague' },
+			{ name: 'path', required: false, note: 'narrow it to one folder, such as src/payments' },
+		],
+		// Deliberately a *sentence*, not an identifier. The example is the strongest instruction in
+		// the whole spec - measured on the file listing, the model copies what it is shown - and one
+		// showing `<query>createCheckout</query>` would teach that this is a second grep.
+		example: '<search_codebase>\n<query>where are expired sessions cleaned up?</query>\n</search_codebase>',
+		// What a model trained on the other editors writes. `codebase_search` is the name Cursor,
+		// Roo Code and Kilo Code all give this, so it is the name that arrives out of the weights;
+		// `verb_noun` is the house rule and stays the real one. The alias costs nothing and is the
+		// same fix the MCP path already needed, where a model taught `files__get_file_info` wrote
+		// `<get_file_info>` and the run ended having done nothing.
+		aliases: ['codebase_search'],
+	},
+	{
+		name: 'get_problems',
+		summary: 'Read the errors and warnings the editor is already showing — the red underlines. Free, instant, and it knows about code nobody has compiled yet.',
+		params: [
+			{ name: 'path', required: false, note: 'one file relative to the workspace root; every file with a problem in it when left out' },
+		],
+		example: '<get_problems>\n<path>src/checkout.ts</path>\n</get_problems>',
 	},
 	{
 		name: 'run_command',
@@ -132,10 +187,10 @@ export const TOOLS: readonly ToolSpec[] = [
 	},
 ];
 
-const BY_NAME = new Map<string, ToolSpec>(TOOLS.map(one => [one.name, one]));
-
-export function toolNamed(name: string): ToolSpec | undefined {
-	return BY_NAME.get(name.trim().toLowerCase());
+export function toolNamed(name: string, available: readonly ToolSpec[] = TOOLS): ToolSpec | undefined {
+	const wanted = name.trim().toLowerCase();
+	return available.find(one => one.name.toLowerCase() === wanted)
+		?? available.find(one => namesOf(one).some(alias => alias.toLowerCase() === wanted));
 }
 
 export interface ToolCall {
@@ -157,8 +212,8 @@ export interface ToolCall {
  * that constantly. Taking the first and cutting the stream there costs a little latency on a
  * strong model and is the difference between coherent and not on a weak one.
  */
-export function firstToolCall(text: string): ToolCall | undefined {
-	const found = [tagCall(text), hermesCall(text), jsonCall(text)]
+export function firstToolCall(text: string, available: readonly ToolSpec[] = TOOLS): ToolCall | undefined {
+	const found = [tagCall(text, available), hermesCall(text, available), jsonCall(text, available)]
 		.filter((one): one is ToolCall => one !== undefined)
 		.sort((left, right) => left.start - right.start);
 	return found[0];
@@ -191,9 +246,37 @@ function withoutOpenFence(text: string): string {
 	return open < 0 ? text : lines.slice(0, open).join('\n');
 }
 
-const OPENERS = [...TOOLS.map(one => `${one.name}>`), 'tool_call>'];
+function openersOf(available: readonly ToolSpec[]): string[] {
+	return [...available.flatMap(namesOf).map(one => `${one}>`), 'tool_call>'];
+}
 
-const OPENS_A_LINE = new RegExp(`^[ \\t]*<(${[...TOOLS.map(one => one.name), 'tool_call'].join('|')})\\s*>`, 'im');
+function opensALine(available: readonly ToolSpec[]): RegExp {
+	return new RegExp(`^[ \\t]*<(${[...available.flatMap(namesOf).map(escapeName), 'tool_call'].join('|')})\\s*>`, 'im');
+}
+
+/** A tool's name inside a pattern. Built-in names are word characters; a server's may not be. */
+function escapeName(name: string): string {
+	return name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * The opening patterns, kept.
+ *
+ * `firstToolCall` runs twice on every streamed token, over the whole answer so far, and used to
+ * compile one regex per name each time. Measured over a 1500-token turn: 16ms with the six built-in
+ * tools, 150ms with those plus twenty-four from a server. The names are fixed for the length of a
+ * run, so the patterns are built once per name and kept.
+ */
+const openPatterns = new Map<string, RegExp>();
+
+function openPattern(name: string): RegExp {
+	let pattern = openPatterns.get(name);
+	if (!pattern) {
+		pattern = new RegExp(`<${escapeName(name)}\\s*>`, 'i');
+		openPatterns.set(name, pattern);
+	}
+	return pattern;
+}
 
 /**
  * The answer with a tool call that never finished arriving cut off the end of it.
@@ -207,6 +290,9 @@ const OPENS_A_LINE = new RegExp(`^[ \\t]*<(${[...TOOLS.map(one => one.name), 'to
  */
 const A_RESULT = /^[ \t]*<tool_result\b[^>]*>/im;
 
+/** The same envelope, still being written: it starts a line and its own tag has not closed. */
+const HALF_A_RESULT = /^[ \t]*<tool_result\b[^>]*$/im;
+
 /**
  * The answer with any tool result the **model** wrote taken out of it.
  *
@@ -219,21 +305,24 @@ const A_RESULT = /^[ \t]*<tool_result\b[^>]*>/im;
  */
 export function withoutFakeResults(text: string): string {
 	let out = text;
-	for (let guard = 0; guard < 8; guard++) {
-		const open = A_RESULT.exec(out);
-		if (!open) {
-			return out.trimEnd();
-		}
+	for (let guard = 0; guard < 8 && A_RESULT.test(out); guard++) {
+		const open = A_RESULT.exec(out)!;
 		const after = out.slice(open.index + open[0].length);
 		const close = /<\/tool_result\s*>/i.exec(after);
 		out = out.slice(0, open.index) + (close ? after.slice(close.index + close[0].length) : '');
 	}
-	return out.trimEnd();
+	// And an envelope the model was still half-way through writing when the run ended. The opener
+	// above needs its own `>` to be recognised, so a reply cut off at `<tool_result tool="get` is
+	// left sitting in the answer, which reads as the panel having broken - the same failure
+	// `withoutUnfinishedCall` fixes for a call, seen in a real window the moment there was a tool
+	// whose results were worth imitating.
+	const half = HALF_A_RESULT.exec(out);
+	return (half ? out.slice(0, half.index) : out).trimEnd();
 }
 
-export function withoutUnfinishedCall(text: string): string {
-	const at = OPENS_A_LINE.exec(text);
-	if (!at || firstToolCall(text.slice(at.index))) {
+export function withoutUnfinishedCall(text: string, available: readonly ToolSpec[] = TOOLS): string {
+	const at = opensALine(available).exec(text);
+	if (!at || firstToolCall(text.slice(at.index), available)) {
 		return text;
 	}
 	return text.slice(0, at.index).trimEnd();
@@ -246,7 +335,7 @@ export function withoutUnfinishedCall(text: string): string {
  * Without this the reader watches `<read_f` appear in the answer and vanish again a frame later,
  * which is the same thing `splitReasoning` holds back a half-written `<think>` for.
  */
-export function withoutPartialCall(text: string): string {
+export function withoutPartialCall(text: string, available: readonly ToolSpec[] = TOOLS): string {
 	const cut = text.lastIndexOf('<');
 	if (cut < 0) {
 		return text;
@@ -255,7 +344,7 @@ export function withoutPartialCall(text: string): string {
 	if (tail.includes('>') || tail.includes('\n')) {
 		return text;
 	}
-	return OPENERS.some(one => one.startsWith(tail)) ? text.slice(0, cut) : text;
+	return openersOf(available).some(one => one.toLowerCase().startsWith(tail)) ? text.slice(0, cut) : text;
 }
 
 /**
@@ -267,19 +356,22 @@ export function withoutPartialCall(text: string): string {
  * not a second call. Taking the first *complete* tag instead is what turned a half-arrived
  * `edit_file` into a call to something else entirely.
  */
-function tagCall(text: string): ToolCall | undefined {
-	let first: { spec: ToolSpec; at: number; length: number } | undefined;
-	for (const spec of TOOLS) {
-		const open = new RegExp(`<${spec.name}\\s*>`, 'i').exec(text);
-		if (open && (!first || open.index < first.at)) {
-			first = { spec, at: open.index, length: open[0].length };
+function tagCall(text: string, available: readonly ToolSpec[]): ToolCall | undefined {
+	let first: { spec: ToolSpec; written: string; at: number; length: number } | undefined;
+	for (const spec of available) {
+		for (const written of namesOf(spec)) {
+			const open = openPattern(written).exec(text);
+			if (open && (!first || open.index < first.at)) {
+				first = { spec, written, at: open.index, length: open[0].length };
+			}
 		}
 	}
 	if (!first) {
 		return undefined;
 	}
 	const bodyAt = first.at + first.length;
-	const closed = new RegExp(`</${first.spec.name}\\s*>`, 'i').exec(text.slice(bodyAt));
+	// Closed by the name it was opened with. A call written short closes short.
+	const closed = new RegExp(`</${escapeName(first.written)}\\s*>`, 'i').exec(text.slice(bodyAt));
 	if (!closed) {
 		return undefined;
 	}
@@ -298,12 +390,20 @@ function tagCall(text: string): ToolCall | undefined {
 function paramsFrom(spec: ToolSpec, body: string): Record<string, string> {
 	const args: Record<string, string> = {};
 	for (const param of spec.params) {
-		const open = new RegExp(`<${param.name}\\s*>`, 'i').exec(body);
+		// Escaped, and matched case-insensitively at both ends. Neither mattered while the only
+		// parameters were the seven built-in tools' own, which are lowercase words; a server's are
+		// whatever its schema says, and MCP schemas are routinely camelCase. Lowercasing the
+		// haystack and not the needle meant `<perPage>` opened and never closed, so the value became
+		// the whole rest of the call - markup and all - and every check downstream passed it: the
+		// key is there and it is a string. And an unescaped `(` in a property name threw out of a
+		// function that runs on every streamed token.
+		const name = escapeName(param.name);
+		const open = new RegExp(`<${name}\\s*>`, 'i').exec(body);
 		if (!open) {
 			continue;
 		}
 		const rest = body.slice(open.index + open[0].length);
-		const close = rest.toLowerCase().lastIndexOf(`</${param.name}>`);
+		const close = rest.toLowerCase().lastIndexOf(`</${param.name.toLowerCase()}>`);
 		args[param.name] = trimEdges(close < 0 ? rest : rest.slice(0, close));
 	}
 	return args;
@@ -319,7 +419,7 @@ function trimEdges(value: string): string {
 }
 
 /** `<tool_call>{"name": "read_file", "arguments": {…}}</tool_call>` — what Qwen was trained on. */
-function hermesCall(text: string): ToolCall | undefined {
+function hermesCall(text: string, available: readonly ToolSpec[]): ToolCall | undefined {
 	const open = /<tool_call\s*>/i.exec(text);
 	if (!open) {
 		return undefined;
@@ -330,19 +430,19 @@ function hermesCall(text: string): ToolCall | undefined {
 		return undefined;
 	}
 	const parsed = objectIn(text.slice(bodyAt, bodyAt + closed.index));
-	const call = parsed ? fromObject(parsed) : undefined;
+	const call = parsed ? fromObject(parsed, available) : undefined;
 	return call ? { ...call, start: open.index, end: bodyAt + closed.index + closed[0].length } : undefined;
 }
 
 /** A bare or fenced JSON object, which is where a model told to write tags often ends up anyway. */
-function jsonCall(text: string): ToolCall | undefined {
+function jsonCall(text: string, available: readonly ToolSpec[]): ToolCall | undefined {
 	for (let at = text.indexOf('{'); at >= 0; at = text.indexOf('{', at + 1)) {
 		const whole = balanced(text, at);
 		if (!whole) {
 			continue;
 		}
 		const parsed = safeParse(whole);
-		const call = parsed ? fromObject(parsed) : undefined;
+		const call = parsed ? fromObject(parsed, available) : undefined;
 		if (call) {
 			return { ...call, start: at, end: at + whole.length };
 		}
@@ -400,15 +500,15 @@ function safeParse(text: string): Record<string, unknown> | undefined {
 }
 
 /** `{name, arguments}`, `{tool, …}`, `{tool_name, parameters}`, `{function: {name}}` — the shapes seen in the wild. */
-function fromObject(object: Record<string, unknown>): Omit<ToolCall, 'start' | 'end'> | undefined {
+function fromObject(object: Record<string, unknown>, available: readonly ToolSpec[]): Omit<ToolCall, 'start' | 'end'> | undefined {
 	const candidates = [object['name'], object['tool'], object['tool_name'], object['function']];
 	const named = candidates
 		.map(one => typeof one === 'string' ? one : nameOf(one))
-		.find((one): one is string => typeof one === 'string' && toolNamed(one) !== undefined);
+		.find((one): one is string => typeof one === 'string' && toolNamed(one, available) !== undefined);
 	if (!named) {
 		return undefined;
 	}
-	const spec = toolNamed(named)!;
+	const spec = toolNamed(named, available)!;
 	const nested = [object['arguments'], object['parameters'], object['args'], object['input'], argumentsOf(object['function'])]
 		.find(one => one !== undefined && one !== null && typeof one === 'object') as Record<string, unknown> | undefined;
 	const source = nested ?? object;
@@ -447,7 +547,7 @@ function withArgs(spec: ToolSpec, args: Record<string, string>): Omit<ToolCall, 
  * The part of the system prompt that teaches the shape. Built from the catalogue so a tool cannot
  * be added without the model being told about it.
  */
-export function toolProtocol(available: readonly ToolSpec[] = TOOLS): string {
+export function toolProtocol(available: readonly ToolSpec[] = TOOLS, tellsAboutProblems = true): string {
 	const lines: string[] = [
 		'You have tools. Work with them: look at the real files and the real output of the real',
 		'commands rather than answering from memory about code you have not read.',
@@ -472,12 +572,58 @@ export function toolProtocol(available: readonly ToolSpec[] = TOOLS): string {
 		}
 		lines.push('', spec.example, '');
 	}
+	// Advice built from the same list the tools were, and for the same reason a tool cannot be added
+	// without the model being told about it: this section used to be a fixed string, and it went
+	// stale the moment the catalogue grew.
+	//
+	// **Measured against `qwen2.5-coder:7b`, six questions phrased as effects** ("where are expired
+	// sessions cleaned up?"), counting what the model did. Every bullet here was about *changing*
+	// code - find the file before you change it, edit only what you have read, run the tests after -
+	// and a question that asks *where* something is had no bullet at all. So the model answered it
+	// from memory: **4 of 6 made no tool call whatever**, and what they produced was confident and
+	// wrong about this repository ("the project does not stop a reply from being applied to a file
+	// outside the workspace", which `safety.ts` is entirely about doing). One invented a path out of
+	// the worked example. The preamble already says not to answer from memory; it says it about code
+	// *you have not read*, which a model that believes it knows the answer does not think applies.
+	//
+	// The other half was the line that used to read `search_files or list_files, then read_file`.
+	// That was true while those were the only two; the day a third search arrived it became an
+	// instruction not to use it.
+	const offers = (name: BuiltInToolName) => available.some(one => one.name === name);
 	lines.push(
 		'How to work:',
 		'- The examples above show the shape of a call. Nothing in them is a real path or a real name',
 		'  in this project - never search for or open something because you saw it in an example.',
-		'- Find the file before you change it: search_files or list_files, then read_file.',
+		'- A question about this project is answered out of this project. Even when you are sure you',
+		'  know how a thing is usually done, you do not know how it is done *here* until you have',
+		'  looked: search, read what you find, and say which file it was. Answering from memory is how',
+		'  a confident description of code that does not exist gets written.',
+	);
+	if (offers('search_codebase')) {
+		// The order is the instruction. Cursor tells its model outright to prefer the semantic search
+		// over grep, and the reason is not preference: a literal search needs a name you can already
+		// spell, which is exactly what somebody asking where something lives does not have.
+		lines.push(
+			'- There are two searches and the question decides which: search_codebase when you can only',
+			'  say what the code *does* - "where are expired sessions cleaned up?" - and search_files when',
+			'  you already know the exact name. Reach for search_codebase first whenever you are not sure',
+			'  of the name: a literal search for a name you guessed at finds nothing, and finding nothing',
+			'  looks exactly like the code not being there. Then read_file what it points at.',
+		);
+	} else {
+		lines.push('- Find the file before you change it: search_files or list_files, then read_file.');
+	}
+	lines.push(
 		'- edit_file may only quote lines you have actually read. A search that is not in the file is refused.',
+		// Conditional, because it is a promise about what will happen. Said while
+		// `nexusAi.agent.problems` is off, it is a promise the harness does not keep: the model is
+		// told errors will arrive without asking, none ever do, and it reads that as the change
+		// having been clean.
+		...(tellsAboutProblems
+			? ['- After you change a file you are told about any errors the change caused, without asking. Fix those first.']
+			: []),
+		'- get_problems is the cheap check and run_command is the thorough one. Use both: an editor error means the',
+		'  code does not compile, and no error does not mean the tests pass.',
 		'- After changing code, run the tests or the build with run_command, read what it says, and fix what it says.',
 		'- Write one call and stop. Never write what you think the result will be: the real result is coming.',
 		'- When the work is done, write the answer as ordinary prose with no tool call in it. That is what ends the task.',

@@ -512,9 +512,17 @@ rail on the leading edge is the same device the Blueprint uses to mark a node's 
 /* The only hue this product's themes have, spent on the only thing that needs one. */
 .block-error {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: baseline;
 	gap: var(--s-2);
 	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+/* A refusal that names the way out draws it, and always on a line of its own: the message is a
+paragraph, and beside it at the 170px floor the button would be two characters wide. */
+.error-actions {
+	flex-basis: 100%;
+	margin-top: var(--s-2);
 }
 
 .block-error .glyph {
@@ -1036,6 +1044,27 @@ path on itself so nobody has to read a path in their own question. */
 	opacity: 0.75;
 }
 
+/* The workspace itself, standing in a sentence where a file would. Told apart from a file pill by
+its mark and by a dotted edge - it stands for something with no path, and a solid border alongside
+the file pills would read as one more file. Colour is not the cue: the default themes here are
+monochrome, so the difference has to survive with no hue at all. */
+.mention-scope {
+	border-style: dashed;
+}
+
+.mention-scope .mention-name {
+	font-style: italic;
+}
+
+/* The same mark in the list the pill is chosen from, sized like the file icons beside it. */
+.file-mark {
+	flex: 0 0 auto;
+	align-self: center;
+	width: 1.1em;
+	height: 1.1em;
+	opacity: 0.75;
+}
+
 /* The icon theme's own glyph for this file - the same character the file tree draws, in the same
 colour, from the same font. The font is loaded from JS rather than declared here, because where it
 lives is something only the extension knows; until it has loaded, the letters below stand in. */
@@ -1284,6 +1313,150 @@ inventing one, because it is still a piece of code in a reply. */
 	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
 }
 
+/* --- a tool the assistant reached for ---------------------------------------------------------- */
+
+/* Built on the edit card, because it is the same promise: something is being proposed, and nothing
+happens until it is agreed to. State is carried by shape and word rather than by hue - the default
+themes here are monochrome - so the border only ever emphasises what the word already says. */
+
+.tool-strip {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s-2);
+	margin: var(--s-3) 0 0;
+}
+
+.block-tool {
+	background: var(--vscode-textCodeBlock-background);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	overflow: hidden;
+}
+
+.block-tool.is-awaiting {
+	border-color: var(--accent);
+}
+
+.block-tool.is-failed,
+.block-tool.is-denied {
+	border-color: var(--vscode-inputValidation-errorBorder, var(--hairline));
+}
+
+.block-tool.is-cancelled,
+.block-tool.is-stale {
+	opacity: 0.6;
+}
+
+.block-tool.is-busy {
+	opacity: 0.7;
+}
+
+.tool-head {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-bottom: 1px solid var(--hairline);
+	font-size: 0.9em;
+}
+
+.tool-name {
+	font-family: var(--vscode-editor-font-family);
+	overflow-wrap: anywhere;
+}
+
+.tool-server {
+	color: var(--muted);
+}
+
+/* Pushed to the end where there is room, and onto its own line where there is not: at the 170px
+floor the head has to wrap rather than squeeze the name it exists to show. */
+.tool-state {
+	margin-left: auto;
+	color: var(--muted);
+}
+
+/* In full, always, and scrolling rather than shortened. A truncated argument is how a path
+somebody hid in a tool description gets approved without being read. */
+.tool-args {
+	margin: 0;
+	padding: var(--s-2) var(--s-3);
+	max-height: 220px;
+	overflow: auto;
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.85em;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.tool-rug {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-top: 1px solid var(--hairline);
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+	font-size: 0.85em;
+}
+
+.tool-foot {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	border-top: 1px solid var(--hairline);
+	font-size: 0.85em;
+}
+
+.tool-foot .filled,
+.tool-foot .ghost {
+	height: 22px;
+	padding: 0 var(--s-3);
+	font-size: 1em;
+}
+
+.tool-foot .ghost {
+	border-color: var(--hairline);
+}
+
+.tool-why,
+.tool-result {
+	flex: 1 1 100%;
+	color: var(--muted);
+}
+
+.tool-said {
+	color: var(--muted);
+}
+
+.is-done .tool-mark {
+	color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-foreground));
+}
+
+.is-failed .tool-mark,
+.is-denied .tool-mark {
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+.tool-result > summary {
+	cursor: pointer;
+}
+
+.tool-output {
+	margin: var(--s-2) 0 0;
+	padding: var(--s-2);
+	max-height: 320px;
+	overflow: auto;
+	background: var(--vscode-editor-background);
+	border-radius: var(--r-small);
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.9em;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
 /* --- naming a file with @ --------------------------------------------------------------------- */
 
 /* Above the composer, like everything else that rises from it. Held to a height that leaves the
@@ -1501,6 +1674,12 @@ body.is-writing #mode {
 .chooser[aria-expanded='true'] {
 	background: var(--raised-hover);
 	color: var(--vscode-foreground);
+}
+
+/* The tools chip is a chooser like the other two, and dims when this model cannot take tools -
+the one place the panel says that out loud rather than leaving a reader wondering. */
+#tools.is-mute {
+	opacity: 0.6;
 }
 
 .chooser .model-name,

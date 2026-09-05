@@ -214,8 +214,12 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 	test('a pill is inserted as something drawn, never as text', () => {
 		const panel = read(PANEL);
 		const choose = panel.slice(panel.indexOf('function chooseFile('), panel.indexOf('function closeFiles('));
+		// Both kinds of pill go in through the drawn path: a file, and the `@codebase` scope that
+		// stands for the whole workspace. One line inserts whichever it is, so the check is on that
+		// line rather than on a call spelled a particular way.
+		const inserted = /insertDrawnAtCaret\(.*\);/.exec(choose)?.[0] ?? '';
 		assert.deepStrictEqual({
-			drawn: choose.includes('insertDrawnAtCaret(mentionElement('),
+			drawn: inserted.includes('mentionElement(') && inserted.includes('scopeElement('),
 			// Nothing in there may hand a node to the text path.
 			noNodes: !/insertAtCaret\((?!'|`|"| ')/.test(choose),
 			twin: panel.includes('function insertDrawnAtCaret('),
@@ -242,7 +246,7 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 		assert.deepStrictEqual({
 			narrowed: /instanceof HTMLElement \? \w+\.closest/.test(panel),
 			delegated: (panel.match(/instanceof Element \? \w+\.closest/g) ?? []).length,
-		}, { narrowed: false, delegated: 4 });
+		}, { narrowed: false, delegated: 5 });
 	});
 
 	// The one thing the design harness cannot catch, because the CSP is not part of it.

@@ -85,6 +85,11 @@
         "icon": "$(library)"
       },
       {
+        "command": "nexusAi.mcpServers",
+        "title": "MCP Servers...",
+        "category": "Nexus AI"
+      },
+      {
         "command": "nexusAi.newChat",
         "title": "New Chat",
         "category": "Nexus AI",
@@ -114,6 +119,21 @@
       {
         "command": "nexusAi.inline.pickModel",
         "title": "Choose the Model for Tab Completions",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.searchCodebase",
+        "title": "Search the Codebase…",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.index.rebuild",
+        "title": "Rebuild the Codebase Index",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.index.showMenu",
+        "title": "Show What the Codebase Index Knows",
         "category": "Nexus AI"
       },
       {
@@ -245,6 +265,47 @@
           "default": 16384,
           "description": "How many tokens the model is asked to hold at once. Ollama defaults to 4096 whatever the model can do, and silently discards anything past it - which for an edit means quoting a file it was never shown. Capped by what the model itself supports. Lower it on a machine short of memory."
         },
+        "nexusAi.mcp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Let the assistant use the tools of the MCP servers you have configured. Configuring a server is the consent: none is started on its own, and every call is either approved by you or allowed by the rules of the mode you are in."
+        },
+        "nexusAi.mcp.tokenBudget": {
+          "type": "number",
+          "default": 12000,
+          "minimum": 500,
+          "markdownDescription": "How many tokens of tool descriptions may go out with a question. Measured against `#nexusAi.contextWindow#`: past about a fifth of the window spent describing tools there is no room left for the file the question was about."
+        },
+        "nexusAi.mcp.progressiveDisclosure": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Above the budget, give the model one tool that finds the others rather than a shortened list. With this off the budget is a hard line - and either way, the tools that did not fit are named rather than dropped in silence."
+        },
+        "nexusAi.mcp.maxSteps": {
+          "type": "number",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 50,
+          "markdownDescription": "How many tool calls one question may make before the assistant stops and says that it stopped. Enough for read, read, act, check; past it a model is looping."
+        },
+        "nexusAi.mcp.outputShare": {
+          "type": "number",
+          "default": 0.15,
+          "minimum": 0.01,
+          "maximum": 0.9,
+          "markdownDescription": "The share of the model's context window one tool result may take. Above it the result crowds out the question and the model answers the tool rather than you. The panel always shows the whole result either way."
+        },
+        "nexusAi.mcp.outputCeilingChars": {
+          "type": "number",
+          "default": 48000,
+          "minimum": 2000,
+          "markdownDescription": "The most characters of one tool result the model may be shown, whatever its context window would allow."
+        },
+        "nexusAi.mcp.promptedFallback": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Let a model with no tool API of its own call tools by writing a fenced `nexus-tool` block. A floor, not the path: a model whose backend reports the capability is handed real tools instead. A call read out of prose is always asked about, however many times you have allowed that tool. Tools you have allowed without asking are remembered per workspace, not in your settings - a settings file is shared on screen, synchronised and readable by every other extension."
+        },
         "nexusAi.agent.maxSteps": {
           "type": "number",
           "default": 25,
@@ -328,6 +389,18 @@
           "default": 180000,
           "minimum": 1000,
           "description": "How long a command the agent runs may take before it is killed and reported as timed out."
+        },
+        "nexusAi.agent.problems": {
+          "type": "boolean",
+          "default": true,
+          "description": "After the agent changes a file, hand it the errors the change caused — the same red underlines you see — so it can fix them without waiting for a build. Only errors that were not there before the change are reported, and only errors: a warning the file already lived with is not something the agent should be sent to tidy. A language server only checks files that are open, so a file being checked or changed is opened in a preview tab without taking the focus."
+        },
+        "nexusAi.agent.problemsWaitMs": {
+          "type": "number",
+          "default": 1500,
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "How long the language servers may take to catch up after a change before the agent is told what broke. It returns as soon as they go quiet, so this is a ceiling rather than a delay; raise it on a large project where the type-checker is slow, because a value that is too low reports nothing rather than something wrong. 0 turns the waiting off and reads whatever is there already."
         },
         "nexusAi.agent.searchLimit": {
           "type": "number",
@@ -448,6 +521,47 @@
           "minimum": 0,
           "maximum": 2,
           "description": "How much the model is allowed to improvise when rewriting a selection. Near zero: what is wanted is the change that was asked for, not an interesting one."
+        },
+        "nexusAi.index.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether @codebase can search the whole workspace. The index is built the first time you ask for it and never on startup; turning this off stops it being built at all and leaves the panel with the file you have open, the files a question names, and the import graph."
+        },
+        "nexusAi.index.model": {
+          "type": "string",
+          "default": "",
+          "description": "The Ollama model that turns passages into vectors. Left empty, an installed model that says it can embed is chosen for you, preferring embeddinggemma — measured over 30 questions about this repository it puts 87% of the answers in the top ten against 70% for searching the words alone, where nomic-embed-text managed 67% and was no better than no model at all. With nothing installed the search still works on the words; nothing is downloaded without being asked for. Kept separate from the chat model on purpose: Ollama serves one request at a time per model, so sharing one would put every question behind the indexing."
+        },
+        "nexusAi.index.maxFiles": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 100,
+          "maximum": 50000,
+          "description": "How many files to index at most, larger workspaces truncated. The default is measured rather than guessed: 199 files of this repository came to 2132 passages, which is about 11 per file and roughly 190 ms each to embed on a machine with no GPU — so 5000 files is around 40000 passages and the better part of an hour of one-off work. Searching by words is ready in about a second either way; only the meaning half waits."
+        },
+        "nexusAi.index.maxFileBytes": {
+          "type": "number",
+          "default": 262144,
+          "minimum": 1024,
+          "maximum": 4194304,
+          "description": "How big a file may be before it is skipped. Above a quarter of a megabyte a source file is almost always generated — a bundle, a lockfile, a fixture — and indexing it buys a great many passages that will never be the answer to anything."
+        },
+        "nexusAi.index.exclude": {
+          "type": "string",
+          "default": "",
+          "description": "A glob of paths never to index, on top of the built-in list and your .gitignore. Left empty, the editor's own file and search exclusions apply. Lockfiles, binaries, media, secrets and the usual build directories are already excluded; this is for whatever is particular to your project."
+        },
+        "nexusAi.index.hits": {
+          "type": "number",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 30,
+          "description": "How many passages a search hands to the model. Eight is deliberately not generous: SWE-bench found that giving a model more retrieved context raised how often the right file was present and lowered how often the task was solved, so the passages most likely to be nearly-right rather than right are the ones to leave out."
+        },
+        "nexusAi.plan.model": {
+          "type": "string",
+          "default": "",
+          "description": "The model that turns a sentence into a graph filter or a set of node boundaries. Left empty, the first installed model answers. These are one-shot structured questions rather than a conversation, so a small model is usually the right one and there is no reason for it to be whichever model the panel happens to be chatting with."
         }
       }
     }

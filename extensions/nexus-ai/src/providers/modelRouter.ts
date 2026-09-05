@@ -16,7 +16,7 @@
 // backend that has never heard of them.
 
 import { splitModel } from '../pure/cloud';
-import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
+import { ChatMessage, CompletionOptions, CompletionStats, EmbedOptions, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
 
 /**
  * What the router needs to know about the connected services. Implemented by `cloudConnections.ts`,
@@ -127,6 +127,27 @@ export class ModelRouter implements ModelProvider {
 		return provider.infill(this.nameFor(model), prefix, suffix, onToken, signal, options);
 	}
 
+	/**
+	 * Vectors, from a backend that makes them.
+	 *
+	 * Refused rather than approximated, exactly as `infill` is. Only the local backend implements
+	 * this today, so the index is built on this machine or not at all - and that is a fact about
+	 * which backends have an `embed`, not a setting somebody could leave in the wrong position.
+	 */
+	async embed(model: string, texts: readonly string[], signal: AbortSignal, options?: EmbedOptions): Promise<Float32Array[]> {
+		const provider = this.providerFor(model);
+		if (!provider.embed) {
+			throw new Error(`${provider.displayName} cannot make embeddings.`);
+		}
+		return provider.embed(this.nameFor(model), texts, signal, options);
+	}
+
+	/** False for a backend that has no embeddings at all, rather than a guess about its models. */
+	async canEmbed(model: string): Promise<boolean> {
+		const provider = this.providerFor(model);
+		return provider.canEmbed ? provider.canEmbed(this.nameFor(model)) : false;
+	}
+
 	/** False for a backend that cannot fill holes at all, rather than a guess about its models. */
 	async canInfill(model: string): Promise<boolean> {
 		const provider = this.providerFor(model);
@@ -136,5 +157,18 @@ export class ModelRouter implements ModelProvider {
 	async contextLimit(model: string): Promise<number | undefined> {
 		const provider = this.providerFor(model);
 		return provider.contextLimit ? provider.contextLimit(this.nameFor(model)) : undefined;
+	}
+
+	/**
+	 * Whether that model can be handed tools, asked of the backend holding it.
+	 *
+	 * False for a backend that does not answer the question at all, for the same reason `canInfill`
+	 * is: a signed-in CLI runs its own tool loop and its own approvals, and offering it ours would
+	 * be a second set of rules over the same files. The panel asks this before it offers anything,
+	 * and says so where the answer is no.
+	 */
+	async supportsTools(model: string): Promise<boolean> {
+		const provider = this.providerFor(model);
+		return provider.supportsTools ? provider.supportsTools(this.nameFor(model)) : false;
 	}
 }
