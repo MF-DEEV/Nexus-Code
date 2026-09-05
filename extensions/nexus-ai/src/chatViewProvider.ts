@@ -380,6 +380,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					// search answering the same kind of question. A second knob would be a second
 					// thing to get wrong, and no reason has turned up to set them apart.
 					codebaseHits: settings.get<number>('index.hits', 8),
+					problems: settings.get<boolean>('agent.problems', true),
+					problemsWaitMs: settings.get<number>('agent.problemsWaitMs', 1500),
 				};
 			},
 			(command, because) => this.askAbout(command, because),
@@ -1806,7 +1808,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			{
 				role: 'system',
 				content: working
-					? promptFor(this.mode, where, toolProtocol(agentTools))
+					// The second argument is a promise about what will happen, so it follows the
+					// setting: told that errors arrive without asking while that is switched off,
+					// the model reads the silence that follows as the change having been clean.
+					? promptFor(this.mode, where, toolProtocol(agentTools, vscode.workspace.getConfiguration('nexusAi').get<boolean>('agent.problems', true)))
 					: this.systemPrompt(offered, where),
 			},
 			...this.history,

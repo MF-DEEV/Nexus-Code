@@ -28,7 +28,7 @@
 // call to a tool that was then called `search`. The model asked to change a file and the loop went
 // and searched for the old lines instead. Nesting is handled below as well, but two things that
 // cannot collide cannot collide in a way nobody thought of either.
-export type BuiltInToolName = 'read_file' | 'list_files' | 'search_files' | 'search_codebase' | 'run_command' | 'edit_file' | 'write_file';
+export type BuiltInToolName = 'read_file' | 'list_files' | 'search_files' | 'search_codebase' | 'get_problems' | 'run_command' | 'edit_file' | 'write_file';
 
 /**
  * A tool the agent may call, built in or reached through MCP.
@@ -126,6 +126,14 @@ export const TOOLS: readonly ToolSpec[] = [
 		// same fix the MCP path already needed, where a model taught `files__get_file_info` wrote
 		// `<get_file_info>` and the run ended having done nothing.
 		aliases: ['codebase_search'],
+	},
+	{
+		name: 'get_problems',
+		summary: 'Read the errors and warnings the editor is already showing — the red underlines. Free, instant, and it knows about code nobody has compiled yet.',
+		params: [
+			{ name: 'path', required: false, note: 'one file relative to the workspace root; every file with a problem in it when left out' },
+		],
+		example: '<get_problems>\n<path>src/checkout.ts</path>\n</get_problems>',
 	},
 	{
 		name: 'run_command',
@@ -282,6 +290,9 @@ function openPattern(name: string): RegExp {
  */
 const A_RESULT = /^[ \t]*<tool_result\b[^>]*>/im;
 
+/** The same envelope, still being written: it starts a line and its own tag has not closed. */
+const HALF_A_RESULT = /^[ \t]*<tool_result\b[^>]*$/im;
+
 /**
  * The answer with any tool result the **model** wrote taken out of it.
  *
@@ -294,16 +305,19 @@ const A_RESULT = /^[ \t]*<tool_result\b[^>]*>/im;
  */
 export function withoutFakeResults(text: string): string {
 	let out = text;
-	for (let guard = 0; guard < 8; guard++) {
-		const open = A_RESULT.exec(out);
-		if (!open) {
-			return out.trimEnd();
-		}
+	for (let guard = 0; guard < 8 && A_RESULT.test(out); guard++) {
+		const open = A_RESULT.exec(out)!;
 		const after = out.slice(open.index + open[0].length);
 		const close = /<\/tool_result\s*>/i.exec(after);
 		out = out.slice(0, open.index) + (close ? after.slice(close.index + close[0].length) : '');
 	}
-	return out.trimEnd();
+	// And an envelope the model was still half-way through writing when the run ended. The opener
+	// above needs its own `>` to be recognised, so a reply cut off at `<tool_result tool="get` is
+	// left sitting in the answer, which reads as the panel having broken - the same failure
+	// `withoutUnfinishedCall` fixes for a call, seen in a real window the moment there was a tool
+	// whose results were worth imitating.
+	const half = HALF_A_RESULT.exec(out);
+	return (half ? out.slice(0, half.index) : out).trimEnd();
 }
 
 export function withoutUnfinishedCall(text: string, available: readonly ToolSpec[] = TOOLS): string {
@@ -377,7 +391,7 @@ function paramsFrom(spec: ToolSpec, body: string): Record<string, string> {
 	const args: Record<string, string> = {};
 	for (const param of spec.params) {
 		// Escaped, and matched case-insensitively at both ends. Neither mattered while the only
-		// parameters were the six built-in tools' own, which are lowercase words; a server's are
+		// parameters were the seven built-in tools' own, which are lowercase words; a server's are
 		// whatever its schema says, and MCP schemas are routinely camelCase. Lowercasing the
 		// haystack and not the needle meant `<perPage>` opened and never closed, so the value became
 		// the whole rest of the call - markup and all - and every check downstream passed it: the
@@ -533,7 +547,7 @@ function withArgs(spec: ToolSpec, args: Record<string, string>): Omit<ToolCall, 
  * The part of the system prompt that teaches the shape. Built from the catalogue so a tool cannot
  * be added without the model being told about it.
  */
-export function toolProtocol(available: readonly ToolSpec[] = TOOLS): string {
+export function toolProtocol(available: readonly ToolSpec[] = TOOLS, tellsAboutProblems = true): string {
 	const lines: string[] = [
 		'You have tools. Work with them: look at the real files and the real output of the real',
 		'commands rather than answering from memory about code you have not read.',
@@ -601,6 +615,15 @@ export function toolProtocol(available: readonly ToolSpec[] = TOOLS): string {
 	}
 	lines.push(
 		'- edit_file may only quote lines you have actually read. A search that is not in the file is refused.',
+		// Conditional, because it is a promise about what will happen. Said while
+		// `nexusAi.agent.problems` is off, it is a promise the harness does not keep: the model is
+		// told errors will arrive without asking, none ever do, and it reads that as the change
+		// having been clean.
+		...(tellsAboutProblems
+			? ['- After you change a file you are told about any errors the change caused, without asking. Fix those first.']
+			: []),
+		'- get_problems is the cheap check and run_command is the thorough one. Use both: an editor error means the',
+		'  code does not compile, and no error does not mean the tests pass.',
 		'- After changing code, run the tests or the build with run_command, read what it says, and fix what it says.',
 		'- Write one call and stop. Never write what you think the result will be: the real result is coming.',
 		'- When the work is done, write the answer as ordinary prose with no tool call in it. That is what ends the task.',

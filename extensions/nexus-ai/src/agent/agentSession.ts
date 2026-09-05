@@ -31,6 +31,7 @@ import { ChatMessage, CompletionOptions, CompletionStats, ModelProvider } from '
 import { adviseCall, budgetFor, callKey, fitTranscript, outOfStepsMessage, refusalMessage, resultMessage, ToolExecutor, ToolOutcome } from '../pure/agentLoop';
 import { firstToolCall, proseBefore, TOOLS, ToolSpec, withoutFakeResults, withoutPartialCall, withoutUnfinishedCall } from '../pure/tools';
 import { splitReasoning } from '../pure/reasoning';
+import { problemNote } from '../pure/diagnostics';
 
 export interface AgentStep {
 	readonly label: string;
@@ -94,6 +95,10 @@ export class AgentSession {
 		const steps: AgentStep[] = [];
 		const seen: string[] = [];
 		const wrote: string[] = [];
+		// How many changes in a row have left errors behind. Not how many errors there are: one
+		// edit that does not compile is ordinary and a model fixes it next step, and it is only
+		// the run of them that says the model is not going to.
+		let leftProblems = 0;
 		// The prose from the turns that are already behind us. The panel shows this plus whatever
 		// the current turn has written so far, so an answer built over six turns reads as one.
 		let settled = '';
@@ -223,10 +228,14 @@ export class AgentSession {
 				break;
 			}
 
-			const noted = advice === 'repeated'
-				? `${outcome.body}\n\n(You already asked for exactly this. The answer has not changed — do something else.)`
-				: outcome.body;
-			transcript.push(resultMessage(call, noted));
+			if (outcome.wrote) {
+				leftProblems = outcome.newProblems ? leftProblems + 1 : 0;
+			}
+			const notes = [
+				advice === 'repeated' ? '(You already asked for exactly this. The answer has not changed — do something else.)' : undefined,
+				outcome.newProblems ? problemNote(leftProblems) : undefined,
+			].filter((one): one is string => one !== undefined);
+			transcript.push(resultMessage(call, [outcome.body, ...notes].join('\n\n')));
 
 			if (used >= limits.maxSteps) {
 				steps.push({ label: `Used all ${limits.maxSteps} steps`, state: 'failed' });
@@ -288,6 +297,7 @@ function runningLabel(name: string): string {
 		// On screen the longest of any of them: a first call builds the lexical index before it can
 		// answer. Left to the default it showed the bare identifier for those seconds.
 		case 'search_codebase': return 'Searching the codebase';
+		case 'get_problems': return 'Checking for problems';
 		case 'run_command': return 'Running a command';
 		case 'edit_file': return 'Changing a file';
 		case 'write_file': return 'Writing a file';

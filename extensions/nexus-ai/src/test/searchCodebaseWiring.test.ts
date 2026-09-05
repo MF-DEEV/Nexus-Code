@@ -41,12 +41,23 @@ suite('Nexus AI - search_codebase reaches the index it promises', () => {
 		const named = new Set([...(/function runningLabel[\s\S]*?\n\}/.exec(session)?.[0] ?? '')
 			.matchAll(/case '([a-z_]+)':/g)].map(one => one[1]));
 		const builtIn = TOOLS.map(one => one.name);
+		// The catalogue against the type, rather than against a number written here: a count would
+		// have to be edited by whoever adds the next tool, and the thing actually worth catching is
+		// the two disagreeing - an entry added to `TOOLS` and not to `BuiltInToolName`, or a name in
+		// the union that no entry answers to. Both compile.
+		const union = /export type BuiltInToolName = ([^;]*);/.exec(read('src', 'pure', 'tools.ts'))?.[1] ?? '';
+		const declared = [...union.matchAll(/'([a-z_]+)'/g)].map(one => one[1]);
 		assert.deepStrictEqual({
 			taughtButNotRun: builtIn.filter(one => !dispatched.has(one)),
 			runsWithNoNameOfItsOwn: builtIn.filter(one => !named.has(one)),
-			// The catalogue is the list, so an entry can never be quietly the sixth of seven.
-			count: builtIn.length,
-		}, { taughtButNotRun: [], runsWithNoNameOfItsOwn: [], count: 7 });
+			inTheCatalogueButNotTheType: builtIn.filter(one => !declared.includes(one)),
+			inTheTypeButNotTheCatalogue: declared.filter(one => !builtIn.includes(one)),
+		}, {
+			taughtButNotRun: [],
+			runsWithNoNameOfItsOwn: [],
+			inTheCatalogueButNotTheType: [],
+			inTheTypeButNotTheCatalogue: [],
+		});
 	});
 
 	// The one that would ship broken in silence. A tool taught in a window that has no index is a
