@@ -172,6 +172,16 @@ export interface Surroundings {
 	 * was also measured: moving it below the examples cost a point (4/6 to 3/6).
 	 */
 	readonly listing?: string;
+	/**
+	 * What the project itself says about how it is built, tested and written - its `AGENTS.md`, and
+	 * the files nested under it, read and fitted to a budget by `pure/projectRules.ts`.
+	 *
+	 * Unlike the listing this is in every mode, and it is the cheapest thing in this file: one
+	 * paragraph of a project's own conventions does more for an answer than any wording of the
+	 * protocol below it, because the protocol only decides the shape of an answer and this decides
+	 * whether the answer is about this project or about the average of every project.
+	 */
+	readonly rules?: string;
 }
 
 const AGENT_PROTOCOL = [
@@ -186,6 +196,13 @@ const AGENT_PROTOCOL = [
 /** The whole system prompt for a mode. Built here so what the model is told follows what is allowed. */
 export function promptFor(id: string | undefined, where?: Surroundings, protocol?: string): string {
 	const mode = modeOf(id);
+	// The project's instructions go into every mode, and above the protocol rather than below it.
+	// Above, because the protocol is the one part of this prompt that is not the project's to
+	// decide: what an edit block looks like is what this extension's parser can read, and a file in
+	// the workspace saying otherwise would only produce blocks that are refused. So the standing
+	// instructions come first and the shape of the answer is the last thing said before it is asked
+	// for.
+	const rules = where?.rules ? `\n\n${where.rules}` : '';
 	if (mode.tools) {
 		const place = where
 			? `You are working in ${where.root}. Commands run from that folder, in ${where.shell}.`
@@ -193,16 +210,17 @@ export function promptFor(id: string | undefined, where?: Surroundings, protocol
 		const listing = where?.listing
 			? ['', 'These are the files that are really in this project. Paths are relative to that folder:', '', where.listing]
 			: [];
-		return [BASE, place, ...listing, '', protocol ?? '', '', AGENT_PROTOCOL].join('\n');
+		const said = where?.rules ? ['', where.rules] : [];
+		return [BASE, place, ...listing, ...said, '', protocol ?? '', '', AGENT_PROTOCOL].join('\n');
 	}
 	if (mode.id === 'plan') {
-		return `${BASE}\n\n${PLAN_PROTOCOL}`;
+		return `${BASE}${rules}\n\n${PLAN_PROTOCOL}`;
 	}
 	if (!mode.edits) {
-		return BASE;
+		return `${BASE}${rules}`;
 	}
 	const closing = mode.applies
 		? 'Edits you write are applied to the files as soon as you finish, unless they look risky, in which case they wait to be approved. Be sure before you write one.'
 		: 'Edits you write are shown to the user, who applies them one at a time. Nothing reaches a file until they say so.';
-	return `${BASE}\n\n${EDIT_PROTOCOL}\n\n${closing}`;
+	return `${BASE}${rules}\n\n${EDIT_PROTOCOL}\n\n${closing}`;
 }
