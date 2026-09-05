@@ -50,6 +50,7 @@ import { whyNoTools } from './pure/toolPolicy';
 import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure/tools';
 import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
 import { CliHandoff, cliHandoff, isAgentItself } from './pure/cloud';
+import { describeTerminal, lastFailure, lastFinished, questionAbout, RanCommand } from './pure/terminal';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
 const CHOSEN_MODEL = 'nexusAi.model';
@@ -77,6 +78,16 @@ const REMEMBERED = 30;
  * into one repaint a frame, short enough that nobody sees it arrive in steps. */
 const STREAM_INTERVAL_MS = 60;
 
+/**
+ * The share of a message a terminal transcript may take.
+ *
+ * Larger than the workspace search's, and deliberately: a retrieved passage is the part of a
+ * message most likely to be nearly-right, whereas a stack trace is the question itself. Smaller
+ * than the files a question names by path, because those are still the code the answer has to be
+ * written against - a log says what broke and the file says what to change.
+ */
+const TERMINAL_SHARE = 0.35;
+
 /** One side of one exchange, in the shape the panel draws. */
 interface Turn {
 	readonly role: 'user' | 'assistant';
@@ -96,6 +107,13 @@ interface Turn {
 	 * source the reader went out of their way to add.
 	 */
 	codebase?: boolean;
+	/**
+	 * Whether the reader put `@terminal` in the message, or asked one of the two questions about a
+	 * command that failed. Kept on the turn for the same reason `codebase` is: a retry replays the
+	 * turn, and the transcript is re-read from the terminal as it is *now* rather than stored, so
+	 * asking again about a run that has since been re-run asks about the new one.
+	 */
+	terminal?: boolean;
 	/**
 	 * What did not fit in the budget. A file left out of an edit request is the whole difference
 	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
@@ -205,7 +223,7 @@ type FromPanel =
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
 	| { type: 'browse' }
-	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; codebase?: boolean }
+	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; codebase?: boolean; terminal?: boolean }
 	| { type: 'stop' }
 	| { type: 'pick'; model: string }
 	| { type: 'insert'; text: string }
@@ -353,6 +371,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			 */
 			searchable(): boolean;
 		},
+		/**
+		 * What the reader's own terminals have been doing, where the watcher is running. Optional
+		 * for the same reason the index is: the panel has to work in a window where nothing has
+		 * been set up, and `@terminal` simply contributes nothing there.
+		 */
+		private readonly terminals?: { forTerminal(): RanCommand[]; why(): string | undefined },
 	) {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
@@ -694,7 +718,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				await vscode.commands.executeCommand('nexusAi.browseModels');
 				return;
 			case 'chat':
-				await this.chat(message.model, message.text, message.attachments, message.named ?? [], message.codebase ?? false);
+				await this.chat(message.model, message.text, message.attachments, message.named ?? [], message.codebase ?? false, message.terminal ?? false);
 				return;
 			case 'stop':
 				this.chatAbort?.abort();
@@ -1729,7 +1753,82 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		return vscode.workspace.getConfiguration('nexusAi').get<boolean>('reasoning.show', true);
 	}
 
-	private async chat(model: string, text: string, attachments: readonly string[], named: readonly string[] = [], codebase = false): Promise<void> {
+	/**
+	 * What the active terminal has been doing, as the model will read it.
+	 *
+	 * Read at the moment the question is asked rather than when the pill was typed, which is the
+	 * same rule `placeEdit` follows about a file: what the reader means by "the terminal" is what
+	 * is in it now. It follows that a retry re-reads too, so retrying a question about a test run
+	 * asks about the run that is there now - which is nearly always what somebody retrying wants.
+	 */
+	private terminalBlock(budget: number): string | undefined {
+		const commands = this.terminals?.forTerminal() ?? [];
+		if (commands.length === 0) {
+			return undefined;
+		}
+		return describeTerminal(commands, Math.floor(budget * TERMINAL_SHARE));
+	}
+
+	/**
+	 * A question put to the panel from somewhere else in the editor.
+	 *
+	 * The two terminal commands are the only callers, and they go through here rather than through
+	 * a second path of their own so that everything the panel does with a question goes on holding:
+	 * it is drawn in the transcript, it gets a checkpoint, it can be retried, and the trail names
+	 * what was read. `attachments` is left undefined on purpose - there is no composer state to
+	 * carry, so what the editor is offering is what it offers.
+	 */
+	async ask(question: string, options: { terminal?: boolean } = {}): Promise<void> {
+		// Revealing the panel is a courtesy and asking the question is the job, so a failure to
+		// reveal must not take the question with it. `<viewId>.focus` is minted by the workbench
+		// rather than registered here, and a question that vanished because a *view* would not come
+		// forward is a bug with nothing on screen to explain it - the transcript is the extension's
+		// own, so the answer is waiting whenever the panel is next opened either way.
+		try {
+			await vscode.commands.executeCommand('nexusAi.chat.focus');
+		} catch {
+			// Left where it is. The answer lands in the transcript regardless.
+		}
+		// `chat()` opens by aborting whatever is in flight, which is right when the reader typed the
+		// next question themselves and wrong when a command fired from the palette. The composer has
+		// refused to send while an answer streams since it was written; this is the same refusal for
+		// the surface that does not go through the composer.
+		if (this.stream) {
+			void vscode.window.showInformationMessage(
+				vscode.l10n.t('Nexus AI is still answering. Wait for it to finish, or press Stop in the panel.'));
+			return;
+		}
+		await this.chat(this.model, question, undefined, [], false, options.terminal === true);
+	}
+
+	/**
+	 * "Explain what that printed" and "fix it", from the palette or the terminal's own menu.
+	 *
+	 * Which command it is about is worked out here rather than asked: `fix` is about the last one
+	 * that *failed*, because that is what the word means, and `explain` is about the last one that
+	 * finished, because somebody asking what happened is asking about what just happened. Where
+	 * there is no such command the reason is said - and it is the watcher's sentence, since "shell
+	 * integration is not active" and "nothing has run" look identical from here and only one of
+	 * them is the reader's to fix.
+	 */
+	async askAboutTerminal(intent: 'explain' | 'fix'): Promise<void> {
+		const commands = this.terminals?.forTerminal() ?? [];
+		const one = intent === 'fix' ? lastFailure(commands) : lastFinished(commands);
+		if (!one) {
+			const why = this.terminals?.why()
+				?? (intent === 'fix'
+					? vscode.l10n.t('Nothing has failed in this terminal.')
+					: vscode.l10n.t('Nothing has finished running in this terminal yet.'));
+			void vscode.window.showInformationMessage(why);
+			return;
+		}
+		// Only the sentence is taken from here. The transcript travels the ordinary way, through
+		// the same `terminal` flag `@terminal` sets, so there is one path into the prompt and not
+		// two - and the trail says "the terminal" either way.
+		await this.ask(questionAbout(one, intent), { terminal: true });
+	}
+
+	private async chat(model: string, text: string, attachments: readonly string[] | undefined, named: readonly string[] = [], codebase = false, terminal = false): Promise<void> {
 		this.chatAbort?.abort();
 		this.settleAwaiting();
 		this.stopStream();
@@ -1742,7 +1841,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// It is created here rather than optimistically in the panel so there is one author of what
 		// the conversation is: two transcripts agree until the first retry, and then disagree in a
 		// way nobody can see.
-		const question: Turn = { role: 'user', text, asked: attachments, named, codebase, id: newId() };
+		const question: Turn = { role: 'user', text, asked: attachments, named, codebase, terminal, id: newId() };
 		this.turns.push(question);
 		this.turns.push({ role: 'assistant', text: '', model, of: question.id });
 		// Opened here and never closed: a change held for review may be applied ten minutes and two
@@ -1760,7 +1859,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// Always asked, even with every chip dropped and nothing open: the question itself may name
 		// the file it is about, and that is not something the editor offered - it is something the
 		// reader wrote.
-		const context = await gatherContext(budget, attachments, text, named, codebase ? this.index : undefined);
+		const fromTerminal = terminal ? this.terminalBlock(budget) : undefined;
+		// A pill the reader placed on purpose that contributes nothing has to say so. Without this
+		// the message went out with no terminal content, nothing in the trail, and a model
+		// answering from memory about a terminal it was never shown - which is the exact failure
+		// `why()` exists to prevent, and it was being asked by only one of the three surfaces.
+		if (terminal && !fromTerminal) {
+			void vscode.window.showInformationMessage(
+				this.terminals?.why() ?? vscode.l10n.t('There is nothing in the terminal to read yet.'));
+		}
+		const context = await gatherContext(budget, attachments, text, named, codebase ? this.index : undefined, fromTerminal);
 		// In that moment the reader may have asked something else or started a new chat, and this
 		// question is no longer the question.
 		if (run !== this.run || !this.stream) {
@@ -2391,7 +2499,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.history = historyFrom(this.turns);
 		await this.refreshSession();
 		this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
-		await this.chat(answer.model ?? this.model, question.text, question.asked ?? [], question.named ?? [], question.codebase ?? false);
+		// `question.asked` and not `question.asked ?? []`, because those are opposite instructions.
+		// The gatherer reads `undefined` as "everything the editor is offering" and `[]` as "none of
+		// it", so the `??` silently stripped the open file, the selection, the enclosing function
+		// and the workspace map from every retry of a question asked through `ask()` - which is
+		// every question the two terminal commands put in the transcript.
+		await this.chat(answer.model ?? this.model, question.text, question.asked, question.named ?? [], question.codebase ?? false, question.terminal ?? false);
 	}
 
 	/**

@@ -132,6 +132,14 @@ export function judgeCommand(command: string, allowed: readonly string[] = DEFAU
 		return { verdict: 'refuse', because: 'there is no command here' };
 	}
 
+	// A line that is nothing but operators - `&&`, `|`, `;;;` - splits into no segments at all, and
+	// a `find` over an empty list is `undefined`, so every check below it passed and the verdict
+	// fell through to `run`. Nothing here would be *harmed* by a shell syntax error, but this is
+	// the list the agent runs against unattended, and "nothing to check" must never read as "safe".
+	if (segmentsOf(written).length === 0) {
+		return { verdict: 'ask', because: 'it is not a command Nexus can read' };
+	}
+
 	const forbidden = FORBIDDEN.find(one => one.test.test(written));
 	if (forbidden) {
 		return { verdict: 'refuse', because: forbidden.because };

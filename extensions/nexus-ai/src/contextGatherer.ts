@@ -311,7 +311,7 @@ async function functionName(editor: vscode.TextEditor): Promise<string | undefin
  * `wanted` is the set of parts the reader left attached. A part they dropped is not gathered at
  * all, rather than gathered and discarded, so dropping the file is also what makes the message fast.
  */
-export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[], search?: CodebaseSearch): Promise<GatheredContext | undefined> {
+export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[], search?: CodebaseSearch, terminal?: string): Promise<GatheredContext | undefined> {
 	const editor = vscode.window.activeTextEditor;
 	const asked = (id: string) => !wanted || wanted.includes(id);
 
@@ -321,6 +321,11 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 		? await mentionedParts(question ?? '', picked ?? [], Math.floor(budget * MENTION_SHARE))
 		: { parts: [], searched: 0 };
 	const named = mentioned.parts;
+
+	// What a terminal has been doing, where the reader asked for it - `@terminal` in the composer,
+	// or one of the two commands that ask about a command that failed. Built by the caller and
+	// merely placed here, so this module goes on knowing nothing about shell integration.
+	const terminalPart: ContextPart | undefined = terminal ? { title: 'terminal', body: terminal } : undefined;
 
 	// Only where the reader put @codebase in the message. Nothing here searches the workspace on its
 	// own: reading the file somebody has open is one thing, and reading every file they have is
@@ -332,7 +337,7 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// Nothing open, nothing named and nothing found: there is no context, which is different from
 	// an empty one.
 	if (!editor) {
-		const alone = [...named, ...(found?.part ? [found.part] : [])];
+		const alone = [...named, ...(terminalPart ? [terminalPart] : []), ...(found?.part ? [found.part] : [])];
 		if (alone.length === 0) {
 			return undefined;
 		}
@@ -351,6 +356,12 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	const shortName = fileName.length > 40 ? fileName.split(/[\\/]/).pop() ?? fileName : fileName;
 
 	const parts: ContextPart[] = [...named];
+	// Above the search and above everything the editor offered. Somebody who asked for the terminal
+	// is asking *about* the terminal - it is the subject of the question, not background for it -
+	// and a stack trace pushed out by the file that happens to be open answers nothing.
+	if (terminalPart) {
+		parts.push(terminalPart);
+	}
 	// After the files the question named and before everything the editor offered: a passage the
 	// reader went looking for outranks the file that happens to be open behind the panel.
 	if (found?.part) {

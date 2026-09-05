@@ -145,6 +145,31 @@ suite('Nexus AI - the model thinking out loud', () => {
 		});
 	});
 
+	// The one asymmetry in this function: 'terminal' is said in the label and then kept *out* of the
+	// items, because unlike a file its title is not something anybody would click through to. The
+	// same treatment 'codebase' gets, for the same reason, and neither is obvious from the code.
+	test('the terminal is named in the label and not listed among the items', () => {
+		const step = gatherStep({
+			included: ['src/a.ts', 'terminal'],
+			dropped: [],
+			searched: 0,
+		}, 40);
+		assert.deepStrictEqual(step, {
+			kind: 'context',
+			label: 'Read 1 file, the terminal',
+			items: ['src/a.ts'],
+			ms: 40,
+			state: 'done',
+		});
+	});
+
+	// Said once and singular whatever was read: what goes over is a transcript of one terminal, and
+	// "2 terminals" would be describing commands rather than panes.
+	test('the terminal is not counted as a file', () => {
+		assert.strictEqual(gatherStep({ included: ['terminal'], dropped: [], searched: 0 }, 5)?.label,
+			'Read the terminal');
+	});
+
 	test('nothing read is no row, rather than a row saying nothing', () => {
 		assert.strictEqual(gatherStep({ included: [], dropped: [], searched: 0 }, 4), undefined);
 		assert.deepStrictEqual(readingStep(), { kind: 'context', label: 'Reading the editor', state: 'running' });

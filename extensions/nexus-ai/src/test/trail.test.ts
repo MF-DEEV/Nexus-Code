@@ -76,7 +76,7 @@ suite('Nexus AI - the trail the extension sends is the trail the panel draws', (
 			resolved: read('extensions/nexus-ai/src/contextGatherer.ts').includes('namesToRead(question, picked)'),
 			styled: read(STYLE).includes('.mention {'),
 			kindShown: panel.includes('pill.append(kindMark(one.name, one.icon))'),
-			kindInTheList: panel.includes(`one.scope ? glyph('search', 'file-mark') : kindMark(one.name, one.icon)`),
+			kindInTheList: panel.includes(`one.scope ? glyph((SCOPES[one.scope] || SCOPES.codebase).icon, 'file-mark') : kindMark(one.name, one.icon)`),
 		}, {
 			editable: true, noTextarea: true, pillDrawn: true, pillIsOneCharacter: true,
 			pathNotTyped: true, sent: true, taken: true, replayedOnRetry: true, resolved: true, styled: true,
@@ -84,7 +84,7 @@ suite('Nexus AI - the trail the extension sends is the trail the panel draws', (
 		});
 	});
 
-	test('@codebase is drawn as a pill, sent as a flag, and replayed on a retry', () => {
+	test('a scope pill is drawn as a pill, sent as a flag, and replayed on a retry', () => {
 		const panel = read(PANEL);
 		const provider = read(PROVIDER);
 		// Every one of these is a literal that has to match its opposite number on the other side of
@@ -92,11 +92,16 @@ suite('Nexus AI - the trail the extension sends is the trail the panel draws', (
 		// pill drawn but never sent searches nothing, and a flag sent but not replayed makes a retry
 		// quietly answer without the one source the reader went out of their way to add.
 		assert.deepStrictEqual({
-			offered: panel.includes(`{ scope: 'codebase', name: 'codebase'`),
-			drawn: panel.includes(`pill.dataset.scope = 'codebase'`),
-			chosen: panel.includes('one.scope ? scopeElement() : mentionElement(one)'),
-			readsAsASentence: panel.includes(`one.kind === 'scope' ? 'the codebase' : one.text`),
-			survivesTheDraft: panel.includes('prompt.append(scopeElement())'),
+			// There are two of these now - the workspace and the terminal - and they are one table
+			// and one code path, so what is pinned is the table and the path rather than a literal
+			// per scope. A third scope added to the table needs no change anywhere else, which is
+			// the point of it.
+			offered: /const SCOPES = \{[\s\S]*?\bcodebase: \{[\s\S]*?\bterminal: \{/.test(panel)
+				&& panel.includes('.map(scope => ({ scope, name: scope, path: SCOPES[scope].detail }))'),
+			drawn: panel.includes('pill.dataset.scope = scope;'),
+			chosen: panel.includes('one.scope ? scopeElement(one.scope) : mentionElement(one)'),
+			readsAsASentence: panel.includes(`one.kind === 'scope' ? (SCOPES[one.scope] || SCOPES.codebase).reads : one.text`),
+			survivesTheDraft: panel.includes('prompt.append(scopeElement(one.scope))'),
 			// It carries no path, so nothing on the file-icon path is ever asked about it.
 			noPath: !panel.includes(`scope: 'codebase', path: one`),
 			sent: panel.includes('codebase: searching'),
