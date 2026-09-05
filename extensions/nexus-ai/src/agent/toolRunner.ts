@@ -29,6 +29,7 @@ import { sizeOf } from '../pure/edits';
 import { judgeCommand } from '../pure/commandSafety';
 import { MOST_RESULT_CHARS, ToolExecutor, ToolOutcome, trimResult } from '../pure/agentLoop';
 import { ToolCall } from '../pure/tools';
+import { citationOf, describeSearchResult, Hit, Passage, Rung, withinPath } from '../pure/index/retrieval';
 import { couldNotLook, countOf, describeProblems, nothingFound, onlyErrors, Problem } from '../pure/diagnostics';
 import { ProblemProbe, ProblemWatch } from './problemWatch';
 
@@ -40,10 +41,44 @@ export interface ToolSettings {
 	readonly commandTimeoutMs: number;
 	/** How many files a search may look through before it says it stopped early. */
 	readonly searchLimit: number;
+	/** How many passages a whole-workspace search hands back. */
+	readonly codebaseHits: number;
 	/** Whether a change is followed by the errors it caused, without the model having to ask. */
 	readonly problems: boolean;
 	/** How long the language servers get to catch up before the answer is taken as final. */
 	readonly problemsWaitMs: number;
+}
+
+/**
+ * The whole-workspace search, as much of it as this needs.
+ *
+ * Structural, not the class: `RepoIndex` reaches Ollama, the file system and the extension's own
+ * storage, and none of that belongs in a test of what a tool says. Optional at the call site too,
+ * because a window with no folder open has no index and the tool is simply not offered there.
+ */
+export interface AgentCodebaseSearch {
+	search(query: string, limit: number, signal?: AbortSignal): Promise<{ hits: readonly Hit[]; rung: Rung; literal: boolean }>;
+}
+
+/**
+ * Resolves with nothing when the run is stopped, and unhooks itself either way.
+ *
+ * Raced against work that cannot be cancelled from the outside. The listener is removed on the
+ * winning path too: an agent run is many steps, and one abandoned listener per step on a signal
+ * that lives for the whole run is a leak with a shape nobody looks for.
+ */
+function whenAborted(signal: AbortSignal): { settled: Promise<undefined>; done(): void } {
+	let done = () => { };
+	const settled = new Promise<undefined>(resolve => {
+		if (signal.aborted) {
+			resolve(undefined);
+			return;
+		}
+		const fire = () => resolve(undefined);
+		signal.addEventListener('abort', fire, { once: true });
+		done = () => signal.removeEventListener('abort', fire);
+	});
+	return { settled, done: () => done() };
 }
 
 /** What a change left behind, in the three places a change is spoken about. */
@@ -109,6 +144,15 @@ export class ToolRunner implements ToolExecutor {
 		 * and arrives here as an ordinary call, and all that is different is who runs it.
 		 */
 		private readonly elsewhere: (call: ToolCall, signal: AbortSignal) => Promise<ToolOutcome | undefined> = async () => undefined,
+		/**
+		 * The index behind `search_codebase`, where the window has one.
+		 *
+		 * Undefined is not an error state: it is a window with no folder open, or a reader who
+		 * turned indexing off. The tool is filtered out of what the model is taught in that case,
+		 * so a call can only arrive here through a stale prompt - and is answered in words rather
+		 * than thrown past.
+		 */
+		private readonly codebase?: AgentCodebaseSearch,
 		private readonly watch: ProblemWatch = new ProblemWatch(),
 	) { }
 
@@ -126,6 +170,7 @@ export class ToolRunner implements ToolExecutor {
 			case 'read_file': return await this.readFile(call);
 			case 'list_files': return await this.listFiles(call);
 			case 'search_files': return await this.search(call, signal);
+			case 'search_codebase': return await this.searchCodebase(call, signal);
 			case 'get_problems': return await this.getProblems(call, signal);
 			case 'run_command': return await this.runCommand(call, signal);
 			case 'edit_file': return await this.editFile(call, signal);
@@ -274,6 +319,159 @@ export class ToolRunner implements ToolExecutor {
 			label: `Searched for ${query} — ${hits.length} hit${hits.length === 1 ? '' : 's'}`,
 			detail: hits.join('\n'),
 		};
+	}
+
+	/**
+	 * Find code by what it does, rather than by a string somebody can already spell.
+	 *
+	 * The loop's other search is a literal and a regular expression, which answers a question that
+	 * already contains its own answer: you have to know the name before you can look for it. This is
+	 * the other half - "where are expired sessions cleaned up?" - and it is the question an agent
+	 * dropped into an unfamiliar repository actually has. Cursor tells its model outright to prefer
+	 * this one over grep, and the reason it is here is the same: without it the first step of every
+	 * task is a guess at a filename.
+	 *
+	 * Three things this does that the composer's `@codebase` does not have to.
+	 *
+	 * **Passages are read through the editor**, exactly as `read_file` reads them, so what comes back
+	 * includes the agent's own unsaved edits. That is not a nicety: this agent edits a file and then
+	 * searches again, and a passage read off disk would show it the code it has just replaced - the
+	 * same shape of failure that had `npm test` running against the old file three times over. What
+	 * it does *not* fix is the line numbers: those come from the index, which folds a change in only
+	 * after the file is saved and has settled, so a window quoted out of a file the agent has just
+	 * added thirty lines to is the right file and the wrong lines. Nothing here can do better without
+	 * re-chunking on every keystroke; `read_file` is the way to see a file as it is now.
+	 *
+	 * **A miss is a result, not an empty answer.** Every branch says which of the three misses it was
+	 * and names the tool to reach for next, because an empty body reads to a model as a fact about
+	 * the workspace, and inventing a fact is what this whole design is arranged to avoid.
+	 *
+	 * **It never asks the reader anything.** A search only reads, and a run that stopped to ask
+	 * permission to read is a run nobody can leave alone - which is the whole point of Agent.
+	 */
+	private async searchCodebase(call: ToolCall, signal: AbortSignal): Promise<ToolOutcome> {
+		const query = (call.args['query'] ?? '').trim();
+		if (query.length === 0) {
+			return { ok: false, body: 'The query was empty. Ask it in words, such as "where are expired sessions cleaned up?".', label: 'Empty search' };
+		}
+		if (!this.codebase) {
+			return {
+				ok: false,
+				body: 'There is no index for this window, so this search cannot answer. Use search_files to look for an exact name, or list_files to find your way around.',
+				label: 'Nothing indexed here',
+			};
+		}
+
+		const scope = tidyPath(call.args['path'] ?? '');
+		// Clamped here rather than trusted: a setting is a number a person may type, and 0 turns
+		// every search into a truthful-looking "nothing matched" while a negative one makes
+		// `slice(0, -1)` quietly drop the best hit.
+		const most = Math.max(1, Math.min(50, Math.floor(this.settings().codebaseHits) || 8));
+		// Over-asked and then filtered, because a scope is applied to the hits rather than passed
+		// into the retriever: a folder holding a tenth of the workspace would otherwise hand back
+		// one or two of its own passages out of the eight best overall.
+		// Raced against Stop rather than merely checked afterwards. The first call in a window with no
+		// index yet builds the lexical half before it can answer anything - about a second on a small
+		// project and tens of seconds on a large one - and a Stop pressed during that has to stop this
+		// run. The build itself carries on: it is shared, and the next question wants it.
+		const stop = whenAborted(signal);
+		const found = await Promise.race([
+			this.codebase.search(query, scope ? most * 4 : most, signal),
+			stop.settled,
+		]).finally(stop.done);
+		if (!found || signal.aborted) {
+			return { ok: false, body: 'The search was stopped.', label: 'Stopped' };
+		}
+
+		const within = withinPath(found.hits, scope);
+		const passages: Passage[] = [];
+		for (const hit of within.slice(0, most)) {
+			if (signal.aborted) {
+				return { ok: false, body: 'The search was stopped.', label: 'Stopped' };
+			}
+			const text = await this.passageText(hit.path);
+			if (text === undefined) {
+				// Deleted or unreadable since it was indexed. A hit nobody can read is not one, and
+				// quoting the index's own copy is how a snippet comes to disagree with the file.
+				continue;
+			}
+			const lines = text.split('\n');
+			const body = lines.slice(Math.max(0, hit.startLine - 1), hit.endLine).join('\n');
+			// A file that has shrunk since it was indexed leaves nothing in the window, and an empty
+			// fence under a `path:100-120` label is a passage that says the code is blank.
+			if (body.trim().length > 0) {
+				passages.push({ hit, text: body });
+			}
+		}
+
+		const body = describeSearchResult({
+			passages,
+			query,
+			rung: found.rung,
+			literal: found.literal,
+			// Two thirds of one result, so a search that finds a great deal still leaves the model
+			// room to have read something else this step. The rest is cut at a passage, never
+			// mid-line: a result trimmed by character count ends inside a function with an open
+			// fence, and what a model does with that is quote it.
+			budget: Math.floor(MOST_RESULT_CHARS * 0.66),
+			path: scope || undefined,
+		});
+		if (passages.length === 0 && within.length > 0) {
+			// Something matched and not one of it can be read now - every file gone, renamed or
+			// emptied since it was indexed. Saying "nothing in the workspace reads like that" here
+			// would be a statement about the workspace that the search did not establish.
+			return {
+				ok: true,
+				body: `${within.length} place${within.length === 1 ? '' : 's'} matched "${query}", but the files are no longer readable at those paths - they have been moved, deleted or emptied since the index was built. Rebuild the index, or use search_files to look for the text directly.`,
+				label: `What matched "${query}" is no longer there`,
+			};
+		}
+		if (passages.length === 0) {
+			// The label says which nothing this was. `body` already distinguishes them and the label
+			// used to claim the workspace holds no such code however the search ended - including the
+			// case where the index had not been built and so had not looked, which is the one claim
+			// this whole feature exists never to make.
+			const nothing = found.rung === 'none'
+				? 'The workspace is not indexed yet'
+				: `Nothing ${scope ? `under ${scope}` : 'in the workspace'} reads like "${query}"`;
+			return { ok: true, body, label: nothing };
+		}
+		return {
+			ok: true,
+			body,
+			label: `Searched the codebase for "${query}" — ${passages.length} passage${passages.length === 1 ? '' : 's'}`,
+			detail: passages.map(one => citationOf(one.hit)).join('\n'),
+		};
+	}
+
+	/**
+	 * The text of a file a hit names, from whichever root it is in, as it is in the editor now.
+	 *
+	 * Not `edits.textOfPath`, and this is the one place that difference matters. That joins the path
+	 * onto the **first** workspace folder, while the index stores a path relative to whichever root
+	 * the file came from and carries no root with it. In a two-root window a hit from the second one
+	 * therefore resolves to a path that does not exist - the passage silently vanishes - or, where
+	 * both roots hold a `src/index.ts`, to a *different file*, whose text would then be quoted under
+	 * the other one's `path:line`. The composer's `@codebase` never had this because it resolves with
+	 * `findFiles`; reading through the editor is what introduced it, so it is paid for here.
+	 *
+	 * Found with `findFiles` and then **opened**, so the text is still the buffer's and still carries
+	 * whatever the agent has written and not yet saved. One root is the ordinary case and needs no
+	 * round trip at all.
+	 */
+	private async passageText(path: string): Promise<string | undefined> {
+		if ((vscode.workspace.workspaceFolders?.length ?? 0) <= 1) {
+			return await this.edits.textOfPath(path);
+		}
+		const [uri] = await vscode.workspace.findFiles(path, undefined, 1);
+		if (!uri) {
+			return undefined;
+		}
+		try {
+			return (await vscode.workspace.openTextDocument(uri)).getText();
+		} catch {
+			return undefined;
+		}
 	}
 
 	private async textOfUri(uri: vscode.Uri): Promise<string | undefined> {

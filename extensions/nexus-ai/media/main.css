@@ -512,9 +512,17 @@ rail on the leading edge is the same device the Blueprint uses to mark a node's 
 /* The only hue this product's themes have, spent on the only thing that needs one. */
 .block-error {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: baseline;
 	gap: var(--s-2);
 	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+/* A refusal that names the way out draws it, and always on a line of its own: the message is a
+   paragraph, and beside it at the 170px floor the button would be two characters wide. */
+.error-actions {
+	flex-basis: 100%;
+	margin-top: var(--s-2);
 }
 
 .block-error .glyph {
@@ -1033,6 +1041,27 @@ path on itself so nobody has to read a path in their own question. */
 	width: 11px;
 	height: 11px;
 	align-self: center;
+	opacity: 0.75;
+}
+
+/* The workspace itself, standing in a sentence where a file would. Told apart from a file pill by
+its mark and by a dotted edge - it stands for something with no path, and a solid border alongside
+the file pills would read as one more file. Colour is not the cue: the default themes here are
+monochrome, so the difference has to survive with no hue at all. */
+.mention-scope {
+	border-style: dashed;
+}
+
+.mention-scope .mention-name {
+	font-style: italic;
+}
+
+/* The same mark in the list the pill is chosen from, sized like the file icons beside it. */
+.file-mark {
+	flex: 0 0 auto;
+	align-self: center;
+	width: 1.1em;
+	height: 1.1em;
 	opacity: 0.75;
 }
 

@@ -8,7 +8,7 @@
 // Agent mode is taught one protocol - a tag per parameter - and the reason MCP stayed out of it
 // was that handing a model two protocols in one prompt makes it write one inside the other. So
 // this is not a second protocol beside the first: an MCP tool becomes a `ToolSpec` like any of the
-// six built-in ones, and everything downstream - the prompt, the parser, the cut, the trail - goes
+// seven built-in ones, and everything downstream - the prompt, the parser, the cut, the trail - goes
 // on knowing about exactly one shape. That is also how Cline does it, and it is the only version
 // of this that a 7b model gets right.
 //
@@ -17,7 +17,7 @@
 // with a schema error the model then has to guess its way out of. So the schema is read on the way
 // in and each value is turned into what the tool said it takes.
 
-import { ToolSpec, ToolParam, TOOLS } from './tools';
+import { namesOf, ToolSpec, ToolParam, TOOLS } from './tools';
 import { ToolDefinition } from './toolWire';
 
 /** The most tools from servers that are written into the prompt as tags. */
@@ -111,13 +111,19 @@ export function specFromMcp(tool: ToolDefinition): ToolSpec {
  * The tools of the connected servers, as tools the agent may be taught.
  *
  * Capped, and the cap is said out loud by the caller rather than being a silent truncation - the
- * rule `toolBudget.ts` is built on. A name that collides with one of the seven built-in tools is
- * dropped rather than shadowing it: `read_file` must keep meaning the editor's own, or the agent's
- * whole file-reading path silently starts going through somebody's server. Qualified names make
- * that all but impossible, and "all but" is not a thing to leave to a server's choice of id.
+ * rule `toolBudget.ts` is built on. A name that collides with a built-in tool is dropped rather
+ * than shadowing it: `read_file` must keep meaning the editor's own, or the agent's whole
+ * file-reading path silently starts going through somebody's server. Qualified names make that all
+ * but impossible, and "all but" is not a thing to leave to a server's choice of id.
+ *
+ * **Every name a built-in answers to**, not only its own: `search_codebase` also answers to
+ * `codebase_search`, which is the name the other editors gave this and therefore the one that
+ * arrives out of a model's weights. Guarding the real name alone would leave the alias free for a
+ * server to take, and a shadowed alias is worse than a shadowed name - the model reaches for it
+ * *because* it was trained to, and nothing on screen says the search it got was somebody else's.
  */
 export function agentToolsFromMcp(tools: readonly ToolDefinition[], most = MOST_AGENT_TOOLS): ToolSpec[] {
-	const builtIn = new Set(TOOLS.map(one => one.name.toLowerCase()));
+	const builtIn = new Set(TOOLS.flatMap(namesOf).map(one => one.toLowerCase()));
 	const taken = tools.filter(one => !builtIn.has(one.name.toLowerCase())).slice(0, most);
 
 	// How many of them would answer to each short name. A model taught `files__get_file_info`

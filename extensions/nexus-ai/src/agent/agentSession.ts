@@ -294,6 +294,9 @@ function runningLabel(name: string): string {
 		case 'read_file': return 'Reading a file';
 		case 'list_files': return 'Listing a folder';
 		case 'search_files': return 'Searching';
+		// On screen the longest of any of them: a first call builds the lexical index before it can
+		// answer. Left to the default it showed the bare identifier for those seconds.
+		case 'search_codebase': return 'Searching the codebase';
 		case 'get_problems': return 'Checking for problems';
 		case 'run_command': return 'Running a command';
 		case 'edit_file': return 'Changing a file';

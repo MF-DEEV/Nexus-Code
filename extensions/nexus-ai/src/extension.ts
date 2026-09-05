@@ -24,6 +24,9 @@ import { mapFileIntoNodes } from './mapFileCommand';
 import { ModelCatalog } from './modelCatalog';
 import { ModelInstaller } from './modelInstaller';
 import { ModelLibrary } from './modelLibrary';
+import { IndexStatus } from './indexStatus';
+import { RepoIndex } from './repoIndex';
+import { searchCodebase } from './searchCommand';
 import { ModelRouter } from './providers/modelRouter';
 import { OllamaProvider } from './providers/ollamaProvider';
 
@@ -55,7 +58,12 @@ export function activate(context: vscode.ExtensionContext): void {
 	const checkpoints = new CheckpointStore(context);
 	void checkpoints.load().then(() => checkpoints.prune());
 
-	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints, tools);
+	// The whole-workspace search. Constructed idle: nothing is read, nothing is embedded and nothing
+	// is written until somebody puts @codebase in a message, the agent calls for it, or it is asked
+	// for from the palette.
+	const index = new RepoIndex(context, provider);
+
+	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints, tools, index);
 	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode);
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
@@ -71,6 +79,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const inlineModels = new InlineModelChooser(provider);
 	const completions = new NexusInlineCompletionProvider(provider, inlineModels, completionContext);
 	const inlineStatus = new InlineStatus(completions, provider, installer);
+	const indexStatus = new IndexStatus(index, installer);
 
 	// What was connected last time, put back. Not awaited: activation must not wait on a keychain,
 	// and `onChanged` redraws whatever is on screen once it has.
@@ -81,6 +90,10 @@ export function activate(context: vscode.ExtensionContext): void {
 	}
 
 	context.subscriptions.push(
+		index,
+		...indexStatus.register(),
+		vscode.commands.registerCommand('nexusAi.searchCodebase', () => searchCodebase(index)),
+		vscode.commands.registerCommand('nexusAi.index.rebuild', () => index.rebuild()),
 		mcp,
 		mcpWindow,
 		// The chip in the composer says how many tools there are, so it follows the servers.

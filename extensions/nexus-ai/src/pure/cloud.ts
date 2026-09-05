@@ -371,6 +371,38 @@ export function isAgentItself(name: string): boolean {
 	return split ? serviceOf(split.service)?.kind === 'cli' : false;
 }
 
+/** The command line that would put this model's own agent in a terminal, and what to call it. */
+export interface CliHandoff {
+	readonly command: string;
+	/** The service's name, for the button and the terminal's tab. */
+	readonly title: string;
+}
+
+/**
+ * What to offer somebody who asked a signed-in CLI to drive Agent mode.
+ *
+ * `isAgentItself` says no to that, and it is right to: the vendor's tool has its own tools, its own
+ * permissions and its own idea of the workspace, so a run through this panel would leave the panel
+ * unable to say what changed - no checkpoint, no card, no undo. But *no* on its own sends somebody
+ * to look for the thing they were already entitled to, which is that agent, running here, in this
+ * folder. So the refusal carries the way there rather than only the reason.
+ *
+ * The model is named on the command line where it can be, so the choice made in the picker is the
+ * choice the terminal runs. `spawnable` decides that, and it is the same guard the provider already
+ * spends on the same words for the same reason: this is a shell line, and a metacharacter in an
+ * argument is not a bad argument, it is a second command. Anything it refuses runs bare, which is
+ * the tool's own default and never the wrong tool.
+ */
+export function cliHandoff(name: string): CliHandoff | undefined {
+	const split = splitModel(name);
+	const service = split ? serviceOf(split.service) : undefined;
+	if (!service || service.kind !== 'cli' || !service.command) {
+		return undefined;
+	}
+	const model = split && spawnable(split.model) ? ` --model ${split.model}` : '';
+	return { command: `${service.command}${model}`, title: service.title };
+}
+
 export function serviceOf(id: string): CloudService | undefined {
 	return CLOUD_SERVICES.find(one => one.id === id);
 }

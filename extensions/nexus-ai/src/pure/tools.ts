@@ -28,7 +28,7 @@
 // call to a tool that was then called `search`. The model asked to change a file and the loop went
 // and searched for the old lines instead. Nesting is handled below as well, but two things that
 // cannot collide cannot collide in a way nobody thought of either.
-export type BuiltInToolName = 'read_file' | 'list_files' | 'search_files' | 'get_problems' | 'run_command' | 'edit_file' | 'write_file';
+export type BuiltInToolName = 'read_file' | 'list_files' | 'search_files' | 'search_codebase' | 'get_problems' | 'run_command' | 'edit_file' | 'write_file';
 
 /**
  * A tool the agent may call, built in or reached through MCP.
@@ -104,6 +104,28 @@ export const TOOLS: readonly ToolSpec[] = [
 			{ name: 'regex', required: false, note: 'true to read the query as a regular expression' },
 		],
 		example: '<search_files>\n<query>createCheckout</query>\n<glob>src/**/*.ts</glob>\n</search_files>',
+	},
+	{
+		name: 'search_codebase',
+		// The one line that decides whether it is ever reached. A model that has `search_files` will
+		// use `search_files` for everything unless it is told, in the same breath, what the other one
+		// is *for* - so the summary is a contrast rather than a description, and it names the shape of
+		// question this answers, which is the one nobody can grep for.
+		summary: 'Find code by what it does, in your own words, when you cannot guess the identifier to grep for. Ask it "where is X handled?" and it answers with passages from anywhere in the workspace. Use search_files instead when you know the exact name.',
+		params: [
+			{ name: 'query', required: true, note: 'the question in plain words, as you would ask a colleague' },
+			{ name: 'path', required: false, note: 'narrow it to one folder, such as src/payments' },
+		],
+		// Deliberately a *sentence*, not an identifier. The example is the strongest instruction in
+		// the whole spec - measured on the file listing, the model copies what it is shown - and one
+		// showing `<query>createCheckout</query>` would teach that this is a second grep.
+		example: '<search_codebase>\n<query>where are expired sessions cleaned up?</query>\n</search_codebase>',
+		// What a model trained on the other editors writes. `codebase_search` is the name Cursor,
+		// Roo Code and Kilo Code all give this, so it is the name that arrives out of the weights;
+		// `verb_noun` is the house rule and stays the real one. The alias costs nothing and is the
+		// same fix the MCP path already needed, where a model taught `files__get_file_info` wrote
+		// `<get_file_info>` and the run ended having done nothing.
+		aliases: ['codebase_search'],
 	},
 	{
 		name: 'get_problems',
@@ -550,11 +572,48 @@ export function toolProtocol(available: readonly ToolSpec[] = TOOLS, tellsAboutP
 		}
 		lines.push('', spec.example, '');
 	}
+	// Advice built from the same list the tools were, and for the same reason a tool cannot be added
+	// without the model being told about it: this section used to be a fixed string, and it went
+	// stale the moment the catalogue grew.
+	//
+	// **Measured against `qwen2.5-coder:7b`, six questions phrased as effects** ("where are expired
+	// sessions cleaned up?"), counting what the model did. Every bullet here was about *changing*
+	// code - find the file before you change it, edit only what you have read, run the tests after -
+	// and a question that asks *where* something is had no bullet at all. So the model answered it
+	// from memory: **4 of 6 made no tool call whatever**, and what they produced was confident and
+	// wrong about this repository ("the project does not stop a reply from being applied to a file
+	// outside the workspace", which `safety.ts` is entirely about doing). One invented a path out of
+	// the worked example. The preamble already says not to answer from memory; it says it about code
+	// *you have not read*, which a model that believes it knows the answer does not think applies.
+	//
+	// The other half was the line that used to read `search_files or list_files, then read_file`.
+	// That was true while those were the only two; the day a third search arrived it became an
+	// instruction not to use it.
+	const offers = (name: BuiltInToolName) => available.some(one => one.name === name);
 	lines.push(
 		'How to work:',
 		'- The examples above show the shape of a call. Nothing in them is a real path or a real name',
 		'  in this project - never search for or open something because you saw it in an example.',
-		'- Find the file before you change it: search_files or list_files, then read_file.',
+		'- A question about this project is answered out of this project. Even when you are sure you',
+		'  know how a thing is usually done, you do not know how it is done *here* until you have',
+		'  looked: search, read what you find, and say which file it was. Answering from memory is how',
+		'  a confident description of code that does not exist gets written.',
+	);
+	if (offers('search_codebase')) {
+		// The order is the instruction. Cursor tells its model outright to prefer the semantic search
+		// over grep, and the reason is not preference: a literal search needs a name you can already
+		// spell, which is exactly what somebody asking where something lives does not have.
+		lines.push(
+			'- There are two searches and the question decides which: search_codebase when you can only',
+			'  say what the code *does* - "where are expired sessions cleaned up?" - and search_files when',
+			'  you already know the exact name. Reach for search_codebase first whenever you are not sure',
+			'  of the name: a literal search for a name you guessed at finds nothing, and finding nothing',
+			'  looks exactly like the code not being there. Then read_file what it points at.',
+		);
+	} else {
+		lines.push('- Find the file before you change it: search_files or list_files, then read_file.');
+	}
+	lines.push(
 		'- edit_file may only quote lines you have actually read. A search that is not in the file is refused.',
 		// Conditional, because it is a promise about what will happen. Said while
 		// `nexusAi.agent.problems` is off, it is a promise the harness does not keep: the model is

@@ -138,6 +138,19 @@ export interface CompletionOptions {
 	readonly onToolCall?: (call: ToolCall) => void;
 }
 
+export interface EmbedOptions {
+	/**
+	 * How much text the model will read. Sent on every call because Ollama pins some embedders far
+	 * below what they were trained for - its `nomic-embed-text` is capped at 2048 tokens against
+	 * the model's own 8192 - and a passage over the cap is an error rather than a short answer.
+	 */
+	readonly contextWindow?: number;
+	/** Cut an over-long passage rather than refusing it. There is nothing useful to do with a refusal. */
+	readonly truncate?: boolean;
+	readonly timeoutMs?: number;
+	readonly keepAlive?: string;
+}
+
 export interface ModelProvider {
 	readonly id: string;
 	readonly displayName: string;
@@ -175,6 +188,23 @@ export interface ModelProvider {
 
 	/** Whether that model can fill a hole - measured against the backend, never guessed from the name. */
 	canInfill?(model: string): Promise<boolean>;
+
+	/**
+	 * Turns pieces of text into vectors, in the order they were given.
+	 *
+	 * Optional for the same reason `infill` is, and refused rather than approximated by anything
+	 * that cannot do it. The whole array goes in one request because a backend that takes a batch
+	 * is enormously faster at a batch than at the same texts one at a time, and because the index
+	 * this feeds has tens of thousands of them to get through.
+	 *
+	 * The vectors come back as they came from the model, which is not necessarily unit length: the
+	 * caller normalises. Trusting a documented promise about that is how a similarity search ends
+	 * up ranking by vector magnitude.
+	 */
+	embed?(model: string, texts: readonly string[], signal: AbortSignal, options?: EmbedOptions): Promise<Float32Array[]>;
+
+	/** Whether that model produces vectors - asked of the backend, in the same way as `canInfill`. */
+	canEmbed?(model: string): Promise<boolean>;
 
 	/**
 	 * Whether that model can be handed tools.

@@ -6,8 +6,8 @@
 // Nexus Code — Ollama implementation of ModelProvider.
 // This is the ONLY file that knows about Ollama's HTTP API and its base URL.
 
-import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
-import { canInfillFromShow, contextLimitFromShow, IOllamaShowResponse, toolsFromShow } from '../pure/fimFamilies';
+import { ChatMessage, CompletionOptions, CompletionStats, EmbedOptions, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
+import { canEmbedFromShow, canInfillFromShow, contextLimitFromShow, IOllamaShowResponse, toolsFromShow } from '../pure/fimFamilies';
 import { ollamaCall, toOllamaMessages, toOllamaTools } from '../pure/toolWire';
 
 interface IOllamaTagsResponse {
@@ -256,6 +256,58 @@ export class OllamaProvider implements ModelProvider {
 	 */
 	async canInfill(model: string): Promise<boolean> {
 		return canInfillFromShow(await this.show(model));
+	}
+
+	/**
+	 * Vectors for a batch of passages, in the order they were given.
+	 *
+	 * `/api/embed` takes an array and answers with an array, which is the whole reason to use it
+	 * over the older singular endpoint: the index behind this has tens of thousands of passages to
+	 * get through and a request each would be dominated by round trips.
+	 *
+	 * `truncate` is on because the alternative is worse. Ollama pins some embedders well below what
+	 * they were trained for - its `nomic-embed-text` runs at 2048 tokens against the model's own
+	 * 8192 - and without this an over-long passage fails the whole batch with "input length exceeds
+	 * the context length" rather than being cut. Chunks arrive far below either number anyway; this
+	 * is for the one that does not.
+	 *
+	 * The row count is checked against what was asked for. A short answer would otherwise shift
+	 * every vector after it by one, which is an index that is confidently and permanently wrong
+	 * about which passage is which, with nothing on screen to say so.
+	 */
+	async embed(model: string, texts: readonly string[], signal: AbortSignal, options?: EmbedOptions): Promise<Float32Array[]> {
+		if (texts.length === 0) {
+			return [];
+		}
+		const response = await this.fetchImpl(`${this.baseUrl}/api/embed`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				model,
+				input: [...texts],
+				truncate: options?.truncate ?? true,
+				keep_alive: options?.keepAlive,
+				options: options?.contextWindow ? { num_ctx: options.contextWindow } : undefined,
+			}),
+			signal,
+		});
+		if (!response.ok) {
+			throw new Error(await describeFailure('/api/embed', response));
+		}
+		const body = await response.json() as { embeddings?: number[][]; error?: string };
+		if (body.error) {
+			throw new Error(body.error);
+		}
+		const embeddings = body.embeddings ?? [];
+		if (embeddings.length !== texts.length) {
+			throw new Error(`Asked ${model} for ${texts.length} vectors and got ${embeddings.length}.`);
+		}
+		return embeddings.map(one => Float32Array.from(one));
+	}
+
+	/** Whether the model produces vectors, asked of the server rather than guessed from the name. */
+	async canEmbed(model: string): Promise<boolean> {
+		return canEmbedFromShow(await this.show(model));
 	}
 
 	async contextLimit(model: string): Promise<number | undefined> {
