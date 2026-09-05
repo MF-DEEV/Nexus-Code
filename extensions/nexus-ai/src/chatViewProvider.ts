@@ -1833,7 +1833,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					return { stats, cancelled: false };
 				}
 
-				const calls = this.callsIn(pending, before, offered);
+				const { calls, prompted } = this.callsIn(pending, before, offered);
 				if (calls.length === 0 || !this.mcpTools || !offered.offer) {
 					return { stats, cancelled: false };
 				}
@@ -1846,7 +1846,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 						mode: this.mode,
 						offer: offered.offer,
 						settings: offered.settings,
-						prompted: !offered.native,
+						prompted,
 						contextTokens,
 					}, one => this.askTool(answerIndex, one), cancellation.token);
 					if (run !== this.run) {
@@ -1887,31 +1887,39 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
-	 * The calls this round asked for.
+	 * The calls this round asked for, and whether they were read out of the model's prose.
 	 *
 	 * The wire is believed first. The scan over the text runs only where it produced nothing, which
 	 * covers both a model that has no tools field and the well-reported Ollama failure where a model
 	 * that does have one writes the call into its prose instead. An accepted block is then cut back
 	 * out of the reply, so the panel does not print the call and then draw a card for it as well.
+	 *
+	 * `prompted` belongs to the *call* and not to the model, which is the whole reason it is
+	 * returned from here rather than worked out from `offered.native` by the caller. A model that
+	 * reports a tools field and writes the call into its prose anyway is not a rare shape - it is
+	 * what `qwen2.5-coder:7b` did on the first question asked of it here - and read off the model,
+	 * such a call is marked as having come off the wire. It could then be run under an agreement the
+	 * reader gave to a real one, and grant one of its own. What was parsed out of prose is not what
+	 * the reader agreed to, whatever the model says it can do.
 	 */
-	private callsIn(pending: readonly ToolCall[], before: number, offered: Offered): ToolCall[] {
+	private callsIn(pending: readonly ToolCall[], before: number, offered: Offered): { calls: ToolCall[]; prompted: boolean } {
 		if (pending.length > 0) {
-			return [...pending];
+			return { calls: [...pending], prompted: false };
 		}
 		if (!offered.offer || !offered.settings.promptedFallback || !this.stream) {
-			return [];
+			return { calls: [], prompted: false };
 		}
 		const said = this.stream.raw.slice(before);
 		const rescued = rescueToolCalls(splitReasoning(said, true).answer, offered.offer.selection.offered);
 		if (rescued.calls.length === 0) {
-			return [];
+			return { calls: [], prompted: false };
 		}
 		this.stream.raw = `${this.stream.raw.slice(0, before)}${rescued.cleaned}`;
 		// At once, rather than at the end of the turn. The blocks were already drawn, and a reader
 		// left looking at the raw call object while the card asks about it is being shown the
 		// machinery twice.
 		this.flush();
-		return [...rescued.calls];
+		return { calls: [...rescued.calls], prompted: true };
 	}
 
 	/** How much the model can hold, which decides how much of a tool's answer it may be shown. */

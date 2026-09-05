@@ -27,6 +27,7 @@ function matches(source: string, pattern: RegExp): string[] {
 const BRIDGE = 'src/vs/workbench/contrib/nexus/browser/mcpBridge.ts';
 const CLIENT = 'extensions/nexus-ai/src/mcpBridge.ts';
 const STATE = 'extensions/nexus-ai/src/pure/mcpState.ts';
+const PROVIDER = 'extensions/nexus-ai/src/chatViewProvider.ts';
 
 suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 
@@ -176,5 +177,40 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 
 		assert.deepStrictEqual(hints.length, 4);
 		assert.deepStrictEqual(hints.filter(one => !new RegExp(`\\n\\t\\t${one}\\?:`).test(protocol)), []);
+	});
+});
+
+suite('Nexus AI - a call read out of prose is never a call off the wire', () => {
+
+	// The rule this holds is written down in `toolPolicy.ts`: a prompted call is asked about every
+	// time, however many times the reader has allowed that tool, because what was parsed out of
+	// prose is not what the reader agreed to. `judgeTool` honours it; the question is what the
+	// caller tells it.
+	//
+	// Said as `!offered.native` - a fact about the *model* - the rule is wrong exactly where it
+	// matters. `qwen2.5-coder:7b` reports a tools field and writes the call into its prose anyway,
+	// which is the first thing it did when this was driven against a live server: the call is
+	// rescued from the text and then marked as having arrived on the wire. It could be run under an
+	// agreement given to a real call, and grant one of its own.
+	//
+	// So `prompted` comes from `callsIn`, which is the one place that knows which of the two
+	// happened, and nothing here may go back to reading it off the model.
+	test('whether a call was prompted is decided by where it came from, not by the model', () => {
+		const source = read(PROVIDER);
+		const found = source.slice(source.indexOf('private callsIn('), source.indexOf('private contextTokensOf('));
+
+		assert.deepStrictEqual({
+			// The wire path and the rescue path each say which they are.
+			wireIsNotPrompted: /return \{ calls: \[\.\.\.pending\], prompted: false \}/.test(found),
+			rescuedIsPrompted: /return \{ calls: \[\.\.\.rescued\.calls\], prompted: true \}/.test(found),
+			// And the runtime is told that, rather than a fact about the model.
+			runFromTheCall: source.includes('\n\t\t\t\t\t\tprompted,\n'),
+			neverFromTheModel: !source.includes('prompted: !offered.native'),
+		}, {
+			wireIsNotPrompted: true,
+			rescuedIsPrompted: true,
+			runFromTheCall: true,
+			neverFromTheModel: true,
+		});
 	});
 });
