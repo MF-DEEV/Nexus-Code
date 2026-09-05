@@ -335,9 +335,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		private readonly mcpTools?: ToolRuntime,
 		/**
 		 * The workspace search, where there is one. Optional so the panel works in a window with no
-		 * folder open, and reached only when the reader put `@codebase` in the message.
+		 * folder open, and reached two ways: the reader putting `@codebase` in a message, and the
+		 * agent calling `search_codebase`. Nothing else touches it, and nothing touches it at all
+		 * until one of those two happens.
 		 */
-		private readonly index?: CodebaseSearch & { hold(): vscode.Disposable },
+		private readonly index?: CodebaseSearch & {
+			hold(): vscode.Disposable;
+			/**
+			 * Whether a search asked of it could answer at all - which is not the same as whether an
+			 * index exists. See `RepoIndex.searchable`.
+			 */
+			searchable(): boolean;
+		},
 	) {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
@@ -361,6 +370,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					allowedCommands: settings.get<string[]>('agent.allowedCommands', [...DEFAULT_ALLOWED]),
 					commandTimeoutMs: settings.get<number>('agent.commandTimeoutMs', 180000),
 					searchLimit: settings.get<number>('agent.searchLimit', 4000),
+					// The same setting the composer's `@codebase` spends, because it is the same
+					// search answering the same kind of question. A second knob would be a second
+					// thing to get wrong, and no reason has turned up to set them apart.
+					codebaseHits: settings.get<number>('index.hits', 8),
 				};
 			},
 			(command, because) => this.askAbout(command, because),
@@ -369,10 +382,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// one of those writes belongs to the question that started it, which is what makes the
 			// whole run reviewable and undoable as one thing.
 			() => this.turns[this.turns.length - 1]?.of,
-			// Anything the six built-in tools do not answer to, which is a tool from a connected
+			// Anything the seven built-in tools do not answer to, which is a tool from a connected
 			// server. Held on the run rather than looked up again here: `offer` is what decided
 			// which tools the prompt named, and a call has to be judged against that same offer.
 			(call, signal) => this.runMcpFromAgent(call, signal),
+			// The whole-workspace search behind `search_codebase`. Passed as the object rather than
+			// read through a getter because it never changes for the life of the panel, and absent
+			// in a window with no folder open - where the tool is not taught either.
+			index,
 		);
 		this.agent = new AgentSession(provider, this.tools);
 	}
@@ -1769,7 +1786,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		// Agent mode is taught one protocol, and a server's tools are taught in it rather than
 		// beside it: a model handed two protocols in one prompt writes one inside the other. So the
-		// six built-in tools and the connected ones become one list, and the prompt that teaches it,
+		// seven built-in tools and the connected ones become one list, and the prompt that teaches it,
 		// the parser that reads it back and the runner that answers it are all given that same list.
 		const agentTools = working ? this.agentTools(offered) : TOOLS;
 		this.offeredForAgent = working ? offered : undefined;
@@ -2091,7 +2108,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
-	 * The tools this agent run may call: the six built-in ones, and the connected servers' too.
+	 * The tools this agent run may call: the built-in ones this window can honour, and the
+	 * connected servers' too.
 	 *
 	 * Capped at `MOST_AGENT_TOOLS` and never silently - the tools that did not fit are named in the
 	 * prompt, which is the rule `toolBudget.ts` is built on. There is no `find_tools` here on
@@ -2100,13 +2118,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 */
 	private agentTools(offered: Offered): readonly ToolSpec[] {
 		const connected = offered.offer?.all ?? [];
+		const own = this.builtInTools();
 		if (connected.length === 0) {
-			return TOOLS;
+			return own;
 		}
 		const fitted = agentToolsFromMcp(connected);
 		const left = connected.length - fitted.length;
 		if (left === 0) {
-			return [...TOOLS, ...fitted];
+			return [...own, ...fitted];
 		}
 		// Named, never dropped in silence. That is the rule `toolBudget.ts` is built on, and saying
 		// it in a comment while slicing the list is exactly the behaviour this product exists to not
@@ -2114,7 +2133,26 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// from - there is nowhere else for a sentence to live.
 		const last = fitted[fitted.length - 1];
 		const said = `${last.summary} (Your servers offer ${left} more ${left === 1 ? 'tool' : 'tools'} than the ones listed here; say so if you need one and it can be turned on in the MCP window.)`;
-		return [...TOOLS, ...fitted.slice(0, -1), { ...last, summary: said }];
+		return [...own, ...fitted.slice(0, -1), { ...last, summary: said }];
+	}
+
+	/**
+	 * The built-in tools this window can actually honour.
+	 *
+	 * Everything but `search_codebase` is unconditional. That one is dropped where there is no index
+	 * to search - no folder open, nowhere to keep one, or the reader has turned indexing off - and
+	 * dropped rather than left in to answer "not available", because the two are not the same cost.
+	 * A tool that is taught and then refuses has spent a step, and on a small model a wasted step is
+	 * not neutral: it has the refusal in its history and reaches for the tool again. The parser
+	 * reads calls back against this same list, so a tool that is not taught cannot be called either.
+	 *
+	 * It asks `searchable()` rather than `state().available`, and the difference is a bug this had:
+	 * `available` says an index *could* exist here and stays true with indexing switched off, which
+	 * is how the status bar says so. Asked that question instead, the third of those three cases -
+	 * the reader who turned it off - was taught the tool anyway.
+	 */
+	private builtInTools(): readonly ToolSpec[] {
+		return this.index?.searchable() ? TOOLS : TOOLS.filter(one => one.name !== 'search_codebase');
 	}
 
 	/**

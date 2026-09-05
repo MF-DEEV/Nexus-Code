@@ -17,6 +17,7 @@
     "test-nexus-extensions": "mocha --ui tdd --timeout 10000 --reporter spec \"extensions/nexus-ai/out/**/*.test.js\" \"extensions/nexus-blueprint/out/**/*.test.js\" \"extensions/nexus-graph/out/**/*.test.js\"",
     "test-nexus-extensions-ci": "node --input-type=commonjs -e \"require('fs').rmSync('.build/nexus-ext-tests.json',{force:true})\" && mocha --ui tdd --timeout 10000 --reporter json --reporter-option output=.build/nexus-ext-tests.json \"extensions/nexus-ai/out/**/*.test.js\" \"extensions/nexus-blueprint/out/**/*.test.js\" \"extensions/nexus-graph/out/**/*.test.js\" && node build/nexus/assert-extension-tests-ran.ts",
     "eval-retrieval": "node extensions/nexus-ai/out/eval/retrieval.eval.js",
+    "eval-agent-search": "node extensions/nexus-ai/out/eval/agentSearch.eval.js",
     "test-extension": "vscode-test",
     "test-build-scripts": "cd build && npm run test",
     "check-cyclic-dependencies": "node build/lib/checkCyclicDependencies.ts out",

@@ -126,6 +126,109 @@ export function describeRung(rung: Rung, indexed: number, total: number): string
 	return rung === 'hybrid' ? `words and meaning${progress}` : `words only${progress}`;
 }
 
+/**
+ * The same passages, written for a model that asked for them rather than for a prompt they were
+ * attached to.
+ *
+ * A separate function rather than a flag on `describePassages`, because the two are read by
+ * something in a different position. Attached context arrives unasked and only has to be labelled.
+ * A tool result is an *answer to a question the model chose to ask*, and the thing that decides
+ * whether the next step is any good is what it is told when the answer is thin - so every path that
+ * found less than it hoped says what to do instead, by name.
+ *
+ * That is the rule the rest of the tools already run on: a tool never returns nothing, because an
+ * empty body reads to a model as a fact ("there is no such code") and inventing a fact is the whole
+ * failure this design is arranged around. Here the fact would be wrong twice over - the index may
+ * simply not have reached that file yet.
+ */
+export function describeSearchResult(input: {
+	readonly passages: readonly Passage[];
+	readonly query: string;
+	readonly rung: Rung;
+	readonly literal: boolean;
+	readonly budget: number;
+	/** Set where the query was narrowed to a folder, so a miss can blame the folder. */
+	readonly path?: string;
+}): string {
+	const where = input.path ? ` under ${input.path}` : '';
+	if (input.passages.length === 0) {
+		// Three different misses, and telling them apart is the whole value of this branch. An index
+		// that has not been built cannot answer *yet*; one that has been built and found nothing is
+		// evidence; and a folder that was named may simply be the wrong folder.
+		if (input.rung === 'none') {
+			return `The workspace is not indexed yet, so this search cannot answer. Use search_files to look for an exact name, or list_files to find your way around.`;
+		}
+		const scope = input.path ? `Nothing under ${input.path}` : 'Nothing in the workspace';
+		const widen = input.path ? ' Try again without a path, or with a different one.' : '';
+		return `${scope} reads like "${input.query}".${widen} If you know the exact name of a function or a variable, search_files will find it where this cannot.`;
+	}
+
+	// Said before the passages rather than after them. A model reads a long result from the top and
+	// acts on the first thing that looks like an answer; a caveat under twelve passages is a caveat
+	// nothing acts on.
+	const heading = input.literal
+		? `Passages${where} that read like "${input.query}", most relevant first. Cite anything you use as path:line, and read the whole file with read_file before you change it.`
+		: `No passage matched the words of "${input.query}" literally; these are the nearest by meaning${where}. Say so if none of them answers the question, and try search_files with an exact name.`;
+
+	const lexicalOnly = input.rung === 'lexical'
+		? '\nThis workspace is still only indexed by its words, so a question phrased entirely in prose finds less than it will later. An exact name would work better right now.'
+		: '';
+
+	// The sentence that says it stopped is counted from the start, because it is printed on the path
+	// where there was no room - so leaving it out of the budget is how a result asked to fit in N
+	// characters comes back longer than N.
+	const stopped = '… stopped here to stay within one result; ask again with a narrower query or a path if none of the above answers it.';
+	const blocks: string[] = [heading + lexicalOnly];
+	let dropped = false;
+	let used = blocks[0].length + stopped.length + 2;
+	for (const passage of input.passages) {
+		const label = passage.hit.symbol && passage.hit.symbol !== passage.hit.path.split('/').pop()
+			? `${citationOf(passage.hit)}  ${passage.hit.symbol}`
+			: citationOf(passage.hit);
+		const block = `${label}\n\`\`\`${languageOf(passage.hit.path)}\n${passage.text}\n\`\`\``;
+		if (used + block.length + 2 > input.budget) {
+			// Cut at a passage rather than mid-line: a result trimmed by character count ends inside
+			// a function with an unclosed fence, and what a model does with that is quote it.
+			//
+			// And skipped rather than stopped at. One merged hit can span far more than a chunk, so
+			// the *first* passage can be the one that does not fit - and breaking there returned a
+			// heading, an apology and no code at all, while passages two through eight would have
+			// fitted. `describePassages` has always used `continue` here for the same reason.
+			dropped = true;
+			continue;
+		}
+		blocks.push(block);
+		used += block.length + 2;
+	}
+	if (dropped) {
+		blocks.push(stopped);
+	}
+	return blocks.join('\n\n');
+}
+
+/**
+ * The hits that lie under a folder the caller named.
+ *
+ * A folder, not a prefix. `src/auth` must not take in `src/authority.ts`, and a `startsWith` on the
+ * bare string does exactly that - which would answer a narrowed search with passages from a file
+ * the reader deliberately excluded, and say nothing about it. The folder itself counts as being
+ * under itself so that naming a file rather than a folder still works.
+ */
+export function withinPath(hits: readonly Hit[], scope: string): Hit[] {
+	// `.` and `/` both name the workspace root, and `list_files` prints it as `.` - so a model has
+	// been shown that spelling by a sibling tool. Read as a folder name they match nothing, and the
+	// search then reports that the whole workspace holds no such code.
+	const named = scope.replace(/^[./]+/, '').replace(/\/+$/, '');
+	if (!named) {
+		return [...hits];
+	}
+	// A model writes `/src/auth` as readily as `src/auth` - it is how a path looks in every other
+	// tool it has seen - and a leading slash matched nothing and answered "nothing under /src/auth",
+	// which reads as the folder being empty rather than the query being mangled.
+	const folder = named;
+	return hits.filter(one => one.path === folder || one.path.startsWith(folder + '/'));
+}
+
 /** A chunk as it is remembered once its text has been dropped. */
 export function hitOf(path: string, chunk: Chunk): Hit {
 	return { path, symbol: chunk.symbol, startLine: chunk.startLine, endLine: chunk.endLine };

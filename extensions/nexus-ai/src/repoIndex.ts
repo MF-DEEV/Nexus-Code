@@ -102,6 +102,19 @@ export class RepoIndex implements vscode.Disposable {
 	private loading: Promise<void> | undefined;
 	private building: Promise<void> | undefined;
 	private cancellation: vscode.CancellationTokenSource | undefined;
+	/**
+	 * Resolved once the half of a build that needs no model has finished.
+	 *
+	 * The reason there is a second promise here rather than one: a build is two builds. Reading and
+	 * chunking the workspace takes about a second and answers questions from that moment; embedding
+	 * every chunk took 409 seconds when it was measured on this repository, and takes an hour on a
+	 * large one. Anybody asking a question waits for the first and must never wait for the second -
+	 * so `ensure` waits on this, and the vectors fill in behind whoever asked.
+	 *
+	 * Starts resolved, because a window whose index is already loaded is a window with nothing to
+	 * wait for.
+	 */
+	private wordsReady: Promise<void> = Promise.resolve();
 	private holds = 0;
 	private pending = new Set<string>();
 	private settle: NodeJS.Timeout | undefined;
@@ -133,6 +146,20 @@ export class RepoIndex implements vscode.Disposable {
 			one.dispose();
 		}
 		this.changed.dispose();
+	}
+
+	/**
+	 * Whether a search asked of this index could answer at all.
+	 *
+	 * Deliberately not `state().available`, and the difference is the whole of a bug. `available`
+	 * means *there is somewhere to keep an index and something to put in it*, and the status bar
+	 * depends on it staying true while indexing is switched off - that is how it says so. Whether a
+	 * search can answer is a different question, and it includes the setting: with `index.enabled`
+	 * off, `ensure` returns at once, every search comes back `none`, and a tool offered on the
+	 * strength of `available` is a tool that spends a step to refuse.
+	 */
+	searchable(): boolean {
+		return this.enabled();
 	}
 
 	state(): IndexState {
@@ -168,7 +195,17 @@ export class RepoIndex implements vscode.Disposable {
 		};
 	}
 
-	/** Builds if there is nothing usable yet, and waits only for the half that needs no model. */
+	/**
+	 * Builds if there is nothing usable yet, and waits only for the half that needs no model.
+	 *
+	 * The build is deliberately **not** awaited. It used to be, and the comment above it already
+	 * said this - which is how the gap survived: with no embedding model on the machine `embedAll`
+	 * returns at once and the two are indistinguishable, and with one installed the first question
+	 * asked of a cold index blocked until every chunk had a vector. Their own measurement of that
+	 * wait is 409 seconds. The agent's `search_codebase` made it worse than slow: the panel holds
+	 * the model for the length of a run, `embedAll` waits on that hold, and the tool call waited on
+	 * the embedder - a run that never finished, on a step that only wanted the words.
+	 */
 	async ensure(): Promise<void> {
 		if (!this.enabled()) {
 			return;
@@ -176,8 +213,9 @@ export class RepoIndex implements vscode.Disposable {
 		this.loading ??= this.load();
 		await this.loading;
 		if (this.chunks.length === 0 && !this.building) {
-			await this.build();
+			void this.build();
 		}
+		await this.wordsReady;
 	}
 
 	/** Throws the index away and builds it again from nothing. */
@@ -324,12 +362,20 @@ export class RepoIndex implements vscode.Disposable {
 		const cancellation = new vscode.CancellationTokenSource();
 		this.cancellation = cancellation;
 		const token = cancellation.token;
+		// Assigned before the first `await`, so a caller that starts a build and then waits on this
+		// cannot slip between the two and wait on the *previous* build's promise instead.
+		let wordsDone = () => { };
+		this.wordsReady = new Promise<void>(resolve => { wordsDone = resolve; });
 		this.announce();
 
 		try {
 			if (this.chunks.length === 0) {
 				await this.collect(token);
 			}
+			// Settled here whatever happened next, including a cancellation and including a failure:
+			// a question waiting on the words has to be released even when there turn out to be
+			// none, or the panel hangs on the one path where it can say least about why.
+			wordsDone();
 			if (token.isCancellationRequested) {
 				return;
 			}
@@ -338,6 +384,7 @@ export class RepoIndex implements vscode.Disposable {
 			this.note = error instanceof Error ? error.message : String(error);
 			this.announce();
 		} finally {
+			wordsDone();
 			cancellation.dispose();
 			if (this.cancellation === cancellation) {
 				this.cancellation = undefined;
