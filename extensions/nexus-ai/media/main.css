@@ -512,9 +512,17 @@ rail on the leading edge is the same device the Blueprint uses to mark a node's 
 /* The only hue this product's themes have, spent on the only thing that needs one. */
 .block-error {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: baseline;
 	gap: var(--s-2);
 	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+/* A refusal that names the way out draws it, and always on a line of its own: the message is a
+   paragraph, and beside it at the 170px floor the button would be two characters wide. */
+.error-actions {
+	flex-basis: 100%;
+	margin-top: var(--s-2);
 }
 
 .block-error .glyph {

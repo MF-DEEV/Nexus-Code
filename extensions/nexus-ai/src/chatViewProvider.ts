@@ -49,7 +49,7 @@ import { DEFAULT_ALLOWED, prefixOf } from './pure/commandSafety';
 import { whyNoTools } from './pure/toolPolicy';
 import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure/tools';
 import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
-import { isAgentItself } from './pure/cloud';
+import { CliHandoff, cliHandoff, isAgentItself } from './pure/cloud';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
 const CHOSEN_MODEL = 'nexusAi.model';
@@ -224,6 +224,7 @@ type FromPanel =
 	| { type: 'undoDiff'; index: number }
 	| { type: 'restoreCheckpoint'; index: number }
 	| { type: 'openSessionWindow' }
+	| { type: 'openCli' }
 	| { type: 'clear' };
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
@@ -231,6 +232,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	static readonly viewType = 'nexusAi.chat';
 
 	private view: vscode.WebviewView | undefined;
+	/**
+	 * The terminal line that would open the model's own agent on this folder, where the model that
+	 * was just refused Agent mode has one. Set with the refusal and read when its button is pressed.
+	 */
+	private handoff: CliHandoff | undefined;
 	private chatAbort: AbortController | undefined;
 	private history: ChatMessage[] = [];
 	private readonly disposables: vscode.Disposable[] = [];
@@ -750,6 +756,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'undoPreview':
 				this.post({ type: 'undoPreview', index: message.index, preview: await this.undoPreview(message.index) });
+				return;
+			case 'openCli':
+				this.openCliTerminal();
 				return;
 			case 'openSessionWindow':
 				await this.openSessionWindow();
@@ -1826,7 +1835,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// Said here rather than left to the model, because what comes back otherwise is the
 				// vendor's own agent politely explaining that it does not recognise this conversation -
 				// which reads as a bug in the panel.
-				failure = vscode.l10n.t('{0} answers through a coding agent of its own, which has its own tools and its own idea of what it is working on, so it cannot drive Agent mode. Use it in Chat, Edit, Auto or Plan, or pick a model that answers directly — anything local, or a service connected with an API key.', model);
+				//
+				// And it carries the way out rather than only the reason. What this reader wanted is
+				// an agent working on this folder, and they are already paying for one; it just
+				// cannot be driven from in here without the panel losing track of what it changed.
+				// The button opens it where it does work, in a terminal on this workspace.
+				this.handoff = cliHandoff(model);
+				failure = this.handoff
+					? vscode.l10n.t('{0} is a coding agent in its own right, with its own tools and its own permissions, so Agent mode cannot drive it — a run through here would change files the panel could not then put back. It answers Chat, Edit, Auto and Plan perfectly well, and for agent work it can be opened on this folder directly:', model)
+					: vscode.l10n.t('{0} answers through a coding agent of its own, which has its own tools and its own idea of what it is working on, so it cannot drive Agent mode. Use it in Chat, Edit, Auto or Plan, or pick a model that answers directly — anything local, or a service connected with an API key.', model);
 			} else if (working) {
 				// The loop writes the whole visible answer each time rather than appending a token,
 				// because what is visible is the prose with the tool calls taken out - and a call is
@@ -1928,7 +1945,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			answer.error = failure;
 			answer.stopped = cancelled;
 		}
-		this.post({ type: 'done', text: reply, stats, error: failure, cancelled });
+		// Only ever alongside the refusal that set it, and cleared with it: a button offering to open
+		// Claude Code under an answer that came back fine is a button about nothing.
+		this.post({ type: 'done', text: reply, stats, error: failure, cancelled, handoff: failure ? this.handoff?.title : undefined });
 		await this.settleEdits(this.turns.length - 1);
 		// Always, not only where the answer proposed edits: an agent writes through its tools and
 		// proposes nothing, so a row drawn only from settled edit blocks would leave the run that
@@ -2116,6 +2135,32 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * purpose: the agent already searches and reads by itself, and a second way to look things up
 	 * is a second thing for a 7b model to get wrong.
 	 */
+	/**
+	 * Opens the vendor's own agent in a terminal on this workspace.
+	 *
+	 * A real terminal and not the `Nexus Agent` pseudoterminal the runner mirrors into: that one
+	 * shows what a spawned command printed and takes no input, and this is a thing the reader is
+	 * about to talk to. It is shown and left at the prompt rather than run and forgotten - `sendText`
+	 * with the newline, because a command a person has to press Enter on is a command half of them
+	 * will think did not work.
+	 *
+	 * Nothing here pretends the panel is watching: what happens in that terminal is between the
+	 * reader and that tool, which is the whole reason this is a terminal and not a mode.
+	 */
+	private openCliTerminal(): void {
+		const handoff = this.handoff;
+		if (!handoff) {
+			return;
+		}
+		const terminal = vscode.window.createTerminal({
+			name: handoff.title,
+			cwd: vscode.workspace.workspaceFolders?.[0]?.uri,
+			iconPath: new vscode.ThemeIcon('terminal'),
+		});
+		terminal.show();
+		terminal.sendText(handoff.command);
+	}
+
 	private agentTools(offered: Offered): readonly ToolSpec[] {
 		const connected = offered.offer?.all ?? [];
 		const own = this.builtInTools();

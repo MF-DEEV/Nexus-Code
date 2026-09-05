@@ -904,12 +904,28 @@
 		return note;
 	}
 
-	function errorLine(text) {
+	function errorLine(text, handoff) {
 		// Whatever did arrive stays: an answer cut short is still most of an answer, and throwing it
 		// away to show a message is the thing every chat panel gets wrong.
 		const line = document.createElement('div');
 		line.className = 'block-paragraph block-error';
 		line.append(glyph('close'), document.createTextNode(text));
+		// A refusal that names the way out draws it. `handoff` is the service's own name, decided
+		// extension-side like everything else here - the panel is told there is somewhere to go and
+		// what to call it, and never how to get there.
+		if (handoff) {
+			const open = document.createElement('button');
+			open.type = 'button';
+			open.className = 'filled';
+			open.textContent = `Open ${handoff} in a terminal here`;
+			open.addEventListener('click', () => vscode.postMessage({ type: 'openCli' }));
+			// A row of its own. The message is a paragraph, and at the 170px floor a button beside
+			// it is a button two characters wide.
+			const actions = document.createElement('div');
+			actions.className = 'error-actions';
+			actions.appendChild(open);
+			line.appendChild(actions);
+		}
 		return line;
 	}
 
@@ -2465,7 +2481,7 @@
 					entry.done = true;
 					live.body.querySelector('.thinking')?.remove();
 					if (message.error) {
-						live.body.appendChild(errorLine(message.error));
+						live.body.appendChild(errorLine(message.error, message.handoff));
 					} else if (!entry.text) {
 						live.body.appendChild(quietLine(message.cancelled ? 'Stopped before it said anything.' : 'The model returned nothing.'));
 					}

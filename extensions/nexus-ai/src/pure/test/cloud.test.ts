@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { baseUrlFor, checkCredential, CLOUD_SERVICES, isAgentItself, mergeModels, qualify, serviceOf, spawnable, splitModel } from '../cloud';
+import { baseUrlFor, checkCredential, cliHandoff, CLOUD_SERVICES, isAgentItself, mergeModels, qualify, serviceOf, spawnable, splitModel } from '../cloud';
 import { faceOf, MAKERS } from '../models';
 
 function service(id: string) {
@@ -227,5 +227,57 @@ suite('Nexus AI - the services a question can be sent to', () => {
 			isAgentItself('qwen2.5-coder:7b'),
 			isAgentItself('hf.co/user/repo:tag'),
 		], [true, true, true, false, false, false, false]);
+	});
+});
+
+suite('Nexus AI - the way out of a refusal', () => {
+
+	// Agent mode says no to a signed-in CLI, and is right to: that tool has its own tools, its own
+	// permissions and its own idea of the workspace, so a run through the panel would change files
+	// the panel could not then put back. But `no` on its own sends somebody to look for the thing
+	// they were already paying for. The refusal carries the way there.
+	test('a signed-in CLI is offered on this folder, with the model that was picked', () => {
+		assert.deepStrictEqual({
+			claude: cliHandoff('claude-cli/opus'),
+			codex: cliHandoff('codex-cli/gpt-5.5'),
+			gemini: cliHandoff('gemini-cli/gemini-3-pro'),
+		}, {
+			claude: { command: 'claude --model opus', title: 'Claude Code' },
+			codex: { command: 'codex --model gpt-5.5', title: 'Codex' },
+			gemini: { command: 'gemini --model gemini-3-pro', title: 'Gemini CLI' },
+		});
+	});
+
+	// Only the tools that *are* an agent. Everything else either drives Agent mode perfectly well or
+	// has no terminal to be opened in, and a button offering to open one would be a button that lies.
+	test('nothing else is offered a terminal', () => {
+		assert.deepStrictEqual([
+			cliHandoff('anthropic/claude-opus-5'),
+			cliHandoff('openai/gpt-5.5'),
+			cliHandoff('qwen2.5-coder:7b'),
+			cliHandoff('hf.co/user/repo:tag'),
+			cliHandoff(''),
+		], [undefined, undefined, undefined, undefined, undefined]);
+	});
+
+	// This becomes a line in a shell, so a metacharacter in the model id is not a bad argument, it
+	// is a second command. The same guard the provider spends on the same words, and anything it
+	// refuses runs bare - the tool's own default, which is never the wrong tool.
+	test('a model id that cannot be spelled in a shell line is left off it, not escaped', () => {
+		assert.deepStrictEqual({
+			// The bracket form Claude Code really uses is on the list and survives.
+			bracketed: cliHandoff('claude-cli/opus[1m]')?.command,
+			semicolon: cliHandoff('claude-cli/opus; rm -rf /')?.command,
+			backtick: cliHandoff('claude-cli/o`whoami`')?.command,
+			dollar: cliHandoff('claude-cli/o$(id)')?.command,
+			// Still the tool, still openable - only the model is given up.
+			stillOffered: cliHandoff('claude-cli/opus; rm -rf /')?.title,
+		}, {
+			bracketed: 'claude --model opus[1m]',
+			semicolon: 'claude',
+			backtick: 'claude',
+			dollar: 'claude',
+			stillOffered: 'Claude Code',
+		});
 	});
 });
