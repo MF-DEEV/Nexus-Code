@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { baseUrlFor, checkCredential, CLOUD_SERVICES, mergeModels, qualify, serviceOf, spawnable, splitModel } from '../cloud';
+import { baseUrlFor, checkCredential, CLOUD_SERVICES, isAgentItself, mergeModels, qualify, serviceOf, spawnable, splitModel } from '../cloud';
 import { faceOf, MAKERS } from '../models';
 
 function service(id: string) {
@@ -213,5 +213,19 @@ suite('Nexus AI - the services a question can be sent to', () => {
 			blank: 'https://api.anthropic.com',
 			absent: 'https://api.anthropic.com',
 		});
+	});
+
+	// Measured: asked to fix a failing test in Agent mode, Claude Code read the tool protocol as a
+	// persona somebody had pasted at it and asked what was really wanted. It is an agent already.
+	test('a vendor CLI is an agent of its own, and a key service and a local model are not', () => {
+		assert.deepStrictEqual([
+			isAgentItself('claude-cli/sonnet'),
+			isAgentItself('codex-cli/gpt-5.4'),
+			isAgentItself('gemini-cli/pro'),
+			isAgentItself('anthropic/claude-opus-5'),
+			isAgentItself('openai/gpt-5.4'),
+			isAgentItself('qwen2.5-coder:7b'),
+			isAgentItself('hf.co/user/repo:tag'),
+		], [true, true, true, false, false, false, false]);
 	});
 });

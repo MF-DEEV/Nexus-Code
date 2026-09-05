@@ -50,7 +50,7 @@ const TOOL_CALL_TAG = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
  * real tool name and real arguments - because a template that says `the tool name here` comes back
  * copied verbatim, which this product has already paid for once in the edit prompt.
  */
-export function toolProtocol(tools: readonly ToolDefinition[]): string {
+export function mcpToolProtocol(tools: readonly ToolDefinition[]): string {
 	const example = tools[0];
 	const shown = tools.slice(0, 40);
 	return [

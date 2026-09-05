@@ -99,7 +99,10 @@ export class ToolRuntime {
 			selection: { mode: 'all', offered: [], deferred: [], tokens: 0, budget: settings.tokenBudget, note: '' },
 			all: [], instructions: '', revoked: [],
 		};
-		if (!settings.enabled || mode === 'plan') {
+		// Plan writes nothing and calls nothing. Agent drives its own loop with its own tools, taught
+		// as tags: a model handed both protocols in one prompt writes one inside the other, so the
+		// two are kept apart and the MCP window says so rather than offering tools that never arrive.
+		if (!settings.enabled || mode === 'plan' || mode === 'agent') {
 			return empty;
 		}
 		const state = this.bridge.state;

@@ -353,6 +353,24 @@ export function spawnable(word: string): boolean {
 	return /^[\w.:@,+=/\\[\]-]*$/.test(word);
 }
 
+/**
+ * Whether this model is answered by a vendor's own CLI - which is to say, by something that is
+ * already an agent.
+ *
+ * It matters in exactly one place, and only because it was measured there. Agent mode works by
+ * asking a model to write a tool call and handing back the result. Claude Code, Codex and Gemini
+ * CLI do not answer that way: each is a coding agent with its own tools, its own working directory
+ * and its own idea of what it is doing. Asked through this panel in Agent mode, Claude Code read
+ * the tool protocol as a persona somebody had pasted at it, said so, and asked what was actually
+ * wanted - which is the right answer to the question it was really being asked, and no use at all
+ * to somebody who wanted their tests fixed. A subscription answers Chat, Edit, Auto and Plan
+ * perfectly well; Agent is the one mode it cannot be the model for.
+ */
+export function isAgentItself(name: string): boolean {
+	const split = splitModel(name);
+	return split ? serviceOf(split.service)?.kind === 'cli' : false;
+}
+
 export function serviceOf(id: string): CloudService | undefined {
 	return CLOUD_SERVICES.find(one => one.id === id);
 }

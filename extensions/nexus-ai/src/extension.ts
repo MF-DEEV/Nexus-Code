@@ -6,6 +6,8 @@
 // Nexus Code - Nexus AI extension entry point.
 
 import * as vscode from 'vscode';
+import { SNAPSHOT_SCHEME } from './changesReview';
+import { CheckpointStore } from './checkpointStore';
 import { ChatViewProvider } from './chatViewProvider';
 import { McpBridge } from './mcpBridge';
 import { showMcpServers } from './mcpServers';
@@ -48,7 +50,12 @@ export function activate(context: vscode.ExtensionContext): void {
 	const tools = new ToolRuntime(mcp, context.workspaceState);
 	void mcp.refreshState();
 
-	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), tools);
+	// A copy of every file taken just before the assistant first writes to it, so a whole answer can
+	// be reviewed and put back. Read once here; everything after that is answered from memory.
+	const checkpoints = new CheckpointStore(context);
+	void checkpoints.load().then(() => checkpoints.prune());
+
+	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints, tools);
 	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode);
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
@@ -80,6 +87,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		mcp.onDidChange(() => chatView.refreshTools()),
 		installer,
 		connections,
+		{ dispose: () => chatView.disposeAgent() },
 		completions,
 		...completionContext.register(),
 		...inlineStatus.register(),
@@ -96,7 +104,28 @@ export function activate(context: vscode.ExtensionContext): void {
 		...library.register(),
 		// How the editor says a change was accepted or rejected in the file, so the card in the
 		// panel stops offering something that has already been decided.
-		vscode.commands.registerCommand('nexusAi.inlineEditSettled', (uri: string, applied: boolean) => inline.settledInEditor(uri, applied)),
+		vscode.commands.registerCommand('nexusAi.inlineEditSettled', (id: string, applied: boolean) => inline.settledInEditor(id, applied)),
+		checkpoints,
+		// The copy of a file as it was, served read-only so the diff editor offers Revert Block on
+		// the side that is the real file.
+		vscode.workspace.registerTextDocumentContentProvider(SNAPSHOT_SCHEME, chatView.review),
+		// A file that has moved is still the file the checkpoint is about. Without this, every
+		// rename turns into a file held back on the next undo, for a reason that is not true.
+		vscode.workspace.onDidRenameFiles(event => {
+			for (const one of event.files) {
+				const was = relativeTo(one.oldUri);
+				const now = relativeTo(one.newUri);
+				if (was && now) {
+					checkpoints.renamed(was, now);
+				}
+			}
+		}),
+		...chatView.session.register(),
+		vscode.commands.registerCommand('nexusAi.changes.review', () => chatView.reviewEverything()),
+		vscode.commands.registerCommand('nexusAi.changes.acceptAll', () => chatView.acceptEverything()),
+		vscode.commands.registerCommand('nexusAi.changes.rejectAll', () => chatView.rejectEverything()),
+		vscode.commands.registerCommand('nexusAi.changes.undoAll', () => chatView.undoEverything()),
+		vscode.commands.registerCommand('nexusAi.changes.session', () => chatView.openSessionWindow()),
 		// Deliberately not retainContextWhenHidden: the panel is rebuilt from the extension's own
 		// transcript when it comes back, which costs no memory while it is away and, unlike a
 		// retained view, does not lose an answer that arrived while it was hidden.
@@ -109,6 +138,21 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nexusAi.mapFileIntoNodes', () => mapFileIntoNodes(provider, () => resolveModel(provider))),
 		vscode.commands.registerCommand('nexusAi.changeFunction', (target?: ChangeTarget) => changeFunction(provider, () => resolveModel(provider), target)),
 	);
+}
+
+/**
+ * A file as the checkpoints name it: workspace-relative, forward slashes, or nothing outside one.
+ *
+ * Compared without case, because on Windows the same file arrives written both ways - the workspace
+ * folder normalises its drive letter to lower case and a URI handed over elsewhere need not.
+ */
+function relativeTo(uri: vscode.Uri): string | undefined {
+	const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+	if (!root || uri.scheme !== root.scheme) {
+		return undefined;
+	}
+	const base = (root.path.endsWith('/') ? root.path : `${root.path}/`);
+	return uri.path.toLowerCase().startsWith(base.toLowerCase()) ? uri.path.slice(base.length) : undefined;
 }
 
 /**

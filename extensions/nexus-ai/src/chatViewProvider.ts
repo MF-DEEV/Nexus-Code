@@ -20,18 +20,30 @@ import { findMentionable, gatherContext, previewContext } from './contextGathere
 import { FileIcons } from './fileIcons';
 import { forget, remember, Remembered, titleOf } from './pure/history';
 import { EditService, EditState } from './editService';
+import { CheckpointStore } from './checkpointStore';
+import { ChangesReview } from './changesReview';
+import { RestoreService, RestoreReport } from './restoreService';
+import { ChangesState, PendingChanges, SessionChanges, TurnChanges, UndoFile, UndoPreview, baseName, countLabel, describeChanges, describePending, describeSession, describeUndo, parentOf } from './pure/changes';
+import { CurrentFile, OMISSIONS, TurnSummary, planRestore, stillChanged, summarise } from './pure/checkpoints';
+import { SessionState, SessionTurn, SessionWindow } from './sessionWindow';
 import { InlineReview } from './inlineReview';
 import { ModelInstaller } from './modelInstaller';
-import { EditBlock } from './pure/edits';
+import { EditBlock, sizeOf } from './pure/edits';
 import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
 import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps, toolStep } from './pure/reasoning';
-import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor } from './pure/modes';
+import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider, ToolCall } from './providers/modelProvider';
 import { historyFrom, ToolTurn } from './pure/toolTurns';
-import { rescueToolCalls, toolProtocol } from './pure/toolProtocol';
+import { mcpToolProtocol, rescueToolCalls } from './pure/toolProtocol';
 import { Decision, Offer, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
+import { AgentSession, AgentStep } from './agent/agentSession';
+import { Approval, ToolRunner } from './agent/toolRunner';
+import { CommandRunner, shellName } from './agent/commandRunner';
+import { DEFAULT_ALLOWED, prefixOf } from './pure/commandSafety';
+import { toolProtocol } from './pure/tools';
+import { isAgentItself } from './pure/cloud';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
 const CHOSEN_MODEL = 'nexusAi.model';
@@ -96,6 +108,20 @@ interface Turn {
 	model?: string;
 	stats?: CompletionStats;
 	error?: string;
+	/**
+	 * What a checkpoint is filed under. An index is not an identity here: a retry slices the array,
+	 * a remembered conversation is cut to its last forty turns, and a reload rebuilds it from disk -
+	 * so a checkpoint named by position would, after any of those, name a different question.
+	 */
+	id?: string;
+	/** For an answer: the id of the question it answers, so both halves name the same checkpoint. */
+	of?: string;
+	/** Set once the files this answer changed have been put back. The transcript is kept either way. */
+	reverted?: boolean;
+	/** What this answer did to the workspace, in the words the row draws. */
+	changes?: TurnChanges;
+	/** For a question: whether there is a way back to before it was asked. */
+	checkpoint?: { restorable: boolean; because?: string };
 }
 
 /** The changes an answer proposed, each with the index of the block it was written in. */
@@ -148,6 +174,13 @@ type FromPanel =
 	| { type: 'discardEdit'; index: number; block: number }
 	| { type: 'toolDecision'; call: string; decision: Decision }
 	| { type: 'mcp' }
+	| { type: 'acceptAll' }
+	| { type: 'rejectAll' }
+	| { type: 'openPending'; path: string }
+	| { type: 'undoPreview'; index: number }
+	| { type: 'undoDiff'; index: number }
+	| { type: 'restoreCheckpoint'; index: number }
+	| { type: 'openSessionWindow' }
 	| { type: 'clear' };
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
@@ -166,6 +199,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		thought: string;
 		blocks: readonly Block[];
 		context?: Step;
+		/** What the agent has done this turn. Empty in every mode but Agent. */
+		tools: readonly AgentStep[];
 		askedAt: number;
 		timer?: NodeJS.Timeout;
 	} | undefined;
@@ -192,14 +227,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * model may write to these files is a decision about this project.
 	 */
 	private mode: ModeId = DEFAULT_MODE;
-	private readonly edits = new EditService();
+	private readonly edits: EditService;
 	/**
 	 * Proposals shown in the file itself. It reports back here when one is applied or discarded
 	 * from the editor, so the card in the panel says the same thing as the lens in the file.
 	 */
-	readonly inlineReview = new InlineReview((message, block, applied) => this.markEdit(message, block, applied
-		? { state: 'applied', because: '' }
-		: { state: 'discarded', because: '' }));
+	readonly inlineReview: InlineReview;
+	/** Putting a whole turn back, which is the one thing a card cannot do. */
+	private readonly restores: RestoreService;
+	/** Showing what a turn did, in the editor's own multi-file diff. */
+	readonly review: ChangesReview;
+	/** The whole conversation, listed in a window over the workbench. */
+	readonly session: SessionWindow;
 	/**
 	 * The last list from the backend, kept for one thing: how much each model can hold at once.
 	 * Ollama defaults to 4096 tokens whatever the model is capable of, and silently throws away
@@ -215,16 +254,55 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * would be a feature that sometimes does not work.
 	 */
 	private readonly awaiting = new Map<string, (decision: Decision) => void>();
+	/**
+	 * What Agent mode runs commands with, and the loop that drives it. Both are built once and kept:
+	 * the runner owns the terminal everything it runs is mirrored into, and a fresh one per question
+	 * would leave a trail of dead terminal tabs behind every conversation.
+	 */
+	private readonly commands = new CommandRunner(() => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
+	private readonly tools: ToolRunner;
+	private readonly agent: AgentSession;
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
 		private readonly provider: ModelProvider,
 		private readonly installer: ModelInstaller,
 		private readonly popular: () => readonly { model: string; family: string; size?: string }[],
-		private readonly tools?: ToolRuntime,
+		private readonly checkpoints: CheckpointStore,
+		private readonly mcpTools?: ToolRuntime,
 	) {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
+		// Before the tool runner, which writes through the same EditService and so has to be handed
+		// the one that keeps copies.
+		this.edits = new EditService(checkpoints);
+		this.inlineReview = new InlineReview((message, block, applied) => this.markEdit(message, block, applied
+			? { state: 'applied', because: '' }
+			: { state: 'discarded', because: '' }), checkpoints);
+		this.restores = new RestoreService(checkpoints, this.edits, this.inlineReview);
+		this.review = new ChangesReview(checkpoints);
+		this.session = new SessionWindow(this);
+		this.tools = new ToolRunner(
+			this.edits,
+			this.commands,
+			// Read at the moment a tool runs rather than held: letting a command through by
+			// remembering its prefix has to take effect on the next command, not the next window.
+			() => {
+				const settings = vscode.workspace.getConfiguration('nexusAi');
+				return {
+					allowedCommands: settings.get<string[]>('agent.allowedCommands', [...DEFAULT_ALLOWED]),
+					commandTimeoutMs: settings.get<number>('agent.commandTimeoutMs', 180000),
+					searchLimit: settings.get<number>('agent.searchLimit', 4000),
+				};
+			},
+			(command, because) => this.askAbout(command, because),
+			command => this.allowFrom(command),
+			// The answer being written now. An agent works for minutes and writes many times; every
+			// one of those writes belongs to the question that started it, which is what makes the
+			// whole run reviewable and undoable as one thing.
+			() => this.turns[this.turns.length - 1]?.of,
+		);
+		this.agent = new AgentSession(provider, this.tools);
 	}
 
 	/** What the panel may do with an answer, for anything that has to say the same thing. */
@@ -277,6 +355,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 	}
 
+	/**
+	 * The terminal the agent mirrors what it runs into, and the emitters behind it. Deliberately
+	 * not torn down in `dispose()`: that runs every time the sidebar is hidden, and a log of what
+	 * the agent did to your files is not something to close because somebody collapsed a panel.
+	 * It goes when the extension does.
+	 */
+	disposeAgent(): void {
+		this.commands.dispose();
+	}
+
 	async refreshModels(): Promise<void> {
 		await this.sendStatusAndModels();
 	}
@@ -287,8 +375,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.chatAbort?.abort();
 		this.run++;
 		this.remember();
+		void this.checkpoints.flush();
 		this.history = [];
 		this.turns = [];
+		this.live = { files: [], added: 0, removed: 0 };
 		this.conversation = newId();
 		this.stopStream();
 		this.nameView();
@@ -368,17 +458,31 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.remember();
 		this.conversation = found.id;
 		this.turns = found.turns.map(turn => ({ ...turn }));
+		// A conversation saved before turns had ids has no checkpoints either, so an id costs
+		// nothing here and lets everything downstream assume there is one.
+		this.turns.forEach((turn, at) => {
+			if (turn.role === 'user') {
+				turn.id ??= newId();
+			} else {
+				turn.of ??= this.turns[at - 1]?.id;
+			}
+		});
 		// Through `historyFrom`, not by mapping: a conversation reopened in the middle of a tool call
 		// holds an assistant turn that declared one and never got its answer, and replaying that as
-		// it stands is a flat 400 from Anthropic and a silent hole everywhere else.
+		// it stands is a flat 400 from Anthropic and a silent hole everywhere else. An assistant turn
+		// that only made calls has no text of its own, so it is kept by its calls.
 		this.history = historyFrom(this.turns.filter(turn => turn.role === 'user' || turn.text.length > 0 || (turn.calls?.length ?? 0) > 0));
 		this.nameView();
-		this.post({ type: 'restore', turns: this.drawable(), working: false });
+		void this.refreshChanges().then(() => {
+			this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
+		});
 		this.sendHistory();
 	}
 
 	private forget(id: string): void {
 		void this.context.workspaceState.update(CONVERSATIONS, forget(this.conversations(), id));
+		// The copies go with it. A conversation nobody can read is not one anybody can go back in.
+		this.checkpoints.drop(id);
 		if (id === this.conversation) {
 			this.newChat();
 		}
@@ -439,9 +543,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					this.stream.blocks = [];
 				}
 				this.nameView();
+				// The world moved while the panel was hidden. Whether an answer can still be put
+				// back is the one thing that must never be served from what was true last time.
+				await this.refreshChanges();
 				this.post({
 					type: 'restore',
 					turns: this.drawable(),
+					pending: this.pending() ?? null,
 					working: !!this.stream,
 					pulling: this.pulling,
 					mode: this.mode,
@@ -512,6 +620,31 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			case 'mcp':
 				await vscode.commands.executeCommand('nexusAi.mcpServers');
 				return;
+			case 'undoDiff': {
+				const asked = this.turns[message.index];
+				if (asked?.role === 'user' && asked.id) {
+					await this.showReview(asked.id);
+				}
+				return;
+			}
+			case 'restoreCheckpoint':
+				await this.restoreCheckpoint(message.index);
+				return;
+			case 'acceptAll':
+				await this.answerAll(true);
+				return;
+			case 'rejectAll':
+				await this.answerAll(false);
+				return;
+			case 'openPending':
+				await this.openPending(message.path);
+				return;
+			case 'undoPreview':
+				this.post({ type: 'undoPreview', index: message.index, preview: await this.undoPreview(message.index) });
+				return;
+			case 'openSessionWindow':
+				await this.openSessionWindow();
+				return;
 			case 'history':
 				this.sendHistory();
 				return;
@@ -561,7 +694,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				continue;
 			}
 			if (mode.applies && weighed.verdict === 'apply') {
-				const outcome = await this.edits.apply(one.edit);
+				const outcome = await this.edits.apply(one.edit, turn.of);
 				settled[one.at] = { state: outcome.state, because: outcome.because, loose: outcome.loose };
 				continue;
 			}
@@ -571,7 +704,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// says what that looks like between the lines already there. Only the card's word is
 			// changed if that fails: an edit nobody can see in place is still an edit.
 			const uri = this.edits.uriOf(one.edit.path);
-			const inFile = uri ? await this.inlineReview.show(uri, one.edit, index, one.at) : false;
+			const inFile = uri ? await this.inlineReview.show(uri, one.edit, index, one.at, turn.of) : false;
 			settled[one.at] = {
 				state: mode.applies ? 'held' : 'proposed',
 				because: weighed.because || (inFile ? 'waiting in the file' : ''),
@@ -652,7 +785,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		if (!turn || !found) {
 			return;
 		}
-		const outcome = await this.edits.apply(found.edit);
+		const outcome = await this.edits.apply(found.edit, turn.of);
 		this.markEdit(index, at, { state: outcome.state, because: outcome.because, loose: outcome.loose });
 	}
 
@@ -674,6 +807,488 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		turn.edits = { ...turn.edits, [at]: what };
 		this.post({ type: 'edits', index, edits: turn.edits });
 		this.refreshEditStep(index);
+		void this.sendChanges(index);
+		this.remember();
+	}
+
+	// --- what a turn did to the files, and the ways back ------------------------------------------
+
+	/**
+	 * What this conversation has left changed, as of the last time anything was worked out.
+	 *
+	 * Not what it touched. Put everything back and there is nothing to review and nothing to undo,
+	 * so the strip, the status bar and the marks in the tree all have to go - a strip that goes on
+	 * offering Undo after everything has been undone is one that lies about the state of the files.
+	 */
+	private live: TurnSummary = { files: [], added: 0, removed: 0 };
+
+	/** Worked out against the files as they are now, which is the only way to know. */
+	private async refreshSession(): Promise<void> {
+		const chain = this.checkpoints.chainAll(this.conversation);
+		const now = await Promise.all(chain.map(async file => {
+			const uri = this.edits.uriOf(file.path);
+			return {
+				path: file.path,
+				hash: uri ? await this.checkpoints.hashOf(uri) : undefined,
+				kept: file.created ? true : file.before !== undefined && this.checkpoints.has(file.before),
+			};
+		}));
+		this.live = summarise(stillChanged(chain, now));
+	}
+
+	/** Everything this conversation changed, side by side. From the palette, the strip, the status bar. */
+	async reviewEverything(): Promise<void> {
+		await this.showReview();
+	}
+
+	/** Every change still waiting, accepted. The bar's own button, from the palette. */
+	async acceptEverything(): Promise<void> {
+		await this.answerAll(true);
+	}
+
+	/** Every change still waiting, rejected. */
+	async rejectEverything(): Promise<void> {
+		await this.answerAll(false);
+	}
+
+	/** Everything this conversation did, put back. */
+	async undoEverything(): Promise<void> {
+		await this.undoSession();
+	}
+
+	// There is deliberately no way to answer for one file from inside the review.
+	//
+	// A change is answered in one place - the card in the panel, Apply or Discard - and a whole
+	// answer in one other - the row under it, Review or Undo. A tick over a file in the diff was
+	// tried and taken back out: a second place to say yes means two places that can disagree, and
+	// the one thing it did that the card does not - taking that file out of the checkpoints - is
+	// how somebody's way back quietly disappeared. The review is for looking; the editor's own
+	// Revert Block still works there for one hunk at a time, which is the editor's, not ours.
+
+	/** The window that lists the whole conversation. Drawn in the workbench; owned from here. */
+	async openSessionWindow(): Promise<void> {
+		await this.session.open();
+	}
+
+	/** Everything the window lists, worked out fresh: it opens on what is true now. */
+	async sessionState(): Promise<SessionState> {
+		await this.refreshChanges();
+		const summary = this.sessionChanges();
+		const turns: SessionTurn[] = [];
+		for (const [index, turn] of this.turns.entries()) {
+			if (turn.role !== 'assistant' || !turn.of || !turn.changes) {
+				continue;
+			}
+			const known = this.checkpoints.list(this.conversation).find(one => one.turn === turn.of);
+			const chain = this.checkpoints.chainOf(this.conversation, turn.of);
+			turns.push({
+				turn: turn.of,
+				title: this.turns[index - 1]?.role === 'user' ? titleOf(this.turns[index - 1].text) : known?.title ?? '',
+				takenAt: known?.takenAt ?? 0,
+				state: turn.changes.state,
+				said: turn.changes.said,
+				added: turn.changes.added,
+				removed: turn.changes.removed,
+				why: turn.changes.why,
+				files: chain.map(file => ({
+					path: file.path,
+					added: file.added,
+					removed: file.removed,
+					...(file.created ? { created: true } : {}),
+					...(file.omitted ? { omitted: OMISSIONS[file.omitted] } : {}),
+				})),
+				canReview: turn.changes.review.length > 0,
+				canUndo: turn.changes.undo.length > 0,
+				canRedo: turn.changes.redo.length > 0,
+			});
+		}
+		return {
+			title: vscode.l10n.t('Changes in This Conversation'),
+			said: summary?.said ?? '',
+			added: summary?.added ?? '',
+			removed: summary?.removed ?? '',
+			turns,
+			canReview: !!summary,
+			canUndo: turns.some(one => one.canUndo),
+			...(turns.length === 0
+				? {
+					empty: this.checkpoints.keeping
+						? vscode.l10n.t('Nothing has been changed in this conversation.')
+						: vscode.l10n.t('Checkpoints are off, or there is no folder open, so nothing is being kept.')
+				}
+				: {}),
+		};
+	}
+
+	/** The window names a turn, not a position: it outlives any retry that renumbers the transcript. */
+	private indexOfTurn(turn: string): number {
+		return this.turns.findIndex(one => one.role === 'assistant' && one.of === turn);
+	}
+
+	async reviewTurnById(turn: string): Promise<void> {
+		await this.showReview(turn);
+	}
+
+	async undoTurnById(turn: string): Promise<void> {
+		const at = this.indexOfTurn(turn);
+		await this.goBack(at < 0 ? 0 : at, turn);
+	}
+
+	async redoTurnById(turn: string): Promise<void> {
+		const at = this.indexOfTurn(turn);
+		if (at >= 0) {
+			await this.redoTurn(at);
+		}
+	}
+
+	/** The answer furthest down that still has something to put back. */
+	private lastChanged(): number {
+		for (let at = this.turns.length - 1; at >= 0; at--) {
+			const turn = this.turns[at];
+			if (turn.role === 'assistant' && turn.of && !turn.reverted && this.checkpoints.knows(turn.of)) {
+				return at;
+			}
+		}
+		return -1;
+	}
+
+	/**
+	 * What an answer did to the workspace, as the row under it reads.
+	 *
+	 * The state is worked out against the files as they are now rather than remembered, because the
+	 * world moves while the panel is hidden: a file typed in by hand turns an answer that could be
+	 * put back into one that can only be put back in part, and saying otherwise would be a button
+	 * that lies about what it is going to do.
+	 */
+	private async changesFor(turn: Turn): Promise<TurnChanges | undefined> {
+		if (turn.role !== 'assistant' || !turn.of || !this.checkpoints.knows(turn.of)) {
+			return undefined;
+		}
+		const chain = this.checkpoints.chainOf(this.conversation, turn.of);
+		const summary = summarise(chain);
+		if (summary.files.length === 0) {
+			return undefined;
+		}
+		if (turn.reverted) {
+			return describeChanges(summary, 'undone', [], !!this.forwardFrom(turn.of));
+		}
+
+		const now = await Promise.all(chain.map(async file => {
+			const uri = this.edits.uriOf(file.path);
+			return {
+				path: file.path,
+				hash: uri ? await this.checkpoints.hashOf(uri) : undefined,
+				kept: file.created ? true : file.before !== undefined && this.checkpoints.has(file.before),
+			};
+		}));
+		const verdicts = planRestore(chain, now);
+		const held = verdicts.filter(one => one.kind === 'leave' && (one.state === 'held' || one.state === 'failed')).map(one => one.path);
+		const doable = verdicts.some(one => one.kind !== 'leave');
+		const state: ChangesState = !doable ? 'stale' : held.length > 0 ? 'partial' : 'open';
+		// Undo only on the last answer that changed anything. Anywhere earlier it would have to put
+		// back everything after it as well, and that operation has its own name and its own
+		// question: the checkpoint on the message.
+		return describeChanges(summary, state, held, false, this.turns[this.lastChanged()] === turn);
+	}
+
+	/** Whether there is a way back to before a question was asked. */
+	private checkpointFor(turn: Turn): Turn['checkpoint'] {
+		if (turn.role !== 'user' || !turn.id || !this.checkpoints.knows(turn.id)) {
+			return undefined;
+		}
+		return { restorable: this.checkpoints.chainTo(this.conversation, turn.id).length > 0 };
+	}
+
+	/** Every row worked out again, for a panel that has just been built or has just come back. */
+	private async refreshChanges(): Promise<void> {
+		await this.refreshSession();
+		for (const turn of this.turns) {
+			if (turn.role === 'assistant') {
+				turn.changes = await this.changesFor(turn);
+			} else {
+				turn.checkpoint = this.checkpointFor(turn);
+			}
+		}
+	}
+
+	private async sendChanges(index: number): Promise<void> {
+		const turn = this.turns[index];
+		if (!turn || turn.role !== 'assistant') {
+			return;
+		}
+		await this.refreshSession();
+		turn.changes = await this.changesFor(turn);
+		this.post({ type: 'changes', index, changes: turn.changes ?? null });
+		const question = this.turns[index - 1];
+		if (question?.role === 'user') {
+			question.checkpoint = this.checkpointFor(question);
+			this.post({ type: 'checkpoint', index: index - 1, checkpoint: question.checkpoint ?? null });
+		}
+		this.sendSessionChanges();
+	}
+
+	private sendSessionChanges(): void {
+		this.post({ type: 'pending', pending: this.pending() ?? null });
+	}
+
+	/**
+	 * What is still waiting to be answered, for the bar above the composer.
+	 *
+	 * A queue, not a history. Every change a model proposed that nobody has yet accepted or
+	 * rejected is in here, and nothing else is - so the moment the last one is answered the bar goes
+	 * on its own, with nothing to dismiss. That is the whole point of it: a bar that goes on listing
+	 * files after every change in them has been accepted is a bar you dismiss, and a thing you
+	 * dismiss is a thing you stop reading.
+	 *
+	 * What the conversation has already done to the files is a different question with a different
+	 * answer, and it is asked on the message that asked for it.
+	 */
+	private pending(): PendingChanges | undefined {
+		const waiting = [];
+		for (const turn of this.turns) {
+			if (turn.role !== 'assistant') {
+				continue;
+			}
+			for (const one of editsIn(turn.text)) {
+				const state = turn.edits?.[one.at]?.state;
+				if (state !== 'proposed' && state !== 'held') {
+					continue;
+				}
+				const size = sizeOf(one.edit);
+				waiting.push({
+					path: one.edit.path,
+					added: size.added,
+					removed: size.removed,
+					created: one.edit.search.trim().length === 0,
+				});
+			}
+		}
+		return describePending(waiting);
+	}
+
+	/** Every change still waiting, answered at once. The bar's two buttons, and nothing else. */
+	private async answerAll(applied: boolean): Promise<void> {
+		for (const [index, turn] of [...this.turns.entries()]) {
+			if (turn.role !== 'assistant') {
+				continue;
+			}
+			for (const one of editsIn(turn.text)) {
+				const state = turn.edits?.[one.at]?.state;
+				if (state !== 'proposed' && state !== 'held') {
+					continue;
+				}
+				// One at a time and in order, because they are not independent: a second edit to a
+				// file is placed against what the first one left, and answering them together would
+				// place the second against a file that no longer says what it quoted.
+				if (applied) {
+					await this.settleOne(index, one.at);
+				} else {
+					await this.dropOne(index, one.at);
+				}
+			}
+		}
+	}
+
+	/** A file named in the bar, opened. A list of files that cannot be opened is a label. */
+	private async openPending(path: string): Promise<void> {
+		const uri = this.edits.uriOf(path);
+		if (!uri) {
+			return;
+		}
+		try {
+			await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: false });
+		} catch {
+			// Gone since the answer named it. Nothing to open, and nothing worth interrupting for.
+		}
+	}
+
+	private sessionChanges(): SessionChanges | undefined {
+		return describeSession(this.live.files, this.live.added, this.live.removed);
+	}
+
+	/** Shows what an answer, or the whole conversation, did - side by side, in the editor's own way. */
+	private async showReview(turn?: string): Promise<void> {
+		const files = await this.restores.review(this.conversation, turn);
+		const opened = await this.review.open(
+			turn ? vscode.l10n.t('Nexus AI · what this answer changed') : vscode.l10n.t('Nexus AI · what this conversation changed'),
+			files);
+		if (!opened) {
+			void vscode.window.showInformationMessage(vscode.l10n.t('There is nothing to review yet.'));
+		}
+	}
+
+	/**
+	 * The files an answer changed, put back.
+	 *
+	 * The transcript is left alone. Upstream drops the questions that came after; that throws away
+	 * the record of what was tried, which is usually the thing somebody going back wants to read.
+	 * The turns are marked instead, so the panel can grey them and still show them.
+	 */
+	private async goBack(index: number, turn: string, options: { readonly confirm?: string } = {}): Promise<void> {
+		if (this.stream) {
+			void vscode.window.showInformationMessage(vscode.l10n.t('An answer is still arriving. Stop it first.'));
+			return;
+		}
+		if (options.confirm && !await this.agreed(options.confirm)) {
+			return;
+		}
+		const report = await this.restores.to(this.conversation, turn);
+		this.noteRestore(index, report);
+	}
+
+	/** The way forward from a turn that has been put back, where one was kept. */
+	private forwardFrom(turn: string | undefined): string | undefined {
+		return turn === undefined
+			? undefined
+			: this.checkpoints.list(this.conversation).filter(one => one.undoes === turn).slice(-1)[0]?.turn;
+	}
+
+	/** Going forward again. The same operation: a restore has its own checkpoint, and this is it. */
+	private async redoTurn(index: number): Promise<void> {
+		const turn = this.turns[index];
+		const forward = this.forwardFrom(turn?.of);
+		if (!forward) {
+			void vscode.window.showInformationMessage(vscode.l10n.t('There is no way forward from here any more.'));
+			return;
+		}
+		const report = await this.restores.to(this.conversation, forward);
+		this.noteRestore(index, report, false);
+	}
+
+	/**
+	 * Everything from a question onwards, put back. Asked about first: this also takes back the
+	 * answers that came after it, and no undo stack puts those decisions back.
+	 */
+	private async restoreCheckpoint(index: number): Promise<void> {
+		const question = this.turns[index];
+		if (question?.role !== 'user' || !question.id) {
+			return;
+		}
+		await this.goBack(index + 1, question.id);
+	}
+
+	/**
+	 * What putting a question's changes back would do to each file, worked out against the files as
+	 * they are now.
+	 *
+	 * Asked before it happens, and answered with the files themselves rather than a count. "Undo 3
+	 * files" is a sentence somebody agrees to without knowing what they agreed to; a list naming
+	 * each file and what would happen to it is one they can actually refuse.
+	 */
+	async undoPreview(index: number): Promise<UndoPreview> {
+		const question = this.turns[index];
+		if (question?.role !== 'user' || !question.id || !this.checkpoints.knows(question.id)) {
+			return describeUndo([]);
+		}
+		const chain = this.checkpoints.chainTo(this.conversation, question.id);
+		const now = await this.stateOf(chain);
+		const sized = new Map(chain.map(file => [file.path, file]));
+		const files: UndoFile[] = planRestore(chain, now).map(verdict => {
+			const file = sized.get(verdict.path);
+			const counts = { added: countLabel(file?.added ?? 0, '+'), removed: countLabel(file?.removed ?? 0, '-') };
+			const where = { path: verdict.path, name: baseName(verdict.path), where: parentOf(verdict.path) };
+			if (verdict.kind === 'remove') {
+				return { ...where, action: 'delete' as const, what: 'Delete', added: '', removed: '', canDiff: false, spoken: where.name + ' would be deleted, because this conversation made it.' };
+			}
+			if (verdict.kind === 'write') {
+				return { ...where, action: 'restore' as const, what: 'Restore', ...counts, canDiff: true, spoken: where.name + ' would be put back as it was.' };
+			}
+			return { ...where, action: 'held' as const, what: verdict.because, ...counts, canDiff: false, spoken: where.name + ' would be left alone: ' + verdict.because };
+		});
+		return describeUndo(files);
+	}
+
+	/** The files as they are right now, which is the only state a restore may be decided against. */
+	private async stateOf(chain: readonly { path: string; before?: string; created?: boolean }[]): Promise<CurrentFile[]> {
+		return await Promise.all(chain.map(async file => {
+			const uri = this.edits.uriOf(file.path);
+			return {
+				path: file.path,
+				hash: uri ? await this.checkpoints.hashOf(uri) : undefined,
+				kept: file.created ? true : file.before !== undefined && this.checkpoints.has(file.before),
+			};
+		}));
+	}
+
+	private async undoSession(): Promise<void> {
+		if (this.stream) {
+			void vscode.window.showInformationMessage(vscode.l10n.t('An answer is still arriving. Stop it first.'));
+			return;
+		}
+		if (!await this.agreed(vscode.l10n.t('Put every file this conversation changed back to how it was?'))) {
+			return;
+		}
+		// From the first turn that kept anything rather than "the whole conversation", because the
+		// two are the same set of files and only the first leaves a way forward a row can offer.
+		const first = this.checkpoints.list(this.conversation).find(one => !one.undoes);
+		const report = first ? await this.restores.to(this.conversation, first.turn) : await this.restores.all(this.conversation);
+		for (const turn of this.turns) {
+			if (turn.role === 'assistant' && turn.of && this.checkpoints.knows(turn.of)) {
+				turn.reverted = true;
+			}
+		}
+		this.tell(report);
+		await this.refreshAll();
+	}
+
+	/** One question, asked with the host's own dialog. The panel draws no dialogs of its own. */
+	private async agreed(question: string): Promise<boolean> {
+		const yes = vscode.l10n.t('Put Back');
+		return await vscode.window.showWarningMessage(question, { modal: true }, yes) === yes;
+	}
+
+	/** What a restore did: on the turns, in the trail, in the panel, and out loud. */
+	private noteRestore(index: number, report: RestoreReport, reverted = true): void {
+		if (report.refused) {
+			void vscode.window.showInformationMessage(report.refused);
+			return;
+		}
+		const from = this.turns.findIndex(one => one.role === 'assistant' && one.of === this.turns[index]?.of);
+		for (let at = Math.max(0, from < 0 ? index : from); at < this.turns.length; at++) {
+			const turn = this.turns[at];
+			if (turn.role === 'assistant' && turn.of && this.checkpoints.knows(turn.of)) {
+				turn.reverted = reverted;
+			}
+		}
+		this.tell(report);
+		void this.refreshAll();
+	}
+
+	/** Said once, in the hidden announcer, because the transcript is not a live region. */
+	private tell(report: RestoreReport): void {
+		if (report.refused) {
+			void vscode.window.showInformationMessage(report.refused);
+			return;
+		}
+		const back = report.files.filter(one => one.state === 'restored' || one.state === 'removed').length;
+		const held = report.files.filter(one => one.state === 'held' || one.state === 'failed');
+		this.post({
+			type: 'restored',
+			said: back === 0 && held.length === 0
+				? vscode.l10n.t('Nothing had to be put back.')
+				: vscode.l10n.t('{0} put back.', back === 1 ? vscode.l10n.t('One file') : vscode.l10n.t('{0} files', back)),
+			held: held.map(one => `${one.path} — ${one.because}`),
+		});
+		if (held.length > 0) {
+			void vscode.window.showWarningMessage(
+				held.length === 1
+					? vscode.l10n.t('{0} was left alone: {1}', held[0].path, held[0].because)
+					: vscode.l10n.t('{0} files were left alone because they have changed since.', held.length));
+		}
+	}
+
+	/** Every row and the strip, worked out again and sent. */
+	private async refreshAll(): Promise<void> {
+		await this.refreshChanges();
+		this.turns.forEach((turn, index) => {
+			if (turn.role === 'assistant') {
+				this.post({ type: 'changes', index, changes: turn.changes ?? null });
+			} else {
+				this.post({ type: 'checkpoint', index, checkpoint: turn.checkpoint ?? null });
+			}
+		});
+		this.sendSessionChanges();
+		void this.session.push();
 		this.remember();
 	}
 
@@ -690,6 +1305,68 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const wanted = vscode.workspace.getConfiguration('nexusAi').get<number>('contextWindow', 16384);
 		const capable = this.installed.find(one => one.name === model)?.contextTokens;
 		return capable ? Math.min(capable, wanted) : wanted;
+	}
+
+	/**
+	 * Where the agent is standing, for the part of the prompt that tells it. Two folders deep and
+	 * capped at 200 entries: enough for the first call to name a file that exists, small enough
+	 * that a large repository does not spend the window on a directory tree.
+	 */
+	private async surroundings(): Promise<Surroundings | undefined> {
+		const root = vscode.workspace.workspaceFolders?.[0];
+		if (!root) {
+			return undefined;
+		}
+		const found = await this.tools.listing('', 2, 200);
+		return {
+			shell: shellName(),
+			root: root.name,
+			listing: found.length ? found.join('\n') : undefined,
+		};
+	}
+
+	/**
+	 * Asking about something the agent wants to do that is not on the list.
+	 *
+	 * A modal, and not a card in the panel, for one reason that decides it: this webview is
+	 * destroyed the moment the sidebar hides it. A card asking permission would disappear with it
+	 * while the loop waited on an answer that could no longer arrive. A modal belongs to the
+	 * window, so hiding the panel, opening a file or switching editors all leave it standing.
+	 */
+	private async askAbout(what: string, because: string): Promise<Approval> {
+		const always = vscode.l10n.t('Always Allow');
+		const run = vscode.l10n.t('Run');
+		const offerAlways = !what.startsWith('change ') && !what.startsWith('create ') && !what.startsWith('replace ');
+		const buttons = offerAlways ? [run, always] : [run];
+		const answer = await vscode.window.showWarningMessage(
+			vscode.l10n.t('Nexus Agent wants to run: {0}', what),
+			{ modal: true, detail: because ? `${because[0].toUpperCase()}${because.slice(1)}.` : undefined },
+			...buttons,
+		);
+		if (answer === always) {
+			return 'always';
+		}
+		return answer === run ? 'run' : 'skip';
+	}
+
+	/**
+	 * Remembers a command's prefix so the same kind of command runs by itself next time. Written to
+	 * the workspace, not the machine: `npm test` being safe here says nothing about anywhere else.
+	 */
+	private async allowFrom(command: string): Promise<void> {
+		const prefix = prefixOf(command);
+		if (!prefix) {
+			return;
+		}
+		const settings = vscode.workspace.getConfiguration('nexusAi');
+		const allowed = settings.get<string[]>('agent.allowedCommands', [...DEFAULT_ALLOWED]);
+		if (allowed.includes(prefix)) {
+			return;
+		}
+		const target = vscode.workspace.workspaceFolders?.length
+			? vscode.ConfigurationTarget.Workspace
+			: vscode.ConfigurationTarget.Global;
+		await settings.update('agent.allowedCommands', [...allowed, prefix], target);
 	}
 
 	/** The active model, shown next to the view's title where VS Code puts a view's description. */
@@ -793,6 +1470,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const thinking = [split.thinking, stream?.thought ?? ''].filter(Boolean).join('\n\n');
 		const wrote = split.answer.trim().length > 0;
 		steps.push(...thoughtSteps(thinking, !ended && !wrote));
+		// After the thinking and before the ending, which is the order they happened in: the model
+		// works something out, reaches for a tool, reads what came back, and eventually answers.
+		steps.push(...(stream?.tools ?? []).map(one => ({ kind: 'tool' as const, ...one })));
 		if (ended) {
 			if (ended.error) {
 				steps.push(answerStep('failed', ended.ms, ended.error));
@@ -821,11 +1501,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	private sendSteps(index: number, steps: readonly Step[]): void {
 		const turn = this.turns[index];
-		if (!turn || turn.role !== 'assistant' || !this.showsReasoning()) {
+		if (!turn || turn.role !== 'assistant') {
 			return;
 		}
-		const delta = stepsDelta(turn.steps ?? [], steps);
-		turn.steps = steps;
+		// Turning the trail off turns off the reasoning, not the record. What the agent read, wrote
+		// and ran is not commentary on an answer - it is what happened to somebody's files, and it
+		// is the only place they can see it without going through the git history afterwards.
+		const shown = this.showsReasoning() ? steps : steps.filter(one => one.kind === 'tool');
+		if (!this.showsReasoning() && shown.length === 0) {
+			return;
+		}
+		const delta = stepsDelta(turn.steps ?? [], shown);
+		turn.steps = shown;
 		if (delta) {
 			this.post({ type: 'steps', index, ...delta });
 		}
@@ -841,12 +1528,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 */
 	private async sendTools(): Promise<void> {
 		const settings = settingsOf();
-		if (!this.tools || !settings.enabled || !this.model) {
+		if (!this.mcpTools || !settings.enabled || !this.model) {
 			this.post({ type: 'tools', on: false, available: false, because: '' });
 			return;
 		}
 		const native = await this.provider.supportsTools?.(this.model) ?? false;
-		const offer = await this.tools.offer(this.mode, settings);
+		const offer = await this.mcpTools.offer(this.mode, settings);
 		const usable = native || settings.promptedFallback;
 		this.post({
 			type: 'tools',
@@ -882,13 +1569,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// It is created here rather than optimistically in the panel so there is one author of what
 		// the conversation is: two transcripts agree until the first retry, and then disagree in a
 		// way nobody can see.
-		const question: Turn = { role: 'user', text, asked: attachments, named };
+		const question: Turn = { role: 'user', text, asked: attachments, named, id: newId() };
 		this.turns.push(question);
-		this.turns.push({ role: 'assistant', text: '', model });
+		this.turns.push({ role: 'assistant', text: '', model, of: question.id });
+		// Opened here and never closed: a change held for review may be applied ten minutes and two
+		// questions later, and it still belongs to the turn that proposed it. Nothing is written
+		// down until a file is actually touched.
+		this.checkpoints.begin(this.conversation, question.id!, titleOf(text));
 		this.nameView();
 		this.post({ type: 'begin', text, model });
 		const askedAt = Date.now();
-		this.stream = { raw: '', reply: '', thought: '', blocks: [], askedAt };
+		this.stream = { raw: '', reply: '', thought: '', blocks: [], tools: [], askedAt };
 		const answerIndex = this.turns.length - 1;
 		this.sendSteps(answerIndex, [readingStep()]);
 
@@ -914,19 +1605,91 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}, Date.now() - askedAt);
 		this.sendSteps(answerIndex, this.stepsFor(splitReasoning(this.stream.raw)));
 
+		// Agent mode drives its own loop with its own tools, taught as tags; every other mode goes
+		// through `converse` with the MCP tools. The two are kept apart on purpose - a model handed
+		// both protocols in one prompt writes one inside the other.
+		const working = modeOf(this.mode).tools === true;
 		const offered = await this.offerTools(model);
 		if (run !== this.run || !this.stream) {
 			return;
 		}
-		const messages: ChatMessage[] = [{ role: 'system', content: this.systemPrompt(offered) }, ...this.history];
+		const messages: ChatMessage[] = [
+			{
+				role: 'system',
+				content: working
+					? promptFor(this.mode, await this.surroundings(), toolProtocol())
+					: this.systemPrompt(offered),
+			},
+			...this.history,
+		];
 		const asked = context ? `${context.text}\n\n${text}` : text;
 		messages.push({ role: 'user', content: asked });
 		this.history.push({ role: 'user', content: asked });
 		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
 
-		// The signal is taken once. The next question makes a fresh AbortController, and a loop
-		// still reading `this.chatAbort` would be cancelling that one's work as it tidied up.
-		const { stats, failure, cancelled } = await this.converse(run, answerIndex, model, messages, offered, this.chatAbort.signal);
+		let stats: CompletionStats = {};
+		let failure: string | undefined;
+		let cancelled = false;
+		let changed: readonly string[] = [];
+		if (working && isAgentItself(model)) {
+			// Said here rather than left to the model, because what comes back otherwise is the
+			// vendor's own agent politely explaining that it does not recognise this conversation -
+			// which reads as a bug in the panel.
+			failure = vscode.l10n.t('{0} answers through a coding agent of its own, which has its own tools and its own idea of what it is working on, so it cannot drive Agent mode. Use it in Chat, Edit, Auto or Plan, or pick a model that answers directly — anything local, or a service connected with an API key.', model);
+		} else if (working) {
+			// The loop writes the whole visible answer each time rather than appending a token,
+			// because what is visible is the prose with the tool calls taken out - and a call is
+			// only recognised once it is whole, so the tail of the text can shorten as well as grow.
+			const outcome = await this.agent.run(model, messages, {
+				maxSteps: vscode.workspace.getConfiguration('nexusAi').get<number>('agent.maxSteps', 25),
+				contextWindow: this.windowFor(model),
+				replyTokens: MOST_REPLY_TOKENS,
+			}, {
+				onText: whole => {
+					if (this.stream) {
+						this.stream.raw = whole;
+					}
+				},
+				onThought: thought => {
+					if (this.stream) {
+						this.stream.thought += thought;
+					}
+				},
+				onSteps: steps => {
+					if (this.stream) {
+						this.stream.tools = steps.map(one => ({ ...one }));
+						this.flush();
+					}
+				},
+			}, this.chatAbort.signal);
+			if (run !== this.run) {
+				return;
+			}
+			stats = outcome.stats;
+			failure = outcome.error;
+			cancelled = outcome.stopped;
+			if (this.stream) {
+				this.stream.raw = outcome.text;
+			}
+			// What the next question is told about this one. The tool transcript is deliberately
+			// not kept: it is enormous, and everything in it that still matters is either in the
+			// answer or in the files themselves, which the agent can read again for the price of
+			// one step. What must not be lost is which files it changed - a follow-up asking to
+			// undo something has to know what there is to undo. It is appended to the answer rather
+			// than pushed as a message of its own, so the transcript stays one turn per turn.
+			changed = outcome.wrote;
+		} else {
+			// One round of plain chat where nothing is connected, and the loop around it where
+			// something is. `converse` answers both and reports its own failures, so there is no
+			// try here: a tool that failed is something the model reads and corrects.
+			//
+			// The signal is taken once. The next question makes a fresh AbortController, and a loop
+			// still reading `this.chatAbort` would be cancelling that one's work as it tidied up.
+			const ended = await this.converse(run, answerIndex, model, messages, offered, this.chatAbort.signal);
+			stats = ended.stats;
+			failure = ended.failure;
+			cancelled = ended.cancelled;
+		}
 
 		const settledSplit = splitReasoning(this.stream?.raw ?? '', true);
 		const reply = settledSplit.answer;
@@ -946,8 +1709,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.sendSteps(answerIndex, this.stepsFor(settledSplit, { ms: Date.now() - askedAt, error: failure, cancelled }));
 		this.stopStream();
 
-		if (reply.length > 0) {
-			this.history.push({ role: 'assistant', content: reply });
+		const noted = changed.length ? `${reply}\n\n(Files I changed while answering: ${changed.join(', ')}.)` : reply;
+		if (noted.length > 0) {
+			this.history.push({ role: 'assistant', content: noted });
 		}
 		const answer = this.turns[this.turns.length - 1];
 		if (answer?.role === 'assistant') {
@@ -958,6 +1722,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		this.post({ type: 'done', text: reply, stats, error: failure, cancelled });
 		await this.settleEdits(this.turns.length - 1);
+		// Always, not only where the answer proposed edits: an agent writes through its tools and
+		// proposes nothing, so a row drawn only from settled edit blocks would leave the run that
+		// changed the most files as the one with no way back on screen.
+		await this.sendChanges(this.turns.length - 1);
 		this.remember();
 		this.sendHistory();
 	}
@@ -973,10 +1741,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private async offerTools(model: string): Promise<Offered> {
 		const settings = settingsOf();
 		const nothing: Offered = { settings, native: false, offer: undefined };
-		if (!this.tools || !settings.enabled) {
+		if (!this.mcpTools || !settings.enabled) {
 			return nothing;
 		}
-		const offer = await this.tools.offer(this.mode, settings);
+		const offer = await this.mcpTools.offer(this.mode, settings);
 		if (offer.all.length === 0) {
 			return nothing;
 		}
@@ -1002,7 +1770,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		const parts = [base];
 		if (!offered.native) {
-			parts.push(toolProtocol(offered.offer.selection.offered));
+			parts.push(mcpToolProtocol(offered.offer.selection.offered));
 		}
 		if (offered.offer.selection.note) {
 			parts.push(offered.offer.selection.note);
@@ -1060,7 +1828,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				}
 
 				const calls = this.callsIn(pending, before, offered);
-				if (calls.length === 0 || !this.tools || !offered.offer) {
+				if (calls.length === 0 || !this.mcpTools || !offered.offer) {
 					return { stats, cancelled: false };
 				}
 
@@ -1068,7 +1836,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// `settleEdits` already makes about edits, which is that they are not independent.
 				const ran: ToolTurn[] = [];
 				for (const call of calls) {
-					const answered = await this.tools.run(call, {
+					const answered = await this.mcpTools.run(call, {
 						mode: this.mode,
 						offer: offered.offer,
 						settings: offered.settings,
@@ -1209,12 +1977,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.chatAbort?.abort();
 		this.settleAwaiting();
 		this.run++;
+		// The checkpoint stays. Retrying puts no file back, so the changes that answer made are
+		// still there, and going back to before it was asked is exactly what somebody retrying may
+		// want next. The ledger keeps its own title and time, so an entry whose turn has left the
+		// transcript is still an entry a person recognises.
 		this.turns = this.turns.slice(0, index - 1);
 		// The transcript as well as the drawing. Left alone, the rejected exchange is still what the
 		// next answer is built on - which used to cost a duplicated turn and, with tool calls in it,
 		// costs a declared call whose answer is nowhere.
 		this.history = historyFrom(this.turns);
-		this.post({ type: 'restore', turns: this.drawable(), working: false });
+		await this.refreshSession();
+		this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
 		await this.chat(answer.model ?? this.model, question.text, question.asked ?? [], question.named ?? []);
 	}
 

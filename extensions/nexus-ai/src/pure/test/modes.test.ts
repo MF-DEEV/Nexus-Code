@@ -31,7 +31,32 @@ suite('Nexus AI - what the panel is allowed to do', () => {
 			{ id: 'edit', edits: true, applies: false, told: true },
 			{ id: 'auto', edits: true, applies: true, told: true },
 			{ id: 'plan', edits: false, applies: false, told: false },
+			// Agent writes to files and is deliberately never told the fence protocol: it changes
+			// files through `edit_file`, and a model taught two ways to write an edit uses both.
+			{ id: 'agent', edits: false, applies: true, told: false },
 		]);
+	});
+
+	test('agent mode is told about its tools, and no other mode is', () => {
+		const protocol = 'THE-TOOL-PROTOCOL';
+		assert.deepStrictEqual(MODES.map(mode => promptFor(mode.id, { shell: 'sh', root: 'proj' }, protocol).includes(protocol)), [
+			false, false, false, false, true,
+		]);
+	});
+
+	test('agent mode is told where it is standing, because it cannot see', () => {
+		const said = promptFor('agent', { shell: 'cmd.exe on Windows', root: 'Nexus-Code' }, 'tools');
+		assert.deepStrictEqual([said.includes('Nexus-Code'), said.includes('cmd.exe on Windows')], [true, true]);
+		assert.ok(promptFor('agent', undefined, 'tools').includes('No folder is open'));
+	});
+
+	// Measured: shown no real path, qwen2.5-coder:1.5b searched for `createCheckout` and tried to
+	// edit `src/checkout.ts` - both lifted out of the worked examples in the tool protocol.
+	test('agent mode is shown what is really in the project', () => {
+		const said = promptFor('agent', { shell: 'sh', root: 'cartlab', listing: 'src/\nsrc/cart.js\ntest.js' }, 'THE-TOOLS');
+		assert.deepStrictEqual([said.includes('src/cart.js'), said.includes('really in this project')], [true, true]);
+		assert.ok(said.indexOf('src/cart.js') < said.indexOf('THE-TOOLS'), 'the listing is measured to work better above the examples, not below them');
+		assert.ok(!promptFor('agent', { shell: 'sh', root: 'cartlab' }, 'tools').includes('really in this project'));
 	});
 
 	test('a mode that applies by itself says so, and one that does not says that instead', () => {
@@ -56,6 +81,6 @@ suite('Nexus AI - what the panel is allowed to do', () => {
 			walked.push(at);
 		}
 
-		assert.deepStrictEqual(walked, ['edit', 'auto', 'plan', 'chat']);
+		assert.deepStrictEqual(walked, ['edit', 'auto', 'plan', 'agent', 'chat']);
 	});
 });

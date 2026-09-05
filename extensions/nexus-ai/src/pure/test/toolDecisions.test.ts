@@ -11,7 +11,7 @@ import {
 import { budgetOutput, describeResult, limitFor, normaliseResult } from '../toolOutput';
 import { AlwaysAllow, describeInWords, describePinChange, pinOf, revoked, stableStringify, stillAgreed } from '../toolPin';
 import { argumentsFit, judgeTool, ToolVerdict } from '../toolPolicy';
-import { parseToolBlocks, rescueToolCalls, toolProtocol } from '../toolProtocol';
+import { mcpToolProtocol, parseToolBlocks, rescueToolCalls } from '../toolProtocol';
 import { historyFrom, orphanedCalls, ToolTurn } from '../toolTurns';
 import { ToolAnnotations, ToolDefinition } from '../toolWire';
 
@@ -307,7 +307,7 @@ suite('Nexus AI - a tool call written in prose', () => {
 	const offered = [tool(), tool({ name: 'filesystem__write_file', tool: 'write_file' })];
 
 	test('the prompt teaches a real call, never a placeholder', () => {
-		const text = toolProtocol(offered);
+		const text = mcpToolProtocol(offered);
 		assert.ok(text.includes('```nexus-tool filesystem__read_file'), text);
 		for (const placeholder of ['<arguments>', 'your-tool', 'the tool name here', 'TOOL_NAME', '<name>']) {
 			assert.ok(!text.includes(placeholder), `the prompt still says ${placeholder}`);
