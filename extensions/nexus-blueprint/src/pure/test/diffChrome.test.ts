@@ -1,0 +1,117 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as assert from 'assert';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+// What the canvas paints a difference with, held against what it is allowed to paint with.
+//
+// A state added to the model and not to the stylesheet is a node marked with a class nothing draws:
+// the drawing looks finished and one kind of change is invisible in it. Nothing type-checks the gap
+// between a TypeScript union, a template string in a webview and a CSS file, so it is checked here.
+
+const HERE = join(__dirname, '..', '..', '..');
+
+function read(...parts: string[]): string {
+	return readFileSync(join(HERE, ...parts), 'utf8');
+}
+
+/** The string literals a union in the model is made of. */
+function literalsOf(source: string, name: string): string[] {
+	const start = source.indexOf(`export type ${name} =`);
+	assert.ok(start >= 0, `${name} is not declared where this test looks for it`);
+	return [...source.slice(start, source.indexOf(';', start)).matchAll(/'(\w+)'/g)].map(one => one[1]);
+}
+
+suite('Nexus Blueprint - what a difference is drawn with', () => {
+
+	test('every state a node can be in is a state the stylesheet paints', () => {
+		const css = read('media', 'canvas.css');
+		const states = literalsOf(read('src', 'pure', 'diffModel.ts'), 'NodeChange');
+		assert.deepStrictEqual(
+			states.map(state => css.includes(`.node.diff-${state}`)),
+			states.map(() => true));
+	});
+
+	test('every state a wire can be in is a state the stylesheet paints', () => {
+		const css = read('media', 'canvas.css');
+		const states = literalsOf(read('src', 'pure', 'diffModel.ts'), 'WireChange');
+		assert.deepStrictEqual(
+			states.map(state => css.includes(`.wire.diff-${state}`)),
+			states.map(() => true));
+	});
+
+	// Colour is the second half of every state here, never the whole of it: this product's default
+	// themes are monochrome, so a reader who cannot tell two greys apart still has a border style
+	// and a mark in the corner. If that ever stops being true the drawing stops working for them.
+	test('no state is told apart by its colour alone', () => {
+		const css = read('media', 'canvas.css');
+		const shapes = {
+			added: /\.node\.diff-added \{[^}]*border: 2px solid/,
+			removed: /\.node\.diff-removed \{[^}]*border: 2px dashed/,
+			changed: /\.node\.diff-changed \{[^}]*box-shadow: inset/,
+			moved: /\.node\.diff-moved \{[^}]*border: 2px dashed/,
+			removedWire: /\.wire\.diff-removed \{[^}]*stroke-dasharray/,
+			removedTitle: /\.node\.diff-removed \.node-title \{[^}]*line-through/,
+			mark: /\.diff-badge \{/,
+		};
+		assert.deepStrictEqual(
+			Object.fromEntries(Object.entries(shapes).map(([name, pattern]) => [name, pattern.test(css)])),
+			Object.fromEntries(Object.keys(shapes).map(name => [name, true])));
+	});
+
+	// A theme is under no obligation to define anything, and `var()` with nothing behind it paints
+	// nothing at all. Every one of these is read with a colour of our own behind it.
+	test('every colour taken from the theme has one of ours behind it', () => {
+		const js = read('media', 'canvas.js');
+		const table = js.slice(js.indexOf('const DIFF_COLOURS = {'), js.indexOf('};', js.indexOf('const DIFF_COLOURS = {')));
+		const rows = [...table.matchAll(/\[('--vscode-[\w-]+'), ('#[0-9a-f]{6}'), ('#[0-9a-f]{6}')\]/g)];
+		assert.deepStrictEqual({ rows: rows.length, states: table.match(/^\t\t\w+:/gm)?.length }, { rows: 3, states: 3 });
+	});
+
+	// Boxes are moved frame by frame from JavaScript, and neither reduce-motion switch reaches that:
+	// the media query and the workbench's own class both reach stylesheets. Both have to be read out
+	// loud here or a reader who asked for no motion gets the one piece of motion on this canvas.
+	test('the travelling reads both reduce-motion switches itself', () => {
+		const js = read('media', 'canvas.js');
+		const start = js.indexOf('function reducedMotion()');
+		const body = js.slice(start, js.indexOf('\n\t}', start));
+		assert.deepStrictEqual({
+			workbench: body.includes('vscode-reduce-motion'),
+			system: body.includes('prefers-reduced-motion: reduce'),
+			used: js.includes('const quiet = reducedMotion();'),
+		}, {
+			workbench: true, system: true, used: true,
+		});
+	});
+
+	// Every one of the three drawings is laid out from spans this code made up, so an edit planned
+	// against one would replace whatever now sits at those bytes. The canvas stops offering them and
+	// this is the guard behind that, because a webview is a program and its messages are input.
+	test('nothing that writes to the file is honoured while a comparison is up', () => {
+		const panel = read('src', 'canvasPanel.ts');
+		const start = panel.indexOf('private static readonly WRITES');
+		const list = panel.slice(start, panel.indexOf(']);', start));
+		const writes = [...list.matchAll(/'(\w+)'/g)].map(one => one[1]);
+		assert.deepStrictEqual({
+			refused: ['edit', 'insertTemplate', 'wrapPin', 'removeNodes', 'paste', 'applyChanges'].every(one => writes.includes(one)),
+			// Asking to see something drawn is a read, and it is the one thing still reachable from a
+			// list that a comparison is covering.
+			readsAreNot: !writes.includes('reviewAsGraph'),
+			guarded: panel.includes('if (this.diff && CanvasPanel.WRITES.has(message.type))'),
+		}, {
+			refused: true, readsAreNot: true, guarded: true,
+		});
+	});
+
+	test('the file moving under a comparison ends it rather than redrawing beneath it', () => {
+		const panel = read('src', 'canvasPanel.ts');
+		const start = panel.indexOf('onDidChangeTextDocument(event =>');
+		const body = panel.slice(start, panel.indexOf('}));', start));
+		assert.ok(body.indexOf('this.endDiff(') < body.indexOf('this.render();'),
+			'a text change redraws the canvas before it ends the comparison');
+	});
+});

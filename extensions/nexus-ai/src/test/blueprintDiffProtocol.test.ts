@@ -1,0 +1,113 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as assert from 'assert';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { describeDiffRefusal, drawableAsGraph } from '../pure/blueprintChange';
+
+// Showing a change as a difference in the graph, and the one rule it must never break.
+//
+// A change has one place it is answered. The graph is a way of looking at one, so its yes and its
+// no have to go back through the very calls the card's own buttons make - and the moment the change
+// is answered anywhere, every drawing of it has to stop offering to answer it again. Neither of
+// those is something the type checker can see: both are orderings and both would fail as a second
+// dialog offering to apply something that has already been applied.
+
+const ROOT = join(__dirname, '../../../..');
+
+function read(...parts: string[]): string {
+	return readFileSync(join(ROOT, ...parts), 'utf8');
+}
+
+const API = 'extensions/nexus-ai/src/api/nexusBlueprint.d.ts';
+const PROVIDER = 'extensions/nexus-ai/src/chatViewProvider.ts';
+const PANEL = 'extensions/nexus-ai/media/main.js';
+
+/** The body of `showEditGraph`, which is where every rule in this file is either kept or broken. */
+function showEditGraph(): string {
+	const source = read(PROVIDER);
+	const start = source.indexOf('private async showEditGraph(');
+	assert.ok(start >= 0, 'showEditGraph is not where this test looks for it');
+	const end = source.indexOf('\n\t}', start);
+	return source.slice(start, end);
+}
+
+suite('Nexus AI - a change seen as a difference in the graph', () => {
+
+	// The two extensions share a type and not a runtime, so the Blueprint's reasons arrive here as
+	// bare words. A reason with no sentence for it reaches a card as nothing at all: the button is
+	// pressed, the drawing does not appear, and the card says why in silence.
+	test('every reason the Blueprint can give is one the card has words for', () => {
+		const api = read(API);
+		const start = api.indexOf('export type BlueprintDiffOutcome =');
+		const declared = [...api.slice(start, api.indexOf(';', start)).matchAll(/'(\w+)'/g)]
+			.map(one => one[1])
+			.filter(one => one !== 'shown');
+		assert.ok(declared.length >= 4, 'the outcomes are no longer a union of string literals');
+		assert.deepStrictEqual(
+			declared.map(reason => describeDiffRefusal(reason as Exclude<Parameters<typeof describeDiffRefusal>[0], never>).length > 0),
+			declared.map(() => true));
+	});
+
+	test('the button the card draws is a message the extension answers', () => {
+		const provider = read(PROVIDER);
+		const panel = read(PANEL);
+		assert.deepStrictEqual({
+			drawn: panel.includes(`graph.dataset.edit = 'graph';`),
+			sent: panel.includes(`graph: 'showEditGraph'`),
+			declared: provider.includes(`| { type: 'showEditGraph'; index: number; block: number }`),
+			answered: provider.includes(`case 'showEditGraph':`),
+			// Only where there could be a graph at all, and that is decided on this side: the panel
+			// draws and never works out for itself whether a path is one a Blueprint can read.
+			gated: panel.includes('status.graphable'),
+			given: provider.includes('graphable: drawableAsGraph('),
+		}, {
+			drawn: true, sent: true, declared: true, answered: true, gated: true, given: true,
+		});
+	});
+
+	// The whole of the rule. The drawing may not apply anything, discard anything, or write to a
+	// file: it hands the answer back to the card, and the card does what it has always done.
+	test('answering in the drawing goes through the card and nowhere else', () => {
+		const body = showEditGraph();
+		assert.deepStrictEqual({
+			yes: body.includes('this.settleOne(index, at)'),
+			no: body.includes('this.dropOne(index, at)'),
+			appliesNothingItself: !body.includes('edits.apply(') && !body.includes('workspace.applyEdit('),
+			// The file as it would read is worked out here and written nowhere at all.
+			writesNothing: !body.includes('applyEdit') && body.includes('placed.replacement'),
+		}, {
+			yes: true, no: true, appliesNothingItself: true, writesNothing: true,
+		});
+	});
+
+	// A card answered from its own buttons, from Accept all, or from the widget in the file leaves a
+	// drawing on the canvas offering to answer it a second time. `markEdit` is the one place every
+	// one of those goes through, which makes it the one place this can be closed from.
+	test('a change answered anywhere takes its own drawing down', () => {
+		const provider = read(PROVIDER);
+		const start = provider.indexOf('private markEdit(');
+		const body = provider.slice(start, provider.indexOf('\n\t}', start));
+		assert.deepStrictEqual({
+			closes: body.includes('this.closeEditGraph(index, at)'),
+			// Only for a state that is no longer waiting: closing on every mark would take a drawing
+			// down while its change is still sitting there proposed.
+			onlyWhenAnswered: /state !== 'proposed' && .*state !== 'held'/.test(body),
+			// And only for a change something actually drew, or answering any edit at all would start
+			// the Blueprint extension up to tell it about a drawing that never existed.
+			remembered: provider.includes('this.graphed.get(id)'),
+		}, {
+			closes: true, onlyWhenAnswered: true, remembered: true,
+		});
+	});
+
+	test('only the files a Blueprint can read are offered as a graph', () => {
+		assert.deepStrictEqual([
+			'src/checkout.ts', 'src/App.tsx', 'lib/util.js', 'lib/util.mjs',
+			'README.md', 'package.json', 'notes.txt', 'style.css',
+		].map(drawableAsGraph), [true, true, true, true, false, false, false, false]);
+	});
+});

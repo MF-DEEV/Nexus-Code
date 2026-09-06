@@ -611,11 +611,12 @@ export class CanvasPanel {
 	 * drawings it is made of are laid out from spans this code made up, so an edit planned against
 	 * one would replace whatever now happens to sit at those bytes. The canvas hides them anyway -
 	 * this is the guard behind that, because a webview is a program and its messages are input.
+	 *
+	 * Asking for something to be *drawn* is not in here and must not be. It is a read, and it is the
+	 * one thing a reader can still reach from a list that a comparison is covering.
 	 */
 	private static readonly WRITES: ReadonlySet<FromCanvas['type']> = new Set<FromCanvas['type']>([
 		'edit', 'insertTemplate', 'wrapPin', 'removeNodes', 'paste', 'applyChanges', 'arrange', 'place', 'rearrange',
-		// 'reviewAsGraph' is deliberately not here: asking to see something drawn is a read, and it
-		// is the one thing a reader can still do from a list that a comparison is covering.
 	]);
 
 	private async receive(raw: unknown): Promise<void> {

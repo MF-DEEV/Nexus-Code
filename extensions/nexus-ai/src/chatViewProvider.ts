@@ -30,7 +30,10 @@ import { InlineReview } from './inlineReview';
 import { ProjectRules, Read } from './projectRules';
 import { DEFAULT_RULE_CHARS } from './pure/projectRules';
 import { ModelInstaller } from './modelInstaller';
-import { EditBlock, sizeOf } from './pure/edits';
+import { EditBlock, placeEdit, PROBLEMS, sizeOf } from './pure/edits';
+import { describeDiffRefusal, drawableAsGraph } from './pure/blueprintChange';
+import { describeBlueprintUnavailable, getBlueprintApi } from './blueprintBridge';
+import { NexusBlueprintApi } from './api/nexusBlueprint';
 import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
 import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, rulesStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps, toolStep, untrustedStep } from './pure/reasoning';
@@ -144,7 +147,7 @@ interface Turn {
 	 * the turn so a panel rebuilt after the sidebar hid it does not offer to apply something that
 	 * was applied ten minutes ago.
 	 */
-	edits?: Record<number, { state: EditState | 'proposed'; because: string; loose?: boolean }>;
+	edits?: Record<number, { state: EditState | 'proposed'; because: string; loose?: boolean; graphable?: boolean }>;
 	steps?: readonly Step[];
 	/**
 	 * For an answer that used tools: what was called, in the order it happened. Kept on the turn
@@ -254,6 +257,7 @@ type FromPanel =
 	| { type: 'icons'; paths: readonly string[] }
 	| { type: 'applyEdit'; index: number; block: number }
 	| { type: 'discardEdit'; index: number; block: number }
+	| { type: 'showEditGraph'; index: number; block: number }
 	| { type: 'toolDecision'; call: string; decision: Decision }
 	| { type: 'mcp' }
 	| { type: 'acceptAll' }
@@ -830,6 +834,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			case 'discardEdit':
 				await this.dropOne(message.index, message.block);
 				return;
+			case 'showEditGraph':
+				await this.showEditGraph(message.index, message.block);
+				return;
 			case 'toolDecision':
 				this.awaiting.get(message.call)?.(message.decision);
 				return;
@@ -927,6 +934,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			settled[one.at] = {
 				state: mode.applies ? 'held' : 'proposed',
 				because: weighed.because || (inFile ? 'waiting in the file' : ''),
+				graphable: drawableAsGraph(one.edit.path),
 			};
 		}
 		turn.edits = settled;
@@ -996,6 +1004,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * Where a review is already open in the file, both halves are sitting in the buffer and the work
 	 * is to drop one of them; applying the edit a second time would put the change in twice.
 	 */
+	/**
+	 * The comparisons this panel has opened, by the id it opened them under. Kept so that a change
+	 * answered here can take its own drawing down and nothing else's - and so that answering a change
+	 * nobody ever drew does not start the Blueprint extension up to tell it about one.
+	 */
+	private readonly graphed = new Map<string, NexusBlueprintApi>();
+
 	private async settleOne(index: number, at: number): Promise<void> {
 		const open = this.inlineReview.idFor(index, at);
 		if (open) {
@@ -1009,6 +1024,69 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		const outcome = await this.edits.apply(found.edit, turn.of);
 		this.markEdit(index, at, { state: outcome.state, because: outcome.because, loose: outcome.loose });
+	}
+
+	/**
+	 * The same change, drawn as a difference in the Blueprint graph rather than as lines of text.
+	 *
+	 * What goes over is the file as it would read, worked out here and written nowhere: the Blueprint
+	 * needs no idea what kind of change this is or who proposed it, and works out for itself which
+	 * function to draw. What comes back is only the reader's answer, which is then carried out here,
+	 * through exactly the calls the card's own buttons make. The graph is a way of looking at a
+	 * change and never a second place to decide about one.
+	 */
+	private async showEditGraph(index: number, at: number): Promise<void> {
+		const turn = this.turns[index];
+		const found = turn ? editsIn(turn.text).find(one => one.at === at) : undefined;
+		const status = turn?.edits?.[at];
+		if (!turn || !found || !status) {
+			return;
+		}
+		const complain = (because: string) => this.markEdit(index, at, { ...status, because });
+
+		const api = await getBlueprintApi();
+		if (typeof api === 'string') {
+			complain(describeBlueprintUnavailable(api));
+			return;
+		}
+		const uri = this.edits.uriOf(found.edit.path);
+		const text = await this.edits.textOfPath(found.edit.path);
+		if (!uri || text === undefined) {
+			// A file being made has no reading before it to compare against, which is a difference of
+			// one thing rather than between two.
+			complain('there is nothing to compare this against yet');
+			return;
+		}
+		const placed = placeEdit(text, found.edit);
+		if (!placed.ok) {
+			complain(PROBLEMS[placed.reason]);
+			return;
+		}
+
+		const id = `edit-${index}-${at}`;
+		const outcome = await api.diff({
+			uri: uri.toString(),
+			after: text.slice(0, placed.start) + placed.replacement + text.slice(placed.end),
+			label: found.edit.path,
+			id,
+			settled: accepted => void (accepted ? this.settleOne(index, at) : this.dropOne(index, at)),
+		});
+		if (outcome === 'shown') {
+			this.graphed.set(id, api);
+			return;
+		}
+		complain(describeDiffRefusal(outcome));
+	}
+
+	/** Takes a comparison of this change down, where one was ever opened for it. */
+	private async closeEditGraph(index: number, at: number): Promise<void> {
+		const id = `edit-${index}-${at}`;
+		const api = this.graphed.get(id);
+		if (!api) {
+			return;
+		}
+		this.graphed.delete(id);
+		await api.closeDiff(id);
 	}
 
 	/** Dropped from the card. A review open in the file has to be taken back out of the buffer. */
@@ -1027,6 +1105,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return;
 		}
 		turn.edits = { ...turn.edits, [at]: what };
+		// Answered here, so a comparison of it drawn on the canvas is offering something that has
+		// already happened. There is one place to answer for a change, and this is the moment every
+		// other place showing it has to stop.
+		if (what.state !== 'proposed' && what.state !== 'held') {
+			void this.closeEditGraph(index, at);
+		}
 		this.post({ type: 'edits', index, edits: turn.edits });
 		this.refreshEditStep(index);
 		void this.sendChanges(index);

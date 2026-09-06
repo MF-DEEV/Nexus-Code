@@ -11,7 +11,7 @@
 // number, and the expression written there. Pure code resolves those against the drawing, and a
 // line that names nothing resolves to nothing rather than to whatever happened to be nearby.
 
-import { BlueprintChangeDto, BlueprintDto, BlueprintNodeDto } from '../api/nexusBlueprint';
+import { BlueprintChangeDto, BlueprintDiffOutcome, BlueprintDto, BlueprintNodeDto } from '../api/nexusBlueprint';
 
 /** The blocks a run of statements can be put inside. Held against the blueprint API by a test. */
 export type WrapKind = 'if' | 'try' | 'forEach' | 'while';
@@ -283,4 +283,40 @@ export function numberedFunction(source: string, startLine: number, budget: numb
 		used += numbered.length + 1;
 	}
 	return out.join('\n');
+}
+
+/**
+ * The files a Blueprint can draw, so a card only offers a graph where there could be one.
+ *
+ * Asked of the path rather than of the Blueprint, deliberately: the answer is wanted for every edit
+ * card the moment it is drawn, and reaching across to the other extension for it would start that
+ * extension up on the strength of somebody having been shown a change to a README.
+ *
+ * `scriptKindOf` over there reads anything it is given as TypeScript when it recognises nothing, so
+ * this cannot be left to it: a change to a `.md` would come back as a file that parses to nothing
+ * and a refusal nobody could act on.
+ */
+export function drawableAsGraph(path: string): boolean {
+	return /\.(tsx?|jsx?|mts|cts|mjs|cjs)$/i.test(path);
+}
+
+/**
+ * Why a change could not be drawn as a difference in the graph, in the words this card shows.
+ *
+ * Written here rather than fetched from the Blueprint: the two extensions share a type and not a
+ * runtime, and a refusal is a sentence to somebody reading a card in this panel, which is a
+ * different audience from somebody looking at a canvas. What must not drift is the set of reasons,
+ * and a test holds this against the union declared in the shared API file.
+ */
+export function describeDiffRefusal(reason: Exclude<BlueprintDiffOutcome, 'shown'>): string {
+	switch (reason) {
+		case 'severalFunctions':
+			return 'this change reaches into more than one function, and a graph is of one';
+		case 'noFunction':
+			return 'this change is not inside a function, so there is no graph of it';
+		case 'notDrawable':
+			return 'the function this change is in cannot be found on both sides of it';
+		case 'noChange':
+			return 'nothing in the graph of that function would be different';
+	}
 }
