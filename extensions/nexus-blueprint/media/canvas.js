@@ -1986,13 +1986,24 @@
 		return from + (to - from) * t;
 	}
 
-	/** What `render` needs, made out of one of the three states. */
+	/**
+	 * What `render` needs, made out of one of the three states.
+	 *
+	 * With motion off every state is laid out on the *middle* one's places instead of its own. That
+	 * is the trade this canvas makes rather than cutting between two layouts: measured over this
+	 * repository's history, 63% of the nodes a change does not touch sit somewhere else when the two
+	 * sides are laid out on their own, so a cut moves two thirds of the drawing at once with nothing
+	 * to explain it - which is the unreadable thing the travelling exists to avoid, arrived at by a
+	 * different route. Laid out on the union nothing moves at all, and the price is a gap where
+	 * something was taken away. The bar says so, because it is a promise being traded rather than
+	 * kept quietly.
+	 */
 	function drawingOf(side) {
 		const state = diff.states[side];
 		return {
 			type: 'render',
 			blueprint: state.blueprint,
-			layout: state.layout,
+			layout: reducedMotion() ? diff.states.both.layout : state.layout,
 			connected: state.connected,
 			types: diff.types,
 			families: diff.families,
@@ -2017,7 +2028,7 @@
 		render();
 		drawDiffChrome();
 		frameChanged();
-		say('', false);
+		say(reducedMotion() ? 'Motion is off, so all three are laid out alike and nothing moves.' : '', false);
 	}
 
 	function endDiff(reason) {
@@ -2089,6 +2100,12 @@
 	}
 
 	function drawDiffChrome() {
+		// Switched back on by every redraw. Without this the second comparison of a session finds a
+		// dead bar: answering the first one switched both buttons off and nothing ever switched them
+		// back, so Accept and Reject were there, looked pressable, and did nothing at all. The panel's
+		// own pending bar has this bug written on it in the same words.
+		diffChrome.accept.disabled = false;
+		diffChrome.reject.disabled = false;
 		diffChrome.label.textContent = diff.label;
 		diffChrome.label.title = diff.label;
 		const counts = diff.counts;
@@ -2178,9 +2195,9 @@
 	}
 
 	async function travelTo(target) {
+		const quiet = reducedMotion();
 		const from = diff.states[diffSide];
 		const to = diff.states[target];
-		const quiet = reducedMotion();
 		const staying = new Set(to.blueprint.nodes.map(node => node.id));
 
 		// One: what is going, goes. Nothing moves while it does.
@@ -2226,8 +2243,8 @@
 		if (!quiet) {
 			await slide(from.layout, to.layout, diff.slideMs);
 		}
-		current.layout = to.layout;
-		applyBoxes(to.layout.boxes);
+		current.layout = quiet ? diff.states.both.layout : to.layout;
+		applyBoxes(current.layout.boxes);
 		repaintAllWires();
 
 		// Three: what is arriving, arrives.

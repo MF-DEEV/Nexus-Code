@@ -88,6 +88,22 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 		});
 	});
 
+	// A reader who has asked for no motion must not simply get the movement all at once instead: a cut
+	// between two layouts moves two thirds of the drawing with nothing to explain it, which is the
+	// unreadable thing the travelling exists to avoid, reached by a different route. So with motion
+	// off every state is laid out on the middle one's places and nothing moves at all.
+	test('with motion off the three states are laid out alike rather than cut between', () => {
+		const js = read('media', 'canvas.js');
+		assert.deepStrictEqual({
+			states: js.includes('layout: reducedMotion() ? diff.states.both.layout : state.layout,'),
+			afterTravelling: js.includes('current.layout = quiet ? diff.states.both.layout : to.layout;'),
+			// And it is said out loud, because it is a promise being traded rather than kept quietly.
+			said: js.includes('Motion is off, so all three are laid out alike'),
+		}, {
+			states: true, afterTravelling: true, said: true,
+		});
+	});
+
 	// Every one of the three drawings is laid out from spans this code made up, so an edit planned
 	// against one would replace whatever now sits at those bytes. The canvas stops offering them and
 	// this is the guard behind that, because a webview is a program and its messages are input.
@@ -104,6 +120,25 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 			guarded: panel.includes('if (this.diff && CanvasPanel.WRITES.has(message.type))'),
 		}, {
 			refused: true, readsAreNot: true, guarded: true,
+		});
+	});
+
+	// Answering switches both buttons off, because the answer takes a moment to be carried out and
+	// two answers to one change is the failure this whole surface exists to avoid. Nothing ever
+	// switched them back on again, so the second comparison of a session opened onto a bar that was
+	// there, looked pressable and did nothing - found by pressing Accept in a running window.
+	test('the answer buttons come back on every time a comparison is drawn', () => {
+		const js = read('media', 'canvas.js');
+		const start = js.indexOf('function drawDiffChrome()');
+		const body = js.slice(start, js.indexOf('\n\t}', start));
+		assert.deepStrictEqual({
+			accept: body.includes('diffChrome.accept.disabled = false;'),
+			reject: body.includes('diffChrome.reject.disabled = false;'),
+			// And they are switched off when one is pressed, or a second click lands while the first
+			// answer is still being carried out.
+			offWhenAnswered: js.includes('diffChrome.accept.disabled = true;'),
+		}, {
+			accept: true, reject: true, offWhenAnswered: true,
 		});
 	});
 

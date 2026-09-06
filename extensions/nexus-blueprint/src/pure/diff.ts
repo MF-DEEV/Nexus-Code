@@ -47,14 +47,14 @@ export function diffBlueprints(before: Blueprint, after: Blueprint, threshold = 
 	// Where a value arriving at a pin comes from now, and where it came from before. Without this a
 	// rewiring can only be reported as the fact that one happened, which is true and no use: the
 	// whole of "ten wire przepina sie stad tam" is in the two names.
-	const rewired = new Map<string, { was: string[]; is: string[] }>();
+	const rewired = new Map<string, { was: Source[]; is: Source[] }>();
 	for (const wire of union.wires) {
 		if (wire.kind !== 'data' || wire.change === 'same') {
 			continue;
 		}
 		const both = rewired.get(wire.to.node) ?? { was: [], is: [] };
-		const name = sourceName(union, wire.from.node, wire.from.pin, wire.change === 'removed' ? 'before' : 'after');
-		(wire.change === 'removed' ? both.was : both.is).push(name);
+		const source = sourceOf(union, wire.from.node, wire.from.pin, wire.change === 'removed' ? 'before' : 'after');
+		(wire.change === 'removed' ? both.was : both.is).push(source);
 		rewired.set(wire.to.node, both);
 	}
 
@@ -142,7 +142,7 @@ export function nameOf(node: BlueprintNode): string {
  * One change in a sentence. This is the row in the list, and it is what a screen reader is given
  * instead of the drawing, so it has to say what happened rather than name a state.
  */
-function describe(change: Exclude<NodeChange, 'same'>, before: BlueprintNode | undefined, after: BlueprintNode | undefined, node: DiffNode, rewired?: { was: string[]; is: string[] }): string {
+function describe(change: Exclude<NodeChange, 'same'>, before: BlueprintNode | undefined, after: BlueprintNode | undefined, node: DiffNode, rewired?: { was: Source[]; is: Source[] }): string {
 	if (change === 'added') {
 		return `added ${nameOf(after!)}`;
 	}
@@ -171,11 +171,17 @@ function describe(change: Exclude<NodeChange, 'same'>, before: BlueprintNode | u
 	// Nothing written on the box says this one: what changed is where a value arrives from, which is
 	// drawn as a wire leaving one pin and arriving at another and has to be said as two names.
 	if (rewired && (rewired.is.length || rewired.was.length)) {
-		parts.push(rewired.is.length && rewired.was.length ? `reads ${rewired.is.join(' and ')} instead of ${rewired.was.join(' and ')}`
-			: rewired.is.length ? `now reads ${rewired.is.join(' and ')}`
-				: `no longer reads ${rewired.was.join(' and ')}`);
+		const said = saidBoth(rewired.was, rewired.is);
+		parts.push(rewired.is.length && rewired.was.length ? `reads ${said.is} instead of ${said.was}`
+			: rewired.is.length ? `now reads ${said.is}`
+				: `no longer reads ${said.was}`);
 	}
 	return parts.length ? `${what}: ${parts.join(', ')}` : `${what}: rewired`;
+}
+
+interface Source {
+	readonly name: string;
+	readonly line: number;
 }
 
 /**
@@ -183,16 +189,34 @@ function describe(change: Exclude<NodeChange, 'same'>, before: BlueprintNode | u
  * run" is the name of the function rather than the name of the value - so those are called by the
  * pin they leave, which is what the parameter is called.
  */
-function sourceName(union: Union, node: string, pin: string, side: 'before' | 'after'): string {
+function sourceOf(union: Union, node: string, pin: string, side: 'before' | 'after'): Source {
 	const found = union.nodes.find(one => one.id === node);
 	const real = (side === 'before' ? found?.before : found?.after) ?? found?.after ?? found?.before;
 	if (!real) {
-		return 'somewhere else';
+		return { name: 'somewhere else', line: 0 };
 	}
-	if (real.kind === 'entry') {
-		return real.outputs.find(one => one.id === pin)?.name || nameOf(real);
-	}
-	return nameOf(real);
+	const name = real.kind === 'entry'
+		? real.outputs.find(one => one.id === pin)?.name || nameOf(real)
+		: nameOf(real);
+	return { name, line: real.span.startLine };
+}
+
+/**
+ * The two ends of a rewiring, said so that they can be told apart.
+ *
+ * The case this exists for is the one that reads worst without it: a value given a new name further
+ * down, so that what a pin reads before and after the change are two different statements with the
+ * same name. Said plainly that comes out as "reads set price instead of set price", which is a
+ * sentence about nothing. Where the names collide the line is what separates them, and where they
+ * do not the line is noise and is left out.
+ */
+function saidBoth(was: readonly Source[], is: readonly Source[]): { was: string; is: string } {
+	const names = (sources: readonly Source[]) => sources.map(one => one.name).join(' and ');
+	const withLines = (sources: readonly Source[]) =>
+		sources.map(one => (one.line ? `${one.name} on line ${one.line}` : one.name)).join(' and ');
+	return names(was) === names(is)
+		? { was: withLines(was), is: withLines(is) }
+		: { was: names(was), is: names(is) };
 }
 
 /**

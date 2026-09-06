@@ -146,6 +146,19 @@ suite('Nexus Blueprint - what changed between two readings', () => {
 		]);
 	});
 
+	// Found by reading the list in a running window. A value given a new name further down leaves a
+	// pin reading two different statements that are called the same thing, and the sentence came out
+	// as "reads set price instead of set price" - a row about nothing, on the change that matters
+	// most. Where the names collide the line is what separates them.
+	test('a rewiring between two statements of the same name says which line each is', () => {
+		const before = 'function total(items, rate) {\n\tconst price = items * rate;\n\tlog(price);\n}';
+		const after = 'function total(items, rate) {\n\tconst price = items * rate;\n\tprice = 0;\n\tlog(price);\n}';
+		assert.deepStrictEqual(
+			diffBlueprints(only(before), only(after)).changes
+				.filter(change => change.said.startsWith('call log')).map(change => change.said),
+			['call log: reads set price on line 3 instead of set price on line 2']);
+	});
+
 	// A drawing that comes out differently on a second reading of the same two files is a drawing
 	// nobody can trust, and the matcher has a greedy pass in it that would happily be unstable.
 	test('the same two readings always give the same answer', () => {
