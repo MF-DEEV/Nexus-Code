@@ -34,9 +34,20 @@ export interface Match {
 
 /**
  * How alike two nodes have to be before they are called one node changed rather than one removed
- * and another added. GumTree takes a pair whose common descendants are at least half; this is the
- * same idea over a graph rather than a tree, and the number is measured in
- * `src/eval/blueprintDiff.eval.ts` rather than guessed at.
+ * and another added.
+ *
+ * GumTree takes a pair whose common descendants are at least half, and the same number turns out to
+ * be the knee here too - which is worth saying, because a value taken from a paper and a value that
+ * survives a measurement are different things. Swept over 1269 real changed functions from this
+ * repository's own history (`npm run eval-blueprint-diff`), counting pairs held together by nothing
+ * but the shape of their pins - no shared part of a name, not even the same enclosing statement:
+ *
+ *   0.4   4037 pairs   138 held on pins alone
+ *   0.5   3740 pairs     8
+ *   0.6   3463 pairs     5
+ *
+ * The step from 0.4 to 0.5 throws away 94% of the doubtful pairs for 7% of the good ones; the step
+ * after it buys three and costs another 277. Numbers in docs/MEASUREMENTS.md.
  */
 export const SIMILAR_ENOUGH = 0.5;
 

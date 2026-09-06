@@ -71,19 +71,33 @@ export function toEdit(change: BlueprintChangeDto): BlueprintEdit {
 }
 
 export function judge(blueprint: Blueprint, text: string, change: BlueprintChangeDto): ChangeVerdictDto {
+	return carryOut(blueprint, text, change).verdict;
+}
+
+/**
+ * What one change would do, and the text it would leave behind.
+ *
+ * `judge` wants only the verdict and a simulation wants both, and they must be the same piece of
+ * work: a second, simpler version of this is how a drawing shown before saying yes stops being the
+ * file produced after saying it.
+ */
+export function carryOut(blueprint: Blueprint, text: string, change: BlueprintChangeDto): { verdict: ChangeVerdictDto; text?: string } {
 	const plan = planEdit(blueprint, text, toEdit(change));
 	if (!plan.ok) {
-		return refuse(change, plan.reason);
+		return { verdict: refuse(change, plan.reason) };
 	}
 	const applied = applyEdits(text, plan.edits);
 	if (!applied.ok) {
-		return refuse(change, applied.reason);
+		return { verdict: refuse(change, applied.reason) };
 	}
 	// A wrap replaces a whole region, and its edit starts at the line of the first statement going
 	// inside. Nothing before that offset moves, so the same offset in the result is the header the
 	// wrap wrote - which makes the pair read as the statement gaining a block above it.
 	const at = plan.edits[0]?.start ?? 0;
-	return { change, accepted: true, before: lineAt(text, at), after: lineAt(applied.text, at) };
+	return {
+		verdict: { change, accepted: true, before: lineAt(text, at), after: lineAt(applied.text, at) },
+		text: applied.text,
+	};
 }
 
 export function refuse(change: BlueprintChangeDto, reason: string): ChangeVerdictDto {
