@@ -99,6 +99,13 @@
 		// A picture: a frame with a horizon and a sun in it. Told apart from `file` next to it at
 		// 14px by having something inside the box rather than a corner folded off it.
 		image: 'M2.2 3.2h9.6v7.6H2.2zM2.2 9l2.9-2.7 2.3 2.1 1.9-1.6 2.7 2.4M9.3 5.4a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z',
+		// What a conversation has used. A gauge: the one shape that means "how much of something",
+		// and the only arc-and-needle in this set, so it is told from its neighbours at 14px in a
+		// theme with no colour to help.
+		meter: 'M2.4 9.8a4.6 4.6 0 0 1 9.2 0M7 9.8l2.7-3.3',
+		// Over a threshold the reader set. The strip it sits on is the only place in this panel
+		// where a hue means something, so the shape has to mean it too.
+		warn: 'M7 2.4l5.1 8.9H1.9zM7 6.1v2.7M7 10.3v.01',
 		// A tool the assistant reached for. A plug rather than a spanner: what this means is that
 		// something outside the editor was asked, not that something was repaired.
 		tools: 'M5.2 2.2v3.1M8.8 2.2v3.1M3.6 5.3h6.8v2.1a3.4 3.4 0 0 1-3.4 3.4 3.4 3.4 0 0 1-3.4-3.4zM7 10.8v1.4',
@@ -154,7 +161,7 @@
 	// here. The conversation itself arrives in a `restore` message: a view is destroyed whenever
 	// the sidebar hides it, and the extension is the only side that saw what happened meanwhile.
 	const saved = vscode.getState() || {};
-	/** @type {{ role: string, text: string, blocks?: any[], model?: string, stats?: any, error?: string }[]} */
+	/** @type {{ role: string, text: string, blocks?: any[], model?: string, usage?: any, error?: string }[]} */
 	let messages = [];
 	/** @type {any[]} */
 	let models = [];
@@ -1028,34 +1035,20 @@
 		row.append(copy);
 		row.append(action('retry', 'Ask again', () => retry(index)));
 
-		if (entry.stats || entry.model) {
+		// What this answer used, and - only where somebody publishes a price for the model that
+		// gave it - what that came to. Both the words and the decision to say them at all are made
+		// in `pure/usage.ts`; there is nothing to work out here.
+		if (entry.usage && entry.usage.text) {
 			const stats = document.createElement('span');
-			stats.className = 'message-stats';
-			stats.textContent = describeStats(entry.model, entry.stats);
-			stats.title = stats.textContent;
+			stats.className = `message-stats${entry.usage.over ? ' is-over' : ''}`;
+			stats.textContent = entry.usage.text;
+			// The line is punctuation to a screen reader - a middle dot, an up arrow, a dollar sign
+			// - so what is said is a sentence, on the same rule the changes row already follows.
+			stats.setAttribute('aria-label', entry.usage.said);
+			stats.title = entry.usage.said;
 			row.append(stats);
 		}
 		return row;
-	}
-
-	/**
-	 * What the answer cost, in the terms that matter when the machine doing the work is yours. Only
-	 * what the server measured is shown; nothing here is estimated.
-	 */
-	function describeStats(model, stats) {
-		const parts = [];
-		// Speed first, because this line is cut from the right on a narrow panel and the model's
-		// name is already on the chooser two lines below.
-		if (stats && stats.replyTokens && stats.replyMs) {
-			parts.push(`${Math.round(stats.replyTokens / (stats.replyMs / 1000))} tok/s`);
-		}
-		if (stats && stats.totalMs) {
-			parts.push(stats.totalMs >= 1000 ? `${(stats.totalMs / 1000).toFixed(1)}s` : `${stats.totalMs}ms`);
-		}
-		if (model) {
-			parts.push(model);
-		}
-		return parts.join(' · ');
 	}
 
 	function render() {
@@ -1880,6 +1873,90 @@
 		return row;
 	}
 
+	// --- what this conversation has used -------------------------------------------------------------
+
+	/** The last report, so the strip can be redrawn when it is opened without asking for it again. */
+	let usage;
+	/** Whether the breakdown is open. Kept across redraws; this strip redraws on every answer. */
+	let usageOpen = false;
+
+	/**
+	 * The strip above the composer.
+	 *
+	 * Every word arrives already decided - which models, whether a cost may be said at all, and in
+	 * what terms. Nothing is computed here, and that is the point: whether an answer is shown a
+	 * price is the single most consequential judgement in this feature, and it is made once, in
+	 * `pure/usage.ts`, where it can be read and tested.
+	 *
+	 * Nothing measured means no strip. Not an empty one, and not one saying zero - a conversation
+	 * asked of a tool that reports no tokens has not used zero of them, and the two must not look
+	 * the same.
+	 */
+	function drawUsage(next) {
+		usage = next || undefined;
+		const strip = $('usage');
+		const rows = $('usage-rows');
+		const warning = $('usage-warning');
+		if (!usage || (!usage.line && !usage.warning)) {
+			strip.hidden = true;
+			rows.hidden = true;
+			rows.replaceChildren();
+			warning.hidden = true;
+			usageOpen = false;
+			$('usage-row').setAttribute('aria-expanded', 'false');
+			return;
+		}
+		strip.hidden = false;
+		strip.classList.toggle('is-over', !!usage.warning);
+		strip.classList.toggle('is-open', usageOpen);
+
+		if (usage.warning) {
+			warning.replaceChildren(glyph('warn'), text('', usage.warning));
+			warning.hidden = false;
+		} else {
+			warning.hidden = true;
+			warning.replaceChildren();
+		}
+
+		$('usage-mark').replaceChildren(glyph('meter'));
+		$('usage-line').textContent = usage.line;
+		// The same thing at the 170px floor, where one number fits and it has to be the right one.
+		// A second span switched by the container query rather than a CSS truncation of the first:
+		// this line is cut from the right, and what an ellipsis would take off it is the money.
+		$('usage-short').textContent = usage.short;
+		const row = $('usage-row');
+		// The line is `24.1k tokens · ~$0.012`, which a screen reader reads as punctuation. The
+		// sentence goes on the button, where it is what gets read, and the tilde is said as a word.
+		row.setAttribute('aria-label', usage.said ? `${usage.said}. ${usageOpen ? 'Hide' : 'Show'} the breakdown.` : 'Show the breakdown.');
+		row.title = usage.said;
+		row.setAttribute('aria-expanded', String(usageOpen));
+		// One chevron that turns, rather than two that swap. The trail's own steps do it this way and
+		// the queue above does not; turning is the better of the two, because a glyph replaced in the
+		// DOM cannot animate and this one is the only thing on the row that moves.
+		$('usage-more').replaceChildren(glyph('chevron'));
+
+		rows.replaceChildren(...(usage.rows || []).map(usageRow));
+		rows.hidden = !usageOpen || (usage.rows || []).length === 0;
+	}
+
+	/** One model's share, as the opened breakdown draws it. */
+	function usageRow(one) {
+		const item = document.createElement('div');
+		item.className = `usage-item${one.quiet ? ' is-quiet' : ''}`;
+		item.setAttribute('role', 'listitem');
+		item.append(text('usage-label', one.label));
+		item.append(text('usage-value', one.value));
+		if (one.note) {
+			item.append(text('usage-note', one.note));
+		}
+		return item;
+	}
+
+	$('usage-row').addEventListener('click', () => {
+		usageOpen = !usageOpen;
+		drawUsage(usage);
+	});
+
 	$('pending-reject').addEventListener('click', () => answerAll('rejectAll'));
 	$('pending-accept').addEventListener('click', () => answerAll('acceptAll'));
 	$('pending-more').addEventListener('click', () => {
@@ -2680,7 +2757,7 @@
 					attached: turn.attached,
 					left: turn.left,
 					model: turn.model,
-					stats: turn.stats,
+					usage: turn.usage,
 					error: turn.error,
 					edits: turn.edits,
 					steps: turn.steps,
@@ -2828,7 +2905,7 @@
 				if (live) {
 					const entry = messages[live.index];
 					entry.text = message.text || '';
-					entry.stats = message.stats;
+					entry.usage = message.usage;
 					entry.error = message.error;
 					entry.stopped = message.cancelled;
 					entry.done = true;
@@ -2846,6 +2923,11 @@
 				say(message.cancelled ? 'Stopped' : '', false);
 				save();
 				stick();
+				break;
+			}
+
+			case 'usage': {
+				drawUsage(message.report);
 				break;
 			}
 

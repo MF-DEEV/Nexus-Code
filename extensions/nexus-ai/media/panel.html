@@ -82,6 +82,28 @@
 				<button id="pending-more" class="ghost" type="button" aria-expanded="false" aria-controls="pending-files"></button>
 			</div>
 		</div>
+		<!-- What this conversation has used, and what anybody publishes it costs.
+
+		A rule rather than a card, deliberately: the queue above it is a decision waiting to be made
+		and this is a number to glance at, and two cards stacked over the composer read as two things
+		to answer. It earns weight only when a turn crosses a threshold the reader set, which is the
+		one moment it is about a decision.
+
+		Everything written on it - which models, which prices, whether a cost may be said at all -
+		is decided in `pure/usage.ts` and arrives as strings. The panel draws and does not decide,
+		least of all here: whether an answer is shown a price is the most consequential judgement in
+		this feature and it is not one to make twice. -->
+		<div id="usage" hidden>
+			<div id="usage-warning" hidden></div>
+			<div id="usage-rows" hidden role="list"></div>
+			<button id="usage-row" type="button" aria-expanded="false" aria-controls="usage-rows">
+				<span id="usage-mark" aria-hidden="true"></span>
+				<span id="usage-line"></span>
+				<span id="usage-short"></span>
+				<span id="usage-spacer"></span>
+				<span id="usage-more" aria-hidden="true"></span>
+			</button>
+		</div>
 		<div id="composer">
 			<div id="attachments" hidden></div>
 			<!-- Pictures the reader pasted, dropped or chose, directly above the words they belong

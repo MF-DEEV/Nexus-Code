@@ -24,6 +24,7 @@
 
 import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
 import { CloudWire } from '../pure/cloud';
+import { addUsage } from '../pure/usage';
 
 /** One line of a running command, and which stream it came out of. */
 export interface CliLine {
@@ -170,7 +171,13 @@ export class CliProvider implements ModelProvider {
 			throw new Error(said || `${this.command} exited ${outcome.code} without saying why.`);
 		}
 		const totalMs = Date.now() - started;
-		return { totalMs, replyMs: totalMs };
+		const counted = reader.usage();
+		const stats = { ...counted, totalMs, replyMs: totalMs, requests: 1, counted: counted ? 1 : 0 };
+		// Nothing here can be cut short the way a streamed request can - a run either finishes and
+		// prints its envelope or it does not - but the callback is answered all the same, so that
+		// every backend behaves the same way from the outside.
+		options?.onUsage?.(stats);
+		return stats;
 	}
 
 	async complete(model: string, messages: readonly ChatMessage[], signal: AbortSignal, options?: CompletionOptions): Promise<string> {
@@ -247,6 +254,17 @@ interface Reader {
 	line(text: string): void;
 	end(): void;
 	failure(): string;
+	/**
+	 * What the tool said this run cost, where it says anything at all.
+	 *
+	 * Measured rather than assumed, against `claude` 2.1.263 and `codex` in `exec --json`: both of
+	 * them do report tokens in one-shot mode, and Claude Code reports a dollar figure with it. What
+	 * that figure means is read off the tool too - its `modelUsage` carries a `costBasis`, and the
+	 * one it prints is `"list"`, so on a Max or Pro plan it is what the same work *would* have cost
+	 * rather than money anybody was charged. Gemini CLI prints prose and nothing else, which is why
+	 * this returns undefined rather than zero: the panel must say "not reported" there.
+	 */
+	usage(): CompletionStats | undefined;
 }
 
 function readerFor(wire: CloudWire, onToken: (token: string) => void, onThought?: (text: string) => void): Reader {
@@ -270,6 +288,8 @@ function plainReader(onToken: (token: string) => void): Reader {
 		},
 		end() { },
 		failure: () => '',
+		// Gemini CLI's one-shot mode prints the answer and stops. There is nothing to read.
+		usage: () => undefined,
 	};
 }
 
@@ -280,6 +300,16 @@ interface IClaudeEvent {
 	readonly result?: unknown;
 	readonly is_error?: boolean;
 	readonly subtype?: string;
+	/** On the `result` envelope. Anthropic's convention: `input_tokens` excludes the cache counts. */
+	readonly usage?: {
+		readonly input_tokens?: number;
+		readonly output_tokens?: number;
+		readonly cache_creation_input_tokens?: number;
+		readonly cache_read_input_tokens?: number;
+	};
+	readonly total_cost_usd?: number;
+	/** Per model, and the only place the tool says what its dollar figure is a figure *of*. */
+	readonly modelUsage?: Readonly<Record<string, { readonly costBasis?: string }>>;
 }
 
 /**
@@ -302,6 +332,7 @@ function claudeReader(onToken: (token: string) => void, onThought?: (text: strin
 	let sawDelta = false;
 	let held = '';
 	let wrong = '';
+	let counts: CompletionStats | undefined;
 
 	return {
 		line(text) {
@@ -334,6 +365,7 @@ function claudeReader(onToken: (token: string) => void, onThought?: (text: strin
 				return;
 			}
 			if (event.type === 'result') {
+				counts = claudeCounts(event) ?? counts;
 				if (event.is_error) {
 					wrong = typeof event.result === 'string' && event.result.trim() ? event.result : held;
 					held = '';
@@ -348,6 +380,35 @@ function claudeReader(onToken: (token: string) => void, onThought?: (text: strin
 			}
 		},
 		failure: () => wrong,
+		usage: () => counts,
+	};
+}
+
+/**
+ * The `result` envelope's own numbers.
+ *
+ * The prompt is put back together the way every other Anthropic-shaped wire in this extension puts
+ * it together - one whole `promptTokens` with its two cache subsets named - so that a conversation
+ * held partly here and partly on an API key adds up. The dollar figure is carried with what the
+ * tool itself called it: `list` is arithmetic about a subscription and never money that was spent,
+ * and everything downstream reads that word rather than the number's size.
+ */
+function claudeCounts(event: IClaudeEvent): CompletionStats | undefined {
+	const usage = event.usage;
+	if (!usage) {
+		return undefined;
+	}
+	const written = usage.cache_creation_input_tokens ?? 0;
+	const read = usage.cache_read_input_tokens ?? 0;
+	const basis = Object.values(event.modelUsage ?? {}).map(one => one.costBasis).find(one => one);
+	return {
+		promptTokens: (usage.input_tokens ?? 0) + written + read,
+		replyTokens: usage.output_tokens,
+		...(written ? { cacheWriteTokens: written } : {}),
+		...(read ? { cachedPromptTokens: read } : {}),
+		...(typeof event.total_cost_usd === 'number'
+			? { costUsd: event.total_cost_usd, costBasis: basis === 'list' || basis === undefined ? 'list' as const : 'billed' as const }
+			: {}),
 	};
 }
 
@@ -356,6 +417,13 @@ interface ICodexEvent {
 	readonly delta?: string;
 	readonly item?: { readonly type?: string; readonly text?: string };
 	readonly msg?: { readonly type?: string; readonly delta?: string; readonly message?: string; readonly text?: string };
+	/** On `turn.completed`. OpenAI's convention: `input_tokens` already includes the cached ones. */
+	readonly usage?: {
+		readonly input_tokens?: number;
+		readonly output_tokens?: number;
+		readonly cached_input_tokens?: number;
+		readonly cache_write_input_tokens?: number;
+	};
 }
 
 /**
@@ -368,6 +436,7 @@ function codexReader(onToken: (token: string) => void, onThought?: (text: string
 	let sawDelta = false;
 	let held = '';
 	let wrong = '';
+	let counts: CompletionStats | undefined;
 
 	return {
 		line(text) {
@@ -408,6 +477,20 @@ function codexReader(onToken: (token: string) => void, onThought?: (text: string
 				wrong = event.msg?.message || event.item?.text || wrong;
 				return;
 			}
+			// Measured against `codex exec --json`: one of these per turn, carrying tokens and no
+			// price at all - so the panel gets a count for this service and says outright that what
+			// it cost is not known. Added rather than replaced, because a run that took several
+			// turns prints one of these for each and the last alone would under-report the lot.
+			if (event.type === 'turn.completed' && event.usage) {
+				counts = addUsage(counts, {
+					promptTokens: event.usage.input_tokens,
+					replyTokens: event.usage.output_tokens,
+					...(event.usage.cached_input_tokens ? { cachedPromptTokens: event.usage.cached_input_tokens } : {}),
+					...(event.usage.cache_write_input_tokens ? { cacheWriteTokens: event.usage.cache_write_input_tokens } : {}),
+					requests: 0,
+				});
+				return;
+			}
 			if (event.type === 'item.completed' && event.item?.type === 'agent_message' && event.item.text) {
 				held = event.item.text;
 				return;
@@ -422,5 +505,6 @@ function codexReader(onToken: (token: string) => void, onThought?: (text: string
 			}
 		},
 		failure: () => wrong,
+		usage: () => counts,
 	};
 }

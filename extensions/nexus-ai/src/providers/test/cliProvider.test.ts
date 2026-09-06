@@ -130,6 +130,60 @@ suite('Nexus AI - answering through a vendor\'s own command', () => {
 
 	// A question with a file attached runs to tens of kilobytes, and every platform's command line
 	// is shorter than that - very much shorter on Windows.
+	// Measured against claude 2.1.263 and codex in `exec --json`, against the issue's own premise
+	// that neither reports anything in one-shot mode. Both do, and reading it is the difference
+	// between a connected subscription showing a real token count and showing nothing at all.
+	test('Claude Code counts its own tokens, cache included, and says what its dollar figure means', async () => {
+		const { run } = printing([
+			'{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi!"}}}',
+			'{"type":"result","subtype":"success","is_error":false,"result":"Hi!","total_cost_usd":0.0397565,'
+			+ '"usage":{"input_tokens":9,"cache_creation_input_tokens":17319,"cache_read_input_tokens":13615,"output_tokens":557},'
+			+ '"modelUsage":{"claude-haiku-4-5":{"costBasis":"list"}}}',
+		]);
+		const stats = await provider('claudeCli', run).chat('haiku', [{ role: 'user', content: 'hi' }], () => { }, new AbortController().signal);
+		assert.deepStrictEqual(
+			[stats.promptTokens, stats.cacheWriteTokens, stats.cachedPromptTokens, stats.replyTokens, stats.costUsd, stats.costBasis, stats.counted],
+			[9 + 17319 + 13615, 17319, 13615, 557, 0.0397565, 'list', 1]);
+	});
+
+	// The whole reason the basis is carried rather than the number alone: on a Max or Pro plan that
+	// figure is arithmetic about list prices, not money anybody was charged, and a panel that draws
+	// it as spend is telling somebody they paid twice.
+	test('a dollar figure the tool called a list price is carried as one', async () => {
+		const { run } = printing(['{"type":"result","result":"ok","total_cost_usd":1,"usage":{"input_tokens":1,"output_tokens":1}}']);
+		const stats = await provider('claudeCli', run).chat('m', [{ role: 'user', content: 'hi' }], () => { }, new AbortController().signal);
+		assert.strictEqual(stats.costBasis, 'list');
+	});
+
+	test('Codex counts tokens and publishes no price, so it reports one and not the other', async () => {
+		const { run } = printing([
+			'{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Hi!"}}',
+			'{"type":"turn.completed","usage":{"input_tokens":18489,"cached_input_tokens":11264,"cache_write_input_tokens":0,"output_tokens":6}}',
+		]);
+		const stats = await provider('codexCli', run).chat('gpt-5.5', [{ role: 'user', content: 'hi' }], () => { }, new AbortController().signal);
+		assert.deepStrictEqual(
+			[stats.promptTokens, stats.cachedPromptTokens, stats.replyTokens, stats.costUsd, stats.counted],
+			[18489, 11264, 6, undefined, 1]);
+	});
+
+	test('a run that printed several turns is the sum of them, not the last of them', async () => {
+		const { run } = printing([
+			'{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":10}}',
+			'{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"Hi!"}}',
+			'{"type":"turn.completed","usage":{"input_tokens":300,"output_tokens":20}}',
+		]);
+		const stats = await provider('codexCli', run).chat('m', [{ role: 'user', content: 'hi' }], () => { }, new AbortController().signal);
+		assert.deepStrictEqual([stats.promptTokens, stats.replyTokens], [400, 30]);
+	});
+
+	// Gemini CLI prints prose. There is nothing to count, and the panel has to say that rather than
+	// draw a zero - which is the one thing this whole feature exists to avoid.
+	test('a tool that reports nothing reports nothing, never zero', async () => {
+		const { run } = printing(['Hi!']);
+		const stats = await provider('geminiCli', run).chat('pro', [{ role: 'user', content: 'hi' }], () => { }, new AbortController().signal);
+		assert.deepStrictEqual([stats.promptTokens, stats.replyTokens, stats.counted, stats.requests], [undefined, undefined, 0, 1]);
+	});
+
 	test('the prompt goes on stdin and never into an argument', async () => {
 		const { run, seen } = printing(CLAUDE_ANSWERING);
 		const long = 'x'.repeat(40000);

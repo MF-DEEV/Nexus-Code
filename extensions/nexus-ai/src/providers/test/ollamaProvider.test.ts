@@ -151,7 +151,7 @@ suite('Nexus AI - Ollama provider', () => {
 			.infill('m', 'a', 'b', token => written.push(token), new AbortController().signal);
 		assert.deepStrictEqual({ written, stats }, {
 			written: ['return ', '1;'],
-			stats: { promptTokens: 1200, replyTokens: 4, replyMs: 8, totalMs: 300, loadMs: undefined },
+			stats: { promptTokens: 1200, replyTokens: 4, replyMs: 8, totalMs: 300, loadMs: undefined, requests: 1, counted: 1 },
 		});
 	});
 
@@ -275,7 +275,7 @@ suite('Nexus AI - Ollama provider', () => {
 
 		const stats = await new OllamaProvider(UNROUTABLE, fetch).chat('m', [], () => { }, new AbortController().signal);
 
-		assert.deepStrictEqual(stats, { promptTokens: 812, replyTokens: 128, replyMs: 1600, totalMs: 2500, loadMs: 400 });
+		assert.deepStrictEqual(stats, { promptTokens: 812, replyTokens: 128, replyMs: 1600, totalMs: 2500, loadMs: 400, requests: 1, counted: 1 });
 	});
 
 	test('a server that measured nothing reports nothing rather than zeroes', async () => {
@@ -283,7 +283,9 @@ suite('Nexus AI - Ollama provider', () => {
 
 		const stats = await new OllamaProvider(UNROUTABLE, fetch).chat('m', [], () => { }, new AbortController().signal);
 
-		assert.deepStrictEqual(stats, { promptTokens: undefined, replyTokens: undefined, replyMs: undefined, totalMs: undefined, loadMs: undefined });
+		// `counted: 0` and not a missing field: a request that answered with no measurements is a
+		// request that reported nothing, which the panel has to be able to tell from zero tokens.
+		assert.deepStrictEqual(stats, { promptTokens: undefined, replyTokens: undefined, replyMs: undefined, totalMs: undefined, loadMs: undefined, requests: 1, counted: 0 });
 	});
 
 	test('a stream cut mid-object ends the answer instead of throwing', async () => {

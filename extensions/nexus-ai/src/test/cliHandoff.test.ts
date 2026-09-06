@@ -49,7 +49,7 @@ suite('Nexus AI - a refusal that opens the agent it refused', () => {
 	test('the button is drawn only under a refusal that has somewhere to send you', () => {
 		const provider = read('src', 'chatViewProvider.ts');
 		const panel = read('media', 'main.js');
-		const done = /this\.post\(\{ type: 'done'[^;]*;/.exec(provider)?.[0] ?? '';
+		const done = /this\.post\(\{\s*type: 'done'[^;]*;/.exec(provider)?.[0] ?? '';
 		const error = /function errorLine\([\s\S]*?\n\t\}/.exec(panel)?.[0] ?? '';
 		assert.deepStrictEqual({
 			// `cliHandoff` returns nothing for a key service and for a local model, so the offer is

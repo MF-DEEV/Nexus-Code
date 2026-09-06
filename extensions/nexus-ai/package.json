@@ -286,6 +286,38 @@
           "default": true,
           "description": "Open the step the model is thinking through while it is still thinking, and close it again once it moves on."
         },
+        "nexusAi.usage.show": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show what a conversation has used: tokens for every model, tokens per second for one running on this machine, and an estimated cost for a service that publishes prices."
+        },
+        "nexusAi.usage.warnAtUsd": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "markdownDescription": "Say something when one answer costs more than this, in US dollars. Agent mode makes a dozen requests for one question and each carries the whole history, so a single answer can cost a great deal more than it looks like it should. Only applies to a service billed per token — a model on this machine and a signed-in CLI on somebody's subscription are not charged per answer. Set to `0` to never warn."
+        },
+        "nexusAi.usage.warnAtTokens": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Say something when one answer uses more than this many tokens, prompt and reply together. Useful where the model costs nothing but the wait does. `0` never warns."
+        },
+        "nexusAi.usage.prices": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "input": { "type": "number", "description": "US dollars per million prompt tokens." },
+              "output": { "type": "number", "description": "US dollars per million reply tokens." },
+              "cachedInput": { "type": "number", "description": "US dollars per million prompt tokens the service had already read." },
+              "cacheWrite": { "type": "number", "description": "US dollars per million prompt tokens written into the cache." }
+            },
+            "required": ["input", "output"]
+          },
+          "markdownDescription": "What a model costs, where Nexus does not know. Keys are `service/model` or a bare model name, matched as a prefix, longest first — `{ \"openai/gpt-5.6-terra\": { \"input\": 1.25, \"output\": 10 } }`. Anything written here outranks both the built-in list prices and whatever the service publishes, so a negotiated rate or a gateway that resells at its own price can be told the truth. A model nothing here or built in has a price for is shown its token count and no cost at all, rather than a figure nobody can stand behind."
+        },
         "nexusAi.contextWindow": {
           "type": "number",
           "default": 16384,

@@ -32,6 +32,10 @@ import { adviseCall, budgetFor, callKey, fitTranscript, outOfStepsMessage, refus
 import { firstToolCall, proseBefore, TOOLS, ToolSpec, withoutFakeResults, withoutPartialCall, withoutUnfinishedCall } from '../pure/tools';
 import { splitReasoning } from '../pure/reasoning';
 import { problemNote } from '../pure/diagnostics';
+import { addUsage, UsageCounts } from '../pure/usage';
+
+/** One request that happened and reported nothing. Not the same thing as one that reported zero. */
+const NOTHING_COUNTED: UsageCounts = { requests: 1, counted: 0 };
 
 export interface AgentStep {
 	readonly label: string;
@@ -46,6 +50,14 @@ export interface AgentHooks {
 	readonly onThought: (text: string) => void;
 	/** The tool steps, replaced whole each time one changes. Short lists; not worth a delta. */
 	readonly onSteps: (steps: readonly AgentStep[]) => void;
+	/**
+	 * The running total for this turn, after each request settles.
+	 *
+	 * A run is a dozen requests each carrying the whole history, so what it has cost is only worth
+	 * knowing while it is still possible to stop it. Called with the total so far and not with the
+	 * step's own numbers, because the caller draws a total and adding twice is the easy mistake.
+	 */
+	readonly onUsage?: (usage: UsageCounts) => void;
 }
 
 export interface AgentOutcome {
@@ -121,13 +133,23 @@ export class AgentSession {
 				hooks.onText(withoutFakeResults(joined(settled, visible)));
 			};
 
+			// What this request has counted, taken off the wire as it arrives rather than out of the
+			// return value. The request below is **aborted** the moment a whole tool call has been
+			// written - which is the whole design of this loop - and an aborted request throws, so
+			// its counts would otherwise never be seen at all. Measured against `qwen2.5-coder:7b` on
+			// a two-file project: three requests, two of them cut, and the turn reported one of them.
+			let counted: CompletionStats | undefined;
 			try {
 				const options: CompletionOptions = {
 					contextWindow: limits.contextWindow,
 					maxTokens: limits.replyTokens,
 					onThought: hooks.onThought,
+					onUsage: one => { counted = one; },
 				};
-				stats = await this.provider.chat(model, fitTranscript(transcript, budget), token => {
+				// Added, never replaced. One turn of Agent mode is a dozen requests, each carrying the
+				// whole history, and the last of them is the cheapest - so a run whose stats were the
+				// last step's under-reported the expensive part of every answer this mode gives.
+				counted = await this.provider.chat(model, fitTranscript(transcript, budget), token => {
 					raw += token;
 					if (!cutting && firstToolCall(raw, known)) {
 						cutting = true;
@@ -137,15 +159,26 @@ export class AgentSession {
 				}, turn.signal, options);
 			} catch (failure) {
 				if (signal.aborted) {
+					// Counted first: this request happened and the wire may well have said what it
+					// cost before the reader pressed Stop.
+					stats = addUsage(stats, counted ?? NOTHING_COUNTED);
+					hooks.onUsage?.(stats);
 					break;
 				}
 				if (!cutting) {
+					stats = addUsage(stats, counted ?? NOTHING_COUNTED);
+					hooks.onUsage?.(stats);
 					error = failure instanceof Error ? failure.message : String(failure);
 					break;
 				}
 			} finally {
 				signal.removeEventListener('abort', relay);
 			}
+			// Always a request, counted or not. A backend that says nothing until it is done - which
+			// is every local one - reports nothing for a step that was cut, and the panel then says
+			// "at least" rather than a total the reader would take as complete.
+			stats = addUsage(stats, counted ?? NOTHING_COUNTED);
+			hooks.onUsage?.(stats);
 
 			const call = firstToolCall(raw, known);
 			const prose = proseBefore(raw, call);
@@ -178,7 +211,8 @@ export class AgentSession {
 				transcript.push(refusalMessage(call, 'you have now asked for exactly this three times. Stop calling tools and say what you have found and what is blocking you.'));
 				const last = await this.finalWord(model, transcript, limits, budget, hooks, settled, signal);
 				settled = last.text;
-				stats = last.stats ?? stats;
+				stats = addUsage(stats, last.stats);
+				hooks.onUsage?.(stats);
 				break;
 			}
 
@@ -225,6 +259,8 @@ export class AgentSession {
 				transcript.push(resultMessage(call, outcome.body));
 				const last = await this.finalWord(model, transcript, limits, budget, hooks, settled, signal);
 				settled = last.text;
+				stats = addUsage(stats, last.stats);
+				hooks.onUsage?.(stats);
 				break;
 			}
 
@@ -243,7 +279,8 @@ export class AgentSession {
 				transcript.push(outOfStepsMessage(limits.maxSteps));
 				const last = await this.finalWord(model, transcript, limits, budget, hooks, settled, signal);
 				settled = last.text;
-				stats = last.stats ?? stats;
+				stats = addUsage(stats, last.stats);
+				hooks.onUsage?.(stats);
 				break;
 			}
 		}
@@ -269,8 +306,9 @@ export class AgentSession {
 	): Promise<{ text: string; stats?: CompletionStats }> {
 		const known = limits.tools ?? TOOLS;
 		let raw = '';
+		let counted: CompletionStats | undefined;
 		try {
-			const stats = await this.provider.chat(model, fitTranscript(transcript, budget), token => {
+			const last = await this.provider.chat(model, fitTranscript(transcript, budget), token => {
 				raw += token;
 				const visible = withoutPartialCall(proseBefore(raw, firstToolCall(raw, known)), known);
 				hooks.onText(withoutFakeResults(joined(settled, visible)));
@@ -278,12 +316,18 @@ export class AgentSession {
 				contextWindow: limits.contextWindow,
 				maxTokens: limits.replyTokens,
 				onThought: hooks.onThought,
+				onUsage: one => { counted = one; },
 			});
 			const prose = proseBefore(raw, firstToolCall(raw, known));
-			return { text: withoutFakeResults(withoutUnfinishedCall(joined(settled, prose), known)), stats };
+			return { text: withoutFakeResults(withoutUnfinishedCall(joined(settled, prose), known)), stats: last };
 		} catch {
 			const prose = proseBefore(raw, firstToolCall(raw, known));
-			return { text: withoutFakeResults(withoutUnfinishedCall(joined(settled, prose), known)) };
+			// This one's failures are swallowed - the run is over either way - but the request itself
+			// still happened and still cost whatever it cost, so it is counted rather than forgotten.
+			return {
+				text: withoutFakeResults(withoutUnfinishedCall(joined(settled, prose), known)),
+				stats: counted ?? NOTHING_COUNTED,
+			};
 		}
 	}
 }

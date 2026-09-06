@@ -176,7 +176,12 @@ export class OllamaProvider implements ModelProvider {
 				}
 			}
 			if (chunk.done) {
-				return statsFrom(chunk);
+				const stats = statsFrom(chunk);
+				// Passed on as well as returned. This server says nothing about what it counted until
+				// this chunk, so an agent step cut off before it arrives has genuinely counted nothing
+				// - which is what the caller then reports, rather than a zero.
+				options?.onUsage?.(stats);
+				return stats;
 			}
 		}
 		// A stream that stopped without saying it was done answered as much as it answered; there is
@@ -240,7 +245,9 @@ export class OllamaProvider implements ModelProvider {
 				onToken(chunk.response);
 			}
 			if (chunk.done) {
-				return statsFrom(chunk);
+				const stats = statsFrom(chunk);
+				options?.onUsage?.(stats);
+				return stats;
 			}
 		}
 		return {};
@@ -413,6 +420,8 @@ function statsFrom(chunk: IOllamaChatChunk | IOllamaGenerateChunk): CompletionSt
 		replyMs: millis(chunk.eval_duration),
 		totalMs: millis(chunk.total_duration),
 		loadMs: millis(chunk.load_duration),
+		requests: 1,
+		counted: chunk.prompt_eval_count === undefined && chunk.eval_count === undefined ? 0 : 1,
 	};
 }
 
