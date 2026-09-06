@@ -448,6 +448,10 @@ export class CanvasPanel {
 		this.diff = undefined;
 		this.drawn = undefined;
 		this.post({ type: 'diffEnded', reason: accepted ? vscode.l10n.t('Accepted.') : vscode.l10n.t('Rejected.') });
+		// And the file is drawn again. Saying no writes nothing, so nothing else would draw it: the
+		// comparison would come down, the ordinary chrome would come back, and what it came back over
+		// would still be a picture of two readings, offered as the file.
+		this.render();
 		diff.settled(accepted);
 	}
 
@@ -605,6 +609,14 @@ export class CanvasPanel {
 	}
 
 	private followCursor(position: vscode.Position): void {
+		// A comparison is of two readings and the caret is in neither of them: the ids it would point
+		// at belong to the file, and the drawing on screen is named after the union. Following it drew
+		// the ordinary function over the comparison while the bar above stayed up, still offering to
+		// accept a change nobody could see any more - which is the second place to answer that this
+		// whole surface exists to avoid.
+		if (this.diff) {
+			return;
+		}
 		const offset = this.document.offsetAt(position);
 		const index = this.innermostAt(offset);
 		if (index >= 0 && index !== this.active) {

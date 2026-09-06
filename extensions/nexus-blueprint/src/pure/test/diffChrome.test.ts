@@ -184,6 +184,33 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 		});
 	});
 
+	// Saying no writes nothing to the file, so nothing else draws it again: without this the
+	// comparison came down, the ordinary chrome came back, and what it came back over was still a
+	// picture of two readings being offered as the file.
+	test('answering a comparison draws the file again', () => {
+		const panel = read('src', 'canvasPanel.ts');
+		const start = panel.indexOf('private settleDiff(');
+		const body = panel.slice(start, panel.indexOf('\n\t}', start));
+		assert.deepStrictEqual({
+			draws: body.includes('this.render();'),
+			// Before the answer goes out, so whoever carries it out draws over a live canvas.
+			beforeTheAnswer: body.indexOf('this.render();') < body.indexOf('diff.settled('),
+		}, {
+			draws: true, beforeTheAnswer: true,
+		});
+	});
+
+	// The caret is in the file and a comparison is of two readings, so the ids it points at belong to
+	// neither drawing. Following it drew the ordinary function over the comparison while the bar
+	// stayed up, still offering to accept a change nobody could see - a second place to answer.
+	test('the caret moving does not draw over a comparison', () => {
+		const panel = read('src', 'canvasPanel.ts');
+		const start = panel.indexOf('private followCursor(');
+		const body = panel.slice(start, panel.indexOf('\n\t}', start));
+		assert.ok(body.indexOf('if (this.diff) {') < body.indexOf('this.render();'),
+			'followCursor redraws the canvas before it checks whether a comparison is up');
+	});
+
 	test('the file moving under a comparison ends it rather than redrawing beneath it', () => {
 		const panel = read('src', 'canvasPanel.ts');
 		const start = panel.indexOf('onDidChangeTextDocument(event =>');

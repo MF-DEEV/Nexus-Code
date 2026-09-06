@@ -1498,6 +1498,9 @@ information in sentences, and it is also how somebody gets from one change to th
 	display: none;
 	flex-direction: column;
 	width: 340px;
+	/* A canvas can be half a screen or a narrow column beside the code, and a fixed width in the
+	narrow one puts the list off the edge with no way to reach it. */
+	max-width: calc(100% - 24px);
 	max-height: calc(100% - 100px);
 	background: var(--card);
 	border: 1px solid var(--card-border);

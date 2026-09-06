@@ -45,8 +45,8 @@ export function diffBlueprints(before: Blueprint, after: Blueprint, threshold = 
 	const fedAfter = fedPins(after);
 
 	// Where a value arriving at a pin comes from now, and where it came from before. Without this a
-	// rewiring can only be reported as the fact that one happened, which is true and no use: the
-	// whole of "ten wire przepina sie stad tam" is in the two names.
+	// rewiring can only be reported as the fact that one happened, which is true and no use: the whole
+	// of "this wire is plugged in over there now" is in the two names.
 	const rewired = new Map<string, { was: Source[]; is: Source[] }>();
 	for (const wire of union.wires) {
 		if (wire.kind !== 'data' || wire.change === 'same') {

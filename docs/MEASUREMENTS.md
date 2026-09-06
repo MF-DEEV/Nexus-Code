@@ -152,10 +152,10 @@ Różnica była wyłącznie w sformułowaniu odpowiedzi. Adnotacja przy **jednym
 
 ## Różnica między dwoma rysunkami funkcji (Blueprint-diff)
 
-**Kiedy:** 2026-09-06 · **Gałąź:** `feat/blueprint-diff` · **Maszyna:** macOS (Apple Silicon)
+**Kiedy:** 2026-09-06 · **Gałąź:** `feat/blueprint-diff` · **Commit:** `67712c19b56` · **Maszyna:** macOS (Apple Silicon)
 **Jak:** `npm run eval-blueprint-diff` — czyta własną historię tego repozytorium przez `git show`. Bez modelu, bez sieci, bez edytora.
 
-**Korpus:** 500 ostatnich commitów dotykających `extensions/nexus-*/src` i `src/vs/workbench/contrib/nexus`; dla każdego commita blob przed i po; pary funkcji dopasowane po `blueprintKey`, tylko te, których kształt naprawdę się zmienił. Wyszło **1269 zmienionych funkcji** w 61 plikach, 39 998 węzłów po stronie „przed". Odczyt: 26 s.
+**Korpus:** 500 ostatnich commitów dotykających `extensions/nexus-*/src` i `src/vs/workbench/contrib/nexus`, licząc od commita podanego wyżej. To okno przesuwa się razem z gałęzią, więc uruchomienie tego samego polecenia później liczy inne 500 commitów i daje liczby o kilka procent inne — wnioski te same, cyfry nie. Stąd commit w nagłówku; dla każdego commita blob przed i po; pary funkcji dopasowane po `blueprintKey`, tylko te, których kształt naprawdę się zmienił. Wyszło **1269 zmienionych funkcji** w 61 plikach, 39 998 węzłów po stronie „przed". Odczyt: 26 s.
 
 ### Ryzyko z issue jest prawdziwe i jest duże
 
