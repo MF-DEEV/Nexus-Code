@@ -117,14 +117,20 @@ export interface NexusBlueprintApi {
 export interface BlueprintDiffRequest {
 	readonly uri: string;
 	/**
-	 * The file exactly as it would read once the change had been carried out. Handed over rather
-	 * than described, so this side needs to know nothing about what kind of change it is or who
-	 * proposed it - and so that nothing has to be written anywhere for it to be drawn.
+	 * The two readings to compare: the file as it stands and the file as it would read once the
+	 * change had been carried out.
 	 *
-	 * Which function to draw is worked out from this: it is the innermost one holding everything the
-	 * two versions disagree about. A caller has no offset to get wrong, and cannot name a function
-	 * the change is not in.
+	 * Both are handed over rather than one being read from the document, and that is not
+	 * belt-and-braces. A proposal can already be *in* the buffer - that is what the change drawn in
+	 * the file is - and then the document holds the after and reading it for the before shows the
+	 * difference backwards, or finds nothing to place and refuses. Only the caller knows which
+	 * reading is which, so only the caller can say.
+	 *
+	 * Which function to draw is worked out from the pair: it is the innermost one holding everything
+	 * they disagree about. A caller has no offset to get wrong, and cannot name a function the
+	 * change is not in.
 	 */
+	readonly before: string;
 	readonly after: string;
 	/** What was asked for, in the words it was asked in, shown above the drawing. */
 	readonly label: string;

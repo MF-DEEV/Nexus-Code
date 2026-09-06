@@ -69,6 +69,21 @@ suite('Nexus AI - a change seen as a difference in the graph', () => {
 		});
 	});
 
+	// A proposal drawn in the file is already in the buffer, so reading the document for the "before"
+	// reads the after and shows the difference backwards - or, as it did in a running window, finds
+	// nothing to place and refuses with "the lines it asked to change are not in the file". Which of
+	// the two readings the buffer holds is a fact only this side has, so this side says both.
+	test('the reading to compare against is said, never assumed to be what is in the buffer', () => {
+		const body = showEditGraph();
+		assert.deepStrictEqual({
+			asksTheReview: body.includes('this.inlineReview.idFor(index, at)'),
+			turnsTheBlockRound: body.includes('search: found.edit.replace, replace: found.edit.search'),
+			saysBoth: /before: inFile \? other : text,\s*after: inFile \? text : other,/.test(body),
+		}, {
+			asksTheReview: true, turnsTheBlockRound: true, saysBoth: true,
+		});
+	});
+
 	// The whole of the rule. The drawing may not apply anything, discard anything, or write to a
 	// file: it hands the answer back to the card, and the card does what it has always done.
 	test('answering in the drawing goes through the card and nowhere else', () => {

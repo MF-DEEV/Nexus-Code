@@ -142,6 +142,26 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 		});
 	});
 
+	// A comparison asked for on a file whose canvas is not open opens one, and a webview that has
+	// only just been created is not listening yet: the message went out before anything could hear
+	// it, and the canvas's own first drawing of the file landed on top of it. Found by pressing Show
+	// as graph on a card with no canvas open - the bar had the right counts in it and was not shown.
+	test('a comparison survives the canvas being built underneath it', () => {
+		const panel = read('src', 'canvasPanel.ts');
+		const start = panel.indexOf('case \'ready\':');
+		const body = panel.slice(start, panel.indexOf('case \'diffSettle\':', start));
+		assert.deepStrictEqual({
+			sentAgain: body.includes('this.post({ type: \'diff\', diff: this.drawn })'),
+			// After the drawing of the file, because that is the message which takes a comparison down.
+			afterTheRender: body.indexOf('this.render();') < body.indexOf('type: \'diff\''),
+			kept: panel.includes('private drawn?: DiffDrawing;'),
+			// And let go of when it ends, or the next canvas would open onto the last one.
+			letGo: (panel.match(/this\.drawn = undefined;/g) ?? []).length === 2,
+		}, {
+			sentAgain: true, afterTheRender: true, kept: true, letGo: true,
+		});
+	});
+
 	test('the file moving under a comparison ends it rather than redrawing beneath it', () => {
 		const panel = read('src', 'canvasPanel.ts');
 		const start = panel.indexOf('onDidChangeTextDocument(event =>');

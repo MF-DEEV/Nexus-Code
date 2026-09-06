@@ -1057,16 +1057,24 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			complain('there is nothing to compare this against yet');
 			return;
 		}
-		const placed = placeEdit(text, found.edit);
+		// A proposal drawn in the file is already in the buffer, so what is read there is the *after*
+		// and placing the edit against it finds nothing. Turned round, the same block places against
+		// the proposal and gives back the reading it replaced - which is the before. Which of the two
+		// the buffer holds is not guessed at: the review says whether it put one there.
+		const inFile = !!this.inlineReview.idFor(index, at);
+		const block = inFile ? { ...found.edit, search: found.edit.replace, replace: found.edit.search } : found.edit;
+		const placed = placeEdit(text, block);
 		if (!placed.ok) {
 			complain(PROBLEMS[placed.reason]);
 			return;
 		}
+		const other = text.slice(0, placed.start) + placed.replacement + text.slice(placed.end);
 
 		const id = `edit-${index}-${at}`;
 		const outcome = await api.diff({
 			uri: uri.toString(),
-			after: text.slice(0, placed.start) + placed.replacement + text.slice(placed.end),
+			before: inFile ? other : text,
+			after: inFile ? text : other,
 			label: found.edit.path,
 			id,
 			settled: accepted => void (accepted ? this.settleOne(index, at) : this.dropOne(index, at)),

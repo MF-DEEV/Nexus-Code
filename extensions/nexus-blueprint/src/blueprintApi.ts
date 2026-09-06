@@ -95,8 +95,9 @@ export function createBlueprintApi(context: vscode.ExtensionContext): NexusBluep
 		async diff(request) {
 			const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(request.uri));
 			// Everything about which function and whether there is one is worked out from the two
-			// texts, so this side needs to know nothing about what kind of change it is showing.
-			const answer = diffTexts(document.fileName, document.getText(), request.after);
+			// texts the caller handed over, so this side needs to know nothing about what kind of
+			// change it is showing - and nothing about whether the buffer already holds one of them.
+			const answer = diffTexts(document.fileName, request.before, request.after);
 			if (!answer.ok) {
 				return answer.reason;
 			}

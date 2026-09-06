@@ -159,6 +159,16 @@ export class CanvasPanel {
 	 * waiting before, which is the one place it was ever answerable.
 	 */
 	private diff?: { id: string; settled: (accepted: boolean) => void };
+	/**
+	 * The drawing that difference is made of, kept rather than posted and forgotten.
+	 *
+	 * A comparison asked for on a file whose canvas is not open opens one - and a webview that has
+	 * only just been created is not listening yet, so the message went out before anything could
+	 * hear it and the first drawing of the file landed on top of it. It has to be sent again once
+	 * the canvas says it is ready, which is the same reason the AI panel replays its transcript: a
+	 * webview is built and rebuilt underneath whatever is being shown in it.
+	 */
+	private drawn?: DiffDrawing;
 	private diffCount = 0;
 
 	private constructor(
@@ -399,7 +409,8 @@ export class CanvasPanel {
 		// it was, which is the only place either of them was ever answerable.
 		this.endDiff(vscode.l10n.t('Replaced by another change.'));
 		this.diff = { id, settled };
-		this.post({ type: 'diff', diff: this.drawingOf(diff, fn, label) });
+		this.drawn = this.drawingOf(diff, fn, label);
+		this.post({ type: 'diff', diff: this.drawn });
 	}
 
 	private drawingOf(diff: BlueprintDiff, fn: string, label: string): DiffDrawing {
@@ -435,6 +446,7 @@ export class CanvasPanel {
 		// and that writes to the file, which brings the drawing down through onDidChangeTextDocument
 		// - and finding a diff still here it would report a second answer for the same change.
 		this.diff = undefined;
+		this.drawn = undefined;
 		this.post({ type: 'diffEnded', reason: accepted ? vscode.l10n.t('Accepted.') : vscode.l10n.t('Rejected.') });
 		diff.settled(accepted);
 	}
@@ -445,6 +457,7 @@ export class CanvasPanel {
 			return;
 		}
 		this.diff = undefined;
+		this.drawn = undefined;
 		this.post({ type: 'diffEnded', reason });
 		this.render();
 	}
@@ -629,14 +642,19 @@ export class CanvasPanel {
 			return;
 		}
 		switch (message.type) {
+			case 'ready':
+				this.render();
+				// A comparison outlives the canvas being rebuilt under it. Sent after the drawing of
+				// the file, because that is what takes the last one down.
+				if (this.diff && this.drawn) {
+					this.post({ type: 'diff', diff: this.drawn });
+				}
+				return;
 			case 'diffSettle':
 				this.settleDiff(message.accepted);
 				return;
 			case 'reviewAsGraph':
 				this.reviewAsGraph(message.indexes);
-				return;
-			case 'ready':
-				this.render();
 				return;
 			case 'pick':
 				if (message.index >= 0 && message.index < this.blueprints.length) {
