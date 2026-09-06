@@ -2189,18 +2189,37 @@
 		const path = (diffSide === 'before' && next === 'after') || (diffSide === 'after' && next === 'before')
 			? ['both', next]
 			: [next];
+		const mine = diff;
 		sliding = true;
-		for (const leg of path) {
-			await travelTo(leg);
+		try {
+			for (const leg of path) {
+				await travelTo(leg);
+				// Answered, or the file moved: there is nothing left to travel to.
+				if (diff !== mine) {
+					return;
+				}
+			}
+			markDiffSide();
+		} finally {
+			sliding = false;
 		}
-		sliding = false;
-		markDiffSide();
 	}
 
+	/**
+	 * One leg of the journey. Everything it needs is taken before the first wait, and every wait is
+	 * followed by a look to see whether the comparison is still there: a leg lasts the better part of
+	 * a second, and in that time the change can be answered from the panel or the file can move under
+	 * it - both of which end the comparison. Read afterwards, `diff` is nothing and the leg throws
+	 * halfway through, leaving the canvas holding a drawing of two readings with no bar over it.
+	 */
 	async function travelTo(target) {
 		const quiet = reducedMotion();
 		const from = diff.states[diffSide];
 		const to = diff.states[target];
+		const union = diff.states.both;
+		const slideMs = diff.slideMs;
+		const mine = diff;
+		const gone = () => diff !== mine;
 		const staying = new Set(to.blueprint.nodes.map(node => node.id));
 
 		// One: what is going, goes. Nothing moves while it does.
@@ -2224,6 +2243,9 @@
 			});
 			if (leaving) {
 				await wait(FADE_MS);
+				if (gone()) {
+					return;
+				}
 			}
 		}
 
@@ -2244,15 +2266,21 @@
 		// Two: what stays, travels. The wires are redrawn every frame from the same places the boxes
 		// are put at, so a wire cannot lag behind the box it is attached to.
 		if (!quiet) {
-			await slide(from.layout, to.layout, diff.slideMs);
+			await slide(from.layout, to.layout, slideMs);
+			if (gone()) {
+				return;
+			}
 		}
-		current.layout = quiet ? diff.states.both.layout : to.layout;
+		current.layout = quiet ? union.layout : to.layout;
 		applyBoxes(current.layout.boxes);
 		repaintAllWires();
 
 		// Three: what is arriving, arrives.
 		if (arriving.length && !quiet) {
 			await new Promise(done => requestAnimationFrame(() => done(undefined)));
+			if (gone()) {
+				return;
+			}
 		}
 		for (const element of arriving) {
 			element.classList.remove('is-arriving');

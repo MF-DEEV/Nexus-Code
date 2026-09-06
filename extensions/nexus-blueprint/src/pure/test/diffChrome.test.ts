@@ -96,7 +96,7 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 		const js = read('media', 'canvas.js');
 		assert.deepStrictEqual({
 			states: js.includes('layout: reducedMotion() ? diff.states.both.layout : state.layout,'),
-			afterTravelling: js.includes('current.layout = quiet ? diff.states.both.layout : to.layout;'),
+			afterTravelling: js.includes('current.layout = quiet ? union.layout : to.layout;'),
 			// And it is said out loud, because it is a promise being traded rather than kept quietly.
 			said: js.includes('Motion is off, so all three are laid out alike'),
 		}, {
@@ -139,6 +139,28 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 			offWhenAnswered: js.includes('diffChrome.accept.disabled = true;'),
 		}, {
 			accept: true, reject: true, offWhenAnswered: true,
+		});
+	});
+
+	// A leg of the journey lasts the better part of a second, and in that time the change can be
+	// answered from the panel or the file can move underneath - both of which end the comparison. Read
+	// after the wait, `diff` is nothing and the leg throws halfway through, leaving the canvas holding
+	// a drawing of two readings with no bar over it and no way back.
+	test('travelling gives up where the comparison it was travelling through has ended', () => {
+		const js = read('media', 'canvas.js');
+		const start = js.indexOf('async function travelTo(target)');
+		const body = js.slice(start, js.indexOf('\n\tfunction wireKeyOf', start));
+		assert.deepStrictEqual({
+			// Everything it needs is taken before the first wait, so nothing is read off `diff` after.
+			taken: body.includes('const union = diff.states.both;') && body.includes('const slideMs = diff.slideMs;'),
+			// One look for each of the three waits a leg can make.
+			looksAfterEveryWait: (body.match(/if \(gone\(\)\)/g) ?? []).length === 3,
+			// And the journey itself stops rather than walking on to a leg of a comparison that is over.
+			journeyStops: js.includes('if (diff !== mine) {'),
+			// However it ends, the canvas must not be left thinking it is still travelling.
+			neverWedged: js.includes('} finally {\n\t\t\tsliding = false;\n\t\t}'),
+		}, {
+			taken: true, looksAfterEveryWait: true, journeyStops: true, neverWedged: true,
 		});
 	});
 
