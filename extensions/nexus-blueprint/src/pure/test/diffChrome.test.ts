@@ -192,11 +192,29 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 		const start = panel.indexOf('private settleDiff(');
 		const body = panel.slice(start, panel.indexOf('\n\t}', start));
 		assert.deepStrictEqual({
-			draws: body.includes('this.render();'),
+			draws: body.includes('this.drawPending();'),
 			// Before the answer goes out, so whoever carries it out draws over a live canvas.
-			beforeTheAnswer: body.indexOf('this.render();') < body.indexOf('diff.settled('),
+			beforeTheAnswer: body.indexOf('this.drawPending();') < body.indexOf('diff.settled('),
 		}, {
 			draws: true, beforeTheAnswer: true,
+		});
+	});
+
+	// A set of proposals can arrive while a comparison is up, and it is about some other function -
+	// the one on screen is the one being compared. Drawing that function is refused for as long as the
+	// comparison lasts, so left alone the canvas came back on the function it was on, under a list
+	// describing a different one.
+	test('a comparison coming down lands on the function whatever is waiting is about', () => {
+		const panel = read('src', 'canvasPanel.ts');
+		const start = panel.indexOf('private drawPending(): void {');
+		const body = panel.slice(start, panel.indexOf('\n\t}', start));
+		assert.deepStrictEqual({
+			asksWhatIsWaiting: body.includes('this.pending!.fn'),
+			drawsIt: body.includes('this.show(waiting);'),
+			// And falls back to drawing whatever was on screen when nothing is waiting.
+			otherwise: body.includes('this.render();'),
+		}, {
+			asksWhatIsWaiting: true, drawsIt: true, otherwise: true,
 		});
 	});
 
@@ -241,7 +259,7 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 		assert.deepStrictEqual({
 			guarded: body.indexOf('if (this.diff) {') < body.indexOf('this.read();'),
 			// And the two that legitimately draw again let go of the comparison before they ask.
-			settleLetsGoFirst: /this\.diff = undefined;[\s\S]*?this\.render\(\);[\s\S]*?diff\.settled\(/.test(panel),
+			settleLetsGoFirst: /this\.diff = undefined;[\s\S]*?this\.drawPending\(\);[\s\S]*?diff\.settled\(/.test(panel),
 		}, {
 			guarded: true, settleLetsGoFirst: true,
 		});

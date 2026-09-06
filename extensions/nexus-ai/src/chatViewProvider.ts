@@ -1012,6 +1012,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * is to drop one of them; applying the edit a second time would put the change in twice.
 	 */
 	private async settleOne(index: number, at: number): Promise<void> {
+		// A change is answered once. Every button that reaches here is switched off the moment it is
+		// pressed, but a drawing on the canvas is a second surface with its own timing, and an answer
+		// arriving from one after the other has already settled would apply an edit twice - or apply
+		// one that was refused.
+		if (!this.stillWaiting(index, at)) {
+			return;
+		}
 		const open = this.inlineReview.idFor(index, at);
 		if (open) {
 			await this.inlineReview.apply(open);
@@ -1052,10 +1059,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.markEdit(index, at, { ...now, because });
 			}
 		};
-		const waiting = () => {
-			const now = this.turns[index]?.edits?.[at];
-			return now?.state === 'proposed' || now?.state === 'held';
-		};
+		const waiting = () => this.stillWaiting(index, at);
 
 		const api = await getBlueprintApi();
 		if (typeof api === 'string') {
@@ -1096,6 +1100,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			settled: accepted => void (accepted ? this.settleOne(index, at) : this.dropOne(index, at)),
 		});
 		if (outcome === 'shown') {
+			// Answered while the difference was being worked out - opening one deliberately leaves the
+			// card live, and this waits on a document being opened and four readings of it. Without
+			// this the drawing came up for a change that had just been discarded, and Accept on it
+			// went through `settleOne` and wrote an edit the reader had said no to.
+			if (!waiting()) {
+				await api.closeDiff(id);
+				return;
+			}
 			this.graphed.set(id, api);
 			return;
 		}
@@ -1113,8 +1125,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		await api.closeDiff(id);
 	}
 
+	/** Whether this change is still somebody's to answer. */
+	private stillWaiting(index: number, at: number): boolean {
+		const state = this.turns[index]?.edits?.[at]?.state;
+		return state === 'proposed' || state === 'held';
+	}
+
 	/** Dropped from the card. A review open in the file has to be taken back out of the buffer. */
 	private async dropOne(index: number, at: number): Promise<void> {
+		if (!this.stillWaiting(index, at)) {
+			return;
+		}
 		const open = this.inlineReview.idFor(index, at);
 		if (open) {
 			await this.inlineReview.discard(open);
@@ -1132,7 +1153,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// went, so it is carried across rather than dropped by every caller that does not think to
 		// mention it. Without this a change held back by the safety check came back answerable and
 		// with no way to see it drawn.
-		turn.edits = { ...turn.edits, [at]: { graphable: turn.edits?.[at]?.graphable, ...what } };
+		turn.edits = {
+			...turn.edits,
+			[at]: { ...what, graphable: what.graphable ?? turn.edits?.[at]?.graphable },
+		};
 		// Answered here, so a comparison of it drawn on the canvas is offering something that has
 		// already happened. There is one place to answer for a change, and this is the moment every
 		// other place showing it has to stop.

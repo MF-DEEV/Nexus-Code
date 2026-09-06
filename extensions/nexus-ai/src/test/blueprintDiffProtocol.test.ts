@@ -124,15 +124,25 @@ suite('Nexus AI - a change seen as a difference in the graph', () => {
 	// working the difference out. Writing back a state captured before those waits brought a card they
 	// had already discarded back to life, offering Apply again.
 	test('a card answered while the drawing was being worked out is not brought back', () => {
+		const provider = read(PROVIDER);
 		const body = showEditGraph();
 		assert.deepStrictEqual({
-			readAgain: (body.match(/this\.turns\[index\]\?\.edits\?\.\[at\]/g) ?? []).length >= 2,
+			// Asked again after each of the two waits, rather than answered once and closed over.
+			asksAgain: (body.match(/if \(!waiting\(\)\)/g) ?? []).length === 2,
+			onePlace: provider.includes('private stillWaiting(index: number, at: number): boolean {'),
 			// Nothing is written back for a card that is no longer waiting...
-			onlyWhileWaiting: /now\.state === 'proposed' \|\| now\.state === 'held'/.test(body),
-			// ...and a comparison is not opened for one either.
+			onlyWhileWaiting: /if \(now && \(now\.state === 'proposed' \|\| now\.state === 'held'\)\)/.test(body),
+			// ...a comparison is not opened for one...
 			checkedBeforeOpening: body.indexOf('if (!waiting()) {') < body.indexOf('await api.diff({'),
+			// ...and one that was answered while the difference was being worked out is taken straight
+			// back down, rather than left offering Accept for a change that was refused.
+			closedIfAnsweredMeanwhile: /if \(!waiting\(\)\) \{\s*await api\.closeDiff\(id\);/.test(body),
+			// The answer itself refuses too, because a drawing is a second surface with its own timing.
+			answerGuarded: /private async settleOne[\s\S]{0,400}?if \(!this\.stillWaiting\(index, at\)\)/.test(provider)
+				&& /private async dropOne[\s\S]{0,400}?if \(!this\.stillWaiting\(index, at\)\)/.test(provider),
 		}, {
-			readAgain: true, onlyWhileWaiting: true, checkedBeforeOpening: true,
+			asksAgain: true, onePlace: true, onlyWhileWaiting: true, checkedBeforeOpening: true,
+			closedIfAnsweredMeanwhile: true, answerGuarded: true,
 		});
 	});
 
@@ -145,7 +155,9 @@ suite('Nexus AI - a change seen as a difference in the graph', () => {
 		const body = provider.slice(start, provider.indexOf('\n\t}', start));
 		assert.deepStrictEqual({
 			declared: body.includes('graphable?: boolean'),
-			carried: body.includes('graphable: turn.edits?.[at]?.graphable, ...what'),
+			// Carried across, and by `??` rather than by spread order: a caller passing the field as
+			// undefined would otherwise drop it, since an own key wins over the one behind it.
+			carried: body.includes('graphable: what.graphable ?? turn.edits?.[at]?.graphable'),
 		}, {
 			declared: true, carried: true,
 		});

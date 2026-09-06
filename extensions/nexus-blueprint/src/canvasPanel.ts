@@ -487,7 +487,7 @@ export class CanvasPanel {
 		// refuses while one is up. Saying no writes nothing, so nothing else would draw it: the
 		// comparison would come down, the ordinary chrome would come back, and what it came back over
 		// would still be a picture of two readings, offered as the file.
-		this.render();
+		this.drawPending();
 		diff.settled(accepted);
 	}
 
@@ -499,6 +499,25 @@ export class CanvasPanel {
 		this.diff = undefined;
 		this.drawn = undefined;
 		this.post({ type: 'diffEnded', reason });
+		this.drawPending();
+	}
+
+	/**
+	 * Draws the file again, on the function whatever is waiting is about.
+	 *
+	 * A set of proposals can arrive while a comparison is up - for some other function, since the one
+	 * on screen is the one being compared - and drawing that function is refused for as long as the
+	 * comparison lasts. Left alone, the comparison ends and the canvas comes back on the function it
+	 * was on, under a list describing a different one.
+	 */
+	private drawPending(): void {
+		const waiting = this.pending
+			? this.blueprints.findIndex(blueprint => blueprintKey(this.blueprints, blueprint) === this.pending!.fn)
+			: -1;
+		if (waiting >= 0 && waiting !== this.active) {
+			this.show(waiting);
+			return;
+		}
 		this.render();
 	}
 
@@ -674,6 +693,10 @@ export class CanvasPanel {
 	 */
 	private static readonly WRITES: ReadonlySet<FromCanvas['type']> = new Set<FromCanvas['type']>([
 		'edit', 'insertTemplate', 'wrapPin', 'removeNodes', 'paste', 'applyChanges', 'arrange', 'place', 'rearrange',
+		// A ring writes to workspace state and draws again. It is safe today only because a comparison
+		// names its nodes `u1..` and a ring is kept under the file's own names, so nothing matches and
+		// nothing is written - which is a coincidence of two id schemes rather than a rule.
+		'group',
 	]);
 
 	private async receive(raw: unknown): Promise<void> {

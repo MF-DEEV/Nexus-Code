@@ -286,13 +286,19 @@
 				draw(message);
 				break;
 			case 'empty':
+				// This one used to blank the status, which is where the reason a comparison ended is
+				// waiting to be read. A file that loses every drawable function while one is up is
+				// exactly when there is most to explain.
 				current = undefined;
 				nodesLayer.replaceChildren();
 				wiresLayer.replaceChildren();
 				picker.replaceChildren();
 				empty.textContent = message.reason;
 				document.body.classList.add('is-empty');
-				say('', false);
+				if (ending && Date.now() > endingUntil) {
+					ending = undefined;
+				}
+				say(ending || '', false);
 				break;
 			case 'highlight':
 				if (message.node) {
@@ -2051,8 +2057,11 @@
 		document.body.classList.remove('is-empty');
 		document.body.classList.add('is-diffing');
 		current = drawingOf('both');
-		render();
+		// The chrome first. It is what switches the answer back on, and a drawing that threw would
+		// otherwise leave both buttons dead over a comparison this side is still holding - which the
+		// extension answers by refusing to draw anything at all. Nothing would get out of that.
 		drawDiffChrome();
+		render();
 		frameChanged();
 		say(reducedMotion() ? 'Motion is off, so all three are laid out alike and nothing moves.' : '', false);
 	}
@@ -2289,6 +2298,16 @@
 		diffSide = target;
 		current = drawingOf(target);
 		render();
+		// Rebuilt for where it is going, then put straight back to where it is coming from, in the same
+		// task - because the first frame of the journey is a task away and the browser paints in
+		// between. Sampled through a transition, the boxes appeared at their destination for one frame
+		// and then jumped back to the start to travel: a flicker, on the one gesture whose whole job is
+		// to make sure nothing appears anywhere without moving there.
+		if (!quiet) {
+			current.layout = from.layout;
+			applyBoxes(from.layout.boxes);
+			repaintAllWires();
+		}
 		markDiffSide();
 
 		const arriving = [];
