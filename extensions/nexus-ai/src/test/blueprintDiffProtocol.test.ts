@@ -119,6 +119,38 @@ suite('Nexus AI - a change seen as a difference in the graph', () => {
 		});
 	});
 
+	// Opening a comparison deliberately leaves the card's buttons live - it settles nothing, so nothing
+	// redraws the card - which means the reader can answer while the Blueprint is still starting up or
+	// working the difference out. Writing back a state captured before those waits brought a card they
+	// had already discarded back to life, offering Apply again.
+	test('a card answered while the drawing was being worked out is not brought back', () => {
+		const body = showEditGraph();
+		assert.deepStrictEqual({
+			readAgain: (body.match(/this\.turns\[index\]\?\.edits\?\.\[at\]/g) ?? []).length >= 2,
+			// Nothing is written back for a card that is no longer waiting...
+			onlyWhileWaiting: /now\.state === 'proposed' \|\| now\.state === 'held'/.test(body),
+			// ...and a comparison is not opened for one either.
+			checkedBeforeOpening: body.indexOf('if (!waiting()) {') < body.indexOf('await api.diff({'),
+		}, {
+			readAgain: true, onlyWhileWaiting: true, checkedBeforeOpening: true,
+		});
+	});
+
+	// Whether a file has a graph at all is a fact about its path, not about how one answer went. Every
+	// caller that did not think to mention it dropped the flag, so a change held back by the safety
+	// check came back answerable with no way to see it drawn.
+	test('whether a change can be drawn outlives the answers given to it', () => {
+		const provider = read(PROVIDER);
+		const start = provider.indexOf('private markEdit(');
+		const body = provider.slice(start, provider.indexOf('\n\t}', start));
+		assert.deepStrictEqual({
+			declared: body.includes('graphable?: boolean'),
+			carried: body.includes('graphable: turn.edits?.[at]?.graphable, ...what'),
+		}, {
+			declared: true, carried: true,
+		});
+	});
+
 	test('only the files a Blueprint can read are offered as a graph', () => {
 		assert.deepStrictEqual([
 			'src/checkout.ts', 'src/App.tsx', 'lib/util.js', 'lib/util.mjs',

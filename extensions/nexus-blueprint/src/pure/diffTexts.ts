@@ -18,6 +18,7 @@ import { BlueprintDiff, diffBlueprints } from './diff';
 import { blueprintsFromSource } from './fromSource';
 import { blueprintKey } from './identity';
 import { Blueprint } from './model';
+import { syntaxErrors } from './toEdits';
 
 export type DiffTextsOutcome =
 	| { readonly ok: true; readonly diff: BlueprintDiff; readonly fn: string; readonly name: string }
@@ -60,6 +61,16 @@ export function diffTexts(fileName: string, before: string, after: string): Diff
 		return { ok: false, reason: 'noChange' };
 	}
 	const region = changedRegion(before, after);
+
+	// The `after` is whatever the caller has: for a change proposed as text it is raw model output
+	// spliced into the file, and nothing has asked whether it still parses. TypeScript recovers from a
+	// missing brace rather than throwing, so a `try` here catches nothing at all - measured, a dropped
+	// `}` came back as "1 change: moved return", a dropped `)` as "nothing would be different", and a
+	// conflict marker left in the body as "added code <<<<<<< HEAD". Every one of those is a confident
+	// drawing of a file that does not compile, which is the thing this module exists to refuse.
+	if (syntaxErrors(after, fileName) > syntaxErrors(before, fileName)) {
+		return { ok: false, reason: 'notDrawable' };
+	}
 
 	let readBefore: Blueprint[];
 	let readAfter: Blueprint[];
@@ -115,7 +126,7 @@ export function describeDiffRefusal(reason: Exclude<BlueprintDiffOutcome, 'shown
 		case 'noFunction':
 			return 'This change is not inside a function, so there is no graph of it to compare.';
 		case 'notDrawable':
-			return 'The function this change is in cannot be found on both sides of it.';
+			return 'This change does not leave the file readable, so there is no graph of the result.';
 		case 'noChange':
 			return 'Nothing in the graph of that function would be different.';
 	}

@@ -172,7 +172,8 @@ function describe(change: Exclude<NodeChange, 'same'>, before: BlueprintNode | u
 	// drawn as a wire leaving one pin and arriving at another and has to be said as two names.
 	if (rewired && (rewired.is.length || rewired.was.length)) {
 		const said = saidBoth(rewired.was, rewired.is);
-		parts.push(rewired.is.length && rewired.was.length ? `reads ${said.is} instead of ${said.was}`
+		parts.push(rewired.is.length && rewired.was.length
+			? (said.same ? `now reads a different ${said.is}` : `reads ${said.is} instead of ${said.was}`)
 			: rewired.is.length ? `now reads ${said.is}`
 				: `no longer reads ${said.was}`);
 	}
@@ -210,13 +211,21 @@ function sourceOf(union: Union, node: string, pin: string, side: 'before' | 'aft
  * sentence about nothing. Where the names collide the line is what separates them, and where they
  * do not the line is noise and is left out.
  */
-function saidBoth(was: readonly Source[], is: readonly Source[]): { was: string; is: string } {
+function saidBoth(was: readonly Source[], is: readonly Source[]): { was: string; is: string; same: boolean } {
 	const names = (sources: readonly Source[]) => sources.map(one => one.name).join(' and ');
 	const withLines = (sources: readonly Source[]) =>
 		sources.map(one => (one.line ? `${one.name} on line ${one.line}` : one.name)).join(' and ');
-	return names(was) === names(is)
-		? { was: withLines(was), is: withLines(is) }
-		: { was: names(was), is: names(is) };
+	if (names(was) !== names(is)) {
+		return { was: names(was), is: names(is), same: false };
+	}
+	// Two expressions of the same shape written on the same line - `a * rate` becoming `a * rate * 2`
+	// leaves two `op *` on line 2 - and there is nothing left to tell them apart with. Saying "instead
+	// of" twice over the same words is worse than saying plainly that it is a different one, and the
+	// line is dropped with the comparison: it was only ever there to separate two things.
+	if (withLines(was) === withLines(is)) {
+		return { was: names(was), is: names(is), same: true };
+	}
+	return { was: withLines(was), is: withLines(is), same: false };
 }
 
 /**

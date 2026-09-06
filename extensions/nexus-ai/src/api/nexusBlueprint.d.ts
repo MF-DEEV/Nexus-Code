@@ -151,11 +151,15 @@ export interface BlueprintDiffRequest {
  */
 export type BlueprintDiffOutcome =
 	| 'shown'
-	/** The offset is not inside any function this can draw. */
+	/** What the two readings disagree about is not inside any function this can draw. */
 	| 'noFunction'
 	/** The change reaches into more than one function, and a difference here is of one function. */
 	| 'severalFunctions'
-	/** One of the two readings cannot be parsed, so there is nothing honest to compare. */
+	/**
+	 * There is nothing honest to compare: the function cannot be found on both sides, or the second
+	 * reading does not parse where the first one did - which the caller cannot always know, since a
+	 * change proposed as text may not leave the file readable.
+	 */
 	| 'notDrawable'
 	/** Nothing changed inside that function, so there would be nothing to show. */
 	| 'noChange';

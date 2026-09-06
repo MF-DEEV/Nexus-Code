@@ -1000,17 +1000,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
-	 * One edit, applied because somebody asked for it - from the card, or from the lens in the file.
-	 * Where a review is already open in the file, both halves are sitting in the buffer and the work
-	 * is to drop one of them; applying the edit a second time would put the change in twice.
-	 */
-	/**
 	 * The comparisons this panel has opened, by the id it opened them under. Kept so that a change
 	 * answered here can take its own drawing down and nothing else's - and so that answering a change
 	 * nobody ever drew does not start the Blueprint extension up to tell it about one.
 	 */
 	private readonly graphed = new Map<string, NexusBlueprintApi>();
 
+	/**
+	 * One edit, applied because somebody asked for it - from the card, or from the lens in the file.
+	 * Where a review is already open in the file, both halves are sitting in the buffer and the work
+	 * is to drop one of them; applying the edit a second time would put the change in twice.
+	 */
 	private async settleOne(index: number, at: number): Promise<void> {
 		const open = this.inlineReview.idFor(index, at);
 		if (open) {
@@ -1042,7 +1042,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		if (!turn || !found || !status) {
 			return;
 		}
-		const complain = (because: string) => this.markEdit(index, at, { ...status, because });
+		// Read again after every wait rather than closed over: opening a comparison deliberately leaves
+		// the card's buttons live, so the reader can answer it while the Blueprint is still starting up
+		// or working the difference out. Writing the state captured here back afterwards brought a card
+		// they had already discarded back to life, offering Apply again.
+		const complain = (because: string) => {
+			const now = this.turns[index]?.edits?.[at];
+			if (now && (now.state === 'proposed' || now.state === 'held')) {
+				this.markEdit(index, at, { ...now, because });
+			}
+		};
+		const waiting = () => {
+			const now = this.turns[index]?.edits?.[at];
+			return now?.state === 'proposed' || now?.state === 'held';
+		};
 
 		const api = await getBlueprintApi();
 		if (typeof api === 'string') {
@@ -1070,6 +1083,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		const other = text.slice(0, placed.start) + placed.replacement + text.slice(placed.end);
 
+		if (!waiting()) {
+			return;
+		}
 		const id = `edit-${index}-${at}`;
 		const outcome = await api.diff({
 			uri: uri.toString(),
@@ -1107,12 +1123,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.markEdit(index, at, { state: 'discarded', because: '' });
 	}
 
-	private markEdit(index: number, at: number, what: { state: EditState | 'proposed'; because: string; loose?: boolean }): void {
+	private markEdit(index: number, at: number, what: { state: EditState | 'proposed'; because: string; loose?: boolean; graphable?: boolean }): void {
 		const turn = this.turns[index];
 		if (!turn) {
 			return;
 		}
-		turn.edits = { ...turn.edits, [at]: what };
+		// Whether this file has a graph at all is a fact about the path, not about how this answer
+		// went, so it is carried across rather than dropped by every caller that does not think to
+		// mention it. Without this a change held back by the safety check came back answerable and
+		// with no way to see it drawn.
+		turn.edits = { ...turn.edits, [at]: { graphable: turn.edits?.[at]?.graphable, ...what } };
 		// Answered here, so a comparison of it drawn on the canvas is offering something that has
 		// already happened. There is one place to answer for a change, and this is the moment every
 		// other place showing it has to stop.

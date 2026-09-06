@@ -88,6 +88,45 @@ suite('Nexus Blueprint - which function a change is a difference to', () => {
 		});
 	});
 
+	// The "after" for a change proposed as text is raw model output spliced into the file, and nothing
+	// has asked whether it still parses. TypeScript recovers from a missing brace rather than throwing,
+	// so a `try` around the parse catches none of these: measured, a dropped `}` came back as "moved
+	// return", a dropped `)` as "nothing would be different", and a conflict marker as "added code
+	// <<<<<<< HEAD". Each is a confident drawing of a file that does not compile.
+	test('a change that would leave the file unreadable is refused, not drawn', () => {
+		const whole = [
+			'function total(items, rate) {',
+			'\tconst price = items * rate;',
+			'\tif (price < 0) {',
+			'\t\tprice = 0;',
+			'\t}',
+			'\treturn price;',
+			'}',
+			'',
+		].join('\n');
+		const broken = {
+			brace: whole.replace('\t}\n\treturn', '\n\treturn'),
+			bracket: whole.replace('items * rate;', 'reduce(items, rate;'),
+			string: whole.replace('return price;', 'return "hi + price;'),
+			marker: whole.replace('\treturn price;', '<<<<<<< HEAD\n\treturn price;'),
+		};
+		assert.deepStrictEqual({
+			...Object.fromEntries(Object.entries(broken).map(([name, after]) =>
+				[name, diffTexts(FILE, whole, after).ok ? 'drawn' : 'refused'])),
+			// And a change that leaves it readable is still drawn.
+			good: diffTexts(FILE, whole, whole.replace('items * rate', 'items * rate * 2')).ok ? 'drawn' : 'refused',
+		}, {
+			brace: 'refused', bracket: 'refused', string: 'refused', marker: 'refused', good: 'drawn',
+		});
+	});
+
+	// A file that already does not parse is somebody's work in progress, and a change to it is still
+	// a change. Only a reading that gets *worse* is refused.
+	test('a file that was already unreadable is not held against the change', () => {
+		const broken = 'function total(items) {\n\tconst x = items(;\n\treturn x;\n}\n';
+		assert.strictEqual(diffTexts(FILE, broken, broken.replace('return x;', 'return x + 1;')).ok, true);
+	});
+
 	test('the window the two texts disagree about is the smallest one holding every difference', () => {
 		assert.deepStrictEqual(changedRegion('abcXdef', 'abcYYdef'), { start: 3, beforeEnd: 4, afterEnd: 5 });
 	});

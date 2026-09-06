@@ -159,6 +159,28 @@ suite('Nexus Blueprint - what changed between two readings', () => {
 			['call log: reads set price on line 3 instead of set price on line 2']);
 	});
 
+	// The similarity pass is a double loop over what the first two left, run twice, on the extension
+	// host. Measured with every title changed so that nothing matches earlier: 400 nodes took 0.4s,
+	// 800 took 1.7s and 1200 took 4.3s - a frozen window. It gives up rather than the window, and what
+	// it would have matched falls back to what the two passes before it already said.
+	test('a function too big to weigh pair by pair gives up rather than the window', () => {
+		const many = (name: string, count: number) =>
+			only(`function f(x) {\n${Array.from({ length: count }, (_, at) => `\t${name}${at}(x);`).join('\n')}\n}`);
+		const started = Date.now();
+		const huge = diffBlueprints(many('a', 800), many('b', 800));
+		const took = Date.now() - started;
+		assert.deepStrictEqual({
+			// Nothing weighed, so every one of them reads as one gone and one arrived.
+			weighed: huge.match.byPass[2],
+			// And a function of a size anybody actually reads a difference off is still weighed. How
+			// many of those pairs are taken is the threshold's business, not the budget's.
+			ordinary: diffBlueprints(many('a', 40), many('b', 40)).match.byPass[2] > 0,
+			quick: took < 1000,
+		}, {
+			weighed: 0, ordinary: true, quick: true,
+		});
+	});
+
 	// A drawing that comes out differently on a second reading of the same two files is a drawing
 	// nobody can trust, and the matcher has a greedy pass in it that would happily be unstable.
 	test('the same two readings always give the same answer', () => {

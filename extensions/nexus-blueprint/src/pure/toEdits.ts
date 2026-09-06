@@ -270,7 +270,12 @@ export function planEdit(blueprint: Blueprint, text: string, edit: BlueprintEdit
  * so a guard that ignored the extension would compare noise against noise and wave everything
  * through - while refusing the legal `.tsx` edits it misread.
  */
-function syntaxErrors(text: string, fileName: string): number {
+/**
+ * How many things TypeScript could not read in this text. Exported because the same question is
+ * asked of a text somebody proposes as well as of one an edit produced: TypeScript recovers from a
+ * missing brace rather than refusing to parse, so nothing throws and nothing else notices.
+ */
+export function syntaxErrors(text: string, fileName: string): number {
 	const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
 	return (source as ts.SourceFile & { parseDiagnostics?: readonly unknown[] }).parseDiagnostics?.length ?? 0;
 }

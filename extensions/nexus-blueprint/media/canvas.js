@@ -356,7 +356,10 @@
 	function draw(message) {
 		// A drawing of the file arriving means the comparison is over: one of them is of two readings
 		// and the other is of the one that is really there, and they cannot both be true of a canvas.
+		// `sliding` goes with it, or the state buttons of the next comparison are dead for the rest of
+		// the session, waiting on a journey that was abandoned.
 		diff = undefined;
+		sliding = false;
 		document.body.classList.remove('is-diffing');
 		const first = !current || current.blueprint.name !== message.blueprint.name || current.blueprint.fileName !== message.blueprint.fileName;
 		const showTour = message.showTour && !current;
@@ -381,7 +384,13 @@
 		drawTrail(message);
 
 		const opaque = message.blueprint.nodes.filter(node => node.kind === 'code').length;
-		say(opaque === 0 ? `${message.blueprint.nodes.length} nodes` : `${message.blueprint.nodes.length} nodes, ${opaque} shown as code`, false);
+		// A comparison that has just ended has something to say, and it is worth more than a count of
+		// what is on screen - which is what used to wipe it before anybody could read it.
+		const count = opaque === 0
+			? `${message.blueprint.nodes.length} nodes`
+			: `${message.blueprint.nodes.length} nodes, ${opaque} shown as code`;
+		say(ending || count, false);
+		ending = undefined;
 
 		render();
 		if (first) {
@@ -1942,6 +1951,8 @@
 	let diff;
 	let diffSide = 'both';
 	let sliding = false;
+	/** Why the last comparison ended, for the drawing that comes after it to say instead of a count. */
+	let ending;
 
 	const FADE_MS = 140;
 
@@ -2019,6 +2030,8 @@
 	function showDiff(drawing) {
 		diff = drawing;
 		diffSide = 'both';
+		sliding = false;
+		ending = undefined;
 		selection = new Set();
 		hits = [];
 		places = new Map();
@@ -2031,6 +2044,14 @@
 		say(reducedMotion() ? 'Motion is off, so all three are laid out alike and nothing moves.' : '', false);
 	}
 
+	/**
+	 * Takes a comparison down and says why.
+	 *
+	 * The reason is left for the drawing that follows rather than written now: every one of these is
+	 * followed by a fresh drawing of the file, and that ends by saying how many nodes it has - so
+	 * "The file changed, so this comparison is out of date" was on screen for less than a frame and
+	 * nobody ever read one.
+	 */
 	function endDiff(reason) {
 		if (!diff) {
 			return;
@@ -2038,6 +2059,7 @@
 		diff = undefined;
 		sliding = false;
 		document.body.classList.remove('is-diffing');
+		ending = reason;
 		say(reason, false);
 	}
 
@@ -2266,7 +2288,7 @@
 		// Two: what stays, travels. The wires are redrawn every frame from the same places the boxes
 		// are put at, so a wire cannot lag behind the box it is attached to.
 		if (!quiet) {
-			await slide(from.layout, to.layout, slideMs);
+			await slide(from.layout, to.layout, slideMs, gone);
 			if (gone()) {
 				return;
 			}
@@ -2326,11 +2348,24 @@
 		return blended;
 	}
 
-	function slide(from, to, ms) {
+	/**
+	 * Moves every box from where it is to where it is going, a frame at a time.
+	 *
+	 * `gone` is not a nicety. Each frame writes `current.layout` and rebuilds `geometry` out of the
+	 * comparison's own names, and a frame that lands after the comparison has ended writes those over
+	 * a drawing of the real file: no name matches, so every wire loses both its ends and collapses to
+	 * the origin, and the minimap, dragging and selection all go with it. Accepting mid-travel was
+	 * enough to do it.
+	 */
+	function slide(from, to, ms, gone) {
 		const wasBox = new Map(from.boxes.map(box => [box.id, box]));
 		const started = performance.now();
 		return new Promise(done => {
 			const frame = now => {
+				if (gone()) {
+					done(undefined);
+					return;
+				}
 				const t = ms <= 0 ? 1 : Math.min(1, (now - started) / ms);
 				// Out rather than in-and-out: what the eye has to follow is where a box ends up, and
 				// easing out puts most of the movement at the start and lands it gently.

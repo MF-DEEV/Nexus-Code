@@ -187,6 +187,12 @@ export class CanvasPanel {
 			if (event.document.uri.toString() !== this.document.uri.toString()) {
 				return;
 			}
+			// A save reports itself as a change with nothing in it - the dirty flag flipped, and so does
+			// the encoding being set. Neither is a reading that stopped being true, and taking a
+			// comparison down for one means Ctrl+S throws away the drawing somebody was reading.
+			if (event.contentChanges.length === 0) {
+				return;
+			}
 			// A comparison is of two readings, and one of them has just stopped being true. Redrawing
 			// underneath it would leave a bar offering to accept a change against a file that is no
 			// longer the file it was worked out against.
@@ -235,7 +241,22 @@ export class CanvasPanel {
 		void this.panel.webview.postMessage(message);
 	}
 
+	/**
+	 * Draws the function the canvas is on.
+	 *
+	 * Refused outright while a comparison is up, and that guard is here rather than at the callers
+	 * because there turned out to be five of them - picking another function, climbing out of a
+	 * callback, drawing a ring, a review arriving for some other function, and the open command being
+	 * run again on a canvas that is already up. Each one replaced the comparison with the ordinary
+	 * drawing while this side went on holding it: the bar and the answer went off the screen, every
+	 * gesture was refused for the sake of a comparison that was no longer visible, and the proposal
+	 * waited for an answer that could no longer be given. An invariant that has to be remembered at
+	 * five call sites is one that will be forgotten at the sixth.
+	 */
 	private render(): void {
+		if (this.diff) {
+			return;
+		}
 		this.read();
 		const blueprint = this.blueprints[this.active];
 		if (!blueprint) {
@@ -448,7 +469,8 @@ export class CanvasPanel {
 		this.diff = undefined;
 		this.drawn = undefined;
 		this.post({ type: 'diffEnded', reason: accepted ? vscode.l10n.t('Accepted.') : vscode.l10n.t('Rejected.') });
-		// And the file is drawn again. Saying no writes nothing, so nothing else would draw it: the
+		// And the file is drawn again - which is why the comparison is let go of first, since `render`
+		// refuses while one is up. Saying no writes nothing, so nothing else would draw it: the
 		// comparison would come down, the ordinary chrome would come back, and what it came back over
 		// would still be a picture of two readings, offered as the file.
 		this.render();
@@ -650,7 +672,7 @@ export class CanvasPanel {
 			return;
 		}
 		if (this.diff && CanvasPanel.WRITES.has(message.type)) {
-			this.post({ type: 'refused', reason: vscode.l10n.t('Answer the change first - this drawing is a comparison, not the file.') });
+			this.post({ type: 'refused', reason: vscode.l10n.t('Answer the change first - nothing here can be moved or edited while it is on screen.') });
 			return;
 		}
 		switch (message.type) {

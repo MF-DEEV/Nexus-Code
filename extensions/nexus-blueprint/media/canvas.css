@@ -1300,9 +1300,13 @@ body.is-diffing #empty {
 	top: 62px;
 }
 
-/* Nothing on the bar above writes to the file while a comparison is up, so nothing on it is offered. */
+/* Nothing on the bar above is offered while a comparison is up. Not only the two that write: picking
+another function or climbing out of a callback would draw that function over the comparison, and the
+extension refuses those - so leaving them there is leaving controls that do nothing. */
 body.is-diffing #ask,
-body.is-diffing #rearrange {
+body.is-diffing #rearrange,
+body.is-diffing #functions,
+body.is-diffing #trail {
 	display: none;
 }
 

@@ -315,7 +315,7 @@ export function describeDiffRefusal(reason: Exclude<BlueprintDiffOutcome, 'shown
 		case 'noFunction':
 			return 'this change is not inside a function, so there is no graph of it';
 		case 'notDrawable':
-			return 'the function this change is in cannot be found on both sides of it';
+			return 'the result would not be a file this can read, so there is no graph of it';
 		case 'noChange':
 			return 'nothing in the graph of that function would be different';
 	}

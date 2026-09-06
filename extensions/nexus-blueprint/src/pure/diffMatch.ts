@@ -51,6 +51,28 @@ export interface Match {
  */
 export const SIMILAR_ENOUGH = 0.5;
 
+/**
+ * How many pairs the similarity pass may weigh.
+ *
+ * It is a double loop over what the first two passes left, run twice, and each pair costs a text
+ * comparison and two set overlaps. Measured on this machine with every title changed, so that
+ * nothing matches earlier and the whole function falls through to it: 400 nodes took 0.4s, 800 took
+ * 1.7s and 1200 took 4.3s - and this runs on the extension host, so that is the window frozen.
+ *
+ * A function of 800 nodes is one the layout draws several thousand pixels wide, and a reader is not
+ * following a difference across it box by box. So the pass gives up rather than the window: what it
+ * would have matched is reported as an addition and a removal, which is what the two passes before
+ * it already said and is honest rather than wrong.
+ *
+ * The number is the worst case and not the usual one. Ordinarily the two passes before this have
+ * taken nearly everything and what is left is a handful; it takes a change that alters every title
+ * in a function to reach anything like this many. 160 000 pairs is about 0.4s in that worst case and
+ * covers a function of 400 nodes where nothing at all matched - which is where the measurement of
+ * this feature already stops counting, because a drawing that size is not one anybody reads a
+ * difference off. Past it the answer is a fifth of a second instead of nearly two.
+ */
+const MOST_PAIRS_WEIGHED = 160000;
+
 const WEIGHT_NEIGHBOURS = 0.4;
 const WEIGHT_PINS = 0.25;
 const WEIGHT_TITLE = 0.25;
@@ -288,7 +310,7 @@ export function matchNodes(before: Blueprint, after: Blueprint, threshold = SIMI
 	for (const constrained of [true, false]) {
 		const mine = before.nodes.filter(node => !pairs.has(node.id));
 		const theirs = after.nodes.filter(node => !back.has(node.id));
-		if (!mine.length || !theirs.length) {
+		if (!mine.length || !theirs.length || mine.length * theirs.length > MOST_PAIRS_WEIGHED) {
 			break;
 		}
 
@@ -317,13 +339,15 @@ export function matchNodes(before: Blueprint, after: Blueprint, threshold = SIMI
 			}
 		}
 
-		// Sorted to a total order, so the same two readings always give the same answer. Score
-		// first, then the pair that has drifted least through the function, then the ids: there is
-		// no meaning in that last one and that is the point - it only has to be the same twice.
+		// Sorted to a total order, so the same two readings always give the same answer. Score first,
+		// then the pair that has drifted least through the function, then the ids - compared plainly
+		// rather than by `localeCompare`, which reads a collation the reader's machine chose. There is
+		// no meaning in that last comparison and that is the point: it only has to be the same twice.
+		const byId = (one: string, other: string) => (one < other ? -1 : one > other ? 1 : 0);
 		scored.sort((one, other) => other.score - one.score
 			|| one.drift - other.drift
-			|| one.before.localeCompare(other.before)
-			|| one.after.localeCompare(other.after));
+			|| byId(one.before, other.before)
+			|| byId(one.after, other.after));
 		for (const pair of scored) {
 			if (!pairs.has(pair.before) && !back.has(pair.after)) {
 				take(pair.before, pair.after, 2);

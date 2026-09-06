@@ -211,6 +211,63 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 			'followCursor redraws the canvas before it checks whether a comparison is up');
 	});
 
+	// There turned out to be five ways to draw the file over a live comparison - picking another
+	// function, climbing out of a callback, drawing a ring, a review arriving for another function,
+	// and the open command being run again. Each took the bar off the screen while this side went on
+	// holding the comparison, so every gesture was refused for the sake of something invisible and
+	// the proposal waited for an answer that could no longer be given. An invariant kept at five call
+	// sites is one that will be forgotten at the sixth, so it is kept in `render` itself.
+	test('nothing draws the file while a comparison is up', () => {
+		const panel = read('src', 'canvasPanel.ts');
+		const start = panel.indexOf('private render(): void {');
+		const body = panel.slice(start, panel.indexOf('\n\t}', start));
+		assert.deepStrictEqual({
+			guarded: body.indexOf('if (this.diff) {') < body.indexOf('this.read();'),
+			// And the two that legitimately draw again let go of the comparison before they ask.
+			settleLetsGoFirst: /this\.diff = undefined;[\s\S]*?this\.render\(\);[\s\S]*?diff\.settled\(/.test(panel),
+		}, {
+			guarded: true, settleLetsGoFirst: true,
+		});
+	});
+
+	// A save reports itself as a change with nothing in it - the dirty flag flipped - and so does the
+	// encoding being set. Taking a comparison down for one means Ctrl+S throws away the drawing
+	// somebody was reading, for nothing.
+	test('a save is not a reading that stopped being true', () => {
+		const panel = read('src', 'canvasPanel.ts');
+		const start = panel.indexOf('onDidChangeTextDocument(event =>');
+		const body = panel.slice(start, panel.indexOf('}));', start));
+		assert.ok(body.indexOf('event.contentChanges.length === 0') < body.indexOf('this.endDiff('),
+			'a change with nothing in it ends the comparison');
+	});
+
+	// Every frame of a slide writes `current.layout` and rebuilds `geometry` out of the comparison's
+	// own names. One landing after the comparison has ended writes those over a drawing of the real
+	// file, where no name matches - so every wire loses both ends and collapses to the origin, and the
+	// minimap, dragging and selection go with it. Accepting mid-travel was enough to do it.
+	test('a slide stops where the comparison it belongs to has ended', () => {
+		const js = read('media', 'canvas.js');
+		const start = js.indexOf('function slide(from, to, ms, gone)');
+		assert.ok(start >= 0, 'slide is no longer told how to know it has been abandoned');
+		const body = js.slice(start, js.indexOf('\n\t}', start));
+		assert.ok(body.indexOf('if (gone()) {') < body.indexOf('current.layout ='),
+			'a frame writes the comparison\'s layout before asking whether it still exists');
+	});
+
+	// Each of these is followed by a fresh drawing of the file, which ends by saying how many nodes it
+	// has - so every reason a comparison ended was on screen for less than a frame and nobody read one.
+	test('why a comparison ended outlives the drawing that follows it', () => {
+		const js = read('media', 'canvas.js');
+		assert.deepStrictEqual({
+			kept: js.includes('ending = reason;'),
+			saidInstead: js.includes('say(ending || count, false);'),
+			// And only once: the drawing after that is about the file again.
+			letGo: js.includes('ending = undefined;'),
+		}, {
+			kept: true, saidInstead: true, letGo: true,
+		});
+	});
+
 	test('the file moving under a comparison ends it rather than redrawing beneath it', () => {
 		const panel = read('src', 'canvasPanel.ts');
 		const start = panel.indexOf('onDidChangeTextDocument(event =>');
