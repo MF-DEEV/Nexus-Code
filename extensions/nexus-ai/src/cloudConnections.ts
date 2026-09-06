@@ -21,6 +21,7 @@ import { baseUrlFor, CLOUD_SERVICES, CloudConnectionState, CloudModel, CloudServ
 import { AnthropicProvider } from './providers/anthropicProvider';
 import { CliOutcome, CliProvider, RunCommand } from './providers/cliProvider';
 import { ModelInfo, ModelProvider } from './providers/modelProvider';
+import { ModelPrice } from './pure/prices';
 import { OpenAiProvider } from './providers/openAiProvider';
 import { CloudBackends } from './providers/modelRouter';
 
@@ -37,6 +38,19 @@ interface StoredConnection {
 	readonly baseUrl?: string;
 	/** What the backend said it could answer with, at connect time. Empty for a command service. */
 	readonly models?: readonly string[];
+	/**
+	 * What it said those cost, where it publishes prices at all - which today is OpenRouter alone,
+	 * on the same `/models` call the list comes from.
+	 *
+	 * Kept rather than re-fetched, because reconnecting on startup is deliberately offline: this
+	 * product does not reach the network to open a window. Kept **with the date it was read**, for
+	 * the reason the built-in table carries `PRICES_READ_ON` - a price is a claim about somebody
+	 * else's billing, and a claim with no date on it is one nobody can check. It is read again on
+	 * every connect.
+	 */
+	readonly prices?: Record<string, ModelPrice>;
+	/** When `prices` was read, as `YYYY-MM-DD`. Absent for a connection stored before this existed. */
+	readonly pricesReadOn?: string;
 }
 
 /** Runs a command and reports its output a line at a time. The one place a process is started. */
@@ -111,6 +125,8 @@ export class CloudConnections implements CloudBackends {
 	private readonly providers = new Map<string, ModelProvider>();
 	private readonly keys = new Map<string, string>();
 	private readonly listed = new Map<string, readonly string[]>();
+	/** What each service published its models cost, and when it said so. Empty for most of them. */
+	private readonly priced = new Map<string, { readonly prices: Record<string, ModelPrice>; readonly readOn: string }>();
 	private readonly errors = new Map<string, string>();
 	private readonly details = new Map<string, string>();
 	private readonly working = new Set<string>();
@@ -156,6 +172,9 @@ export class CloudConnections implements CloudBackends {
 				this.keys.set(service, await this.context.secrets.get(secretKey(service)) ?? '');
 			}
 			this.listed.set(service, connection.models ?? []);
+			if (connection.prices && connection.pricesReadOn) {
+				this.priced.set(service, { prices: connection.prices, readOn: connection.pricesReadOn });
+			}
 			this.providers.set(service, this.build(definition, connection.baseUrl));
 		}
 		if (this.providers.size > 0) {
@@ -194,8 +213,11 @@ export class CloudConnections implements CloudBackends {
 			// The backend's own list, so the card offers what this account can actually reach rather
 			// than what this file guessed when it was written.
 			let live: string[] = [];
+			let prices: Record<string, ModelPrice> = {};
 			try {
-				live = (await provider.listModels()).map(one => one.name);
+				const listed = await provider.listModels();
+				live = listed.map(one => one.name);
+				prices = Object.fromEntries(listed.filter(one => one.price).map(one => [one.name, one.price!]));
 			} catch {
 				// It answered `status` and then would not list. The curated list stands; a service
 				// that cannot enumerate is not a service that cannot answer.
@@ -205,9 +227,10 @@ export class CloudConnections implements CloudBackends {
 				await this.context.secrets.store(secretKey(service), key);
 			}
 			this.listed.set(service, live);
+			this.priced.set(service, { prices, readOn: today() });
 			this.providers.set(service, provider);
 			this.details.set(service, status.version ?? status.baseUrl);
-			await this.remember(service, { baseUrl, models: live });
+			await this.remember(service, { baseUrl, models: live, prices, pricesReadOn: today() });
 		} catch (error) {
 			this.keys.delete(service);
 			this.errors.set(service, error instanceof Error ? error.message : String(error));
@@ -248,13 +271,18 @@ export class CloudConnections implements CloudBackends {
 			if (!this.providers.has(service.id)) {
 				continue;
 			}
+			const priced = this.priced.get(service.id);
 			for (const model of this.modelsOf(service)) {
+				// The price is looked up by the name the backend used, which is the name it was
+				// listed under - the qualified one is this product's, and the service never saw it.
+				const price = priced?.prices[model.id];
 				found.push({
 					name: qualify(service.id, model.id),
 					family: service.family,
 					contextTokens: model.contextTokens,
 					remote: true,
 					via: service.title,
+					...(price ? { price, priceReadOn: priced!.readOn } : {}),
 				});
 			}
 		}
@@ -306,4 +334,9 @@ export class CloudConnections implements CloudBackends {
 				return new CliProvider(service.id, service.title, service.wire, service.command, this.run);
 		}
 	}
+}
+
+/** Today, as `YYYY-MM-DD`. Stamped on a price so the panel can say when it was read. */
+function today(): string {
+	return new Date().toISOString().slice(0, 10);
 }

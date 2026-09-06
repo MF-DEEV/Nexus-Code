@@ -15,6 +15,7 @@
 //   - `/models` returns everything an account can reach, embeddings and speech included.
 
 import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
+import { openRouterPrice } from '../pure/prices';
 import { describeFailure, readEvents } from './stream';
 import { looksToolless, OpenAiCallAccumulator, toOpenAiMessages, toOpenAiTools } from '../pure/toolWire';
 
@@ -22,6 +23,20 @@ interface IToolCallFragment {
 	readonly index?: number;
 	readonly id?: string;
 	readonly function?: { readonly name?: string; readonly arguments?: string };
+}
+
+/**
+ * What this wire reports about one answer.
+ *
+ * `prompt_tokens` **includes** whatever was served from cache, which is the opposite of Anthropic's
+ * convention, so `cached_tokens` here is a subset and never an addend. OpenAI caches long prompts
+ * on its own without being asked, at a fraction of the input rate, so reading this is the
+ * difference between an estimate that tracks the invoice and one that is quietly high.
+ */
+interface IOpenAiUsage {
+	readonly prompt_tokens?: number;
+	readonly completion_tokens?: number;
+	readonly prompt_tokens_details?: { readonly cached_tokens?: number } | null;
 }
 
 interface IChatChunk {
@@ -40,12 +55,18 @@ interface IChatChunk {
 		readonly message?: { readonly content?: string | null };
 		readonly finish_reason?: string | null;
 	}>;
-	readonly usage?: { readonly prompt_tokens?: number; readonly completion_tokens?: number } | null;
+	readonly usage?: IOpenAiUsage | null;
 	readonly error?: { readonly message?: string } | string;
 }
 
 interface IModelList {
-	readonly data?: ReadonlyArray<{ readonly id?: string }>;
+	/**
+	 * `pricing` is OpenRouter's, on the same call the picker already makes. Read here rather than
+	 * kept in a table because that service resells several hundred models at prices it changes
+	 * whenever the makers do - and a price nobody could keep current is worse than no price at all.
+	 * Every other service on this wire omits the field, and `openRouterPrice` answers nothing for it.
+	 */
+	readonly data?: ReadonlyArray<{ readonly id?: string; readonly pricing?: unknown }>;
 }
 
 export class OpenAiProvider implements ModelProvider {
@@ -100,12 +121,14 @@ export class OpenAiProvider implements ModelProvider {
 		}
 		const data = await response.json() as IModelList;
 		return (data.data ?? [])
-			.map(one => one.id)
-			.filter((id): id is string => typeof id === 'string' && id.length > 0)
+			.filter((one): one is { id: string; pricing?: unknown } => typeof one.id === 'string' && one.id.length > 0)
 			// Google names every model `models/gemini-…` in this list and then will not accept that
 			// name back as the model to answer with.
-			.map(id => id.startsWith('models/') ? id.slice('models/'.length) : id)
-			.map(name => ({ name, remote: true, via: this.displayName }));
+			.map(one => ({ name: one.id.startsWith('models/') ? one.id.slice('models/'.length) : one.id, pricing: one.pricing }))
+			.map(one => {
+				const price = openRouterPrice(one.pricing);
+				return { name: one.name, remote: true, via: this.displayName, ...(price ? { price } : {}) };
+			});
 	}
 
 	async pullModel(_model: string, _onProgress: (progress: PullProgress) => void, _signal: AbortSignal): Promise<void> {
@@ -130,6 +153,7 @@ export class OpenAiProvider implements ModelProvider {
 
 		let promptTokens: number | undefined;
 		let replyTokens: number | undefined;
+		let cachedTokens: number | undefined;
 		const calls = new OpenAiCallAccumulator();
 		for await (const chunk of readEvents<IChatChunk>(response.body)) {
 			const failure = errorIn(chunk);
@@ -150,13 +174,18 @@ export class OpenAiProvider implements ModelProvider {
 			if (chunk.usage) {
 				promptTokens = chunk.usage.prompt_tokens ?? promptTokens;
 				replyTokens = chunk.usage.completion_tokens ?? replyTokens;
+				cachedTokens = chunk.usage.prompt_tokens_details?.cached_tokens ?? cachedTokens;
+				// Passed on as it arrives, so a request cut short by the agent loop still reports
+				// whatever the wire had already said. This one says it all at once and at the end,
+				// so in practice a cut step here counts nothing - and says so rather than zero.
+				options?.onUsage?.(counted(promptTokens, replyTokens, cachedTokens));
 			}
 		}
 		for (const call of calls.finish()) {
 			options?.onToolCall?.(call);
 		}
 		const totalMs = Date.now() - started;
-		return { promptTokens, replyTokens, totalMs, replyMs: totalMs };
+		return { ...counted(promptTokens, replyTokens, cachedTokens), totalMs, replyMs: totalMs };
 	}
 
 	async complete(model: string, messages: readonly ChatMessage[], signal: AbortSignal, options?: CompletionOptions): Promise<string> {
@@ -239,4 +268,20 @@ function errorIn(chunk: IChatChunk): string | undefined {
 		return undefined;
 	}
 	return typeof chunk.error === 'string' ? chunk.error : (chunk.error.message ?? 'The service refused the request.');
+}
+
+/**
+ * The counts in the neutral shape.
+ *
+ * Most of the gateways sharing this wire answer `stream_options` and a few ignore it, so whether
+ * anything was counted is read off what arrived rather than assumed from having asked.
+ */
+function counted(promptTokens: number | undefined, replyTokens: number | undefined, cachedTokens: number | undefined): CompletionStats {
+	return {
+		promptTokens,
+		replyTokens,
+		...(cachedTokens ? { cachedPromptTokens: cachedTokens } : {}),
+		requests: 1,
+		counted: promptTokens === undefined && replyTokens === undefined ? 0 : 1,
+	};
 }

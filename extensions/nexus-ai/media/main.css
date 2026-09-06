@@ -688,6 +688,14 @@ offered it is one you stop trusting. */
 	text-overflow: ellipsis;
 }
 
+/* An answer that went over what the reader asked to be warned at. Weight and colour together, on
+the rule the whole panel follows: this product's default themes are monochrome, so the strip above
+the composer carries the shape that says so and this carries only the emphasis. */
+.message-stats.is-over {
+	color: var(--vscode-inputValidation-warningForeground, var(--vscode-foreground));
+	opacity: 1;
+}
+
 /* The actions are there when wanted and quiet when not - but never hidden outright, because a
 control that only exists on hover cannot be reached from a keyboard or a touch screen. */
 .message-foot .ghost {
@@ -2053,6 +2061,176 @@ know how far along it is. */
 	display: none;
 }
 
+/* --- what it cost ---------------------------------------------------------------------------- */
+
+/* A rule above the composer, not a card. The queue that sits above this one is a decision waiting
+to be made and draws like one; this is a number to glance at, and giving it the same weight would
+put two things to answer over the composer. It earns a border only when a turn crosses a threshold
+the reader asked to be told about, which is the one moment it *is* about a decision. */
+#usage {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	margin-bottom: var(--s-1);
+}
+
+#usage-row {
+	display: flex;
+	flex-wrap: nowrap;
+	align-items: center;
+	gap: var(--s-2);
+	width: 100%;
+	min-width: 0;
+	padding: 2px var(--s-2);
+	background: none;
+	border: 0;
+	border-radius: var(--r-small);
+	color: var(--muted);
+	font-family: inherit;
+	font-size: 11px;
+	text-align: left;
+	cursor: pointer;
+	transition: background var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+#usage-row:hover {
+	background: var(--raised);
+	color: var(--vscode-foreground);
+}
+
+#usage-row:focus-visible {
+	outline: 1px solid var(--accent);
+	outline-offset: -1px;
+}
+
+#usage-mark {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	opacity: 0.7;
+}
+
+/* The one thing on the row that may get narrower. Cut from the right, which is why `pure/usage.ts`
+puts the money first for a service that bills and the speed first for a model that does not: what
+survives a 170px panel is whichever of those the reader is actually watching. */
+#usage-line {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+/* One of these two is drawn and the other is not, decided by the width of the panel rather than by
+the length of the text: at the floor `24.1k tokens · ~$0.012` clips to `24.1k tok…` and loses the
+one number somebody watching a bill is watching. `pure/usage.ts` writes both. */
+#usage-short {
+	display: none;
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+#usage-spacer {
+	flex: 1 1 auto;
+}
+
+#usage-more {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	opacity: 0.55;
+}
+
+/* Points at the breakdown: up while it is below the fold, down once it is open. One glyph that
+turns rather than two that swap, so the one moving part on this row can actually move. */
+#usage-more .glyph {
+	transform: rotate(180deg);
+	transition: transform var(--quick) var(--ease);
+}
+
+#usage.is-open #usage-more .glyph {
+	transform: rotate(0);
+}
+
+/* Scrolls rather than growing without limit, for the same reason the file list above it does: this
+pushes the transcript up, and a conversation asked of four models would push the answer off the top
+of the panel. */
+#usage-rows {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s-2);
+	max-height: 180px;
+	overflow-y: auto;
+	padding: var(--s-2) var(--s-3);
+	margin-bottom: var(--s-1);
+	background: var(--raised);
+	border-radius: var(--r-medium);
+	font-size: 11px;
+}
+
+.usage-item {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+}
+
+.usage-item.is-quiet {
+	opacity: 0.7;
+}
+
+.usage-label {
+	color: var(--vscode-foreground);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.usage-value {
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+/* Wraps, unlike everything else on this strip. It is the sentence that says whether a number may be
+believed, and a sentence cut off after four words is worse than no sentence. */
+.usage-note {
+	color: var(--muted);
+	opacity: 0.85;
+	line-height: 1.35;
+}
+
+/* The one place on this strip that carries weight, and the only place in the panel where a hue is
+load-bearing - so it is a border and an icon as well as a colour, because this product's default
+themes are monochrome and the strip has to read as a warning without one. */
+#usage-warning {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--s-2);
+	padding: var(--s-2) var(--s-3);
+	margin-bottom: var(--s-1);
+	border: 1px solid var(--vscode-inputValidation-warningBorder, var(--hairline));
+	border-left-width: 3px;
+	border-radius: var(--r-medium);
+	background: var(--vscode-inputValidation-warningBackground, var(--raised));
+	color: var(--vscode-inputValidation-warningForeground, var(--vscode-foreground));
+	font-size: 11px;
+	line-height: 1.35;
+}
+
+#usage-warning .glyph {
+	flex: 0 0 auto;
+	margin-top: 1px;
+}
+
+#usage.is-over #usage-row {
+	color: var(--vscode-inputValidation-warningForeground, var(--vscode-foreground));
+}
+
 /* --- getting back to the bottom -------------------------------------------------------------------- */
 
 /* Auto-scrolling a reader who has scrolled up to read something is the most complained-about
@@ -2522,6 +2700,14 @@ the first thing to go: what it is doing is worth more room than what it is calle
 the only place the panel says which model is about to answer. The name is cut instead, and the tag
 never is: between two installed variants of one model the tag is the only part that differs. */
 @container panel (max-width: 210px) {
+	#usage-line {
+		display: none;
+	}
+
+	#usage-short {
+		display: block;
+	}
+
 	.chooser .model-name {
 		max-width: 84px;
 	}

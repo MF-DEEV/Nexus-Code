@@ -147,3 +147,43 @@ Przeskalowanie zamienia ostry, dwukolorowy tekst w gradienty, a gradientów PNG 
 Różnica była wyłącznie w sformułowaniu odpowiedzi. Adnotacja przy **jednym** obrazku została usunięta. Została przy **wielu** — i to z innego powodu, który nie jest twierdzeniem o zachowaniu modelu: żaden z trzech wire'ów nie nadaje obrazkowi nazwy, więc „drugi zrzut ekranu" nie ma się do czego odnieść, jeśli kolejność nie stoi w słowach.
 
 (Że model nie znalazł off-by-one, to sufit modelu 1B do podpisywania obrazków, nie wynik o adnotacji.)
+
+---
+
+## Ile kosztowała odpowiedź — co który backend naprawdę raportuje
+
+**Kiedy:** 2026-09-06 · **Gałąź:** `feat/token-usage` · **Maszyna:** macOS 15 (Apple Silicon), Ollama 0.32.x, `claude` 2.1.263, `codex` (exec --json)
+**Jak:** sterowanie prawdziwymi providerami z Node (`OllamaProvider`, `CliProvider`, `AgentSession`) plus zbudowany edytor prowadzony przez Playwright/CDP.
+
+### Założenie z zgłoszenia było błędne: CLI **raportuje**
+
+| narzędzie | tokeny | koszt | uwaga |
+|---|---|---|---|
+| `claude -p --output-format stream-json` | **tak** — `usage.input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` | **tak** — `total_cost_usd` | `modelUsage[…].costBasis` to `"list"`, czyli cena katalogowa, a nie kwota obciążenia. Na Maksie/Pro nikt tego nie płaci per token. |
+| `codex exec --json` | **tak** — `turn.completed.usage` (`input_tokens`, `cached_input_tokens`, `output_tokens`) | nie | brak jakiejkolwiek ceny w wyjściu. |
+| `gemini` | nie | nie | wypisuje samą prozę; jedyny przypadek „nie wiadomo". |
+
+Zmierzone na żywo (jedno pytanie „Reply with the single word: pong."): `claude` → 61 447 tokenów wejścia (w tym 13 615 z cache i 47 822 zapisanych do cache), 66 wyjścia, `total_cost_usd` 0,0983 przy `costBasis: "list"`. Stąd decyzja: subskrypcja pokazuje **tokeny i żadnej kwoty w linii**, a arytmetyka cen katalogowych trafia do rozwinięcia, gdzie da się ją opisać słowami.
+
+### Dwie konwencje „ile było promptu", nie do pogodzenia bez tłumaczenia na granicy
+
+- **Anthropic**: `input_tokens` **nie zawiera** cache. Zmierzone: `input_tokens: 9`, `cache_creation: 17 319`, `cache_read: 13 615` — czyli prompt miał 30 943 tokeny, a nie 9.
+- **OpenAI-compatible**: `prompt_tokens` **zawiera** `prompt_tokens_details.cached_tokens`. Zmierzone na Codeksie: 18 489 wejścia, z czego 11 264 z cache.
+
+Bez tłumaczenia w providerze ta sama rozmowa wyceniona przez dwa serwisy różni się o rozmiar własnego cache — a cache jest tanią częścią (u Anthropic 0,1× stawki wejścia, zapis 1,25×).
+
+### Tryb Agent liczył jeden request z kilku
+
+`AgentSession` **przerywa** request w chwili, gdy przyjdzie cały wywołany tool — to jest sens tej pętli. Przerwany request rzuca wyjątek, więc jego liczby nie docierały nigdzie.
+
+Zmierzone przez prawdziwą `AgentSession` na prawdziwej Ollamie (`qwen2.5-coder:7b`, projekt z dwóch plików, polecenie „przeczytaj oba pliki"):
+
+| | przed | po |
+|---|---:|---:|
+| requestów w turze | 3 | 3 |
+| requestów policzonych | 1 | 1 (Ollama milczy do końca) |
+| co pokazywała tura | `981↑` jako całość | `≥881↑`, plus „1 of 3 requests reported no count, so this is a floor" |
+
+Liczba się nie poprawiła — bo Ollama naprawdę nic nie powiedziała o przerwanych requestach. Poprawiło się to, że **suma przestała udawać całość**. Dla Anthropic ta sama zmiana daje realny zysk: `message_start` z `input_tokens` przychodzi na długo przed tym, zanim tool call zdąży się domknąć, więc droższa połowa przerwanego kroku jest policzona (test w `usageWires.test.ts` trzyma to na strumieniu przerwanym po `message_start`).
+
+Zweryfikowane w uruchomionym oknie: tura Agenta z dwoma wywołaniami narzędzi rysuje `44 tok/s · ≥1.6k↑ 38↓ · 996ms`, a rozwinięcie mówi „≥3.1k in · 50 out — 1 of 3 requests reported no count, so this is a floor."

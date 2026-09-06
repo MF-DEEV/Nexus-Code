@@ -31,14 +31,47 @@ interface IAnthropicEvent {
 		/** A piece of the tool's arguments. A tool taking none sends no deltas at all. */
 		readonly partial_json?: string;
 	};
-	readonly message?: { readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number } };
-	readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number };
+	readonly message?: { readonly usage?: IAnthropicUsage };
+	readonly usage?: IAnthropicUsage;
 	readonly error?: { readonly message?: string };
+}
+
+/**
+ * What Anthropic reports about one answer.
+ *
+ * `input_tokens` here **excludes** what was read from or written to the cache - the opposite of the
+ * OpenAI wire, where `prompt_tokens` includes it. That difference is settled at this boundary and
+ * never downstream: `UsageCounts.promptTokens` is always the whole prompt, whichever wire filled it
+ * in, or the same conversation priced through two services disagrees with itself by the size of its
+ * own cache, and the cache is the cheap part.
+ */
+interface IAnthropicUsage {
+	readonly input_tokens?: number;
+	readonly output_tokens?: number;
+	readonly cache_creation_input_tokens?: number;
+	readonly cache_read_input_tokens?: number;
+}
+
+/** The three counts as this extension holds them: one whole prompt, with its two subsets named. */
+function counts(usage: IAnthropicUsage | undefined, replyTokens: number | undefined): CompletionStats {
+	if (!usage && replyTokens === undefined) {
+		return { requests: 1, counted: 0 };
+	}
+	const written = usage?.cache_creation_input_tokens ?? 0;
+	const read = usage?.cache_read_input_tokens ?? 0;
+	return {
+		...(usage ? { promptTokens: (usage.input_tokens ?? 0) + written + read } : {}),
+		...(written ? { cacheWriteTokens: written } : {}),
+		...(read ? { cachedPromptTokens: read } : {}),
+		...(replyTokens === undefined ? {} : { replyTokens }),
+		requests: 1,
+		counted: 1,
+	};
 }
 
 interface IAnthropicMessage {
 	readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
-	readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number };
+	readonly usage?: IAnthropicUsage;
 	readonly error?: { readonly message?: string };
 }
 
@@ -130,7 +163,7 @@ export class AnthropicProvider implements ModelProvider {
 			throw new Error(await describeFailure('Anthropic /v1/messages', response));
 		}
 
-		let promptTokens: number | undefined;
+		let usage: IAnthropicUsage | undefined;
 		let replyTokens: number | undefined;
 		const calls = new AnthropicCallAccumulator();
 		for await (const event of readEvents<IAnthropicEvent>(response.body)) {
@@ -150,14 +183,20 @@ export class AnthropicProvider implements ModelProvider {
 				options?.onThought?.(event.delta.thinking);
 			}
 			// The prompt is counted once at the start and the reply once at the end, in two events.
-			promptTokens = event.message?.usage?.input_tokens ?? promptTokens;
-			replyTokens = event.usage?.output_tokens ?? replyTokens;
+			// Both are passed on as they arrive rather than only at the end, because an agent step is
+			// cut off the moment a tool call is whole - and `message_start` arrives long before that,
+			// so the prompt, which is the expensive half of an agent step, is counted either way.
+			if (event.message?.usage || event.usage) {
+				usage = event.message?.usage ?? usage;
+				replyTokens = event.usage?.output_tokens ?? replyTokens;
+				options?.onUsage?.(counts(usage, replyTokens));
+			}
 		}
 		for (const call of calls.finish()) {
 			options?.onToolCall?.(call);
 		}
 		const totalMs = Date.now() - started;
-		return { promptTokens, replyTokens, totalMs, replyMs: totalMs };
+		return { ...counts(usage, replyTokens), totalMs, replyMs: totalMs };
 	}
 
 	async complete(model: string, messages: readonly ChatMessage[], signal: AbortSignal, options?: CompletionOptions): Promise<string> {

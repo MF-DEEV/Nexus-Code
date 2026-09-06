@@ -38,6 +38,8 @@ import { describeRung } from './pure/index/retrieval';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider, ToolCall } from './providers/modelProvider';
+import { addUsage, ModelSpend, NO_USAGE, Purse, report as usageReport, Thresholds, TurnLine, turnLine, UsageCounts, warningFor } from './pure/usage';
+import { PriceOverrides, priceFor } from './pure/prices';
 import { AttachedImage, ChatImage, IMAGE_TYPES, MOST_IMAGES, MOST_IMAGE_BYTES, MOST_IMAGE_EDGE, NOT_AN_IMAGE, cannotSee, describeImages, dataUrl, base64From, imageNote, mediaTypeOf, megabytes, refuseImage, withImageBudget, withoutImages } from './pure/images';
 import { ImageStore } from './imageStore';
 import { historyFrom, rememberable, ToolTurn } from './pure/toolTurns';
@@ -51,7 +53,7 @@ import { DEFAULT_ALLOWED, prefixOf } from './pure/commandSafety';
 import { whyNoTools } from './pure/toolPolicy';
 import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure/tools';
 import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
-import { CliHandoff, cliHandoff, isAgentItself } from './pure/cloud';
+import { CliHandoff, cliHandoff, isAgentItself, serviceOf, splitModel } from './pure/cloud';
 import { describeTerminal, lastFailure, lastFinished, questionAbout, RanCommand } from './pure/terminal';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
@@ -293,6 +295,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		tools: readonly AgentStep[];
 		askedAt: number;
 		timer?: NodeJS.Timeout;
+		/** Which model is answering, so what it is spending can be attributed while it spends it. */
+		model: string;
+		/**
+		 * What this turn has counted so far.
+		 *
+		 * Kept while the answer is still arriving, because the expensive mode is the one that takes
+		 * longest: an Agent run is a dozen requests over a minute or two, and a reader who can only
+		 * see the bill once it has finished cannot stop it before it is paid. Cleared with the
+		 * stream, at which point the same numbers are on the turn instead.
+		 */
+		usage?: UsageCounts;
 	} | undefined;
 	/**
 	 * The conversation as the panel should draw it. Kept here rather than in the webview because a
@@ -306,6 +319,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * asking something else lands the first model's timings on the second question's answer.
 	 */
 	private run = 0;
+	/**
+	 * The sentence about a turn that went over what the reader asked to be warned at.
+	 *
+	 * Held for the conversation rather than for the turn: an agent loop that quietly spent a budget
+	 * is exactly the thing somebody comes back to the panel and looks for, and a warning that has
+	 * already scrolled away is a warning nobody got. Cleared when the conversation is.
+	 */
+	private overspend: string | undefined;
+	/**
+	 * Which conversation has already been told out loud. A modal per expensive turn is a modal
+	 * people learn to dismiss, so this is said once and then only drawn.
+	 */
+	private warned: string | undefined;
 	/** A download in flight, so a rebuilt panel can show that it is still going. */
 	private pulling: string | undefined;
 	/** The file the reader was last in. `visibleTextEditors` is ordered by column, not by use. */
@@ -420,6 +446,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
 		this.pictureStore = new ImageStore(context);
+		// The strip above the composer is the one thing here a setting can take off the screen
+		// without another question being asked, so it redraws on the setting rather than waiting
+		// for one - switched off, a strip that stayed up until the next answer is a setting that
+		// looks like it did nothing.
+		this.disposables.push(vscode.workspace.onDidChangeConfiguration(change => {
+			if (change.affectsConfiguration('nexusAi.usage')) {
+				this.sendUsage();
+			}
+		}));
 		// Before the tool runner, which writes through the same EditService and so has to be handed
 		// the one that keeps copies.
 		this.edits = new EditService(checkpoints);
@@ -549,9 +584,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.turns = [];
 		this.live = { files: [], added: 0, removed: 0 };
 		this.conversation = newId();
+		// The warning belongs to the conversation that earned it. Carried into a fresh one it would
+		// be a red strip over a chat that has not asked anything yet.
+		this.overspend = undefined;
 		this.stopStream();
 		this.nameView();
 		this.post({ type: 'cleared' });
+		this.sendUsage();
 	}
 
 	/** Shows or hides the list of earlier conversations, from the button in the view's title bar. */
@@ -638,6 +677,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.stopStream();
 		this.remember();
 		this.conversation = found.id;
+		this.overspend = undefined;
 		this.turns = found.turns.map(turn => ({ ...turn }));
 		// A conversation saved before turns had ids has no checkpoints either, so an id costs
 		// nothing here and lets everything downstream assume there is one.
@@ -668,6 +708,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.nameView();
 		void this.refreshChanges().then(() => {
 			this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
+			this.sendUsage();
 		});
 		this.sendHistory();
 	}
@@ -703,15 +744,131 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** The conversation in the shape the panel draws it. */
 	private drawable(): unknown[] {
+		const settings = this.usageSettings();
 		return this.turns.map(turn => ({
 			...turn,
 			blocks: turn.role === 'assistant' ? blocksFrom(turn.text, { final: true }) : undefined,
+			// What it cost, in words rather than in numbers. The panel draws and does not decide,
+			// and whether an answer is shown a price at all is the single most consequential
+			// decision in this feature - it is made in `pure/usage.ts`, once, and read here.
+			usage: this.usageLine(turn, settings),
 			// The bytes travel with the drawing rather than being fetched by the page: a webview
 			// cannot read the extension's storage, and a picture whose copy is gone comes through
 			// with no url at all, which is what the chip draws as "no longer here" rather than as
 			// a broken image.
 			images: turn.images?.map(one => ({ ...one, url: this.urlFor(one), size: megabytes(one.bytes) })),
 		}));
+	}
+
+	/**
+	 * Which purse a model draws on, and what anybody publishes it costs.
+	 *
+	 * The purse is read off the name the way everything else here reads it - a model not named for
+	 * a connected service runs on this machine - and it decides every word: a local model is never
+	 * shown a price because it bills nobody, and a signed-in CLI is never shown one because the
+	 * plan behind that sign-in is not charged per token however many the tool counted.
+	 */
+	private spendFor(model: string, usage: UsageCounts, overrides?: PriceOverrides): ModelSpend {
+		const split = splitModel(model);
+		const service = split ? serviceOf(split.service) : undefined;
+		const purse: Purse = !service ? 'local' : service.kind === 'cli' ? 'subscription' : 'key';
+		// What the backend published about this exact name, which outranks any table here. Carried on
+		// the model by `cloudConnections`, off the same `/models` call the picker already makes.
+		const listed = this.installed.find(one => one.name === model);
+		const price = priceFor(split?.service, split?.model ?? model, {
+			overrides: overrides ?? vscode.workspace.getConfiguration('nexusAi').get<PriceOverrides>('usage.prices'),
+			live: listed?.price,
+			liveReadOn: listed?.priceReadOn,
+		});
+		return { model, purse, usage, ...(price ? { price } : {}) };
+	}
+
+	/**
+	 * The two settings every line and every row is measured against, read once.
+	 *
+	 * `drawable()` draws every turn of the conversation and is called on every restore, so reading
+	 * these per turn is eighty configuration lookups to answer the same two questions.
+	 */
+	private usageSettings(): { readonly overrides: PriceOverrides | undefined; readonly thresholds: Thresholds } {
+		const settings = vscode.workspace.getConfiguration('nexusAi');
+		return {
+			overrides: settings.get<PriceOverrides>('usage.prices'),
+			// Clamped, because `minimum: 0` in the manifest is what the settings *editor* enforces and
+			// not what `get` returns: a hand-edited negative threshold is crossed by every answer
+			// there has ever been, and the sentence it produces names a number below zero.
+			thresholds: {
+				usd: Math.max(0, settings.get<number>('usage.warnAtUsd', 1)),
+				tokens: Math.max(0, settings.get<number>('usage.warnAtTokens', 0)),
+			},
+		};
+	}
+
+	/**
+	 * What each model has spent in this conversation, the one still answering included.
+	 *
+	 * Grouped by model rather than summed into one number, because a conversation asked partly of
+	 * Ollama and partly of Anthropic has a token count that means nothing as a total and two costs
+	 * that could not be added even if it did.
+	 */
+	private spends(): ModelSpend[] {
+		const overrides = vscode.workspace.getConfiguration('nexusAi').get<PriceOverrides>('usage.prices');
+		const byModel = new Map<string, UsageCounts>();
+		for (const turn of this.turns) {
+			if (turn.role !== 'assistant' || !turn.model) {
+				continue;
+			}
+			byModel.set(turn.model, addUsage(byModel.get(turn.model), turn.stats));
+		}
+		const live = this.stream;
+		if (live?.usage && live.model) {
+			byModel.set(live.model, addUsage(byModel.get(live.model), live.usage));
+		}
+		return [...byModel].map(([model, usage]) => this.spendFor(model, usage, overrides));
+	}
+
+	/**
+	 * The strip above the composer, and the breakdown behind it.
+	 *
+	 * Switched off, an empty report is sent rather than nothing at all: the panel is destroyed and
+	 * rebuilt every time the sidebar hides it, so a strip that is only ever *not* drawn by silence
+	 * stays on screen from before the setting changed until somebody asks another question.
+	 */
+	private sendUsage(): void {
+		const on = vscode.workspace.getConfiguration('nexusAi').get<boolean>('usage.show', true);
+		this.post({
+			type: 'usage',
+			report: on
+				? usageReport(this.spends(), this.overspend ? { warning: this.overspend } : undefined)
+				: { line: '', short: '', said: '', estimated: false, rows: [] },
+		});
+	}
+
+	/** What one answer's own line says. Undefined for a question, which spends nothing. */
+	private usageLine(turn: Turn, settings?: { overrides: PriceOverrides | undefined; thresholds: Thresholds }): TurnLine | undefined {
+		if (turn.role !== 'assistant' || !turn.model) {
+			return undefined;
+		}
+		const read = settings ?? this.usageSettings();
+		return turnLine(this.spendFor(turn.model, turn.stats ?? NO_USAGE, read.overrides), read.thresholds);
+	}
+
+	/**
+	 * Counted while the answer is still arriving, from inside the loops that make the requests.
+	 *
+	 * Both of those already hold a running total for the turn, so this replaces rather than adds:
+	 * adding here and there would count every step twice.
+	 */
+	private noteUsage(usage: UsageCounts, run: number): void {
+		// The run guard is not belt and braces. A run abandoned by the reader asking something else
+		// calls this from its own unwinding, one microtask later - and `chat()` has by then already
+		// aborted, stopped the stream and built a *new* one, synchronously, before its first await.
+		// Unguarded, the abandoned run's tokens land on the new question: measured, nine thousand
+		// Anthropic prompt tokens attributed to a local model, and drawn on the strip at once.
+		if (run !== this.run || !this.stream) {
+			return;
+		}
+		this.stream.usage = usage;
+		this.sendUsage();
 	}
 
 	private post(message: unknown): void {
@@ -764,6 +921,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					imageLimits: { enabled: this.imagesAllowed, most: MOST_IMAGES, mostBytes: MOST_IMAGE_BYTES, mostEdge: MOST_IMAGE_EDGE, types: IMAGE_TYPES },
 				});
 				this.sendIconFont();
+				this.sendUsage();
 				this.sendHistory();
 				await this.sendStatusAndModels();
 				await this.sendAttachments();
@@ -1648,6 +1806,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			void this.context.globalState.update(CHOSEN_MODEL, this.model);
 			this.describeView();
 			this.post({ type: 'models', models: faces, current: this.model, popular: this.popular() });
+			// The list is where a published price arrives from, so the strip is worth redrawing on
+			// it: before the first list there is no price for an OpenRouter model and the same
+			// conversation would say it cost nothing knowable.
+			this.sendUsage();
 		} catch (error) {
 			// One failed call is not news that every model has been uninstalled. Saying so would
 			// empty the picker and leave the composer unable to send anything.
@@ -2184,7 +2346,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.nameView();
 		this.post({ type: 'begin', text, model, images: pictures.map(one => ({ ...one, url: this.urlFor(one), size: megabytes(one.bytes) })) });
 		const askedAt = Date.now();
-		this.stream = { raw: '', reply: '', thought: '', blocks: [], tools: [], askedAt };
+		this.stream = { raw: '', reply: '', thought: '', blocks: [], tools: [], askedAt, model };
 		const answerIndex = this.turns.length - 1;
 		this.sendSteps(answerIndex, [readingStep()]);
 
@@ -2326,7 +2488,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		messages.splice(0, messages.length, ...withImageBudget(messages));
 		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
 
-		let stats: CompletionStats = {};
+		// `NO_USAGE`, not `{}`. Two branches below refuse the question before any request is made -
+		// a picture handed to a model that cannot see, and Agent mode handed a signed-in CLI - and an
+		// empty object folds in as one request that reported nothing, which marks the conversation as
+		// a floor and says "1 of 2 requests reported no count" where nothing at all is missing.
+		let stats: CompletionStats = NO_USAGE;
 		let failure: string | undefined;
 		let cancelled = false;
 		let changed: readonly string[] = [];
@@ -2382,6 +2548,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 							this.flush();
 						}
 					},
+					// A run of a dozen requests is where a budget actually goes, and it is the one
+					// place where a total that only arrives at the end arrives too late to act on.
+					onUsage: usage => this.noteUsage(usage, run),
 				}, this.chatAbort.signal);
 				if (run !== this.run) {
 					return;
@@ -2459,7 +2628,29 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		// Only ever alongside the refusal that set it, and cleared with it: a button offering to open
 		// Claude Code under an answer that came back fine is a button about nothing.
-		this.post({ type: 'done', text: reply, stats, error: failure, cancelled, handoff: failure ? this.handoff?.title : undefined });
+		// Worked out once the numbers are on the turn, so the line under the answer and the strip
+		// above the composer are the same arithmetic rather than two attempts at it.
+		const spent = answer?.role === 'assistant' && answer.model ? this.spendFor(answer.model, stats) : undefined;
+		const crossed = spent ? warningFor(spent, this.usageSettings().thresholds) : undefined;
+		if (crossed) {
+			this.overspend = crossed;
+			// Said out loud once per conversation and drawn every time after that. An agent loop can
+			// spend a budget while the panel is behind another view, which is the case a strip alone
+			// does not reach; a modal on every expensive turn afterwards is one people stop reading.
+			if (this.warned !== this.conversation) {
+				this.warned = this.conversation;
+				void vscode.window.showWarningMessage(crossed);
+			}
+		}
+		this.post({
+			type: 'done',
+			text: reply,
+			usage: answer ? this.usageLine(answer) : undefined,
+			error: failure,
+			cancelled,
+			handoff: failure ? this.handoff?.title : undefined,
+		});
+		this.sendUsage();
 		await this.settleEdits(this.turns.length - 1);
 		// Always, not only where the answer proposed edits: an agent writes through its tools and
 		// proposes nothing, so a row drawn only from settled edit blocks would leave the run that
@@ -2551,8 +2742,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			for (let step = 0; step < Math.max(1, offered.settings.maxSteps); step++) {
 				const pending: ToolCall[] = [];
 				const before = this.stream?.raw.length ?? 0;
+				// Taken off the wire as it arrives, so a request that failed or was stopped part way
+				// through still contributes what it had already been told. The same reason the agent
+				// loop reads it this way, and it matters here for Stop rather than for a cut.
+				let counted: CompletionStats | undefined;
 				try {
-					stats = await this.provider.chat(model, messages, token => {
+					// Added, never replaced. This loop makes one request per step and each carries the
+					// whole conversation plus every tool result so far, so the last step is the one that
+					// says least about what the turn cost.
+					stats = addUsage(stats, await this.provider.chat(model, messages, token => {
 						if (this.stream) {
 							this.stream.raw += token;
 						}
@@ -2566,9 +2764,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 						},
 						tools: offered.native && offered.offer ? offered.offer.selection.offered : undefined,
 						onToolCall: call => pending.push(call),
-					});
+						onUsage: one => { counted = one; },
+					}));
+					this.noteUsage(stats, run);
 				} catch (error) {
 					const cancelled = signal.aborted;
+					stats = addUsage(stats, counted ?? { requests: 1, counted: 0 });
 					return { stats, committed, cancelled, failure: cancelled ? undefined : (error instanceof Error ? error.message : String(error)) };
 				}
 				if (run !== this.run) {
@@ -2903,6 +3104,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		await this.readPictures([question]);
 		await this.refreshSession();
 		this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
+		this.sendUsage();
 		// The model the chooser names, where there was nothing to reproduce. An answer that arrived is
 		// worth asking of the same model again - that is what makes two attempts comparable - but an
 		// answer that *failed* has nothing to repeat, and the thing most likely to have changed since

@@ -8,9 +8,11 @@
 // extension talks ONLY to ModelProvider and never to a concrete backend.
 
 import { ChatImage } from '../pure/images';
+import { ModelPrice } from '../pure/prices';
+import { UsageCounts } from '../pure/usage';
 import { ToolCall, ToolDefinition } from '../pure/toolWire';
 
-export type { ChatImage, ToolCall, ToolDefinition };
+export type { ChatImage, ModelPrice, ToolCall, ToolDefinition, UsageCounts };
 
 /**
  * One turn of the conversation.
@@ -67,6 +69,16 @@ export interface ModelInfo {
 	readonly remote?: boolean;
 	/** What answers it, as the reader connected it: `Anthropic`, `Claude Code CLI`. */
 	readonly via?: string;
+	/**
+	 * What the backend itself publishes this model costs, where it publishes anything.
+	 *
+	 * Carried on the model rather than looked up, for the same reason `contextTokens` is: it is a
+	 * fact the backend stated about this exact name, and it outranks any table. Only OpenRouter
+	 * fills it in today - it is the one service that prices its models on the list call.
+	 */
+	readonly price?: ModelPrice;
+	/** When that price was read, as `YYYY-MM-DD`. A price about money is dated or it is a rumour. */
+	readonly priceReadOn?: string;
 }
 
 export interface PullProgress {
@@ -76,22 +88,18 @@ export interface PullProgress {
 }
 
 /**
- * What the backend says about the answer it just gave. Every field is optional: a backend that
- * does not report a number must leave it out rather than invent one, because the point of showing
- * these is that they are measured. Nothing depends on them - they are for the reader, who is
- * running this model on their own machine and can feel every one of these numbers.
+ * What the backend says about the answer it just gave.
+ *
+ * Every field is optional: a backend that does not report a number must leave it out rather than
+ * invent one, because the point of showing these is that they are measured, and "0 tokens" and
+ * "not reported" look identical on screen while meaning opposite things.
+ *
+ * The shape lives in `pure/usage.ts` rather than here, because the same numbers are summed across
+ * the steps of a tool loop, summed again across the turns of a conversation, and turned into every
+ * word the panel says about them - and none of that belongs beside an interface describing HTTP
+ * backends. This file is where they are *filled in*; that file is where they mean something.
  */
-export interface CompletionStats {
-	/** Tokens of prompt the model had to read, context included. */
-	readonly promptTokens?: number;
-	readonly replyTokens?: number;
-	/** Milliseconds spent generating the reply, excluding loading and reading the prompt. */
-	readonly replyMs?: number;
-	/** Milliseconds from asking to done, which is what the person actually waited. */
-	readonly totalMs?: number;
-	/** Milliseconds spent loading the model into memory, which only the first question pays. */
-	readonly loadMs?: number;
-}
+export type CompletionStats = UsageCounts;
 
 export interface ProviderStatus {
 	readonly available: boolean;
@@ -148,6 +156,26 @@ export interface CompletionOptions {
 	 * stop reason it would have to translate three ways.
 	 */
 	readonly onToolCall?: (call: ToolCall) => void;
+	/**
+	 * What the wire has counted so far, each time it says anything new about it.
+	 *
+	 * A side channel rather than the return value, for a reason measured in a running window: Agent
+	 * mode **aborts** a request the moment one whole tool call has arrived, so that nothing the model
+	 * writes after it is ever read. An aborted request throws, so its counts never reach the caller -
+	 * and in a twelve-step run that is eleven requests reporting nothing and only the last one, the
+	 * cheapest, being counted. Measured against `qwen2.5-coder:7b` on a two-file project: three
+	 * requests, two of them cut, and the turn reported 981 prompt tokens when it had read far more.
+	 *
+	 * What each wire can say when it is cut off differs and that is the whole value of this: Anthropic
+	 * reports the prompt on `message_start`, before a tool call could possibly have finished, so the
+	 * expensive half of an agent step is counted even when the step is cut. Ollama says nothing until
+	 * it is done, so a cut step there genuinely counted nothing - and is reported as a request that
+	 * counted nothing, never as a zero.
+	 *
+	 * Called with the running total for *this request*, not with what changed, so a caller that keeps
+	 * the last one has the whole of it.
+	 */
+	readonly onUsage?: (counts: UsageCounts) => void;
 }
 
 export interface EmbedOptions {
