@@ -100,7 +100,69 @@ export interface NexusBlueprintApi {
 	apply(uri: string, fn: string, changes: readonly BlueprintChangeDto[]): Promise<readonly ChangeVerdictDto[]>;
 	/** Puts them on the canvas for a person to look at, opening it beside the code if needed. */
 	review(uri: string, fn: string, changes: readonly BlueprintChangeDto[], label: string): Promise<void>;
+	/**
+	 * Draws a change to one function as a difference between two drawings of it, and says whether it
+	 * could be drawn at all. Nothing is written anywhere by this: the caller keeps the change and
+	 * keeps the deciding, and hears through `settled` what the reader said about it.
+	 */
+	diff(request: BlueprintDiffRequest): Promise<BlueprintDiffOutcome>;
+	/**
+	 * Takes a difference down without an answer, because the change it was showing has been settled
+	 * somewhere else. Doing nothing for an id this never drew, which is how a caller that did not
+	 * open this one is safe to call it.
+	 */
+	closeDiff(id: string): Promise<void>;
 }
+
+export interface BlueprintDiffRequest {
+	readonly uri: string;
+	/**
+	 * The two readings to compare: the file as it stands and the file as it would read once the
+	 * change had been carried out.
+	 *
+	 * Both are handed over rather than one being read from the document, and that is not
+	 * belt-and-braces. A proposal can already be *in* the buffer - that is what the change drawn in
+	 * the file is - and then the document holds the after and reading it for the before shows the
+	 * difference backwards, or finds nothing to place and refuses. Only the caller knows which
+	 * reading is which, so only the caller can say.
+	 *
+	 * Which function to draw is worked out from the pair: it is the innermost one holding everything
+	 * they disagree about. A caller has no offset to get wrong, and cannot name a function the
+	 * change is not in.
+	 */
+	readonly before: string;
+	readonly after: string;
+	/** What was asked for, in the words it was asked in, shown above the drawing. */
+	readonly label: string;
+	/** Names this proposal, so it can be taken down again and nothing else with it. */
+	readonly id: string;
+	/**
+	 * How it ended, called exactly once. `accepted` is the reader saying yes to the whole change -
+	 * and it is the caller, not this, that then carries it out: there is one place to answer for a
+	 * change and this is a way of looking at one, not a second place to decide about it.
+	 */
+	readonly settled: (accepted: boolean) => void;
+}
+
+/**
+ * Drawn, or the reason it could not be. Every refusal is a case where a drawing would be a worse
+ * answer than none: a change spread over several functions has no one drawing, and a file that does
+ * not parse has no drawing at all.
+ */
+export type BlueprintDiffOutcome =
+	| 'shown'
+	/** What the two readings disagree about is not inside any function this can draw. */
+	| 'noFunction'
+	/** The change reaches into more than one function, and a difference here is of one function. */
+	| 'severalFunctions'
+	/**
+	 * There is nothing honest to compare: the function cannot be found on both sides, or the second
+	 * reading does not parse where the first one did - which the caller cannot always know, since a
+	 * change proposed as text may not leave the file readable.
+	 */
+	| 'notDrawable'
+	/** Nothing changed inside that function, so there would be nothing to show. */
+	| 'noChange';
 
 export interface NexusBlueprintExports {
 	/** Throws for an unknown version rather than handing back a shape the caller cannot read. */

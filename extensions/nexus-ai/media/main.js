@@ -683,6 +683,19 @@
 			discard.textContent = 'Discard';
 			discard.dataset.edit = 'discard';
 			foot.append(apply, discard);
+			// Only where there could be a graph at all, which is decided on the other side: this is a
+			// question about the file and the panel draws rather than decides. It answers the change
+			// nowhere - it opens the same change on the Blueprint canvas, and the answer given there
+			// comes back through the very buttons beside this one.
+			if (status && status.graphable) {
+				const graph = document.createElement('button');
+				graph.className = 'ghost';
+				graph.type = 'button';
+				graph.textContent = 'Show as graph';
+				graph.title = 'See this as a difference between two drawings of the function';
+				graph.dataset.edit = 'graph';
+				foot.append(graph);
+			}
 			if (because) {
 				foot.append(text('edit-why', state === 'held' ? `Held: ${because}` : because));
 			}
@@ -2109,12 +2122,18 @@
 		}
 		// Off the moment it is clicked. Applying reads the file again, and two clicks in that time
 		// would place the same edit twice.
-		for (const one of card.querySelectorAll('button')) {
-			/** @type {HTMLButtonElement} */ (one).disabled = true;
+		//
+		// Except for the graph, which settles nothing: the card stays exactly as it is, so nothing
+		// redraws it, so buttons switched off here would stay off for good. Opening it twice opens
+		// the same comparison twice, and the second one simply replaces the first.
+		if (button.dataset.edit !== 'graph') {
+			for (const one of card.querySelectorAll('button')) {
+				/** @type {HTMLButtonElement} */ (one).disabled = true;
+			}
+			card.classList.add('is-busy');
 		}
-		card.classList.add('is-busy');
 		vscode.postMessage({
-			type: button.dataset.edit === 'apply' ? 'applyEdit' : 'discardEdit',
+			type: { apply: 'applyEdit', discard: 'discardEdit', graph: 'showEditGraph' }[button.dataset.edit],
 			index: Number(host.dataset.index),
 			block: Number(card.dataset.block),
 		});
