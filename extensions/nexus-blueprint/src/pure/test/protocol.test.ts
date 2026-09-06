@@ -37,6 +37,9 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'edit', edit: { op: 'addElse', node: 'n1' } }),
 			parseFromCanvas({ type: 'edit', edit: { op: 'wrap', nodes: ['n1', 'n2'], kind: 'try' } }),
 			parseFromCanvas({ type: 'removeNodes', nodes: ['n1', 'n2'] }),
+			parseFromCanvas({ type: 'diffSettle', accepted: true }),
+			parseFromCanvas({ type: 'diffSettle', accepted: false }),
+			parseFromCanvas({ type: 'reviewAsGraph', indexes: [0, 2] }),
 		], [
 			{ type: 'ready' },
 			{ type: 'pick', index: 2 },
@@ -65,6 +68,9 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			{ type: 'edit', edit: { op: 'addElse', node: 'n1' } },
 			{ type: 'edit', edit: { op: 'wrap', nodes: ['n1', 'n2'], kind: 'try' } },
 			{ type: 'removeNodes', nodes: ['n1', 'n2'] },
+			{ type: 'diffSettle', accepted: true },
+			{ type: 'diffSettle', accepted: false },
+			{ type: 'reviewAsGraph', indexes: [0, 2] },
 		]);
 	});
 
@@ -113,6 +119,12 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'arrange', mode: 'sideways', nodes: ['n1'] }),
 			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: 'n1' }),
 			parseFromCanvas({ type: 'arrange', mode: 'top', nodes: [1, 2] }),
-		], new Array(39).fill(undefined));
+			// An answer to a comparison that does not say yes or no is not an answer, and defaulting it
+			// either way would settle somebody's change for them.
+			parseFromCanvas({ type: 'diffSettle' }),
+			parseFromCanvas({ type: 'diffSettle', accepted: 'yes' }),
+			parseFromCanvas({ type: 'reviewAsGraph' }),
+			parseFromCanvas({ type: 'reviewAsGraph', indexes: ['0'] }),
+		], new Array(43).fill(undefined));
 	});
 });

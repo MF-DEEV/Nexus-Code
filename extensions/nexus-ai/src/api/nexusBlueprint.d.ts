@@ -100,7 +100,59 @@ export interface NexusBlueprintApi {
 	apply(uri: string, fn: string, changes: readonly BlueprintChangeDto[]): Promise<readonly ChangeVerdictDto[]>;
 	/** Puts them on the canvas for a person to look at, opening it beside the code if needed. */
 	review(uri: string, fn: string, changes: readonly BlueprintChangeDto[], label: string): Promise<void>;
+	/**
+	 * Draws a change to one function as a difference between two drawings of it, and says whether it
+	 * could be drawn at all. Nothing is written anywhere by this: the caller keeps the change and
+	 * keeps the deciding, and hears through `settled` what the reader said about it.
+	 */
+	diff(request: BlueprintDiffRequest): Promise<BlueprintDiffOutcome>;
+	/**
+	 * Takes a difference down without an answer, because the change it was showing has been settled
+	 * somewhere else. Doing nothing for an id this never drew, which is how a caller that did not
+	 * open this one is safe to call it.
+	 */
+	closeDiff(id: string): Promise<void>;
 }
+
+export interface BlueprintDiffRequest {
+	readonly uri: string;
+	/**
+	 * The file exactly as it would read once the change had been carried out. Handed over rather
+	 * than described, so this side needs to know nothing about what kind of change it is or who
+	 * proposed it - and so that nothing has to be written anywhere for it to be drawn.
+	 *
+	 * Which function to draw is worked out from this: it is the innermost one holding everything the
+	 * two versions disagree about. A caller has no offset to get wrong, and cannot name a function
+	 * the change is not in.
+	 */
+	readonly after: string;
+	/** What was asked for, in the words it was asked in, shown above the drawing. */
+	readonly label: string;
+	/** Names this proposal, so it can be taken down again and nothing else with it. */
+	readonly id: string;
+	/**
+	 * How it ended, called exactly once. `accepted` is the reader saying yes to the whole change -
+	 * and it is the caller, not this, that then carries it out: there is one place to answer for a
+	 * change and this is a way of looking at one, not a second place to decide about it.
+	 */
+	readonly settled: (accepted: boolean) => void;
+}
+
+/**
+ * Drawn, or the reason it could not be. Every refusal is a case where a drawing would be a worse
+ * answer than none: a change spread over several functions has no one drawing, and a file that does
+ * not parse has no drawing at all.
+ */
+export type BlueprintDiffOutcome =
+	| 'shown'
+	/** The offset is not inside any function this can draw. */
+	| 'noFunction'
+	/** The change reaches into more than one function, and a difference here is of one function. */
+	| 'severalFunctions'
+	/** One of the two readings cannot be parsed, so there is nothing honest to compare. */
+	| 'notDrawable'
+	/** Nothing changed inside that function, so there would be nothing to show. */
+	| 'noChange';
 
 export interface NexusBlueprintExports {
 	/** Throws for an unknown version rather than handing back a shape the caller cannot read. */

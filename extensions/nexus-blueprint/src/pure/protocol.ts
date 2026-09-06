@@ -10,6 +10,7 @@
 // That is what keeps the two views from disagreeing about what the code is.
 
 import { ArrangeMode } from './arrange';
+import { DiffChange, DiffCounts, DiffNode, DiffSide, DiffWire } from './diffModel';
 import { Hit } from './find';
 import { BlueprintEdit } from './toEdits';
 import { Layout } from './layout';
@@ -111,7 +112,54 @@ export type ToCanvas =
 	/** The statements that mention what was typed in the search box. */
 	| { readonly type: 'found'; readonly query: string; readonly hits: readonly Hit[] }
 	/** Where these nodes now sit, after a tidying gesture. Moves nothing in the file. */
-	| { readonly type: 'placed'; readonly places: Record<string, { readonly x: number; readonly y: number }> };
+	| { readonly type: 'placed'; readonly places: Record<string, { readonly x: number; readonly y: number }> }
+	/**
+	 * Draw a change to this function as a difference between two drawings of it. Nothing has been
+	 * done to the file, and the canvas is read-only for as long as this is up: every state of it is
+	 * laid out from spans that were made up, so an edit planned against one would land anywhere.
+	 */
+	| { readonly type: 'diff'; readonly diff: DiffDrawing }
+	/** Take the difference down. Said out loud, because a drawing vanishing needs a reason. */
+	| { readonly type: 'diffEnded'; readonly reason: string };
+
+/** One of the three drawings a difference is shown as. */
+export interface DiffStateDrawing {
+	readonly blueprint: Blueprint;
+	readonly layout: Layout;
+	/** `nodeId:pinId` for every pin a wire actually reaches in this state, which is drawn filled. */
+	readonly connected: Record<string, true>;
+}
+
+export interface DiffDrawing {
+	/** What was asked for, in the words it was asked in. */
+	readonly label: string;
+	/** Which function, so an answer can be reported against the same one it was drawn for. */
+	readonly fn: string;
+	/**
+	 * All three, in one id space. A node keeps the same name in every one of them, which is what
+	 * lets the canvas carry a box from where it was to where it will be rather than destroying it
+	 * and building another that happens to look the same.
+	 */
+	readonly states: Readonly<Record<DiffSide, DiffStateDrawing>>;
+	readonly nodes: readonly DiffNode[];
+	readonly wires: readonly DiffWire[];
+	readonly counts: DiffCounts;
+	/** Only what changed, in the order the drawing reads. Also the list a screen reader is given. */
+	readonly changes: readonly DiffChange[];
+	/** Node kind to the colour family it wears, and `nodeId:pinId` to the family its value is. */
+	readonly families: Record<string, string>;
+	readonly types: Record<string, string>;
+	readonly metrics: { readonly headerHeight: number; readonly pinRowHeight: number; readonly pinPadding: number };
+	/**
+	 * How long the boxes should take to travel out of the middle state, in milliseconds. Worked out
+	 * from how many of them actually travel: measured over this repository's own history the median
+	 * is two boxes and the 99th centile is 167, so one fixed duration either loses the movement in
+	 * the ordinary case or turns the worst case into a flash. Numbers in docs/MEASUREMENTS.md.
+	 */
+	readonly slideMs: number;
+	/** Said in the corner where the drawing cannot show it: how much of this function has pins. */
+	readonly coverage: number;
+}
 
 /** One row of the expression palette, with the code it would actually write. */
 export interface TemplatePreview {
@@ -151,6 +199,8 @@ export type FromCanvas =
 	| { readonly type: 'tourDone' }
 	/** Apply these proposals, named by their place in the set the canvas was shown. */
 	| { readonly type: 'applyChanges'; readonly indexes: readonly number[] }
+	/** Draw what these proposals together would do, as a difference between two drawings. */
+	| { readonly type: 'reviewAsGraph'; readonly indexes: readonly number[] }
 	/** Ask the model for changes to the function currently drawn. */
 	| { readonly type: 'ask' }
 	/** Look for these words among the statements of the function on screen. */
@@ -179,7 +229,16 @@ export type FromCanvas =
 	/** Draw one of the functions named in the trail, on the way back out of a callback. */
 	| { readonly type: 'climb'; readonly index: number }
 	/** Change the file. */
-	| { readonly type: 'edit'; readonly edit: BlueprintEdit };
+	| { readonly type: 'edit'; readonly edit: BlueprintEdit }
+	/**
+	 * Say yes or no to the whole difference. Whoever proposed the change is what actually carries
+	 * that out - this is a way of looking at a change, not a second place to decide about one.
+	 *
+	 * Which of the three states is on screen, and which change is in view, are deliberately not
+	 * here: the canvas was handed all three drawings and can answer both for itself, and a round
+	 * trip to say "the reader pressed Before" would be a round trip that can arrive late.
+	 */
+	| { readonly type: 'diffSettle'; readonly accepted: boolean };
 
 /** Reads a message that arrived from the canvas, or nothing when it is not one we know. */
 export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
@@ -205,6 +264,10 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 		case 'applyChanges':
 			return Array.isArray(message.indexes) && message.indexes.every(Number.isInteger)
 				? { type: 'applyChanges', indexes: message.indexes as number[] }
+				: undefined;
+		case 'reviewAsGraph':
+			return Array.isArray(message.indexes) && message.indexes.every(Number.isInteger)
+				? { type: 'reviewAsGraph', indexes: message.indexes as number[] }
 				: undefined;
 		case 'ask':
 			return { type: 'ask' };
@@ -249,6 +312,8 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 			const edit = parseEdit(message.edit);
 			return edit ? { type: 'edit', edit } : undefined;
 		}
+		case 'diffSettle':
+			return typeof message.accepted === 'boolean' ? { type: 'diffSettle', accepted: message.accepted } : undefined;
 		default:
 			return undefined;
 	}

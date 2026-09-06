@@ -10,6 +10,8 @@
 // is the part that is about code: deciding that this expression is a number and that one is a
 // string, which is a judgement the stylesheet cannot make.
 
+import { Blueprint } from './model';
+
 /** The families a pin can belong to. Each has a colour in the stylesheet. */
 export const PIN_FAMILIES = ['exec', 'boolean', 'number', 'integer', 'string', 'object', 'struct', 'array', 'unknown'] as const;
 
@@ -56,4 +58,43 @@ export function pinType(pin: { readonly kind: string; readonly type?: string; re
 	if (/^\{/.test(source)) { return 'struct'; }
 	if (source === '') { return 'unknown'; }
 	return 'object';
+}
+
+/**
+ * The colour family every pin's value belongs to, by `nodeId:pinId`.
+ *
+ * An output pin has no expression of its own to read a colour from, so it takes the colour of
+ * whatever the node hands out: the value a name was given, or the call's result. Without that every
+ * wire on the canvas would leave its node the same grey. A parameter has no expression at all
+ * unless it was annotated, so it takes the colour of a value that came from somewhere else, which
+ * is what a parameter is.
+ */
+export function pinTypesOf(blueprint: Blueprint): Record<string, string> {
+	const types: Record<string, string> = {};
+	for (const node of blueprint.nodes) {
+		for (const pin of [...node.inputs, ...node.outputs]) {
+			types[`${node.id}:${pin.id}`] = pinType(pin);
+		}
+		const value = node.inputs.find(pin => pin.id === 'value');
+		for (const pin of node.outputs) {
+			if (pin.kind !== 'data') {
+				continue;
+			}
+			const key = `${node.id}:${pin.id}`;
+			if (types[key] === 'unknown') {
+				types[key] = value ? types[`${node.id}:${value.id}`] : 'object';
+			}
+		}
+	}
+	return types;
+}
+
+/** Every pin a wire actually reaches, by `nodeId:pinId`. Those are drawn filled rather than hollow. */
+export function connectedIn(blueprint: Blueprint): Record<string, true> {
+	const connected: Record<string, true> = {};
+	for (const wire of blueprint.wires) {
+		connected[`${wire.from.node}:${wire.from.pin}`] = true;
+		connected[`${wire.to.node}:${wire.to.pin}`] = true;
+	}
+	return connected;
 }

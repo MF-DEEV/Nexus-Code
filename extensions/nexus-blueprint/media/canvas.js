@@ -66,14 +66,33 @@
 		return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 128;
 	}
 
+	// What was added, taken away and changed. Unlike the type colours these do come from the editor's
+	// own tokens: `editorGutter.addedBackground`, `deletedBackground` and `modifiedBackground` are
+	// registered with real values in all four kinds of theme - unlike `diffEditor.insertedLineBackground`,
+	// which is null in both high-contrast ones - and they are the colours the editor already uses to
+	// say added, removed and changed, so a reader's own theme is right about them. The pair behind
+	// each is for a theme that leaves its own token empty. None of them carries the meaning alone:
+	// every state has a border style and a mark of its own, because this product's default themes
+	// are monochrome and a difference nobody can see in one is not a difference.
+	const DIFF_COLOURS = {
+		added: ['--vscode-editorGutter-addedBackground', '#57ab5a', '#347d39'],
+		removed: ['--vscode-editorGutter-deletedBackground', '#e5534b', '#c93c37'],
+		changed: ['--vscode-editorGutter-modifiedBackground', '#539bf5', '#0969da'],
+	};
+
 	function resolveFamilies() {
 		const root = document.documentElement;
-		const set = FAMILIES[isLight(getComputedStyle(document.body).backgroundColor) ? 'light' : 'dark'];
+		const light = isLight(getComputedStyle(document.body).backgroundColor);
+		const set = FAMILIES[light ? 'light' : 'dark'];
 		for (const [family, colour] of Object.entries(set)) {
 			root.style.setProperty(`--family-${family}`, colour);
 		}
 		for (const [kind, family] of Object.entries(KINDS)) {
 			root.style.setProperty(`--kind-${kind}`, set[family]);
+		}
+		for (const [name, [token, dark, pale]] of Object.entries(DIFF_COLOURS)) {
+			const theme = getComputedStyle(document.body).getPropertyValue(token).trim();
+			root.style.setProperty(`--diff-${name}`, theme || (light ? pale : dark));
 		}
 	}
 
@@ -296,6 +315,12 @@
 			case 'found':
 				showHits(message.query, message.hits);
 				break;
+			case 'diff':
+				showDiff(message.diff);
+				break;
+			case 'diffEnded':
+				endDiff(message.reason);
+				break;
 			case 'placed':
 				moveTo(message.places);
 				break;
@@ -329,6 +354,10 @@
 	}
 
 	function draw(message) {
+		// A drawing of the file arriving means the comparison is over: one of them is of two readings
+		// and the other is of the one that is really there, and they cannot both be true of a canvas.
+		diff = undefined;
+		document.body.classList.remove('is-diffing');
 		const first = !current || current.blueprint.name !== message.blueprint.name || current.blueprint.fileName !== message.blueprint.fileName;
 		const showTour = message.showTour && !current;
 		current = message;
@@ -458,6 +487,7 @@
 
 		paintSelection();
 		paintFound();
+		paintDiff();
 	}
 
 	// A wire is the colour of what it carries, which is what lets a reader tell an object from a
@@ -664,12 +694,13 @@
 		}
 
 		const title = document.createElement('span');
-		title.className = `node-title${node.titleSpan ? ' is-editable' : ''}`;
+		const retypable = !!node.titleSpan && !diff;
+		title.className = `node-title${retypable ? ' is-editable' : ''}`;
 		title.textContent = node.title;
 		// A title standing for exactly the bytes it was read from can be retyped: the operator of
 		// `a * b`, the name in `user.name`, the function a call calls.
-		title.title = node.titleSpan ? 'Double-click to change this' : node.title;
-		if (node.titleSpan) {
+		title.title = retypable ? 'Double-click to change this' : node.title;
+		if (retypable) {
 			holdLeftButton(title);
 			title.addEventListener('dblclick', event => {
 				event.stopPropagation();
@@ -686,7 +717,7 @@
 		}
 
 		// Nothing runs after an expression, so there is nowhere for a statement to be inserted.
-		if (!isValueNode(node)) {
+		if (!isValueNode(node) && !diff) {
 			const add = document.createElement('button');
 			add.className = 'node-add';
 			add.textContent = '+';
@@ -750,7 +781,7 @@
 			}
 			// A function written in place is a graph of its own, and opening it is what a reader
 			// wants from it far more often than seeing the text - which Alt still gives them.
-			const opens = node.kind === 'lambda' && !event.altKey;
+			const opens = node.kind === 'lambda' && !event.altKey && !diff;
 			vscode.postMessage(opens ? { type: 'drill', node: node.id } : { type: 'reveal', node: node.id });
 		});
 		element.addEventListener('mouseenter', () => lightWires(node.id, true));
@@ -833,11 +864,15 @@
 		const connected = current.connected[`${node.id}:${model.id}`];
 		// A single-line field cannot hold a multi-line expression without flattening it, and
 		// flattening a template literal changes what the program prints. Those go to the text.
-		const editable = model.kind === 'data' && !!model.span && side === 'input'
+		// Nothing on a comparison is editable. Its three drawings are laid out from spans that were
+		// made up, so an edit planned against one would replace whatever now sits at those bytes -
+		// the extension refuses them for that reason, and offering what will be refused is worse than
+		// not offering it.
+		const editable = !diff && model.kind === 'data' && !!model.span && side === 'input'
 			&& typeof model.text === 'string' && !/[\r\n]/.test(model.text);
 		// A name handed out can be given a different one everywhere the function reads it, which is
 		// a different edit from retyping what a pin reads and belongs to the pin that hands it out.
-		const renamable = model.kind === 'data' && side === 'output' && !!model.name;
+		const renamable = !diff && model.kind === 'data' && side === 'output' && !!model.name;
 		element.className = `pin is-${side} is-${model.kind}${connected ? ' is-connected' : ''}${editable || renamable ? ' is-editable' : ''}`;
 		element.style.setProperty('--pin', `var(--family-${current.types[`${node.id}:${model.id}`] || 'unknown'})`);
 
@@ -1889,6 +1924,420 @@
 
 	// At its widest a function here draws eight screens across. This is how a reader knows which of
 	// the eight they are on, and it is the fastest way to get to another one.
+	// --- a change, as a difference between two drawings ------------------------------------------
+
+	// Three drawings of one function - as it is, as it would be, and both at once - all in one set of
+	// names, so a box is carried from where it was to where it will be rather than destroyed and
+	// rebuilt somewhere else. That matters more here than anywhere else on this canvas: measured over
+	// this repository's own history, 63% of the nodes a change does not touch end up somewhere else
+	// when the two sides are laid out on their own, a median of 548px away. A drawing where two
+	// thirds of it jumped is a worse way of seeing a change than the text was.
+	//
+	// So the switch between states is staged, and only one kind of thing happens at a time: what is
+	// leaving fades out, then what stays travels, then what is arriving fades in. Never overlapping -
+	// the whole value of staging is that the reader knows in advance which kind of change they are
+	// being shown. Going from one end state to the other goes through the middle for the same reason.
+
+	/** @type {any} */
+	let diff;
+	let diffSide = 'both';
+	let sliding = false;
+
+	const FADE_MS = 140;
+
+	// The mark a box wears in its corner and the one its row wears in the list: the same character in
+	// both places, so a row and a box are plainly the same thing. A real minus rather than a hyphen,
+	// because at 11px a hyphen beside a `+` reads as a smaller plus.
+	// allow-any-unicode-next-line
+	const DIFF_MARKS = { added: '+', removed: '\u2212', changed: '~', moved: '\u2195' };
+
+	const diffChrome = {
+		bar: document.getElementById('diff-bar'),
+		label: document.getElementById('diff-label'),
+		counts: document.getElementById('diff-counts'),
+		accept: document.getElementById('diff-accept'),
+		reject: document.getElementById('diff-reject'),
+		list: document.getElementById('diff-list'),
+		title: document.getElementById('diff-changes-title'),
+		panel: document.getElementById('diff-changes'),
+		fold: document.getElementById('diff-changes-fold'),
+		buttons: {
+			before: document.getElementById('diff-before'),
+			both: document.getElementById('diff-both'),
+			after: document.getElementById('diff-after'),
+		},
+	};
+
+	/**
+	 * Motion driven from here is not covered by either reduce-motion switch: the media query and the
+	 * workbench's own class both reach stylesheets, and this moves boxes frame by frame. So both are
+	 * read out loud, and with either one on the states simply swap.
+	 */
+	function reducedMotion() {
+		return document.body.classList.contains('vscode-reduce-motion')
+			|| (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+	}
+
+	function wait(ms) {
+		return new Promise(done => setTimeout(done, ms));
+	}
+
+	function mix(from, to, t) {
+		return from + (to - from) * t;
+	}
+
+	/** What `render` needs, made out of one of the three states. */
+	function drawingOf(side) {
+		const state = diff.states[side];
+		return {
+			type: 'render',
+			blueprint: state.blueprint,
+			layout: state.layout,
+			connected: state.connected,
+			types: diff.types,
+			families: diff.families,
+			metrics: diff.metrics,
+			places: {},
+			groups: [],
+			functions: [],
+			active: 0,
+			trail: [],
+		};
+	}
+
+	function showDiff(drawing) {
+		diff = drawing;
+		diffSide = 'both';
+		selection = new Set();
+		hits = [];
+		places = new Map();
+		document.body.classList.remove('is-empty');
+		document.body.classList.add('is-diffing');
+		current = drawingOf('both');
+		render();
+		drawDiffChrome();
+		frameChanged();
+		say('', false);
+	}
+
+	function endDiff(reason) {
+		if (!diff) {
+			return;
+		}
+		diff = undefined;
+		sliding = false;
+		document.body.classList.remove('is-diffing');
+		say(reason, false);
+	}
+
+	/** Which of the three a node and a wire belong to, so the classes say the same thing the list does. */
+	function paintDiff() {
+		if (!diff) {
+			return;
+		}
+		const states = new Map(diff.nodes.map(node => [node.id, node.change]));
+		for (const element of nodesLayer.querySelectorAll('.node')) {
+			const change = states.get(element.dataset.node) || 'same';
+			element.classList.add(`diff-${change}`);
+			if (change !== 'same') {
+				const badge = document.createElement('span');
+				badge.className = 'diff-badge';
+				badge.textContent = DIFF_MARKS[change];
+				// The badge is a picture of the word beside it; a reader hearing the row does not need
+				// it twice, and a reader seeing it has the word in the list.
+				badge.setAttribute('aria-hidden', 'true');
+				element.appendChild(badge);
+			}
+		}
+		// A wire's own change, keyed the way the wire itself is: two pins and a kind. The paths are
+		// drawn in the order the blueprint holds them, which is the order they were sent in.
+		const wires = new Map(diff.wires.map(wire =>
+			[`${wire.from.node}/${wire.from.pin}>${wire.to.node}/${wire.to.pin}/${wire.kind}`, wire.change]));
+		current.blueprint.wires.forEach((wire, index) => {
+			const path = wiresLayer.querySelector(`.wire[data-wire="${index}"]`);
+			if (!path) {
+				return;
+			}
+			const change = wires.get(`${wire.from.node}/${wire.from.pin}>${wire.to.node}/${wire.to.pin}/${wire.kind}`) || 'same';
+			path.classList.add(`diff-${change}`);
+		});
+	}
+
+	/** Opens on what changed rather than on the whole function: a difference is about its changes. */
+	function frameChanged() {
+		const wanted = new Set(diff.changes.map(change => change.node));
+		const boxes = current.layout.boxes.filter(box => wanted.has(box.id));
+		if (!boxes.length) {
+			frameAll();
+			return;
+		}
+		const rect = surface.getBoundingClientRect();
+		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+		for (const box of boxes) {
+			minX = Math.min(minX, box.x);
+			minY = Math.min(minY, box.y);
+			maxX = Math.max(maxX, box.x + box.width);
+			maxY = Math.max(maxY, box.y + box.height);
+		}
+		const margin = 60;
+		view.scale = Math.max(MIN_SCALE, Math.min(1,
+			(rect.width - margin * 2) / Math.max(1, maxX - minX),
+			(rect.height - margin * 2) / Math.max(1, maxY - minY)));
+		view.x = rect.width / 2 - ((minX + maxX) / 2) * view.scale;
+		view.y = rect.height / 2 - ((minY + maxY) / 2) * view.scale;
+		applyView();
+	}
+
+	function drawDiffChrome() {
+		diffChrome.label.textContent = diff.label;
+		diffChrome.label.title = diff.label;
+		const counts = diff.counts;
+		const parts = [];
+		for (const [name, mark] of Object.entries(DIFF_MARKS)) {
+			if (counts[name]) {
+				parts.push(`${mark}${counts[name]}`);
+			}
+		}
+		diffChrome.counts.textContent = parts.join(' ');
+		diffChrome.counts.title = spokenCounts(counts);
+		diffChrome.counts.setAttribute('aria-label', spokenCounts(counts));
+		diffChrome.title.textContent = diff.changes.length === 1 ? '1 change' : `${diff.changes.length} changes`;
+		markDiffSide();
+
+		diffChrome.list.replaceChildren();
+		for (const change of diff.changes) {
+			const row = document.createElement('li');
+			row.className = `diff-row is-${change.change}`;
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.className = 'diff-row-button';
+			const mark = document.createElement('span');
+			mark.className = 'diff-row-mark';
+			mark.textContent = DIFF_MARKS[change.change];
+			mark.setAttribute('aria-hidden', 'true');
+			const said = document.createElement('span');
+			said.className = 'diff-row-said';
+			said.textContent = change.said;
+			const where = document.createElement('span');
+			where.className = 'diff-row-line';
+			where.textContent = `line ${change.line}`;
+			button.append(mark, said, where);
+			// The canvas is a pile of divs and says nothing useful when it is read out. The list is
+			// the same information in sentences, and this is what a reader hears.
+			button.setAttribute('aria-label', `${change.said}, line ${change.line}`);
+			button.addEventListener('click', () => {
+				selection = new Set([change.node]);
+				paintSelection();
+				bringIntoView(change.node);
+			});
+			button.addEventListener('mouseenter', () => markNode(change.node, true));
+			button.addEventListener('mouseleave', () => markNode(change.node, false));
+			row.appendChild(button);
+			diffChrome.list.appendChild(row);
+		}
+	}
+
+	function spokenCounts(counts) {
+		const said = [];
+		const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+		if (counts.added) { said.push(plural(counts.added, 'node') + ' added'); }
+		if (counts.removed) { said.push(plural(counts.removed, 'node') + ' removed'); }
+		if (counts.changed) { said.push(plural(counts.changed, 'node') + ' changed'); }
+		if (counts.moved) { said.push(plural(counts.moved, 'node') + ' moved'); }
+		return said.length ? said.join(', ') : 'nothing changed';
+	}
+
+	function markDiffSide() {
+		for (const [side, button] of Object.entries(diffChrome.buttons)) {
+			const on = side === diffSide;
+			button.classList.toggle('is-on', on);
+			button.setAttribute('aria-checked', String(on));
+			button.tabIndex = on ? 0 : -1;
+		}
+	}
+
+	/**
+	 * Puts a state on screen, travelling to it rather than cutting.
+	 *
+	 * From one end to the other by way of the middle: going straight would have things leaving and
+	 * arriving in the same movement, and the reader would have no way of telling which was which.
+	 */
+	async function goToDiffSide(next) {
+		if (!diff || sliding || next === diffSide) {
+			return;
+		}
+		const path = (diffSide === 'before' && next === 'after') || (diffSide === 'after' && next === 'before')
+			? ['both', next]
+			: [next];
+		sliding = true;
+		for (const leg of path) {
+			await travelTo(leg);
+		}
+		sliding = false;
+		markDiffSide();
+	}
+
+	async function travelTo(target) {
+		const from = diff.states[diffSide];
+		const to = diff.states[target];
+		const quiet = reducedMotion();
+		const staying = new Set(to.blueprint.nodes.map(node => node.id));
+
+		// One: what is going, goes. Nothing moves while it does.
+		if (!quiet) {
+			let leaving = 0;
+			for (const element of nodesLayer.querySelectorAll('.node')) {
+				if (!staying.has(element.dataset.node)) {
+					element.classList.add('is-leaving');
+					leaving++;
+				}
+			}
+			const here = new Set(to.blueprint.wires.map(wireKeyOf));
+			from.blueprint.wires.forEach((wire, index) => {
+				if (!here.has(wireKeyOf(wire))) {
+					const path = wiresLayer.querySelector(`.wire[data-wire="${index}"]`);
+					if (path) {
+						path.classList.add('is-leaving');
+						leaving++;
+					}
+				}
+			});
+			if (leaving) {
+				await wait(FADE_MS);
+			}
+		}
+
+		const was = new Set(from.blueprint.nodes.map(node => node.id));
+		diffSide = target;
+		current = drawingOf(target);
+		render();
+		markDiffSide();
+
+		const arriving = [];
+		for (const element of nodesLayer.querySelectorAll('.node')) {
+			if (!was.has(element.dataset.node)) {
+				element.classList.add('is-arriving');
+				arriving.push(element);
+			}
+		}
+
+		// Two: what stays, travels. The wires are redrawn every frame from the same places the boxes
+		// are put at, so a wire cannot lag behind the box it is attached to.
+		if (!quiet) {
+			await slide(from.layout, to.layout, diff.slideMs);
+		}
+		current.layout = to.layout;
+		applyBoxes(to.layout.boxes);
+		repaintAllWires();
+
+		// Three: what is arriving, arrives.
+		if (arriving.length && !quiet) {
+			await new Promise(done => requestAnimationFrame(() => done(undefined)));
+		}
+		for (const element of arriving) {
+			element.classList.remove('is-arriving');
+		}
+		if (arriving.length && !quiet) {
+			await wait(FADE_MS);
+		}
+		drawMinimap();
+	}
+
+	function wireKeyOf(wire) {
+		return `${wire.from.node}/${wire.from.pin}>${wire.to.node}/${wire.to.pin}/${wire.kind}`;
+	}
+
+	/** Where every box is now, written onto the drawing and onto the elements showing it. */
+	function applyBoxes(boxes) {
+		geometry = new Map();
+		for (const box of boxes) {
+			geometry.set(box.id, { x: box.x, y: box.y, width: box.width, height: box.height });
+			const element = nodesLayer.querySelector(`.node[data-node="${box.id}"]`);
+			if (element) {
+				element.style.left = `${box.x}px`;
+				element.style.top = `${box.y}px`;
+				element.style.width = `${box.width}px`;
+			}
+		}
+	}
+
+	function repaintAllWires() {
+		for (const path of wiresLayer.querySelectorAll('.wire')) {
+			path.setAttribute('d', pathFor(current.blueprint.wires[Number(path.dataset.wire)]));
+		}
+	}
+
+	function blendPins(from, to, t) {
+		const blended = {};
+		for (const [id, place] of Object.entries(to || {})) {
+			const was = from && from[id];
+			blended[id] = was
+				? { x: mix(was.x, place.x, t), y: mix(was.y, place.y, t), axis: place.axis }
+				: place;
+		}
+		return blended;
+	}
+
+	function slide(from, to, ms) {
+		const wasBox = new Map(from.boxes.map(box => [box.id, box]));
+		const started = performance.now();
+		return new Promise(done => {
+			const frame = now => {
+				const t = ms <= 0 ? 1 : Math.min(1, (now - started) / ms);
+				// Out rather than in-and-out: what the eye has to follow is where a box ends up, and
+				// easing out puts most of the movement at the start and lands it gently.
+				const eased = 1 - Math.pow(1 - t, 3);
+				const boxes = [];
+				const pins = {};
+				for (const box of to.boxes) {
+					const before = wasBox.get(box.id) || box;
+					boxes.push({
+						id: box.id,
+						x: mix(before.x, box.x, eased),
+						y: mix(before.y, box.y, eased),
+						width: mix(before.width, box.width, eased),
+						height: mix(before.height, box.height, eased),
+						depth: box.depth,
+						note: box.note,
+					});
+					pins[box.id] = blendPins(from.pins[box.id], to.pins[box.id], eased);
+				}
+				current.layout = { boxes, pins, width: to.width, height: to.height };
+				applyBoxes(boxes);
+				repaintAllWires();
+				if (t < 1) {
+					requestAnimationFrame(frame);
+				} else {
+					done(undefined);
+				}
+			};
+			requestAnimationFrame(frame);
+		});
+	}
+
+	for (const [side, button] of Object.entries(diffChrome.buttons)) {
+		button.addEventListener('click', () => void goToDiffSide(side));
+	}
+	diffChrome.accept.addEventListener('click', () => answerDiff(true));
+	diffChrome.reject.addEventListener('click', () => answerDiff(false));
+	diffChrome.fold.addEventListener('click', () => {
+		const folded = diffChrome.panel.classList.toggle('is-folded');
+		diffChrome.fold.textContent = folded ? '+' : '-';
+		diffChrome.fold.title = folded ? 'Show the changes' : 'Hide the changes';
+	});
+
+	function answerDiff(accepted) {
+		if (!diff) {
+			return;
+		}
+		// Both are switched off the moment either is pressed. The answer is carried out by whoever
+		// proposed the change, which takes a moment, and two answers to one change is the failure
+		// this whole surface exists to avoid.
+		diffChrome.accept.disabled = true;
+		diffChrome.reject.disabled = true;
+		vscode.postMessage({ type: 'diffSettle', accepted });
+	}
+
 	const minimap = /** @type {HTMLCanvasElement} */ (document.getElementById('minimap'));
 	const paper = minimap.getContext('2d');
 	/** How graph coordinates map onto the minimap's own pixels, kept for turning a click back. */
@@ -1984,6 +2433,7 @@
 		list: document.getElementById('review-list'),
 		apply: document.getElementById('review-apply'),
 		dismiss: document.getElementById('review-dismiss'),
+		graph: document.getElementById('review-graph'),
 		items: [],
 		/** Where the reader dragged it last, so a new set does not jump back across the canvas. */
 		at: undefined,
@@ -2073,6 +2523,15 @@
 		}
 		lightWires(nodeId, on);
 	}
+
+	// The same set the Apply button would carry out, seen as a picture first. Saying yes to the
+	// picture says yes to exactly this set, which is why it is read off the same ticks.
+	review.graph.addEventListener('click', () => {
+		vscode.postMessage({
+			type: 'reviewAsGraph',
+			indexes: [...review.list.querySelectorAll('input:checked')].map(box => Number(box.dataset.index)),
+		});
+	});
 
 	review.apply.addEventListener('click', () => {
 		const indexes = [...review.list.querySelectorAll('input:checked')].map(box => Number(box.dataset.index));

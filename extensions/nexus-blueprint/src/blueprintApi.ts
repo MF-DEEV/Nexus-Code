@@ -13,6 +13,7 @@ import * as vscode from 'vscode';
 import { ChangeVerdictDto, NexusBlueprintApi } from './api/nexusBlueprint';
 import { CanvasPanel } from './canvasPanel';
 import { judge, keysOf, lookUp, rebind, refuse, toDto, toEdit } from './pure/changes';
+import { diffTexts } from './pure/diffTexts';
 import { blueprintsFromSource } from './pure/fromSource';
 import { Blueprint } from './pure/model';
 import { planEdit } from './pure/toEdits';
@@ -89,6 +90,22 @@ export function createBlueprintApi(context: vscode.ExtensionContext): NexusBluep
 			}
 
 			return verdicts;
+		},
+
+		async diff(request) {
+			const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(request.uri));
+			// Everything about which function and whether there is one is worked out from the two
+			// texts, so this side needs to know nothing about what kind of change it is showing.
+			const answer = diffTexts(document.fileName, document.getText(), request.after);
+			if (!answer.ok) {
+				return answer.reason;
+			}
+			CanvasPanel.showDiff(context, document, answer.diff, answer.fn, request.label, request.id, request.settled);
+			return 'shown';
+		},
+
+		async closeDiff(id) {
+			CanvasPanel.closeDiff(id, vscode.l10n.t('Answered somewhere else.'));
 		},
 
 		async review(uri, fn, changes, label) {
