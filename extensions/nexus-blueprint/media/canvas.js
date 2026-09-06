@@ -2140,8 +2140,11 @@
 			where.textContent = `line ${change.line}`;
 			button.append(mark, said, where);
 			// The canvas is a pile of divs and says nothing useful when it is read out. The list is
-			// the same information in sentences, and this is what a reader hears.
+			// the same information in sentences, and this is what a reader hears - and, because the
+			// row is one line in a narrow panel and the interesting half of a rewiring is at the end
+			// of it, what they get on hovering the half that did not fit.
 			button.setAttribute('aria-label', `${change.said}, line ${change.line}`);
+			button.title = change.said;
 			button.addEventListener('click', () => {
 				selection = new Set([change.node]);
 				paintSelection();
