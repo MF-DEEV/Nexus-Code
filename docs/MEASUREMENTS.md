@@ -147,3 +147,80 @@ Przeskalowanie zamienia ostry, dwukolorowy tekst w gradienty, a gradientów PNG 
 Różnica była wyłącznie w sformułowaniu odpowiedzi. Adnotacja przy **jednym** obrazku została usunięta. Została przy **wielu** — i to z innego powodu, który nie jest twierdzeniem o zachowaniu modelu: żaden z trzech wire'ów nie nadaje obrazkowi nazwy, więc „drugi zrzut ekranu" nie ma się do czego odnieść, jeśli kolejność nie stoi w słowach.
 
 (Że model nie znalazł off-by-one, to sufit modelu 1B do podpisywania obrazków, nie wynik o adnotacji.)
+
+---
+
+## Różnica między dwoma rysunkami funkcji (Blueprint-diff)
+
+**Kiedy:** 2026-09-06 · **Gałąź:** `feat/blueprint-diff` · **Commit:** `67712c19b56` · **Maszyna:** macOS (Apple Silicon)
+**Jak:** `npm run eval-blueprint-diff` — czyta własną historię tego repozytorium przez `git show`. Bez modelu, bez sieci, bez edytora.
+
+**Korpus:** 500 ostatnich commitów dotykających `extensions/nexus-*/src` i `src/vs/workbench/contrib/nexus`, licząc od commita podanego wyżej. To okno przesuwa się razem z gałęzią, więc uruchomienie tego samego polecenia później liczy inne 500 commitów i daje liczby o kilka procent inne — wnioski te same, cyfry nie. Stąd commit w nagłówku; dla każdego commita blob przed i po; pary funkcji dopasowane po `blueprintKey`, tylko te, których kształt naprawdę się zmienił. Wyszło **1269 zmienionych funkcji** w 61 plikach, 39 998 węzłów po stronie „przed". Odczyt: 26 s.
+
+### Ryzyko z issue jest prawdziwe i jest duże
+
+Pytanie brzmiało: jeśli ułożyć „przed" i „po" niezależnie, ile z tego, czego nikt nie tknął, zmieni miejsce?
+
+| węzły dopasowane i **niezmienione** | 34 559 |
+|---|---:|
+| stoją dokładnie tam, gdzie stały | 12 910 (**37%**) |
+| stoją gdzie indziej | 21 649 (**63%**) |
+| mediana przesunięcia, gdy się ruszają | **548 px** |
+| najgorsze | 7 033 px |
+
+**Prawie dwie trzecie nietkniętego rysunku zmienia miejsce.** Przełączenie „przed"/„po" na dwóch niezależnych układach byłoby więc dokładnie tym, przed czym ostrzega issue: rysunek, który cały czyta się jako zmieniony. To jest liczba, która uzasadnia całą resztę tej konstrukcji — trzy stany, wspólna przestrzeń nazw i inscenizowane przejście — i bez niej wszystko to wyglądałoby na przesadę.
+
+### Ile naprawdę musi przejechać
+
+To samo mierzone tak, jak ta funkcja jest zbudowana: między stanem środkowym (unia) a ciasnym „po", czyli po tym, jak wszystko ma już jedną nazwę i jedno miejsce w unii.
+
+| przejeżdżające pudełka na funkcję | p50 | p75 | p90 | p95 | p99 | max |
+|---|---:|---:|---:|---:|---:|---:|
+| | **2** | 5 | 16 | 30 | 167 | 362 |
+
+Mediana **dwóch** pudełek — w połowie przypadków przejście jest praktycznie niewidoczne, a w 37% funkcji nie rusza się nic. Ogon jest jednak długi, i stąd czas trwania jazdy rośnie z liczbą tego, co jedzie (`200 + 2,5 ms` na pudełko, do 600 ms): 224 ms dla mediany, 587 ms dla p99. Stała długość albo gubiłaby ruch w typowym przypadku, albo robiła z p99 błysk.
+
+Stan środkowy nie kosztuje przy tym **nic na szerokość** (mediana 0% wobec ciasnego „po"), co było otwartym pytaniem: unia rezerwuje miejsce na usunięte węzły, ale prawie zawsze mieści je w przerwach, które i tak są między kolumnami.
+
+### Sam klucz strukturalny nie wystarcza — i to też jest zmierzone
+
+Issue proponowało dopasowanie po `kind:title:ordinal`. Wzięte dosłownie, na tym korpusie:
+
+| | pary |
+|---|---:|
+| znalezione przez sam klucz | 37 183 |
+| z tego zgodne z trzema przebiegami | 33 488 (90%) |
+| **z tego błędnych** | **3 695** |
+
+Czyli co dziesiąta para. Powód jest ten, który przewidywał plan: ordinal liczy się wśród węzłów podobnych do tego, więc wstawienie jednego przenumerowuje wszystkie następne w jego rodzinie i `call log:0` po lewej przestaje być tym samym zdaniem, co `call log:0` po prawej.
+
+Rozkład na przebiegi (37 415 par, 94% węzłów „przed"):
+
+| przebieg | pary |
+|---|---:|
+| 1 — sygnatura, która stoi sama | 24 650 |
+| 2 — klucz strukturalny (rodzina tej samej wielkości po obu stronach) | 9 025 |
+| 3 — podobieństwo | 3 740 |
+
+Przebieg 3 ratuje **3 740 par**, które inaczej byłyby 3 740 usunięciami i 3 740 dodaniami. To jest ta połowa funkcji, w której zmiana tytułu (`a * b` → `a + b`) czyta się jako jedna zmiana jednego węzła, a nie jako dwa zdarzenia.
+
+### Gdzie ma stać próg podobieństwa
+
+„Trzymane na samych pinach" to para, której dwa pudełka nie mają wspólnego ani kawałka nazwy, ani nawet wspólnego zdania, w którym są napisane — wszystko, co je łączy, to kształt pinów, wspólny każdemu wywołaniu o tylu samo argumentach. Takie pary człowiek nazwałby dwiema różnymi rzeczami.
+
+| próg | znalezione pary | trzymane na samych pinach | dodane+usunięte |
+|---:|---:|---:|---:|
+| 0,3 | 4 181 | 186 | 9 076 |
+| 0,4 | 4 037 | 138 | 9 364 |
+| **0,5** | **3 740** | **8** | 9 958 |
+| 0,6 | 3 463 | 5 | 10 512 |
+| 0,7 | 3 257 | 2 | 10 924 |
+| 0,8 | 2 339 | 0 | 12 760 |
+
+Kolano jest ostre i jest w jednym miejscu: **z 0,4 na 0,5 wątpliwe pary spadają ze 138 do 8** (o 94%) kosztem 297 par z 4 037 (7%). Dalej, z 0,5 na 0,6, płaci się kolejne 277 par za usunięcie trzech. Więc `SIMILAR_ENOUGH = 0.5`. To jest ta sama wartość, którą GumTree podaje dla swojej fazy oddolnej — pomiar tu potwierdził domyślną, zamiast ją zmienić, i to też jest wynik warty zapisania: wartość wzięta z literatury okazała się kolanem także na tym rozkładzie.
+
+### Co z tego wynika
+
+1. **Niezależne układanie dwóch stron jest wykluczone.** 63% i mediana 548 px to nie jest coś, co da się nadrobić kolorem albo obramowaniem.
+2. **Ale ciasne „po" jest do uratowania ruchem.** Mediana dwóch przejeżdżających pudełek znaczy, że w typowym przypadku inscenizowana jazda niczego nie kosztuje, a jest tym, co utrzymuje mapę myślową tam, gdzie jest potrzebna.
+3. **Trzy przebiegi dopasowania nie są przesadą.** Sam klucz myli się w jednej parze na dziesięć, a przebieg podobieństwa odpowiada za 3 740 zmian, które inaczej byłyby siedmioma i pół tysiącami zdarzeń.

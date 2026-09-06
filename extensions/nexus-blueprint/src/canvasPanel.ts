@@ -13,13 +13,17 @@ import * as vscode from 'vscode';
 import { BlueprintChangeDto, ChangeVerdictDto } from './api/nexusBlueprint';
 import { ArrangeMode, arrangeNodes } from './pure/arrange';
 import { findInBlueprint } from './pure/find';
+import { BlueprintDiff, slideMsFor } from './pure/diff';
+import { DiffSide } from './pure/diffModel';
+import { describeDiffRefusal, diffTexts } from './pure/diffTexts';
+import { simulateChanges } from './pure/simulate';
 import { blueprintsFromSource } from './pure/fromSource';
 import { GROUPS_VERSION, Group, groupsFrom, prune } from './pure/groups';
 import { blueprintKey, nodeKey, PLACES_VERSION, placesFrom } from './pure/identity';
 import { HEADER_HEIGHT, layoutBlueprint, PIN_PADDING, PIN_ROW_HEIGHT } from './pure/layout';
 import { Blueprint, isValueNode, SourceSpan } from './pure/model';
-import { HEADER_FAMILIES, pinType } from './pure/palette';
-import { DrawingContext, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
+import { connectedIn, HEADER_FAMILIES, pinTypesOf } from './pure/palette';
+import { DiffDrawing, DrawingContext, FromCanvas, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
 import { AvailableName, enclosingStatement, namesInScopeAt } from './pure/scope';
 import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, templateById, wrapById, WRAP_TEMPLATES } from './pure/templates';
 import { applyEdits, planEdit, planRemovals, TextEdit } from './pure/toEdits';
@@ -90,6 +94,35 @@ export class CanvasPanel {
 		CanvasPanel.open.get(document.uri.toString())?.showReview(fn, verdicts, label, apply);
 	}
 
+	/**
+	 * Puts a change to one function on the canvas as a difference between two drawings of it. Opens
+	 * the canvas beside the code if it is not up, exactly as a review does.
+	 */
+	static showDiff(context: vscode.ExtensionContext, document: vscode.TextDocument, diff: BlueprintDiff,
+		fn: string, label: string, id: string, settled: (accepted: boolean) => void): void {
+		const existing = CanvasPanel.open.get(document.uri.toString());
+		if (existing) {
+			existing.bringForward();
+			existing.showDifference(diff, fn, label, id, settled);
+			return;
+		}
+		CanvasPanel.show(context, document, document.positionAt(0));
+		CanvasPanel.open.get(document.uri.toString())?.showDifference(diff, fn, label, id, settled);
+	}
+
+	/**
+	 * Takes down a difference somebody else has already answered for, and nothing else. Silent for an
+	 * id no canvas is showing, which is what lets a caller call it without first finding out whether
+	 * anything is up.
+	 */
+	static closeDiff(id: string, reason: string): void {
+		for (const panel of CanvasPanel.open.values()) {
+			if (panel.diff?.id === id) {
+				panel.endDiff(reason);
+			}
+		}
+	}
+
 	static show(context: vscode.ExtensionContext, document: vscode.TextDocument, selection: vscode.Position): void {
 		const key = document.uri.toString();
 		const existing = CanvasPanel.open.get(key);
@@ -116,7 +149,27 @@ export class CanvasPanel {
 	private active = 0;
 	private blueprints: Blueprint[] = [];
 	/** A set of proposals waiting on the reader, and what to do with the ones they accept. */
-	private pending?: { verdicts: readonly ChangeVerdictDto[]; apply: ApplyChanges };
+	private pending?: { verdicts: readonly ChangeVerdictDto[]; apply: ApplyChanges; fn: string; label: string };
+	/**
+	 * A difference on screen, and the way back to whoever proposed the change it shows.
+	 *
+	 * `settled` is called only when somebody answers in the drawing. Closing the canvas, or the file
+	 * moving under it, takes the drawing down and says nothing: this is a way of looking at a change,
+	 * and looking away from one is not an answer to it. The proposal is still waiting wherever it was
+	 * waiting before, which is the one place it was ever answerable.
+	 */
+	private diff?: { id: string; settled: (accepted: boolean) => void };
+	/**
+	 * The drawing that difference is made of, kept rather than posted and forgotten.
+	 *
+	 * A comparison asked for on a file whose canvas is not open opens one - and a webview that has
+	 * only just been created is not listening yet, so the message went out before anything could
+	 * hear it and the first drawing of the file landed on top of it. It has to be sent again once
+	 * the canvas says it is ready, which is the same reason the AI panel replays its transcript: a
+	 * webview is built and rebuilt underneath whatever is being shown in it.
+	 */
+	private drawn?: DiffDrawing;
+	private diffCount = 0;
 
 	private constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -131,9 +184,23 @@ export class CanvasPanel {
 		// The file is the only source of truth, so any change to it redraws the canvas - including
 		// changes the canvas itself asked for, which is how it learns whether they landed.
 		this.disposables.push(vscode.workspace.onDidChangeTextDocument(event => {
-			if (event.document.uri.toString() === this.document.uri.toString()) {
-				this.render();
+			if (event.document.uri.toString() !== this.document.uri.toString()) {
+				return;
 			}
+			// A save reports itself as a change with nothing in it - the dirty flag flipped, and so does
+			// the encoding being set. Neither is a reading that stopped being true, and taking a
+			// comparison down for one means Ctrl+S throws away the drawing somebody was reading.
+			if (event.contentChanges.length === 0) {
+				return;
+			}
+			// A comparison is of two readings, and one of them has just stopped being true. Redrawing
+			// underneath it would leave a bar offering to accept a change against a file that is no
+			// longer the file it was worked out against.
+			if (this.diff) {
+				this.endDiff(vscode.l10n.t('The file changed, so this comparison is out of date.'));
+				return;
+			}
+			this.render();
 		}));
 
 		this.disposables.push(vscode.window.onDidChangeTextEditorSelection(event => {
@@ -174,7 +241,38 @@ export class CanvasPanel {
 		void this.panel.webview.postMessage(message);
 	}
 
+	/**
+	 * Draws the function the canvas is on.
+	 *
+	 * Refused outright while a comparison is up, and that guard is here rather than at the callers
+	 * because there turned out to be five of them - picking another function, climbing out of a
+	 * callback, drawing a ring, a review arriving for some other function, and the open command being
+	 * run again on a canvas that is already up. Each one replaced the comparison with the ordinary
+	 * drawing while this side went on holding it: the bar and the answer went off the screen, every
+	 * gesture was refused for the sake of a comparison that was no longer visible, and the proposal
+	 * waited for an answer that could no longer be given. An invariant that has to be remembered at
+	 * five call sites is one that will be forgotten at the sixth.
+	 */
+	/**
+	 * Draws a different function of this file, where there is one to draw and nothing in the way.
+	 *
+	 * Refusing only the drawing is not enough: the choice outlives the refusal, so a message asking
+	 * for another function while a comparison was up left the canvas showing the comparison and then,
+	 * the moment it ended, drawing a function nobody had asked for. Which function is on screen is
+	 * one decision and this is the one place it is made.
+	 */
+	private show(index: number): void {
+		if (this.diff || index < 0 || index >= this.blueprints.length) {
+			return;
+		}
+		this.active = index;
+		this.render();
+	}
+
 	private render(): void {
+		if (this.diff) {
+			return;
+		}
 		this.read();
 		const blueprint = this.blueprints[this.active];
 		if (!blueprint) {
@@ -265,38 +363,10 @@ export class CanvasPanel {
 			this.post({ type: 'refused', reason: vscode.l10n.t('That node is not a function of its own.') });
 			return;
 		}
-		this.active = index;
-		this.render();
+		this.show(index);
 	}
 
 	private contextFor(blueprint: Blueprint): DrawingContext {
-		const types: Record<string, string> = {};
-		const connected: Record<string, true> = {};
-		for (const node of blueprint.nodes) {
-			for (const pin of [...node.inputs, ...node.outputs]) {
-				types[`${node.id}:${pin.id}`] = pinType(pin);
-			}
-			// An output pin has no expression of its own to read a colour from, so it takes the
-			// colour of whatever the node hands out: the value a name was given, or the call's
-			// result. Without this every wire on the canvas would leave its node the same grey.
-			// A parameter has no expression at all unless it was annotated, so it takes the colour
-			// of a value that came from somewhere else, which is what a parameter is.
-			const value = node.inputs.find(pin => pin.id === 'value');
-			for (const pin of node.outputs) {
-				if (pin.kind !== 'data') {
-					continue;
-				}
-				const key = `${node.id}:${pin.id}`;
-				if (types[key] === 'unknown') {
-					types[key] = value ? types[`${node.id}:${value.id}`] : 'object';
-				}
-			}
-		}
-		for (const wire of blueprint.wires) {
-			connected[`${wire.from.node}:${wire.from.pin}`] = true;
-			connected[`${wire.to.node}:${wire.to.pin}`] = true;
-		}
-
 		const remembered = this.remembered();
 		const places: Record<string, { x: number; y: number }> = {};
 		for (const node of blueprint.nodes) {
@@ -309,8 +379,8 @@ export class CanvasPanel {
 		return {
 			families: HEADER_FAMILIES,
 			metrics: { headerHeight: HEADER_HEIGHT, pinRowHeight: PIN_ROW_HEIGHT, pinPadding: PIN_PADDING },
-			types,
-			connected,
+			types: pinTypesOf(blueprint),
+			connected: connectedIn(blueprint),
 			places,
 			showTour: !this.context.globalState.get(TOUR_SEEN, false),
 			groups: this.groupsFor(blueprint),
@@ -326,12 +396,129 @@ export class CanvasPanel {
 	private showReview(fn: string, verdicts: readonly ChangeVerdictDto[], label: string, apply: ApplyChanges): void {
 		const index = this.blueprints.findIndex(blueprint => blueprintKey(this.blueprints, blueprint) === fn);
 		// Only redraw if the proposals are about some other function than the one on screen.
-		if (index >= 0 && index !== this.active) {
-			this.active = index;
-			this.render();
+		if (index !== this.active) {
+			this.show(index);
 		}
-		this.pending = { verdicts, apply };
+		this.pending = { verdicts, apply, fn, label };
 		this.post({ type: 'review', label, items: verdicts.map((verdict, at) => this.toItem(verdict, at)) });
+	}
+
+	/**
+	 * Draws what the ticked proposals together would do to the function, before any of them is done.
+	 *
+	 * The list stays the place they are answered - it is the only thing that can say why one of them
+	 * would be refused, and the only thing that can take one of them and leave the rest. This is the
+	 * same set of changes seen as a picture, and saying yes to the picture says yes to that set.
+	 */
+	private reviewAsGraph(indexes: readonly number[]): void {
+		const pending = this.pending;
+		if (!pending) {
+			return;
+		}
+		const wanted = indexes.filter(index => pending.verdicts[index]?.accepted);
+		if (!wanted.length) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('Nothing is ticked, so there is no difference to draw.') });
+			return;
+		}
+		const text = this.document.getText();
+		// Worked out through the same loop that would carry them out, so the drawing is of what would
+		// really happen rather than of what each change would do on its own.
+		const simulated = simulateChanges(this.document.fileName, text, pending.fn,
+			wanted.map(index => pending.verdicts[index].change));
+		const answer = diffTexts(this.document.fileName, text, simulated.text);
+		if (!answer.ok) {
+			this.post({ type: 'refused', reason: describeDiffRefusal(answer.reason) });
+			return;
+		}
+		this.showDifference(answer.diff, answer.fn, pending.label, `review-${this.diffCount++}`,
+			accepted => {
+				if (accepted) {
+					void this.applyReviewed(wanted);
+				}
+			});
+	}
+
+	private showDifference(diff: BlueprintDiff, fn: string, label: string, id: string, settled: (accepted: boolean) => void): void {
+		// A second difference arriving over an unanswered one takes the first one down without
+		// answering it, the way a second proposal does in the file. Its card is still waiting where
+		// it was, which is the only place either of them was ever answerable.
+		this.endDiff(vscode.l10n.t('Replaced by another change.'));
+		this.diff = { id, settled };
+		this.drawn = this.drawingOf(diff, fn, label);
+		this.post({ type: 'diff', diff: this.drawn });
+	}
+
+	private drawingOf(diff: BlueprintDiff, fn: string, label: string): DiffDrawing {
+		const drawn = (side: DiffSide) => {
+			const blueprint = diff.states[side];
+			return { blueprint, layout: layoutBlueprint(blueprint), connected: connectedIn(blueprint) };
+		};
+		const states = { before: drawn('before'), both: drawn('both'), after: drawn('after') };
+		return {
+			label,
+			fn,
+			states,
+			nodes: diff.nodes,
+			wires: diff.wires,
+			counts: diff.counts,
+			changes: diff.changes,
+			families: HEADER_FAMILIES,
+			// Worked out on the middle drawing, which holds every node, so one node has one colour in
+			// all three states rather than changing colour as the reader switches between them.
+			types: pinTypesOf(diff.states.both),
+			metrics: { headerHeight: HEADER_HEIGHT, pinRowHeight: PIN_ROW_HEIGHT, pinPadding: PIN_PADDING },
+			slideMs: slideMsFor(states.both.layout, states.after.layout),
+			coverage: diff.states.after.coverage,
+		};
+	}
+
+	private settleDiff(accepted: boolean): void {
+		const diff = this.diff;
+		if (!diff) {
+			return;
+		}
+		// Cleared before the answer goes out. Whoever proposed the change may carry it out at once,
+		// and that writes to the file, which brings the drawing down through onDidChangeTextDocument
+		// - and finding a diff still here it would report a second answer for the same change.
+		this.diff = undefined;
+		this.drawn = undefined;
+		this.post({ type: 'diffEnded', reason: accepted ? vscode.l10n.t('Accepted.') : vscode.l10n.t('Rejected.') });
+		// And the file is drawn again - which is why the comparison is let go of first, since `render`
+		// refuses while one is up. Saying no writes nothing, so nothing else would draw it: the
+		// comparison would come down, the ordinary chrome would come back, and what it came back over
+		// would still be a picture of two readings, offered as the file.
+		this.drawPending();
+		diff.settled(accepted);
+	}
+
+	/** Takes a difference down without answering it, saying why rather than simply vanishing. */
+	private endDiff(reason: string): void {
+		if (!this.diff) {
+			return;
+		}
+		this.diff = undefined;
+		this.drawn = undefined;
+		this.post({ type: 'diffEnded', reason });
+		this.drawPending();
+	}
+
+	/**
+	 * Draws the file again, on the function whatever is waiting is about.
+	 *
+	 * A set of proposals can arrive while a comparison is up - for some other function, since the one
+	 * on screen is the one being compared - and drawing that function is refused for as long as the
+	 * comparison lasts. Left alone, the comparison ends and the canvas comes back on the function it
+	 * was on, under a list describing a different one.
+	 */
+	private drawPending(): void {
+		const waiting = this.pending
+			? this.blueprints.findIndex(blueprint => blueprintKey(this.blueprints, blueprint) === this.pending!.fn)
+			: -1;
+		if (waiting >= 0 && waiting !== this.active) {
+			this.show(waiting);
+			return;
+		}
+		this.render();
 	}
 
 	private toItem(verdict: ChangeVerdictDto, index: number, done?: 'applied' | 'refused'): ReviewItem {
@@ -457,10 +644,7 @@ export class CanvasPanel {
 	private focusFunctionAt(position: vscode.Position): void {
 		const offset = this.document.offsetAt(position);
 		const index = this.innermostAt(offset);
-		if (index >= 0) {
-			this.active = index;
-		}
-		this.render();
+		this.show(index >= 0 ? index : this.active);
 	}
 
 	private innermostAt(offset: number): number {
@@ -477,11 +661,18 @@ export class CanvasPanel {
 	}
 
 	private followCursor(position: vscode.Position): void {
+		// A comparison is of two readings and the caret is in neither of them: the ids it would point
+		// at belong to the file, and the drawing on screen is named after the union. Following it drew
+		// the ordinary function over the comparison while the bar above stayed up, still offering to
+		// accept a change nobody could see any more - which is the second place to answer that this
+		// whole surface exists to avoid.
+		if (this.diff) {
+			return;
+		}
 		const offset = this.document.offsetAt(position);
 		const index = this.innermostAt(offset);
 		if (index >= 0 && index !== this.active) {
-			this.active = index;
-			this.render();
+			this.show(index);
 			return;
 		}
 		const blueprint = this.blueprints[this.active];
@@ -491,20 +682,49 @@ export class CanvasPanel {
 		this.post({ type: 'highlight', node: inside?.id });
 	}
 
+	/**
+	 * The gestures that write to the file. While a difference is up they are all refused: the three
+	 * drawings it is made of are laid out from spans this code made up, so an edit planned against
+	 * one would replace whatever now happens to sit at those bytes. The canvas hides them anyway -
+	 * this is the guard behind that, because a webview is a program and its messages are input.
+	 *
+	 * Asking for something to be *drawn* is not in here and must not be. It is a read, and it is the
+	 * one thing a reader can still reach from a list that a comparison is covering.
+	 */
+	private static readonly WRITES: ReadonlySet<FromCanvas['type']> = new Set<FromCanvas['type']>([
+		'edit', 'insertTemplate', 'wrapPin', 'removeNodes', 'paste', 'applyChanges', 'arrange', 'place', 'rearrange',
+		// A ring writes to workspace state and draws again. It is safe today only because a comparison
+		// names its nodes `u1..` and a ring is kept under the file's own names, so nothing matches and
+		// nothing is written - which is a coincidence of two id schemes rather than a rule.
+		'group',
+	]);
+
 	private async receive(raw: unknown): Promise<void> {
 		const message = parseFromCanvas(raw);
 		if (!message) {
 			return;
 		}
+		if (this.diff && CanvasPanel.WRITES.has(message.type)) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('Answer the change first - nothing here can be moved or edited while it is on screen.') });
+			return;
+		}
 		switch (message.type) {
 			case 'ready':
 				this.render();
+				// A comparison outlives the canvas being rebuilt under it. Sent after the drawing of
+				// the file, because that is what takes the last one down.
+				if (this.diff && this.drawn) {
+					this.post({ type: 'diff', diff: this.drawn });
+				}
+				return;
+			case 'diffSettle':
+				this.settleDiff(message.accepted);
+				return;
+			case 'reviewAsGraph':
+				this.reviewAsGraph(message.indexes);
 				return;
 			case 'pick':
-				if (message.index >= 0 && message.index < this.blueprints.length) {
-					this.active = message.index;
-					this.render();
-				}
+				this.show(message.index);
 				return;
 			case 'reveal':
 				this.reveal(message.node);
@@ -549,10 +769,7 @@ export class CanvasPanel {
 				this.drill(message.node);
 				return;
 			case 'climb':
-				if (message.index >= 0 && message.index < this.blueprints.length) {
-					this.active = message.index;
-					this.render();
-				}
+				this.show(message.index);
 				return;
 			case 'find':
 				this.find(message.query);
@@ -855,6 +1072,18 @@ export class CanvasPanel {
 <button id="help" class="bar-button" title="Show the walkthrough">?</button>
 <span id="status"></span>
 </header>
+<header id="diff-bar">
+<div id="diff-states" role="radiogroup" aria-label="Which drawing to show">
+<button id="diff-before" class="diff-state" type="button" role="radio" aria-checked="false" title="The function as it is now">Before</button>
+<button id="diff-both" class="diff-state" type="button" role="radio" aria-checked="true" title="Both at once, with every change marked">Both</button>
+<button id="diff-after" class="diff-state" type="button" role="radio" aria-checked="false" title="The function as it would be">After</button>
+</div>
+<span id="diff-counts"></span>
+<span id="diff-label"></span>
+<span class="spacer"></span>
+<button id="diff-reject" class="bar-button" type="button">Reject</button>
+<button id="diff-accept" class="bar-button is-primary" type="button">Accept</button>
+</header>
 <div id="surface">
 <div id="viewport"><svg id="wires" xmlns="http://www.w3.org/2000/svg"></svg><div id="nodes"></div></div>
 <div id="marquee"></div>
@@ -878,10 +1107,14 @@ export class CanvasPanel {
 <input id="palette-search" type="text" autocomplete="off" spellcheck="false" aria-label="Search nodes">
 <ul id="palette-list" role="listbox"></ul>
 </div>
+<aside id="diff-changes">
+<header id="diff-changes-head"><span id="diff-changes-title"></span><button id="diff-changes-fold" type="button" title="Hide the changes">-</button></header>
+<ol id="diff-list"></ol>
+</aside>
 <aside id="review">
 <header id="review-grip"><span id="review-badge">Proposed</span><span id="review-title"></span><button id="review-fold" title="Collapse">-</button></header>
 <div id="review-list"></div>
-<footer><button id="review-dismiss" class="bar-button">Dismiss</button><button id="review-apply" class="primary">Apply</button></footer>
+<footer><button id="review-graph" class="bar-button" type="button" title="See what these would do to the graph, before any of them is done">Show as graph</button><span class="spacer"></span><button id="review-dismiss" class="bar-button">Dismiss</button><button id="review-apply" class="primary">Apply</button></footer>
 </aside>
 <div id="tour">
 <div id="tour-veil"></div>

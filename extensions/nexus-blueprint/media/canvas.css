@@ -1270,6 +1270,363 @@ body.is-mapless #minimap {
 
 /* --- motion ---------------------------------------------------------------------------------- */
 
+/* --- a change, as a difference between two drawings ------------------------------------------ */
+
+/* Every state says what it is twice: once in the shape of its border and the mark in its corner,
+and once in colour. The shape is the one that has to work on its own - this product's default
+themes are monochrome, and a reader who cannot see the difference between two greys still has a
+dashed border, a struck-through title and a `-` in the corner to go on. The colours come from the
+editor's own gutter tokens, resolved in canvas.js. */
+
+#diff-bar {
+	position: absolute;
+	inset: 31px 0 auto 0;
+	z-index: 4;
+	display: none;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 8px;
+	background: var(--vscode-editor-background);
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+body.is-diffing #diff-bar {
+	display: flex;
+}
+
+/* The comparison takes a row of its own rather than crowding the bar that was already there. */
+body.is-diffing #surface,
+body.is-diffing #empty {
+	top: 62px;
+}
+
+/* Nothing on the bar above is offered while a comparison is up. Not only the two that write: picking
+another function or climbing out of a callback would draw that function over the comparison, and the
+extension refuses those - so leaving them there is leaving controls that do nothing. */
+body.is-diffing #ask,
+body.is-diffing #rearrange,
+body.is-diffing #functions,
+body.is-diffing #trail {
+	display: none;
+}
+
+#diff-bar .spacer {
+	flex: 1 1 auto;
+}
+
+/* One control, three positions, and the one that is on is the one that looks pressed. Not three
+buttons: the reader is choosing between drawings, not pressing three separate things. */
+#diff-states {
+	display: flex;
+	flex: 0 0 auto;
+	border: 1px solid var(--card-border);
+	border-radius: 4px;
+	overflow: hidden;
+}
+
+.diff-state {
+	height: 22px;
+	padding: 0 10px;
+	color: var(--muted);
+	background: transparent;
+	border: none;
+	border-right: 1px solid var(--card-border);
+	font: inherit;
+	font-size: 0.9em;
+	cursor: pointer;
+}
+
+.diff-state:last-child {
+	border-right: none;
+}
+
+.diff-state:hover {
+	color: var(--vscode-foreground);
+	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
+}
+
+.diff-state.is-on {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+}
+
+.diff-state:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+
+/* The counts, in the same marks the boxes wear, so the bar and the drawing say the same thing. */
+#diff-counts {
+	flex: 0 0 auto;
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.88em;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+/* What was asked for, in the words it was asked in. It is the first thing to give up room. */
+#diff-label {
+	flex: 0 1 auto;
+	min-width: 0;
+	font-size: 0.88em;
+	color: var(--muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* --- what became of each box ----------------------------------------------------------------- */
+
+/* Everything untouched steps back so the changes are what the eye lands on. It is the loudest
+thing this drawing does and it costs no colour at all. */
+body.is-diffing .node.diff-same {
+	opacity: 0.42;
+}
+
+body.is-diffing .node.diff-same:hover {
+	opacity: 0.75;
+}
+
+.node.diff-added {
+	border: 2px solid var(--diff-added);
+}
+
+/* Dashed, and struck through: a box that is going says so in two ways that survive a grey theme. */
+.node.diff-removed {
+	border: 2px dashed var(--diff-removed);
+	opacity: 0.62;
+}
+
+.node.diff-removed .node-title {
+	text-decoration: line-through;
+}
+
+/* A second line inside the first. Doubling the edge is the shape that reads as "the same thing,
+altered" where a solid edge reads as "new" and a dashed one as "going". */
+.node.diff-changed {
+	border: 2px solid var(--diff-changed);
+	box-shadow: inset 0 0 0 1px var(--card), inset 0 0 0 2px var(--diff-changed), 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+
+.node.diff-moved {
+	border: 2px dashed var(--diff-changed);
+}
+
+/* The mark in the corner. Small, monospaced and outside the flow, so it can never push a pin down
+away from the wire meant to reach it. */
+.diff-badge {
+	position: absolute;
+	top: -9px;
+	right: -8px;
+	width: 17px;
+	height: 17px;
+	line-height: 15px;
+	text-align: center;
+	font-family: var(--vscode-editor-font-family);
+	font-size: 11px;
+	font-weight: 700;
+	color: var(--vscode-editor-background);
+	background: var(--muted);
+	border: 1px solid var(--vscode-editor-background);
+	border-radius: 9px;
+	pointer-events: none;
+}
+
+.node.diff-added .diff-badge {
+	background: var(--diff-added);
+}
+
+.node.diff-removed .diff-badge {
+	background: var(--diff-removed);
+}
+
+.node.diff-changed .diff-badge,
+.node.diff-moved .diff-badge {
+	background: var(--diff-changed);
+}
+
+/* A wire says the same three things the boxes do, and says them by how it is drawn: a dashed line
+is one that is going, whatever a theme has done to the colour. */
+.wire.diff-added {
+	stroke-width: 2.6;
+}
+
+.wire.diff-removed {
+	stroke-dasharray: 6 4;
+	opacity: 0.55;
+}
+
+body.is-diffing .wire.diff-same {
+	opacity: 0.3;
+}
+
+body.is-diffing .wire.diff-same.is-lit {
+	opacity: 0.85;
+}
+
+/* What is on its way out, and what has just arrived. Only ever one of them at a time: the whole
+value of staging a transition is that the reader knows which kind of change they are watching. */
+.node.is-leaving,
+.wire.is-leaving {
+	opacity: 0;
+	transition: opacity 140ms ease-out;
+}
+
+.node.is-arriving {
+	opacity: 0;
+}
+
+body.is-diffing .node {
+	transition: opacity 140ms ease-out;
+}
+
+/* One list at a time. The proposals and the difference are the same set of changes said two ways,
+and two lists side by side would be two places offering to answer for one thing. */
+body.is-diffing #review {
+	display: none;
+}
+
+#review footer .spacer {
+	flex: 1 1 auto;
+}
+
+/* --- the list of changes --------------------------------------------------------------------- */
+
+/* The drawing is a pile of boxes and says nothing useful when it is read out loud. This is the same
+information in sentences, and it is also how somebody gets from one change to the next. */
+#diff-changes {
+	position: absolute;
+	right: 12px;
+	top: 73px;
+	z-index: 5;
+	display: none;
+	flex-direction: column;
+	width: 340px;
+	/* A canvas can be half a screen or a narrow column beside the code, and a fixed width in the
+	narrow one puts the list off the edge with no way to reach it. */
+	max-width: calc(100% - 24px);
+	max-height: calc(100% - 100px);
+	background: var(--card);
+	border: 1px solid var(--card-border);
+	border-radius: 8px;
+	box-shadow: 0 8px 26px rgba(0, 0, 0, 0.4);
+	overflow: hidden;
+}
+
+body.is-diffing #diff-changes {
+	display: flex;
+}
+
+#diff-changes-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px 7px;
+	border-bottom: 1px solid var(--card-border);
+}
+
+#diff-changes-title {
+	font-weight: 600;
+	font-size: 0.92em;
+}
+
+#diff-changes-fold {
+	margin-left: auto;
+	width: 20px;
+	height: 18px;
+	padding: 0;
+	line-height: 15px;
+	color: var(--muted);
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	cursor: pointer;
+}
+
+#diff-changes-fold:hover {
+	color: var(--vscode-foreground);
+	border-color: var(--card-border);
+}
+
+#diff-changes.is-folded #diff-list {
+	display: none;
+}
+
+#diff-list {
+	margin: 0;
+	padding: 4px;
+	list-style: none;
+	overflow-y: auto;
+}
+
+.diff-row-button {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	width: 100%;
+	padding: 5px 8px;
+	text-align: left;
+	color: inherit;
+	background: transparent;
+	border: none;
+	border-radius: 4px;
+	font: inherit;
+	font-size: 0.9em;
+	cursor: pointer;
+}
+
+.diff-row-button:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.diff-row-button:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+
+/* The same mark the box wears, in the same column down the list, so a row and its box are plainly
+the same thing. */
+.diff-row-mark {
+	flex: 0 0 auto;
+	width: 12px;
+	text-align: center;
+	font-family: var(--vscode-editor-font-family);
+	font-weight: 700;
+	color: var(--muted);
+}
+
+.diff-row.is-added .diff-row-mark {
+	color: var(--diff-added);
+}
+
+.diff-row.is-removed .diff-row-mark {
+	color: var(--diff-removed);
+}
+
+.diff-row.is-changed .diff-row-mark,
+.diff-row.is-moved .diff-row-mark {
+	color: var(--diff-changed);
+}
+
+.diff-row-said {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.diff-row.is-removed .diff-row-said {
+	text-decoration: line-through;
+	color: var(--muted);
+}
+
+.diff-row-line {
+	flex: 0 0 auto;
+	font-size: 0.86em;
+	color: var(--muted);
+}
+
 /*
  * Both switches have to be read: the iframe cannot see the workbench's own reduce-motion setting,
  * and the host cannot see the operating system's. The walkthrough is the only thing here that
