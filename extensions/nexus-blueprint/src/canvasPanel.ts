@@ -253,6 +253,22 @@ export class CanvasPanel {
 	 * waited for an answer that could no longer be given. An invariant that has to be remembered at
 	 * five call sites is one that will be forgotten at the sixth.
 	 */
+	/**
+	 * Draws a different function of this file, where there is one to draw and nothing in the way.
+	 *
+	 * Refusing only the drawing is not enough: the choice outlives the refusal, so a message asking
+	 * for another function while a comparison was up left the canvas showing the comparison and then,
+	 * the moment it ended, drawing a function nobody had asked for. Which function is on screen is
+	 * one decision and this is the one place it is made.
+	 */
+	private show(index: number): void {
+		if (this.diff || index < 0 || index >= this.blueprints.length) {
+			return;
+		}
+		this.active = index;
+		this.render();
+	}
+
 	private render(): void {
 		if (this.diff) {
 			return;
@@ -347,8 +363,7 @@ export class CanvasPanel {
 			this.post({ type: 'refused', reason: vscode.l10n.t('That node is not a function of its own.') });
 			return;
 		}
-		this.active = index;
-		this.render();
+		this.show(index);
 	}
 
 	private contextFor(blueprint: Blueprint): DrawingContext {
@@ -381,9 +396,8 @@ export class CanvasPanel {
 	private showReview(fn: string, verdicts: readonly ChangeVerdictDto[], label: string, apply: ApplyChanges): void {
 		const index = this.blueprints.findIndex(blueprint => blueprintKey(this.blueprints, blueprint) === fn);
 		// Only redraw if the proposals are about some other function than the one on screen.
-		if (index >= 0 && index !== this.active) {
-			this.active = index;
-			this.render();
+		if (index !== this.active) {
+			this.show(index);
 		}
 		this.pending = { verdicts, apply, fn, label };
 		this.post({ type: 'review', label, items: verdicts.map((verdict, at) => this.toItem(verdict, at)) });
@@ -611,10 +625,7 @@ export class CanvasPanel {
 	private focusFunctionAt(position: vscode.Position): void {
 		const offset = this.document.offsetAt(position);
 		const index = this.innermostAt(offset);
-		if (index >= 0) {
-			this.active = index;
-		}
-		this.render();
+		this.show(index >= 0 ? index : this.active);
 	}
 
 	private innermostAt(offset: number): number {
@@ -642,8 +653,7 @@ export class CanvasPanel {
 		const offset = this.document.offsetAt(position);
 		const index = this.innermostAt(offset);
 		if (index >= 0 && index !== this.active) {
-			this.active = index;
-			this.render();
+			this.show(index);
 			return;
 		}
 		const blueprint = this.blueprints[this.active];
@@ -691,10 +701,7 @@ export class CanvasPanel {
 				this.reviewAsGraph(message.indexes);
 				return;
 			case 'pick':
-				if (message.index >= 0 && message.index < this.blueprints.length) {
-					this.active = message.index;
-					this.render();
-				}
+				this.show(message.index);
 				return;
 			case 'reveal':
 				this.reveal(message.node);
@@ -739,10 +746,7 @@ export class CanvasPanel {
 				this.drill(message.node);
 				return;
 			case 'climb':
-				if (message.index >= 0 && message.index < this.blueprints.length) {
-					this.active = message.index;
-					this.render();
-				}
+				this.show(message.index);
 				return;
 			case 'find':
 				this.find(message.query);

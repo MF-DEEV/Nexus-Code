@@ -207,8 +207,25 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 		const panel = read('src', 'canvasPanel.ts');
 		const start = panel.indexOf('private followCursor(');
 		const body = panel.slice(start, panel.indexOf('\n\t}', start));
-		assert.ok(body.indexOf('if (this.diff) {') < body.indexOf('this.render();'),
-			'followCursor redraws the canvas before it checks whether a comparison is up');
+		assert.ok(body.indexOf('if (this.diff) {') < body.indexOf('this.document.offsetAt('),
+			'followCursor works out where the caret is before asking whether a comparison is up');
+	});
+
+	// Refusing only the drawing was not enough: the choice outlived the refusal, so a message asking
+	// for another function while a comparison was up left the comparison on screen and then, the
+	// moment it ended, drew a function nobody had asked for. Found by forcing the message in a
+	// running window. Which function is on screen is one decision, made in one place.
+	test('which function is drawn is one decision and it is guarded once', () => {
+		const panel = read('src', 'canvasPanel.ts');
+		const start = panel.indexOf('private show(index: number): void {');
+		const body = panel.slice(start, panel.indexOf('\n\t}', start));
+		assert.deepStrictEqual({
+			guarded: body.includes('if (this.diff || index < 0 || index >= this.blueprints.length)'),
+			// Nowhere else may set it. `read` clamping it back into range is not a choice.
+			onlyPlace: (panel.match(/this\.active = /g) ?? []).length === 2,
+		}, {
+			guarded: true, onlyPlace: true,
+		});
 	});
 
 	// There turned out to be five ways to draw the file over a live comparison - picking another
@@ -261,10 +278,12 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 		assert.deepStrictEqual({
 			kept: js.includes('ending = reason;'),
 			saidInstead: js.includes('say(ending || count, false);'),
-			// And only once: the drawing after that is about the file again.
+			// Held for a few seconds rather than for one drawing: answering often changes the file, so
+			// the canvas is drawn a second time a moment later and a one-shot was wiped by that.
+			outlivesOneDrawing: js.includes('Date.now() > endingUntil'),
 			letGo: js.includes('ending = undefined;'),
 		}, {
-			kept: true, saidInstead: true, letGo: true,
+			kept: true, saidInstead: true, outlivesOneDrawing: true, letGo: true,
 		});
 	});
 

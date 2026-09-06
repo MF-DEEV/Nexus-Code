@@ -389,8 +389,10 @@
 		const count = opaque === 0
 			? `${message.blueprint.nodes.length} nodes`
 			: `${message.blueprint.nodes.length} nodes, ${opaque} shown as code`;
+		if (ending && Date.now() > endingUntil) {
+			ending = undefined;
+		}
 		say(ending || count, false);
-		ending = undefined;
 
 		render();
 		if (first) {
@@ -1951,10 +1953,20 @@
 	let diff;
 	let diffSide = 'both';
 	let sliding = false;
-	/** Why the last comparison ended, for the drawing that comes after it to say instead of a count. */
+	/**
+	 * Why the last comparison ended, said instead of the node count by whatever is drawn next.
+	 *
+	 * Held for a few seconds rather than for one drawing. Answering often changes the file, which
+	 * draws the canvas a second time a moment later - and with a one-shot the reason was replaced by
+	 * "3 nodes" before anybody could have read it, which is the same disappearing act it was meant
+	 * to fix.
+	 */
 	let ending;
+	let endingUntil = 0;
 
 	const FADE_MS = 140;
+	/** How long the reason a comparison ended outlives it, whatever is drawn in the meantime. */
+	const REASON_MS = 6000;
 
 	// The mark a box wears in its corner and the one its row wears in the list: the same character in
 	// both places, so a row and a box are plainly the same thing. A real minus rather than a hyphen,
@@ -2032,6 +2044,7 @@
 		diffSide = 'both';
 		sliding = false;
 		ending = undefined;
+		endingUntil = 0;
 		selection = new Set();
 		hits = [];
 		places = new Map();
@@ -2060,6 +2073,7 @@
 		sliding = false;
 		document.body.classList.remove('is-diffing');
 		ending = reason;
+		endingUntil = Date.now() + REASON_MS;
 		say(reason, false);
 	}
 
