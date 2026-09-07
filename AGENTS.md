@@ -11,6 +11,7 @@ This file is the ecosystem-standard entry point (`AGENTS.md`). The full, detaile
 - **Status:** MVP functional (phases 0–3 done; installer pending). This repo **is** the editor — standalone repo `DEV-industry/Nexus-Code`, trunk branch `main`. Setup: `docs/GETTING-STARTED.md`.
 - **Platform:** Windows first (10/11 x64; primary shell PowerShell); also builds/runs on Linux.
 - **Non-negotiables:** local-first by default (a question is answered on this machine unless the reader has connected a service by hand in the panel's Cloud tab; nothing does that for them), telemetry off, stay close to upstream, abstract the model provider, product name is **"Nexus Code"**.
+- **The agent's browser** (`extensions/nexus-ai/src/{browserServer,devServers}.ts`, `agent/browserTools.ts`, `pure/{browserTools,browserWords,browserConsole,devServer,browserChip,browserLaunch}.ts`): Agent mode opens the running app in a headless browser of its own, reads what the page logs, and is told after every change whether the page still logs it. The browser server is `@playwright/mcp` shipped as a dependency of the extension and run by the editor's own Node — never fetched at run time, never `npx`. Nothing is downloaded without a click (the one download, Playwright's Chromium where a machine has no Chrome or Edge, is a button with the size on it).
 - **VS Code core build/coding guidance:** see `.github/copilot-instructions.md` and `.claude/CLAUDE.md` (inherited from upstream — layering, TS validation, style).
 
 ## Build and test

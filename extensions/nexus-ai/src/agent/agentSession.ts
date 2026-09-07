@@ -28,9 +28,10 @@
 // tool protocol. So the transcript is fitted here, from the back, before every ask.
 
 import { ChatMessage, CompletionOptions, CompletionStats, ModelProvider } from '../providers/modelProvider';
-import { adviseCall, budgetFor, callKey, fitTranscript, outOfStepsMessage, refusalMessage, resultMessage, ToolExecutor, ToolOutcome } from '../pure/agentLoop';
-import { firstToolCall, proseBefore, TOOLS, ToolSpec, withoutFakeResults, withoutPartialCall, withoutUnfinishedCall } from '../pure/tools';
-import { splitReasoning } from '../pure/reasoning';
+import { adviseCall, budgetFor, callKey, fitTranscript, outOfStepsMessage, refusalMessage, resultMessage, ToolExecutor, ToolOutcome, withNewestPictures } from '../pure/agentLoop';
+import { danglingCall, firstToolCall, proseBefore, TOOLS, ToolSpec, withoutFakeResults, withoutPartialCall, withoutUnfinishedCall } from '../pure/tools';
+import { splitReasoning, StepImage, StepRow } from '../pure/reasoning';
+import { ChatImage } from '../pure/images';
 import { problemNote } from '../pure/diagnostics';
 import { addUsage, UsageCounts } from '../pure/usage';
 
@@ -42,6 +43,10 @@ export interface AgentStep {
 	readonly detail?: string;
 	readonly ms?: number;
 	readonly state: 'running' | 'done' | 'failed';
+	/** What the page logged, for rows rather than a block of text. */
+	readonly rows?: readonly StepRow[];
+	/** What the agent's browser showed after this step, by reference. */
+	readonly image?: StepImage;
 }
 
 export interface AgentHooks {
@@ -58,6 +63,14 @@ export interface AgentHooks {
 	 * step's own numbers, because the caller draws a total and adding twice is the easy mistake.
 	 */
 	readonly onUsage?: (usage: UsageCounts) => void;
+	/**
+	 * Puts a picture a tool took where the panel can draw it again, and answers with the reference.
+	 *
+	 * The bytes never sit on a step: a step is written into workspace state with the conversation
+	 * on every message after it, and a screenshot there is a megabyte written again each time.
+	 * Absent, pictures are shown to the model where the model can see and drawn for nobody.
+	 */
+	readonly keep?: (image: ChatImage, alt: string) => Promise<StepImage | undefined>;
 }
 
 export interface AgentOutcome {
@@ -180,7 +193,10 @@ export class AgentSession {
 			stats = addUsage(stats, counted ?? NOTHING_COUNTED);
 			hooks.onUsage?.(stats);
 
-			const call = firstToolCall(raw, known);
+			// A whole call, or - the reply being over - an opening tag of a tool that needs nothing,
+			// left unclosed at its very end. Never while the reply is still arriving: the cut above
+			// only ever fires on a whole call, so a reply that reaches here uncut is finished.
+			const call = firstToolCall(raw, known) ?? (cutting ? undefined : danglingCall(raw, known));
 			const prose = proseBefore(raw, call);
 			if (!call) {
 				// No call, so this is the answer. Everything the model wrote this turn is kept.
@@ -203,7 +219,10 @@ export class AgentSession {
 			});
 
 			const key = callKey(call);
-			const advice = adviseCall(seen, key);
+			// A tool that says the same call is worth making again - the browser's reads - is never
+			// "stuck": what it looks at changes between two identical asks. The step budget is what
+			// bounds those, as it bounds everything.
+			const advice = known.find(one => one.name === call.name)?.repeatable ? 'go' : adviseCall(seen, key);
 			seen.push(key);
 			if (advice === 'stuck') {
 				steps.push({ label: `Stopped: asked for ${call.name} the same way three times`, state: 'failed' });
@@ -217,7 +236,7 @@ export class AgentSession {
 			}
 
 			const at = steps.length;
-			steps.push({ label: runningLabel(call.name), state: 'running' });
+			steps.push({ label: runningLabel(call.name, known), state: 'running' });
 			hooks.onSteps(steps);
 
 			const started = Date.now();
@@ -239,11 +258,16 @@ export class AgentSession {
 				};
 			}
 			used++;
+			// The picture for the reader is put away before the row is drawn, so the row arrives
+			// with its picture rather than gaining one a moment later and moving what is below it.
+			const image = outcome.figure && hooks.keep ? await hooks.keep(outcome.figure, outcome.figureAlt ?? outcome.label) : undefined;
 			steps[at] = {
 				label: outcome.label,
 				detail: outcome.detail,
 				ms: outcome.ms ?? Date.now() - started,
 				state: outcome.ok ? 'done' : 'failed',
+				...(outcome.rows?.length ? { rows: outcome.rows } : {}),
+				...(image ? { image } : {}),
 			};
 			hooks.onSteps(steps);
 			if (outcome.wrote && !wrote.includes(outcome.wrote)) {
@@ -271,7 +295,13 @@ export class AgentSession {
 				advice === 'repeated' ? '(You already asked for exactly this. The answer has not changed — do something else.)' : undefined,
 				outcome.newProblems ? problemNote(leftProblems) : undefined,
 			].filter((one): one is string => one !== undefined);
-			transcript.push(resultMessage(call, [outcome.body, ...notes].join('\n\n')));
+			transcript.push(resultMessage(call, [outcome.body, ...notes].join('\n\n'), outcome.images));
+			if (outcome.images?.length) {
+				// Only the newest result keeps its pictures. Every request replays the whole
+				// transcript, and a picture the model has already looked at costs the same again
+				// at every step after it - for nothing, since the newest is what it is working from.
+				transcript.splice(0, transcript.length, ...withNewestPictures(transcript));
+			}
 
 			if (used >= limits.maxSteps) {
 				steps.push({ label: `Used all ${limits.maxSteps} steps`, state: 'failed' });
@@ -333,7 +363,13 @@ export class AgentSession {
 }
 
 /** What the row says while the tool is still working. Named for the doing, not for the tool. */
-function runningLabel(name: string): string {
+function runningLabel(name: string, known: readonly ToolSpec[] = TOOLS): string {
+	// A tool that says what it is doing while it runs - the browser's do - is believed. The eight
+	// below predate the field and are kept as they are.
+	const said = known.find(one => one.name === name)?.running;
+	if (said) {
+		return said;
+	}
 	switch (name) {
 		case 'read_file': return 'Reading a file';
 		case 'list_files': return 'Listing a folder';

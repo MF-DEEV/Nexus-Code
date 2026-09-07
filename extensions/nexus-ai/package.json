@@ -173,6 +173,27 @@
         "command": "nexusAi.fixTerminal",
         "title": "Fix the Last Terminal Error",
         "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.browser.installChromium",
+        "title": "Download a Browser for the Agent…",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.browser.openApp",
+        "title": "Open the Running App Beside the Code",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.browser.forget",
+        "title": "Forget What the Agent's Browser Was Allowed",
+        "category": "Nexus AI"
+      }
+    ],
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "nexusAi.browser",
+        "label": "Nexus Browser"
       }
     ],
     "keybindings": [
@@ -460,6 +481,52 @@
           "maximum": 10000,
           "description": "How long the language servers may take to catch up after a change before the agent is told what broke. It returns as soon as they go quiet, so this is a ceiling rather than a delay; raise it on a large project where the type-checker is slow, because a value that is too low reports nothing rather than something wrong. 0 turns the waiting off and reads whatever is there already."
         },
+        "nexusAi.browser.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Let the agent look at the running app in a browser of its own: open the page, read what it logs and shows, click and type, and check the page after every change. The browser is Playwright's, shipped with Nexus and driven headless in an isolated profile; it starts on the agent's first look and stops again when idle. Turned off, the agent is not taught the browser tools at all."
+        },
+        "nexusAi.browser.headless": {
+          "type": "boolean",
+          "default": true,
+          "description": "Drive the browser without a window. Turned off, the browser opens as a real window you can watch the agent work in; what it does is the same either way, and the trail shows a picture of the page after every step regardless."
+        },
+        "nexusAi.browser.browser": {
+          "type": "string",
+          "enum": ["auto", "chrome", "msedge", "chromium"],
+          "default": "auto",
+          "description": "Which browser the agent drives. `auto` takes the first of Chrome, Edge and Playwright's own Chromium found on this machine; naming one uses it whether or not Nexus can find it, and the browser's own error says so if it cannot. Only Chromium-based browsers: the download Nexus offers is Chromium, and a system Firefox or Safari cannot be driven this way."
+        },
+        "nexusAi.browser.viewport": {
+          "type": "string",
+          "default": "1280x800",
+          "description": "The size of the agent's browser window, as `width x height` in pixels. What the page is laid out for, and the size of every picture in the trail."
+        },
+        "nexusAi.browser.checkAfterChange": {
+          "type": "boolean",
+          "default": true,
+          "description": "After the agent changes a file the page could show, reload the page it has open and tell the agent what the page logs now — errors it did not log before, errors it still logs, or none. A reload rather than a hot update, because the console keeps everything since the page was last loaded, and without a reload an error the change fixed would still be in the list."
+        },
+        "nexusAi.browser.interact": {
+          "type": "string",
+          "enum": ["ask", "allow"],
+          "default": "ask",
+          "description": "Whether the agent may click and type on your app without asking. `ask` asks once per workspace and remembers an Always; `allow` never asks on a page on this machine. Opening a page that is not on this machine is asked about whatever this says. Every Always is taken back with the command Nexus AI: Forget What the Agent's Browser Was Allowed."
+        },
+        "nexusAi.browser.idleMinutes": {
+          "type": "number",
+          "default": 10,
+          "minimum": 1,
+          "maximum": 240,
+          "description": "How long the browser stays up after the agent last used it. It starts again on the next look, in well under two seconds; a headless browser per window that stays up all day is memory nobody is looking at."
+        },
+        "nexusAi.browser.serverStartTimeoutMs": {
+          "type": "number",
+          "default": 45000,
+          "minimum": 5000,
+          "maximum": 300000,
+          "description": "How long start_server waits for a dev server to say which address it serves before answering with what it printed so far. The server keeps running either way; this is only how long the agent stands at the door."
+        },
         "nexusAi.agent.searchLimit": {
           "type": "number",
           "default": 4000,
@@ -651,5 +718,8 @@
   "devDependencies": {
     "@types/mocha": "^10.0.10",
     "@types/node": "24.x"
+  },
+  "dependencies": {
+    "@playwright/mcp": "0.0.80"
   }
 }

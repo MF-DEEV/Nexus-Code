@@ -43,11 +43,11 @@ import { defaultModel, facesOf } from './pure/models';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider, ToolCall } from './providers/modelProvider';
 import { addUsage, ModelSpend, NO_USAGE, Purse, report as usageReport, Thresholds, TurnLine, turnLine, UsageCounts, warningFor } from './pure/usage';
 import { PriceOverrides, priceFor } from './pure/prices';
-import { AttachedImage, ChatImage, IMAGE_TYPES, MOST_IMAGES, MOST_IMAGE_BYTES, MOST_IMAGE_EDGE, NOT_AN_IMAGE, cannotSee, describeImages, dataUrl, base64From, imageNote, mediaTypeOf, megabytes, refuseImage, withImageBudget, withoutImages } from './pure/images';
+import { AttachedImage, ChatImage, IMAGE_TYPES, MOST_IMAGES, MOST_IMAGE_BYTES, MOST_IMAGE_EDGE, NOT_AN_IMAGE, cannotSee, describeImages, dataUrl, base64From, extensionOf, imageNote, mediaTypeOf, megabytes, refuseImage, withImageBudget, withoutImages } from './pure/images';
 import { ImageStore } from './imageStore';
 import { historyFrom, rememberable, ToolTurn } from './pure/toolTurns';
 import { mcpToolProtocol, rescueToolCalls } from './pure/toolProtocol';
-import { Decision, nextCallId, Offer, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
+import { Decision, DISABLED_TOOLS, nextCallId, Offer, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
 import { AgentSession, AgentStep } from './agent/agentSession';
 import { Approval, ToolRunner } from './agent/toolRunner';
 import { ToolOutcome } from './pure/agentLoop';
@@ -58,6 +58,12 @@ import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure
 import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
 import { CliHandoff, cliHandoff, isAgentItself, serviceOf, splitModel } from './pure/cloud';
 import { describeTerminal, lastFailure, lastFinished, questionAbout, RanCommand } from './pure/terminal';
+import { BrowserServer, browserSettingsOf } from './browserServer';
+import { BrowserTools } from './agent/browserTools';
+import { Detected, DevServers } from './devServers';
+import { browserToolsFor, reservedBrowserNames } from './pure/browserTools';
+import { describeApp } from './pure/devServer';
+import { browserChipOf } from './pure/browserChip';
 
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
 const CHOSEN_MODEL = 'nexusAi.model';
@@ -250,6 +256,8 @@ type FromPanel =
 	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; codebase?: boolean; terminal?: boolean }
 	| { type: 'attachImage'; name: string; url: string }
 	| { type: 'dropImage'; id: string }
+	| { type: 'openImage'; id: string }
+	| { type: 'openApp' }
 	| { type: 'stop' }
 	| { type: 'pick'; model: string }
 	| { type: 'insert'; text: string }
@@ -398,6 +406,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private readonly commands = new CommandRunner(() => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
 	/** What this project says about how it is built, tested and written. Read again for every question. */
 	private readonly rules = new ProjectRules();
+	/** Where the app is running, worked out before each agent question. */
+	private readonly devServers: DevServers;
+	/** The agent's browser tools, where the window has a browser server to drive. */
+	private readonly browserTools: BrowserTools | undefined;
+	/** What detection last found, for the chip: redrawn between questions from this, not from a probe. */
+	private lastDetected: Detected = { servers: [] };
+	/** The conversation the reader agreed to send screenshots off this machine for. */
+	private screenshotsAllowedIn: string | undefined;
 	private readonly tools: ToolRunner;
 	private readonly agent: AgentSession;
 	/** Where the bytes of a picture live, keyed by their own hash. */
@@ -445,7 +461,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		 * for the same reason the index is: the panel has to work in a window where nothing has
 		 * been set up, and `@terminal` simply contributes nothing there.
 		 */
-		private readonly terminals?: { forTerminal(): RanCommand[]; why(): string | undefined },
+		private readonly terminals?: { forTerminal(): RanCommand[]; why(): string | undefined; all?(): RanCommand[] },
+		/**
+		 * The browser the agent looks at the app with, where this window has one. Optional like the
+		 * index and the terminals, and for the same reason: the panel has to work without it, and
+		 * the agent is simply not taught the page where there is nothing to look with.
+		 */
+		private readonly browserServer?: BrowserServer,
 	) {
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
@@ -468,6 +490,24 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.restores = new RestoreService(checkpoints, this.edits, this.inlineReview);
 		this.review = new ChangesReview(checkpoints);
 		this.session = new SessionWindow(this);
+		this.devServers = new DevServers(
+			() => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+			() => this.commands.running().map(one => ({ command: one.command, url: one.url, alive: one.alive })),
+			terminals?.all ? { all: () => terminals.all!() } : undefined,
+		);
+		this.browserTools = browserServer ? new BrowserTools({
+			server: browserServer,
+			commands: this.commands,
+			settings: browserSettingsOf,
+			memory: context.workspaceState,
+			exists: relative => this.devServers.exists(relative),
+			packageJson: () => this.devServers.packageJson(),
+			ask: (what, because, offerAlways) => this.askBrowser(what, because, offerAlways),
+			allowedCommands: () => vscode.workspace.getConfiguration('nexusAi').get<string[]>('agent.allowedCommands', [...DEFAULT_ALLOWED]),
+		}) : undefined;
+		if (browserServer) {
+			this.disposables.push(browserServer.onDidChange(() => this.sendBrowser()));
+		}
 		this.tools = new ToolRunner(
 			this.edits,
 			this.commands,
@@ -501,6 +541,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// read through a getter because it never changes for the life of the panel, and absent
 			// in a window with no folder open - where the tool is not taught either.
 			index,
+			undefined,
+			// The browser and the dev server, where the window has a browser server; the tools are
+			// taught only where there is a page to look at, decided beside the prompt.
+			this.browserTools,
 		);
 		this.agent = new AgentSession(provider, this.tools);
 	}
@@ -761,7 +805,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// with no url at all, which is what the chip draws as "no longer here" rather than as
 			// a broken image.
 			images: turn.images?.map(one => ({ ...one, url: this.urlFor(one), size: megabytes(one.bytes) })),
+			// The pictures on the trail's rows travel the same way, for the same reason.
+			steps: turn.steps ? this.withPictures(turn.steps) : undefined,
 		}));
+	}
+
+	/** The trail's rows with the bytes of their pictures beside the references, for drawing. */
+	private withPictures(steps: readonly Step[]): Step[] {
+		return steps.map(step => {
+			if (!step.image) {
+				return step;
+			}
+			const bytes = this.pictures.get(step.image.id);
+			return { ...step, image: { ...step.image, ...(bytes ? { url: dataUrl(bytes) } : {}) } };
+		});
 	}
 
 	/**
@@ -908,6 +965,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// The world moved while the panel was hidden. Whether an answer can still be put
 				// back is the one thing that must never be served from what was true last time.
 				await this.refreshChanges();
+				// The pictures on the trail have to be in hand before the turns are drawn, or a
+				// conversation reopened from the history draws its rows with no picture on them.
+				await this.readPictures(this.turns);
 				this.post({
 					type: 'restore',
 					turns: this.drawable(),
@@ -931,6 +991,22 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				await this.sendAttachments();
 				await this.sendDraftImages();
 				await this.sendTools();
+				// Whether this project can start a server is a `stat` or two, so the chip can say
+				// "no server" from the first draw rather than after the first question; whether one
+				// is already up - in the reader's own terminal, most often - is a probe, so it
+				// arrives a moment later and the chip redraws. Detection only knocks on ports where
+				// the project can start a server, so this is cheap in a folder with no app in it.
+				if (this.lastDetected.servers.length === 0 && !this.lastDetected.startable) {
+					const startable = this.devServers.startable();
+					this.lastDetected = { servers: [], ...(startable ? { startable } : {}) };
+				}
+				this.sendBrowser();
+				if (this.browserServer) {
+					void this.devServers.detect().then(detected => {
+						this.lastDetected = detected;
+						this.sendBrowser();
+					});
+				}
 				return;
 			case 'refresh':
 				await this.sendStatusAndModels();
@@ -952,6 +1028,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'dropImage':
 				this.dropImage(message.id);
+				return;
+			case 'openImage':
+				await this.openImage(message.id);
+				return;
+			case 'openApp':
+				await this.openApp();
 				return;
 			case 'stop':
 				this.chatAbort?.abort();
@@ -1831,7 +1913,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * It also carries what the project says about itself, which every mode gets - hence the flag:
 	 * this is asked for in Chat as well, where the listing would be a page of paths nobody can act on.
 	 */
-	private async surroundings(listing: boolean, rules: string): Promise<Surroundings | undefined> {
+	private async surroundings(listing: boolean, rules: string, app?: string): Promise<Surroundings | undefined> {
 		const root = vscode.workspace.workspaceFolders?.[0];
 		if (!root) {
 			return undefined;
@@ -1845,6 +1927,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			root: root.name,
 			listing: found.length ? found.join('\n') : undefined,
 			rules: rules || undefined,
+			...(app ? { app } : {}),
 		};
 	}
 
@@ -1886,6 +1969,54 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * while the loop waited on an answer that could no longer arrive. A modal belongs to the
 	 * window, so hiding the panel, opening a file or switching editors all leave it standing.
 	 */
+	/**
+	 * The same modal for the browser, in the browser's words: "Nexus Agent wants to open … in its
+	 * own browser", "click the Delete button on /admin". Always is offered where the thing being
+	 * agreed to is a place - an origin, or clicking in this project - and not where it is one click.
+	 */
+	private async askBrowser(what: string, because: string, offerAlways: boolean): Promise<Approval> {
+		const always = vscode.l10n.t('Always Allow');
+		const allow = vscode.l10n.t('Allow');
+		const answer = await vscode.window.showWarningMessage(
+			vscode.l10n.t('Nexus Agent wants to {0}', what),
+			{ modal: true, detail: because ? `${because[0].toUpperCase()}${because.slice(1)}.` : undefined },
+			...(offerAlways ? [allow, always] : [allow]),
+		);
+		if (answer === always) {
+			return 'always';
+		}
+		return answer === allow ? 'run' : 'skip';
+	}
+
+	/**
+	 * Whether a picture the agent took may go to the service answering this conversation.
+	 *
+	 * A local model is on this machine and the question does not arise. A connected service is
+	 * asked about once per conversation, in a modal naming the service, because a screenshot of a
+	 * local dashboard is the one thing the agent can take that the reader never attached.
+	 */
+	private async mayShowPictures(model: string): Promise<boolean> {
+		const remote = splitModel(model);
+		if (!remote) {
+			return true;
+		}
+		if (this.screenshotsAllowedIn === this.conversation) {
+			return true;
+		}
+		const service = serviceOf(remote.service)?.title ?? remote.service;
+		const yes = vscode.l10n.t('Send for This Conversation');
+		const answer = await vscode.window.showWarningMessage(
+			vscode.l10n.t('Send screenshots of your app to {0}?', service),
+			{ modal: true, detail: vscode.l10n.t('The agent took a picture of the page it is looking at. Sending it lets {0} see the page; the picture stays in the trail either way.', service) },
+			yes,
+		);
+		if (answer === yes) {
+			this.screenshotsAllowedIn = this.conversation;
+			return true;
+		}
+		return false;
+	}
+
 	private async askAbout(what: string, because: string): Promise<Approval> {
 		const always = vscode.l10n.t('Always Allow');
 		const run = vscode.l10n.t('Run');
@@ -2071,8 +2202,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		if (!this.showsReasoning() && shown.length === 0) {
 			return;
 		}
-		const delta = stepsDelta(turn.steps ?? [], shown);
+		const raw = stepsDelta(turn.steps ?? [], shown);
 		turn.steps = shown;
+		// What is kept is the reference; what is drawn carries the bytes.
+		const delta = raw?.kind === 'replace' ? { ...raw, steps: this.withPictures(raw.steps) } : raw;
 		if (delta) {
 			this.post({ type: 'steps', index, ...delta });
 		}
@@ -2149,18 +2282,23 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 */
 	private heldPictures(): Set<string> {
 		const held = new Set<string>();
-		for (const conversation of this.conversations()) {
-			for (const turn of conversation.turns) {
-				for (const image of turn.images ?? []) {
-					held.add(image.id);
-				}
-			}
-		}
-		for (const turn of this.turns) {
+		// A turn holds pictures in two places: the ones the reader attached, and the ones the
+		// agent's browser took, by reference on the trail's rows. Both are held, or the sweep on
+		// the next start takes the second kind with it.
+		const hold = (turn: Turn) => {
 			for (const image of turn.images ?? []) {
 				held.add(image.id);
 			}
+			for (const step of turn.steps ?? []) {
+				if (step.image) {
+					held.add(step.image.id);
+				}
+			}
+		};
+		for (const conversation of this.conversations()) {
+			conversation.turns.forEach(hold);
 		}
+		this.turns.forEach(hold);
 		for (const image of this.draftImages) {
 			held.add(image.id);
 		}
@@ -2169,7 +2307,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** The bytes for every picture on these turns, into the cache the history is resolved against. */
 	private async readPictures(turns: readonly Turn[]): Promise<void> {
-		const wanted = turns.flatMap(turn => turn.images ?? []).filter(one => !this.pictures.has(one.id));
+		const wanted: AttachedImage[] = turns.flatMap(turn => [
+			...(turn.images ?? []),
+			...(turn.steps ?? []).flatMap(step => step.image ? [{ id: step.image.id, mediaType: step.image.mediaType as AttachedImage['mediaType'], name: 'page', bytes: 0 }] : []),
+		]).filter(one => !this.pictures.has(one.id));
 		if (wanted.length === 0) {
 			return;
 		}
@@ -2296,7 +2437,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return true;
 		}
 		try {
-			return await this.provider.supportsVision?.(model) === true;
+			const can = await this.provider.supportsVision?.(model) === true;
+			// Remembered for the chip, which says in a sentence whether this model sees the
+			// pictures the agent takes - a fact worth a line, not worth a request per redraw.
+			this.seeing.set(model, can);
+			return can;
 		} catch {
 			// The backend could not be asked. Nothing is claimed either way and the question goes
 			// out: a service that cannot read the picture says so in its own words, which is better
@@ -2538,11 +2683,36 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// beside it: a model handed two protocols in one prompt writes one inside the other. So the
 		// seven built-in tools and the connected ones become one list, and the prompt that teaches it,
 		// the parser that reads it back and the runner that answers it are all given that same list.
-		const agentTools = working ? this.agentTools(offered) : TOOLS;
+		// Where the app is running, worked out once per question and read by three things that must
+		// agree: which browser tools are taught, the paragraph the prompt says about the app, and
+		// the executor's idea of which addresses are the reader's own. Asked before the tools are
+		// listed, because a prompt that names a server the tool list does not offer is the drift
+		// the wiring tests exist to prevent. Only Agent asks; the other modes have no page tools.
+		const looks = working && this.browserTools ? await this.canSee(model) : false;
+		if (run !== this.run || !this.stream) {
+			return;
+		}
+		const detected = working && this.browserTools ? await this.devServers.detect() : { servers: [] };
+		if (run !== this.run || !this.stream) {
+			return;
+		}
+		this.lastDetected = detected;
+		const browserSpecs = working ? this.browserSpecs(detected, looks && this.imagesAllowed) : [];
+		this.browserTools?.beginRun({ detected, taught: browserSpecs.map(one => one.name), vision: looks && this.imagesAllowed, mayShow: () => this.mayShowPictures(model) });
+		this.sendBrowser();
+		const agentTools = working ? this.agentTools(offered, browserSpecs) : TOOLS;
 		this.offeredForAgent = working ? offered : undefined;
 		// Worked out once and given to whichever prompt is built below. The listing inside it is
 		// Agent's alone; the project's own instructions are every mode's, which is the point of them.
-		const where = await this.surroundings(working, rules.prompt);
+		const app = working
+			? describeApp(detected.servers, detected.startable, {
+				open: 'open_page',
+				...(browserSpecs.some(one => one.name === 'start_server') ? { start: 'start_server' } : {}),
+			})
+			: undefined;
+		// Said only where the page can be opened: a paragraph naming open_page to a model that was
+		// not taught it is an instruction to call a tool that does not exist.
+		const where = await this.surroundings(working, rules.prompt, browserSpecs.some(one => one.name === 'open_page') ? app : undefined);
 		// The bytes for this turn's pictures, and only the ones actually in hand. A reference whose
 		// blob is gone - swept, or a write that failed - must not be counted anywhere below: named
 		// in the words as attached, refused over, or promised to a model that will not receive it.
@@ -2687,6 +2857,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					// A run of a dozen requests is where a budget actually goes, and it is the one
 					// place where a total that only arrives at the end arrives too late to act on.
 					onUsage: usage => this.noteUsage(usage, run),
+					// A picture the browser took, put where the panel can draw it again: under its
+					// hash beside the checkpoints, exactly as a picture the reader pasted is. The
+					// store has to have been read first or the file it just wrote reads as gone.
+					keep: async (image, alt) => {
+						await this.picturesReady();
+						const kept = await this.pictureStore.keep(image, 'page');
+						this.pictures.set(kept.id, image);
+						return { id: kept.id, mediaType: kept.mediaType, alt };
+					},
 				}, this.chatAbort.signal);
 				if (run !== this.run) {
 					return;
@@ -3010,13 +3189,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		terminal.sendText(handoff.command);
 	}
 
-	private agentTools(offered: Offered): readonly ToolSpec[] {
+	private agentTools(offered: Offered, browser: readonly ToolSpec[] = []): readonly ToolSpec[] {
 		const connected = offered.offer?.all ?? [];
-		const own = this.builtInTools();
+		// The browser's tools stand with the built-ins: taught in the same voice, and reserved
+		// against a server's tool taking one of their names as a bare alias.
+		const own = [...this.builtInTools(), ...browser];
 		if (connected.length === 0) {
 			return own;
 		}
-		const fitted = agentToolsFromMcp(connected);
+		const fitted = agentToolsFromMcp(connected, undefined, reservedBrowserNames(browser));
 		const left = connected.length - fitted.length;
 		if (left === 0) {
 			return [...own, ...fitted];
@@ -3047,6 +3228,116 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 */
 	private builtInTools(): readonly ToolSpec[] {
 		return this.index?.searchable() ? TOOLS : TOOLS.filter(one => one.name !== 'search_codebase');
+	}
+
+	/**
+	 * The browser's tools this run is taught, by the same rule: nothing that cannot help.
+	 *
+	 * The page tools need a browser to drive and a page to look at - a server up, or a project
+	 * that knows how to start one; `take_screenshot` needs a model that can see and pictures that
+	 * may leave the composer at all; `start_server` needs only a start command. A Rust
+	 * command-line tool gets none of them and no paragraph about an app.
+	 */
+	private browserSpecs(detected: Detected, vision: boolean): readonly ToolSpec[] {
+		if (!this.browserTools || !this.browserServer) {
+			return [];
+		}
+		// A tool the reader switched off in the MCP window is not taught, exactly as a server's
+		// tool is not: the switch is the same switch, and it has to do the same thing.
+		const off = this.context.workspaceState.get<string[]>(DISABLED_TOOLS, []);
+		return browserToolsFor({
+			browserReady: this.browserServer.readiness().ready,
+			hasApp: detected.servers.length > 0 || detected.startable !== undefined,
+			startable: detected.startable !== undefined,
+			vision,
+		}).filter(one => !off.includes(one.name));
+	}
+
+	/** Forgets every Always the reader gave the agent's browser in this workspace, and says so. */
+	async forgetBrowserPermissions(): Promise<void> {
+		if (!this.browserTools) {
+			return;
+		}
+		await this.browserTools.forget();
+		void vscode.window.showInformationMessage(vscode.l10n.t('Forgotten. The agent\'s browser will ask again before it clicks or types on your app, and before it opens an address that is not on this machine.'));
+	}
+
+	/**
+	 * What the chip beside the composer says about the app. Composed here, drawn there.
+	 *
+	 * From what detection last found rather than from a fresh probe: a probe before every redraw
+	 * would be a request to whatever answers on a dozen ports every time the sidebar shows.
+	 */
+	private sendBrowser(): void {
+		const settings = browserSettingsOf();
+		const readiness = this.browserServer?.readiness();
+		const vision = this.seeing.get(this.model);
+		// A server the agent started during the run is known here without a probe: the runner holds
+		// it, and the chip said "no server" through a whole run that had started one.
+		const started = this.commands.running().filter(one => one.url).map(one => ({ url: one.url!, source: 'agent' as const, command: one.command }));
+		const known = new Set(started.map(one => one.url));
+		this.post({
+			type: 'browser',
+			chip: browserChipOf({
+				enabled: settings.enabled && !!this.browserServer,
+				ready: readiness?.ready === true,
+				...(readiness && !readiness.ready ? { why: readiness.why } : {}),
+				installing: this.browserServer?.isInstalling === true,
+				servers: [...started, ...this.lastDetected.servers.filter(one => !known.has(one.url))],
+				...(this.lastDetected.startable ? { startable: this.lastDetected.startable } : {}),
+				...(this.browserTools?.pageUrl ? { pageUrl: this.browserTools.pageUrl } : {}),
+				...(this.model && vision !== undefined ? { model: { name: this.model, vision } } : {}),
+			}),
+		});
+	}
+
+	/** What each model answered when asked whether it can see, for the chip's sentence about it. */
+	private readonly seeing = new Map<string, boolean>();
+
+	/** A picture from the trail, opened full size in an editor tab: written out under its hash and opened as a file. */
+	private async openImage(id: string): Promise<void> {
+		await this.picturesReady();
+		const image = this.pictures.get(id) ?? await this.pictureStore.read({ id, mediaType: 'image/png', name: '', bytes: 0 });
+		if (!image) {
+			void vscode.window.showInformationMessage(vscode.l10n.t('That picture is no longer here.'));
+			return;
+		}
+		const home = this.context.storageUri ?? this.context.globalStorageUri;
+		const file = vscode.Uri.joinPath(home, 'browser', 'pages', `${id.slice(0, 12)}.${extensionOf(image.mediaType)}`);
+		try {
+			await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(home, 'browser', 'pages'));
+			await vscode.workspace.fs.writeFile(file, Buffer.from(image.data, 'base64'));
+			await vscode.commands.executeCommand('vscode.open', file, { viewColumn: vscode.ViewColumn.Beside, preserveFocus: false });
+		} catch (error) {
+			void vscode.window.showErrorMessage(vscode.l10n.t('The picture could not be opened: {0}', error instanceof Error ? error.message : String(error)));
+		}
+	}
+
+	/**
+	 * The app, opened beside the code in the editor's own Simple Browser.
+	 *
+	 * The reader's own view of it, not the agent's: the agent's browser is isolated and headless
+	 * and its page is on the trail. Detected afresh when nothing is known yet, so the palette
+	 * command works before any question has been asked.
+	 */
+	async openApp(): Promise<void> {
+		if (this.lastDetected.servers.length === 0) {
+			this.lastDetected = await this.devServers.detect();
+			this.sendBrowser();
+		}
+		const first = this.lastDetected.servers[0];
+		if (!first) {
+			const startable = this.lastDetected.startable;
+			void vscode.window.showInformationMessage(startable
+				? vscode.l10n.t('No dev server is running. This project starts one with `{0}`.', startable.command)
+				: vscode.l10n.t('No dev server is running, and Nexus does not know how this project starts one.'));
+			return;
+		}
+		try {
+			await vscode.commands.executeCommand('simpleBrowser.api.open', vscode.Uri.parse(first.url), { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true });
+		} catch {
+			await vscode.env.openExternal(vscode.Uri.parse(first.url));
+		}
 	}
 
 	/**

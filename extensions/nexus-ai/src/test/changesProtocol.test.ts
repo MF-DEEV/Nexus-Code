@@ -252,7 +252,7 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 		assert.deepStrictEqual({
 			narrowed: /instanceof HTMLElement \? \w+\.closest/.test(panel),
 			delegated: (panel.match(/instanceof Element \? \w+\.closest/g) ?? []).length,
-		}, { narrowed: false, delegated: 5 });
+		}, { narrowed: false, delegated: 6 });
 	});
 
 	// The one thing the design harness cannot catch, because the CSP is not part of it.

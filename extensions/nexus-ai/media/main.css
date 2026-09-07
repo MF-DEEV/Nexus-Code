@@ -863,6 +863,110 @@ button.step-head:focus-visible {
 	word-break: normal;
 }
 
+/*
+ * What the page logged, as rows rather than as a block: one mark each, the text, and where it was
+ * said muted at the end. The mark is a shape - a cross for an error, a triangle for a warning, a
+ * dot for a log line - and only the error mark takes a hue, the way the tool rug does.
+ */
+.step-detail.is-console {
+	white-space: normal;
+	word-break: break-word;
+	padding: var(--s-1) var(--s-2);
+}
+
+.console-row {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--s-2);
+	padding: 2px 0;
+}
+
+.console-mark {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: 0 0 auto;
+	width: 14px;
+	height: 18px;
+}
+
+.console-row.is-log .console-mark::before {
+	content: '';
+	width: 4px;
+	height: 4px;
+	border-radius: 50%;
+	background: currentColor;
+	opacity: 0.6;
+}
+
+.console-row.is-error .console-mark {
+	color: var(--vscode-errorForeground);
+}
+
+.console-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.console-where {
+	flex: 0 1 auto;
+	max-width: 40%;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	opacity: 0.7;
+	direction: rtl;
+	text-align: left;
+}
+
+/*
+ * What the agent's browser showed after a step, for the reader. A headless browser is invisible,
+ * and this is how a run reads as a strip of what happened to the page rather than as "Clicked
+ * Save" after the fact. Chip-sized, like a picture the reader pasted: the same object, the same
+ * size, whichever way it got here. The box has its shape before the bytes arrive, so nothing
+ * below it moves when they do; only the opacity moves, and only once.
+ */
+.step-figure {
+	margin: var(--s-1) 0 var(--s-2);
+}
+
+.step-figure-open {
+	display: inline-flex;
+	height: 52px;
+	aspect-ratio: 16 / 10;
+	max-width: 100%;
+	padding: 0;
+	overflow: hidden;
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-small);
+	cursor: pointer;
+	animation: arrive var(--settle) var(--ease);
+}
+
+.step-figure-open img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+
+.step-figure-open:hover {
+	border-color: var(--vscode-foreground);
+}
+
+.step-figure-open:focus-visible {
+	outline: 1px solid var(--accent);
+	outline-offset: 1px;
+}
+
+.step-figure-missing {
+	color: var(--muted);
+	font-size: 0.85em;
+	font-style: italic;
+}
+
 /* --- buttons ---------------------------------------------------------------------------------- */
 
 .ghost {
@@ -1791,6 +1895,33 @@ body.is-writing #mode {
 
 /* The tools chip is a chooser like the other two, and dims when this model cannot take tools -
 the one place the panel says that out loud rather than leaving a reader wondering. */
+/* The chip about the app. Its dot is drawn by shape - hollow while a server is known, filled while
+the agent holds a page on it - and never moves: the trail's running row already pulses, and a
+second pulse would be a second place saying the same thing. */
+#browser .browser-dot {
+	flex: 0 0 auto;
+	width: 7px;
+	height: 7px;
+	border: 1px solid currentColor;
+	border-radius: 50%;
+}
+
+#browser .browser-dot.is-filled {
+	background: currentColor;
+}
+
+#browser .browser-dot.is-none {
+	display: none;
+}
+
+#browser .browser-short {
+	display: none;
+}
+
+#browser.is-mute {
+	opacity: 0.6;
+}
+
 #tools.is-mute {
 	opacity: 0.6;
 }
@@ -2671,6 +2802,16 @@ the first thing to go: what it is doing is worth more room than what it is calle
 		padding-right: var(--s-3);
 	}
 
+	/* The port alone: the model's name is what the narrow widths protect, and a word about the
+	server is worth less than the port. */
+	#browser .browser-long {
+		display: none;
+	}
+
+	#browser .browser-short {
+		display: inline;
+	}
+
 	/* The counts go first: what a file is and what can be done about it are worth more room than
 	how many lines it was, and the two buttons must never be the thing that gets cut. */
 	.pending-file .turn-in,
@@ -2701,6 +2842,11 @@ the only place the panel says which model is about to answer. The name is cut in
 never is: between two installed variants of one model the tag is the only part that differs. */
 @container panel (max-width: 210px) {
 	#usage-line {
+		display: none;
+	}
+
+	/* The dot and the mark alone, on the same rule as the mode's name. */
+	#browser .browser-short {
 		display: none;
 	}
 

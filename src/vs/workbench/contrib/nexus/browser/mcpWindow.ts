@@ -39,6 +39,14 @@ export interface INexusMcpWindowServer {
 	readonly enabled: boolean;
 	readonly toolsAreLive: boolean;
 	readonly tools: readonly INexusMcpWindowTool[];
+	/** True for the server the extension provides itself, which has no configuration to open. */
+	readonly builtin: boolean;
+	/** A sentence under the name, where there is something to say that is not an error. */
+	readonly note: string;
+	/** What the reader has to do before the server can run, or empty. A setup step, not a failure. */
+	readonly needs: string;
+	/** The button beside `needs`, or empty where there is nothing to click. */
+	readonly needsAction: string;
 }
 
 export interface INexusMcpWindowState {
@@ -162,6 +170,23 @@ export class NexusMcpWindow extends NexusOverlay {
 		if (server.error) {
 			card.appendChild($('.nexus-mcp-error')).textContent = server.error;
 		}
+		if (server.note) {
+			card.appendChild($('.nexus-mcp-origin')).textContent = server.note;
+		}
+		// A setup step in the register of one: a sentence and a button, not a red band. A browser
+		// the machine does not have is not the product being broken, and drawn as an error on a
+		// card the reader has never touched it reads as exactly that.
+		if (server.needs) {
+			const needs = card.appendChild($('.nexus-mcp-needs'));
+			needs.appendChild($('span.nexus-mcp-needs-said')).textContent = server.needs;
+			if (server.needsAction) {
+				const button = needs.appendChild($('button.nexus-mcp-setup'));
+				button.textContent = server.needsAction;
+				button.setAttribute('data-nexus-mcp', 'setup');
+				button.setAttribute('data-nexus-server', server.id);
+				this.focusable.push(button);
+			}
+		}
 		if (server.origin) {
 			card.appendChild($('.nexus-mcp-origin')).textContent = server.origin;
 		}
@@ -254,6 +279,9 @@ export class NexusMcpWindow extends NexusOverlay {
 			case 'configure':
 				void this.commandService.executeCommand('nexusAi.mcpWindow.configure', server);
 				return;
+			case 'setup':
+				void this.commandService.executeCommand('nexusAi.mcpWindow.setup', server);
+				return;
 			default:
 				return;
 		}
@@ -283,6 +311,14 @@ function wordFor(server: INexusMcpWindowServer, _open: boolean): string {
 
 function actionsFor(server: INexusMcpWindowServer): [string, string][] {
 	const running = server.state === 'running' || server.state === 'starting';
+	// A server the extension provides has no configuration file to open, and no Start while it
+	// has nothing to drive: it starts on the agent's first look, and the card says so.
+	if (server.builtin) {
+		return [
+			...(running ? [['stop', localize('nexus.mcp.stop', "Stop")] as [string, string]] : []),
+			...(server.needs ? [] : [['output', localize('nexus.mcp.output', "Output")] as [string, string]]),
+		];
+	}
 	return [
 		running ? ['stop', localize('nexus.mcp.stop', "Stop")] : ['start', localize('nexus.mcp.start', "Start")],
 		['restart', localize('nexus.mcp.restart', "Restart")],

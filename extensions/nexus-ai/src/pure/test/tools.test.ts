@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { firstToolCall, proseBefore, TOOLS, toolProtocol, withoutFakeResults, withoutPartialCall, withoutUnfinishedCall } from '../tools';
+import { danglingCall, firstToolCall, proseBefore, TOOLS, toolProtocol, withoutFakeResults, withoutPartialCall, withoutUnfinishedCall } from '../tools';
 
 suite('Nexus AI - reading a tool call', () => {
 
@@ -14,6 +14,39 @@ suite('Nexus AI - reading a tool call', () => {
 			name: 'read_file',
 			args: { path: 'src/checkout.ts' },
 		});
+	});
+
+	test('a single tag is a call: a tool with nothing to fill in is written that way as often as as a pair', () => {
+		const empty = { name: 'open_page', summary: 's', params: [{ name: 'url', required: false, note: 'n' }], example: '<open_page>\n</open_page>' };
+		const available = [...TOOLS, empty];
+		assert.deepStrictEqual(firstToolCall('Let us look.\n\n<open_page/>\n', available), { name: 'open_page', args: {}, start: 14, end: 26 });
+		assert.deepStrictEqual(firstToolCall('<open_page />', available), { name: 'open_page', args: {}, start: 0, end: 13 });
+		assert.deepStrictEqual(firstToolCall('<open_page url="http://localhost:5173/" />', available)?.args, { url: 'http://localhost:5173/' });
+		assert.deepStrictEqual(firstToolCall('<open_page url=\'http://x/\'>\n</open_page>', available)?.args, { url: 'http://x/' });
+		// An attribute nobody declared is ignored; a body wins over an attribute of the same name.
+		assert.deepStrictEqual(firstToolCall('<read_file path="a.ts" nope="x">\n<path>b.ts</path>\n</read_file>')?.args, { path: 'b.ts' });
+		// A required parameter is still required, however the tag was written.
+		assert.deepStrictEqual(firstToolCall('<read_file/>')?.missing, ['path']);
+		// And an unfinished single tag is cut off the answer like an unfinished pair.
+		assert.strictEqual(withoutUnfinishedCall('Looking.\n<open_page url="x">\n<url>', available), 'Looking.');
+		assert.strictEqual(withoutUnfinishedCall('Looking.\n<open_page/>', available), 'Looking.\n<open_page/>');
+	});
+
+	test('a reply that ends on an unclosed tag of a tool needing nothing is that call, once the reply is over', () => {
+		const empty = { name: 'open_page', summary: 's', params: [{ name: 'url', required: false, note: 'n' }], example: '<open_page>\n</open_page>' };
+		const available = [...TOOLS, empty];
+		assert.deepStrictEqual(danglingCall('Let us look.\n\n<open_page>', available), { name: 'open_page', args: {}, start: 14, end: 25 });
+		assert.deepStrictEqual(danglingCall('Let us look.\n\n<open_page', available), { name: 'open_page', args: {}, start: 14, end: 24 });
+		// A tool that needs something is not called with nothing.
+		assert.strictEqual(danglingCall('Let me read it.\n<read_file>', available), undefined);
+		// The attribute form: what a required parameter needs can be on the tag itself.
+		assert.deepStrictEqual(danglingCall('Look.\n<open_page url="http://localhost:5173/">', available), { name: 'open_page', args: { url: 'http://localhost:5173/' }, start: 6, end: 46 });
+		assert.deepStrictEqual(danglingCall('Look.\n<open_page url="http://localhost:5173/" />', available), { name: 'open_page', args: { url: 'http://localhost:5173/' }, start: 6, end: 48 });
+		assert.deepStrictEqual(danglingCall('Read.\n<read_file path="a.ts">', available)?.args, { path: 'a.ts' });
+		assert.strictEqual(danglingCall('Read.\n<read_file line="3">', available), undefined);
+		// Only at the very end, and only a tool.
+		assert.strictEqual(danglingCall('<open_page>\nand then more words', available), undefined);
+		assert.strictEqual(danglingCall('see <b>', available), undefined);
 	});
 
 	test('what Qwen was trained on', () => {

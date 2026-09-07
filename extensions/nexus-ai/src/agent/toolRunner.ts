@@ -26,12 +26,13 @@ import { EditService } from '../editService';
 import { CommandRunner } from './commandRunner';
 import { insideWorkspace, judgeAgentWrite } from '../pure/safety';
 import { sizeOf } from '../pure/edits';
-import { judgeCommand } from '../pure/commandSafety';
+import { judgeCommand, startsAServer } from '../pure/commandSafety';
 import { MOST_RESULT_CHARS, ToolExecutor, ToolOutcome, trimResult } from '../pure/agentLoop';
 import { ToolCall } from '../pure/tools';
 import { citationOf, describeSearchResult, Hit, Passage, Rung, withinPath } from '../pure/index/retrieval';
 import { couldNotLook, countOf, describeProblems, nothingFound, onlyErrors, Problem } from '../pure/diagnostics';
 import { ProblemProbe, ProblemWatch } from './problemWatch';
+import { BrowserTools, PageCaused } from './browserTools';
 
 /** What the reader answered about a command they were shown. */
 export type Approval = 'run' | 'skip' | 'always';
@@ -154,6 +155,15 @@ export class ToolRunner implements ToolExecutor {
 		 */
 		private readonly codebase?: AgentCodebaseSearch,
 		private readonly watch: ProblemWatch = new ProblemWatch(),
+		/**
+		 * The browser and the dev server, where this window has them.
+		 *
+		 * A second executor rather than a second entry in the switch, because its seven tools are
+		 * taught conditionally - only where there is a page to look at - and what is taught is
+		 * decided where the prompt is built, not here. Anything it handles is its; everything else
+		 * falls through to the servers as before.
+		 */
+		private readonly browser?: BrowserTools,
 	) { }
 
 	async run(call: ToolCall, signal: AbortSignal, note?: (label: string) => void): Promise<ToolOutcome> {
@@ -175,6 +185,14 @@ export class ToolRunner implements ToolExecutor {
 			case 'run_command': return await this.runCommand(call, signal);
 			case 'edit_file': return await this.editFile(call, signal);
 			case 'write_file': return await this.writeFile(call, signal);
+		}
+		if (this.browser?.handles(call.name)) {
+			// Saved first, as before a command: the browser reads the app from disk through its
+			// dev server, and a page opened on the old copy of a file the agent just changed is
+			// the measured failure `npm test` had, in a browser.
+			const saved = await this.saveWhatWasWritten();
+			const answered = await this.browser.run(call, signal, note);
+			return saved.length ? { ...answered, body: `Saved first so the page could see the changes: ${saved.join(', ')}.\n\n${answered.body}` } : answered;
 		}
 		// A name the parser accepted is a name that was offered, so this is a server's tool. It can
 		// still come back undefined - the servers may have changed under a long run - and that is a
@@ -592,6 +610,21 @@ export class ToolRunner implements ToolExecutor {
 			return { ok: false, body: 'There was no command to run.', label: 'Empty command' };
 		}
 		const settings = this.settings();
+		// A server is not a command that finishes. Handed to `run` it would be waited on for the
+		// whole timeout and then killed as a group - three minutes of a working server followed by
+		// SIGKILL, which the model reads as the command having failed. Measured: `npm run dev` is
+		// on the allow list and a model reaches for the tool whose example it has, so the route is
+		// what keeps it right when the sentence naming `start_server` is ignored. Only a line that
+		// *starts* a server goes this way, and only where start_server was taught this run: routed
+		// on a word found anywhere in the line, `ls dev` and `npx vite build` were kept alive in
+		// terminals of their own and reported as servers that failed to say where they serve.
+		if (this.browser?.offers('start_server') && startsAServer(command)) {
+			const started = await this.browser.run({ ...call, name: 'start_server', args: { command } }, signal, this.note);
+			return {
+				...started,
+				body: `That command is a server, so it was started and kept running rather than waited for.\n\n${started.body}`,
+			};
+		}
 		const judged = judgeCommand(command, settings.allowedCommands);
 		if (judged.verdict === 'refuse') {
 			return {
@@ -665,11 +698,13 @@ export class ToolRunner implements ToolExecutor {
 		}
 		const weighed = await this.edits.weigh(edit);
 		if (weighed.verdict === 'refuse') {
+			// What it looked for goes behind the row, so a reader watching an edit refused three
+			// times can see whether the model or the file is the one that is wrong.
 			return {
 				ok: false,
 				body: `That edit was not applied: ${weighed.because}. Read ${path} again and quote the lines exactly as they are.`,
 				label: `Could not change ${path}`,
-				detail: weighed.because,
+				detail: `${weighed.because}\n\nIt looked for:\n${edit.search}`,
 			};
 		}
 		const guard = judgeAgentWrite(path, sizeOf(edit).removed, false);
@@ -696,21 +731,52 @@ export class ToolRunner implements ToolExecutor {
 			}
 			const size = sizeOf(edit);
 			const caused = await this.caused(probe, this.edits.uriOf(path), signal);
+			const page = await this.pageCaused(path, signal);
 			// The change is reported as having worked **before** anything it broke is named. A
 			// result that leads with errors reads to a model as the edit having failed, and it
 			// goes and applies it again - which is a reported failure of exactly this feature in
 			// other tools, not a hypothetical one.
 			return {
 				ok: true,
-				body: `${path} changed: ${size.removed} line${size.removed === 1 ? '' : 's'} replaced with ${size.added}.${done.loose ? ' The lines were found only after ignoring indentation, and the replacement was re-indented to match the file.' : ''}${caused?.body ?? ''}`,
-				label: `Changed ${path}${caused?.label ?? ''}`,
-				detail: `-${size.removed} +${size.added}${caused ? `\n\n${caused.detail}` : ''}`,
+				body: `${path} changed: ${size.removed} line${size.removed === 1 ? '' : 's'} replaced with ${size.added}.${done.loose ? ' The lines were found only after ignoring indentation, and the replacement was re-indented to match the file.' : ''}${caused?.body ?? ''}${page?.body ?? ''}`,
+				label: `Changed ${path}${caused?.label ?? ''}${page?.label ?? ''}`,
+				detail: `-${size.removed} +${size.added}${caused ? `\n\n${caused.detail}` : ''}${page ? `\n\n${page.detail}` : ''}`,
 				wrote: path,
-				...(caused ? { newProblems: caused.count } : {}),
+				...(caused || page ? { newProblems: (caused?.count ?? 0) + (page?.fresh ?? 0) } : {}),
+				...(page ? { rows: page.rows, ...(page.figure ? { figure: page.figure, figureAlt: page.figureAlt } : {}) } : {}),
 			};
 		} finally {
 			probe?.dispose();
 		}
+	}
+
+	/**
+	 * What the page says after a change, where a page is open.
+	 *
+	 * The editor's check above and this one are two readings of the same change: the language
+	 * server's, before anything runs, and the browser's, after the page has loaded the result.
+	 * Both are appended to the same step in both directions, and a new page error counts towards
+	 * the run of changes that left errors behind exactly as an editor error does - the loop it
+	 * stops is the same loop.
+	 */
+	private async pageCaused(path: string, signal: AbortSignal): Promise<PageCaused | undefined> {
+		// Asked first whether a check is going to happen at all, because the save below is only
+		// for the check: an edit lands unsaved so that one Ctrl+Z takes it back, and with no page
+		// open there is nothing that reads the file from disk. Saved on every edit regardless, the
+		// undo needed a save of its own after every change the agent made.
+		if (!this.browser?.wouldCheck(path)) {
+			return undefined;
+		}
+		// The dev server reads the file from disk, so the change has to be on it before the page is
+		// asked. Said in both directions, the way a command's save is said.
+		const saved = await this.saveWhatWasWritten();
+		this.note?.(`Checking the page after the change to ${path}`);
+		const page = await this.browser.checkAfterChange(path, signal);
+		if (!page || saved.length === 0) {
+			return page;
+		}
+		const note = `Saved first so the page could see the change: ${saved.join(', ')}.`;
+		return { ...page, body: `\n\n${note}${page.body}`, detail: `${note}\n${page.detail}` };
 	}
 
 	private async writeFile(call: ToolCall, signal: AbortSignal): Promise<ToolOutcome> {
@@ -742,13 +808,16 @@ export class ToolRunner implements ToolExecutor {
 			}
 			const count = content.length === 0 ? 0 : content.split('\n').length;
 			const caused = await this.caused(probe, this.edits.uriOf(path), signal);
+			const page = await this.pageCaused(path, signal);
+			const detail = [caused?.detail, page?.detail].filter((one): one is string => !!one).join('\n\n');
 			return {
 				ok: true,
-				body: `${path} ${before === undefined ? 'created' : 'replaced'} — ${count} line${count === 1 ? '' : 's'}.${caused?.body ?? ''}`,
-				label: `${before === undefined ? 'Created' : 'Rewrote'} ${path}${caused?.label ?? ''}`,
-				...(caused ? { detail: caused.detail } : {}),
+				body: `${path} ${before === undefined ? 'created' : 'replaced'} — ${count} line${count === 1 ? '' : 's'}.${caused?.body ?? ''}${page?.body ?? ''}`,
+				label: `${before === undefined ? 'Created' : 'Rewrote'} ${path}${caused?.label ?? ''}${page?.label ?? ''}`,
+				...(detail ? { detail } : {}),
 				wrote: path,
-				...(caused ? { newProblems: caused.count } : {}),
+				...(caused || page ? { newProblems: (caused?.count ?? 0) + (page?.fresh ?? 0) } : {}),
+				...(page ? { rows: page.rows, ...(page.figure ? { figure: page.figure, figureAlt: page.figureAlt } : {}) } : {}),
 			};
 		} finally {
 			probe?.dispose();

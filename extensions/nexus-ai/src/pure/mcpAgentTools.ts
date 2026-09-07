@@ -122,8 +122,13 @@ export function specFromMcp(tool: ToolDefinition): ToolSpec {
  * server to take, and a shadowed alias is worse than a shadowed name - the model reaches for it
  * *because* it was trained to, and nothing on screen says the search it got was somebody else's.
  */
-export function agentToolsFromMcp(tools: readonly ToolDefinition[], most = MOST_AGENT_TOOLS): ToolSpec[] {
-	const builtIn = new Set(TOOLS.flatMap(namesOf).map(one => one.toLowerCase()));
+export function agentToolsFromMcp(tools: readonly ToolDefinition[], most = MOST_AGENT_TOOLS, reserved: readonly string[] = []): ToolSpec[] {
+	// The built-in names, and every other name this window answers to on its own: the browser's
+	// tools are a second catalogue with Playwright's own names as aliases, and a reader who has a
+	// Playwright server of their own in mcp.json would otherwise have its `browser_navigate` given
+	// the same bare alias - after which the model's `<browser_navigate>` lands on whichever came
+	// first, and nothing on screen says which browser it drove.
+	const builtIn = new Set([...TOOLS.flatMap(namesOf), ...reserved].map(one => one.toLowerCase()));
 	const taken = tools.filter(one => !builtIn.has(one.name.toLowerCase())).slice(0, most);
 
 	// How many of them would answer to each short name. A model taught `files__get_file_info`
@@ -146,7 +151,7 @@ export function agentToolsFromMcp(tools: readonly ToolDefinition[], most = MOST_
 	// well-formed call, a parameter tag written on its own before one is read as a call to it. The
 	// qualified name is unaffected; only the short alias is given up, and the model is still taught
 	// the real name.
-	const parameters = new Set([...TOOLS, ...specs].flatMap(one => one.params.map(param => param.name.toLowerCase())));
+	const parameters = new Set([...TOOLS, ...specs].flatMap(one => one.params.flatMap(param => [param.name, ...(param.aliases ?? [])].map(name => name.toLowerCase()))));
 
 	return specs.map((spec, at) => {
 		const short = taken[at].tool;

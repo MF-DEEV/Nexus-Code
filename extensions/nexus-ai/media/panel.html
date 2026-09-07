@@ -118,6 +118,10 @@
 				<button id="mode" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="What Nexus AI may do with an answer (Shift+Tab)"></button>
 				<button id="model" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="Choose the model that answers"></button>
 				<button id="tools" class="chooser" hidden title="The tools your MCP servers offer"></button>
+				<!-- The running app: which dev server is up, worked out without asking. About the app
+				and not about the agent's browser - what the agent is looking at is on the trail, on
+				the row it happened on, with a picture. Everything written on it arrives composed. -->
+				<button id="browser" class="chooser" hidden></button>
 				<!-- Paste and drop both work and neither is discoverable, which is the whole reason
 				this button is here. The file input behind it is the browser's own: a webview opens
 				the real dialog for it, and asking the extension to open one instead would be a

@@ -12,18 +12,19 @@
 
 import * as vscode from 'vscode';
 import { McpBridge } from './mcpBridge';
-import { stateOf } from './pure/mcpState';
+import { McpServerView, stateOf } from './pure/mcpState';
 import { ModeId } from './pure/modes';
 import { qualifyTool } from './pure/toolNames';
 import { whyNoTools } from './pure/toolPolicy';
-import { RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
+import { DISABLED_SERVERS, DISABLED_TOOLS, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
+import { BrowserServer, browserSettingsOf } from './browserServer';
+import { BrowserChannel, BROWSER_PROVIDER_ID, BROWSER_SERVER_LABEL, isNexusBrowserServer } from './pure/browserLaunch';
+import { browserToolsFor } from './pure/browserTools';
 
 const OPEN = 'nexus.mcpServers.open';
 const UPDATE = 'nexus.mcpServers.update';
 const CLOSE = 'nexus.mcpServers.close';
 
-const DISABLED_SERVERS = 'nexusAi.mcp.disabledServers';
-const DISABLED_TOOLS = 'nexusAi.mcp.disabledTools';
 
 export interface McpWindowTool {
 	readonly name: string;
@@ -46,6 +47,14 @@ export interface McpWindowServer {
 	readonly enabled: boolean;
 	readonly toolsAreLive: boolean;
 	readonly tools: readonly McpWindowTool[];
+	/** True for the server this extension provides itself, which has no configuration to open. */
+	readonly builtin: boolean;
+	/** A sentence under the name, where there is something to say that is not an error. */
+	readonly note: string;
+	/** What the reader has to do before the server can run, or empty. A setup step, not a failure. */
+	readonly needs: string;
+	/** The button beside `needs`, or empty where there is nothing to click. */
+	readonly needsAction: string;
 }
 
 export interface McpWindowState {
@@ -67,12 +76,19 @@ export class McpWindow implements vscode.Disposable {
 		private readonly tools: ToolRuntime,
 		private readonly memory: vscode.Memento,
 		private readonly modeOfWorkspace: () => ModeId,
+		/** The browser server this extension provides, where the window has one: its card is drawn differently. */
+		private readonly browser?: BrowserServer,
 	) {
 		this.disposables.push(
 			vscode.commands.registerCommand('nexusAi.mcpWindow.opened', () => {
 				this.open = true;
 				return this.state();
 			}),
+			// The one setup step a card can carry: fetching a browser for the one this extension
+			// provides. It runs in a terminal the reader can watch, and the card redraws as it goes.
+			vscode.commands.registerCommand('nexusAi.mcpWindow.setup', () => this.after(async () => {
+				await this.browser?.installChromium();
+			})),
 			vscode.commands.registerCommand('nexusAi.mcpWindow.add', () => this.after(() => this.bridge.addServer())),
 			vscode.commands.registerCommand('nexusAi.mcpWindow.start', (server: string) => this.after(async () => {
 				const outcome = await this.bridge.start(server);
@@ -88,6 +104,9 @@ export class McpWindow implements vscode.Disposable {
 			// The list changes under the window as servers start, stop and re-read their tools.
 			this.bridge.onDidChange(() => void this.refresh()),
 		);
+		if (this.browser) {
+			this.disposables.push(this.browser.onDidChange(() => void this.refresh()));
+		}
 	}
 
 	dispose(): void {
@@ -149,7 +168,7 @@ export class McpWindow implements vscode.Disposable {
 		const offServers = this.memory.get<string[]>(DISABLED_SERVERS, []);
 		const offTools = this.memory.get<string[]>(DISABLED_TOOLS, []);
 
-		const servers: McpWindowServer[] = this.bridge.state.servers.map(server => ({
+		const servers: McpWindowServer[] = this.bridge.state.servers.map(server => isNexusBrowserServer(server) ? this.browserCard(server, offTools) : ({
 			id: server.id,
 			collectionId: server.collectionId,
 			label: server.label,
@@ -171,7 +190,16 @@ export class McpWindow implements vscode.Disposable {
 					deferred: deferred.has(name),
 				};
 			}),
+			builtin: false,
+			note: '',
+			needs: '',
+			needsAction: '',
 		}));
+		// A browser with nothing to drive is not listed by the editor at all, since nothing is
+		// provided for it; the card is still drawn, because the card is where the way out is.
+		if (this.browser && !servers.some(one => one.builtin)) {
+			servers.unshift(this.browserCard(undefined, offTools));
+		}
 
 		return {
 			servers,
@@ -180,6 +208,51 @@ export class McpWindow implements vscode.Disposable {
 			deferred: offer.selection.deferred.length,
 			note: offer.selection.note,
 			off: this.reasonOff(settings),
+		};
+	}
+
+	/**
+	 * The card for the browser this extension provides.
+	 *
+	 * Drawn from what the agent is taught rather than from the twenty-four tools the server
+	 * reports: those are not what any model here is offered, and a card listing them would be a
+	 * card describing a different feature. What the reader can do about it is a setup step and
+	 * not a failure - a browser to fetch where the machine has none - and the card says so in
+	 * that register.
+	 */
+	private browserCard(server: McpServerView | undefined, offTools: readonly string[]): McpWindowServer {
+		const readiness = this.browser?.readiness();
+		const settings = browserSettingsOf();
+		const taught = browserToolsFor({ browserReady: readiness?.ready === true, hasApp: true, startable: true, vision: true });
+		return {
+			id: server?.id ?? `nexus-code.nexus-ai/${BROWSER_SERVER_LABEL}`,
+			collectionId: server?.collectionId ?? `nexus-code.nexus-ai/${BROWSER_PROVIDER_ID}`,
+			label: BROWSER_SERVER_LABEL,
+			state: server ? stateOf(server) : 'stopped',
+			error: server?.error ?? '',
+			origin: '',
+			enabled: settings.enabled,
+			toolsAreLive: server?.toolsAreLive ?? false,
+			tools: taught.filter(one => one.playwright).map(one => ({
+				name: one.name,
+				title: `${one.name} · ${one.playwright}`,
+				description: one.summary,
+				readOnly: one.reads,
+				destructive: false,
+				// The same switch as any server's tool, and it works the same way: a tool switched
+				// off here is one the agent is not taught, by its bare name.
+				enabled: !offTools.includes(one.name),
+				always: one.reads,
+				deferred: false,
+			})),
+			builtin: true,
+			note: readiness?.ready
+				? `Shipped with Nexus AI: Playwright's browser server driving ${channelName(readiness.channel)}${settings.headless ? ', headless' : ''}, in a profile of its own. The agent is taught it as the tools below, in Agent mode; it starts on the agent's first look and stops after ${settings.idleMinutes} idle ${settings.idleMinutes === 1 ? 'minute' : 'minutes'}.`
+				: 'Shipped with Nexus AI: Playwright\'s browser server, which the agent is taught as the tools below once there is a browser to drive.',
+			needs: readiness && !readiness.ready ? readiness.why : '',
+			needsAction: readiness && !readiness.ready && readiness.canInstall
+				? (this.browser?.isInstalling ? 'Downloading…' : 'Download Chromium (about 150 MB)')
+				: '',
 		};
 	}
 
@@ -199,5 +272,14 @@ export class McpWindow implements vscode.Disposable {
 			return 'MCP is switched off for this editor by policy (chat.mcp.access).';
 		}
 		return '';
+	}
+}
+
+/** The browser as the reader knows it, not as Playwright names the channel. */
+function channelName(channel: BrowserChannel): string {
+	switch (channel) {
+		case 'chrome': return 'Chrome';
+		case 'msedge': return 'Edge';
+		case 'chromium': return 'Chromium';
 	}
 }

@@ -22,7 +22,7 @@
 // and the shape of that bug is a build log that begins in the middle.
 
 import * as vscode from 'vscode';
-import { RanCommand, readTerminal } from './pure/terminal';
+import { forgetFinished, RanCommand, readTerminal } from './pure/terminal';
 
 /**
  * How many commands are kept.
@@ -158,9 +158,9 @@ export class TerminalWatcher {
 			full: false,
 		};
 		this.recordings.push(recording);
-		while (this.recordings.length > REMEMBERED) {
-			this.recordings.shift();
-		}
+		// The oldest *finished* one goes, never one still running: a dev server is a command that
+		// never ends, and it is the one the panel reads to know where the app is.
+		forgetFinished(this.recordings, REMEMBERED);
 		// Started here and never awaited by the caller: the event handler must return, and the
 		// stream outlives it. `read()` itself is called before the first await inside `capture`.
 		void this.capture(recording, event.execution);

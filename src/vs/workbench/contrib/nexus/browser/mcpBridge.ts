@@ -5,8 +5,9 @@
 
 // NEXUS PATCH
 
+import { disposableTimeout } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -97,6 +98,9 @@ export interface INexusMcpStartOutcome {
 const EMPTY_CONTENT: INexusMcpContent = { type: 'text', text: '', data: '', mimeType: '', uri: '', name: '', description: '' };
 
 const NEEDS_PREFIX = 'User interaction required: ';
+
+/** How long a just-started server gets to list its tools before a call is judged against an empty list. */
+const TOOLS_WAIT_MS = 15000;
 
 export function needsOf(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
@@ -293,6 +297,47 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 	}
 
 	/**
+	 * Waits, briefly, for a freshly started server to list its tools.
+	 *
+	 * Only where there are none yet and the connection is still up: a server that stopped or
+	 * failed is answered at once with whatever it had, and the wait is capped so a server that
+	 * never announces anything cannot hold a call for longer than it takes to time out.
+	 */
+	private toolsSettled(server: IMcpServer): Promise<void> {
+		// Settled is: it listed something, or its list is *live* - fetched from the running server
+		// this session, so an empty one is the truth and not a list that has not arrived - or it
+		// is not running to list anything. Without the middle case a server that legitimately has
+		// no tools (prompts only, resources only) held every call for the whole wait.
+		const settled = (tools: readonly IMcpTool[], connection: McpConnectionState, cache: McpServerCacheState) =>
+			tools.length > 0 || cache === McpServerCacheState.Live || (connection.state !== McpConnectionState.Kind.Running && connection.state !== McpConnectionState.Kind.Starting);
+		if (settled(server.tools.get(), server.connectionState.get(), server.cacheState.get())) {
+			return Promise.resolve();
+		}
+		return new Promise<void>(resolve => {
+			const watching = new DisposableStore();
+			const done = () => {
+				watching.dispose();
+				resolve();
+			};
+			watching.add(disposableTimeout(done, TOOLS_WAIT_MS));
+			// An autorun's first run happens inside its own construction, which is why it is only
+			// created once the condition it watches is known to be false: settled there, it would
+			// have nothing to dispose, and a disposable added to a store that has already been
+			// disposed is not disposed but leaked - measured, by the leak check in the test suite.
+			const listening = autorun(reader => {
+				if (settled(server.tools.read(reader), server.connectionState.read(reader), server.cacheState.read(reader))) {
+					done();
+				}
+			});
+			if (watching.isDisposed) {
+				listening.dispose();
+			} else {
+				watching.add(listening);
+			}
+		});
+	}
+
+	/**
 	 * A model produces the flattened reference name as often as the real one, and the id as often
 	 * as either. All three are answered, and a name that matches none is told which names there are
 	 * rather than being refused - that list is the correction the model needs to get it right next
@@ -345,6 +390,13 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 			const needs = needsOf(error);
 			return failureOf(call.callId, localize('nexus.mcp.notStarted', "The MCP server {0} is not started: {1}", server.definition.label, messageOf(error)), needs);
 		}
+
+		// `start` resolves when the connection is up, and the tools arrive a moment later over it.
+		// The first call ever made to a server whose tools were never cached landed in that moment:
+		// measured, "has no tool called browser_navigate. Its tools are: ." on a server that listed
+		// twenty-four of them a second later. So a server that has just started is given a moment
+		// to say what it has before it is asked for something by name.
+		await this.toolsSettled(server);
 
 		const tool = this.toolFor(server, call.toolName);
 		if (!tool) {

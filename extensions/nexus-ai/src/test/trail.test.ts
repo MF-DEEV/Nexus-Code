@@ -35,7 +35,7 @@ suite('Nexus AI - the trail the extension sends is the trail the panel draws', (
 			declared,
 			unknown: [...new Set(read_)].filter(one => !declared.includes(one)).sort(),
 		}, {
-			declared: ['detail', 'items', 'kind', 'label', 'ms', 'state'],
+			declared: ['detail', 'image', 'items', 'kind', 'label', 'ms', 'rows', 'state'],
 			unknown: [],
 		});
 	});

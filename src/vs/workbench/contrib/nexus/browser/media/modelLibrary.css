@@ -685,6 +685,36 @@ description has to be readable as prose rather than squeezed into a 330px card. 
 	overflow-wrap: anywhere;
 }
 
+/* A setup step: a sentence and one filled button, the pairing the library uses for an install.
+Not the error colour - nothing is broken, something is missing. */
+.nexus-mcp-needs {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
+	font-size: 0.9em;
+}
+
+.nexus-mcp-needs-said {
+	flex: 1 1 200px;
+	color: var(--vscode-foreground);
+}
+
+.nexus-mcp-setup {
+	flex: 0 0 auto;
+	padding: 3px 10px;
+	color: var(--vscode-button-foreground);
+	background-color: var(--vscode-button-background);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+.nexus-mcp-setup:hover {
+	background-color: var(--vscode-button-hoverBackground);
+}
+
 .nexus-mcp-toggle {
 	margin-top: 8px;
 	padding: 0;
