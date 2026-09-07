@@ -61,7 +61,7 @@ interface IFakeServer extends IMcpServer {
 	startFails?: Error;
 }
 
-function fakeServer(tools: IMcpTool[], over: { id?: string; label?: string; state?: McpConnectionState; startFails?: Error } = {}): IFakeServer {
+function fakeServer(tools: IMcpTool[], over: { id?: string; label?: string; state?: McpConnectionState; startFails?: Error; cacheState?: McpServerCacheState } = {}): IFakeServer {
 	const server = {
 		collection: { id: 'workspace', label: 'Workspace', order: 0 },
 		definition: { id: over.id ?? 'filesystem', label: over.label ?? 'filesystem' },
@@ -69,7 +69,7 @@ function fakeServer(tools: IMcpTool[], over: { id?: string; label?: string; stat
 		connection: observableValue('connection', undefined),
 		connectionState: observableValue<McpConnectionState>('state', over.state ?? { state: McpConnectionState.Kind.Stopped }),
 		serverMetadata: observableValue('metadata', { serverInstructions: 'Ask before writing.', icons: {} }),
-		cacheState: observableValue('cache', McpServerCacheState.Cached),
+		cacheState: observableValue('cache', over.cacheState ?? McpServerCacheState.Cached),
 		tools: observableValue<readonly IMcpTool[]>('tools', tools),
 		prompts: observableValue<readonly never[]>('prompts', []),
 		capabilities: observableValue('capabilities', undefined),
@@ -200,6 +200,39 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 		assert.strictEqual(result.isError, true);
 		assert.strictEqual(result.needs, 'serverTrust');
 		assert.strictEqual(tool.calls, 0);
+	});
+
+	test('a call on a server that has just started waits for its tools rather than judging against an empty list', async () => {
+		const tool = fakeTool(toolDefinition(), async () => ({ content: [{ type: 'text', text: 'found' }] }));
+		const server = fakeServer([], { state: { state: McpConnectionState.Kind.Running } });
+		// The connection is up the moment `start` resolves; the tools arrive over it a beat later.
+		server.start = async () => {
+			server.starts++;
+			setTimeout(() => (server.tools as ReturnType<typeof observableValue<readonly IMcpTool[]>>).set([tool], undefined), 20);
+			return { state: McpConnectionState.Kind.Running };
+		};
+		const { bridge } = bridgeWith([server]);
+		const result = await callOn(bridge, { toolName: 'repo.search' });
+		assert.deepStrictEqual({ isError: result.isError, text: result.content[0].text, calls: tool.calls }, { isError: false, text: 'found', calls: 1 });
+	});
+
+	test('a running server whose live list is empty is answered at once: an empty list from the server itself is the truth', async () => {
+		const server = fakeServer([], { state: { state: McpConnectionState.Kind.Running }, cacheState: McpServerCacheState.Live });
+		const { bridge } = bridgeWith([server]);
+		const started = Date.now();
+		const result = await callOn(bridge, { toolName: 'repo.search' });
+		assert.strictEqual(result.isError, true);
+		assert.ok(result.content[0].text.includes('has no tool called'), result.content[0].text);
+		assert.ok(Date.now() - started < 5000, 'no wait on a list the server itself sent');
+	});
+
+	test('a server that stops before it lists anything is answered at once, not after the wait', async () => {
+		const server = fakeServer([], { state: { state: McpConnectionState.Kind.Stopped } });
+		const { bridge } = bridgeWith([server]);
+		const started = Date.now();
+		const result = await callOn(bridge, { toolName: 'repo.search' });
+		assert.strictEqual(result.isError, true);
+		assert.ok(Date.now() - started < 5000, 'no wait on a server that is not running');
 	});
 
 	test('the tool is found by its real name, its reference name or its id, and a miss says what there is', async () => {

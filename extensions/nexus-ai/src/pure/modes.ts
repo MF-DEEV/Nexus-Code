@@ -71,7 +71,7 @@ export const MODES: readonly Mode[] = [
 	{
 		id: 'agent',
 		label: 'Agent',
-		detail: 'Reads, searches, edits and runs commands by itself until the work is done.',
+		detail: 'Reads, searches, edits, runs commands and looks at the running app in a browser of its own, until the work is done.',
 		edits: false,
 		applies: true,
 		tools: true,
@@ -182,6 +182,14 @@ export interface Surroundings {
 	 * whether the answer is about this project or about the average of every project.
 	 */
 	readonly rules?: string;
+	/**
+	 * Where the app is running, or how it would be started - `pure/devServer.ts`'s paragraph.
+	 *
+	 * A fact about this run rather than a rule about the tools, so it sits with the listing above
+	 * the protocol: what the app shows or logs when it runs is not in the code, and a model that
+	 * is not told the page is up answers a blank-page question from the source.
+	 */
+	readonly app?: string;
 }
 
 const AGENT_PROTOCOL = [
@@ -210,8 +218,12 @@ export function promptFor(id: string | undefined, where?: Surroundings, protocol
 		const listing = where?.listing
 			? ['', 'These are the files that are really in this project. Paths are relative to that folder:', '', where.listing]
 			: [];
+		// Above the protocol with the listing, and for the listing's reason: a fact about this run
+		// placed here is what moves the first tool call, where a bullet in the advice below was
+		// measured not to.
+		const app = where?.app ? ['', where.app] : [];
 		const said = where?.rules ? ['', where.rules] : [];
-		return [BASE, place, ...listing, ...said, '', protocol ?? '', '', AGENT_PROTOCOL].join('\n');
+		return [BASE, place, ...listing, ...app, ...said, '', protocol ?? '', '', AGENT_PROTOCOL].join('\n');
 	}
 	if (mode.id === 'plan') {
 		return `${BASE}${rules}\n\n${PLAN_PROTOCOL}`;

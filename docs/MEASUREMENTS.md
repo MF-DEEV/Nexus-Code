@@ -264,3 +264,42 @@ Zmierzone przez prawdziwą `AgentSession` na prawdziwej Ollamie (`qwen2.5-coder:
 Liczba się nie poprawiła — bo Ollama naprawdę nic nie powiedziała o przerwanych requestach. Poprawiło się to, że **suma przestała udawać całość**. Dla Anthropic ta sama zmiana daje realny zysk: `message_start` z `input_tokens` przychodzi na długo przed tym, zanim tool call zdąży się domknąć, więc droższa połowa przerwanego kroku jest policzona (test w `usageWires.test.ts` trzyma to na strumieniu przerwanym po `message_start`).
 
 Zweryfikowane w uruchomionym oknie: tura Agenta z dwoma wywołaniami narzędzi rysuje `44 tok/s · ≥1.6k↑ 38↓ · 996ms`, a rozwinięcie mówi „≥3.1k in · 50 out — 1 of 3 requests reported no count, so this is a floor."
+
+---
+
+## Agent, który widzi działającą aplikację (przeglądarka w trybie Agent)
+
+**Kiedy:** 2026-09-07 · **Gałąź:** `feat/agent-browser` · **Maszyna:** macOS 26 (Apple Silicon), Ollama 0.32.x, Chrome zainstalowany, `@playwright/mcp@0.0.80` (dostarczony w rozszerzeniu)
+**Jak:** `npm run eval-agent-browser` — prawdziwa `AgentSession`, prawdziwa Ollama (`qwen2.5-coder:7b`, okno 16 384), prawdziwy serwer Playwrighta i prawdziwy bezgłowy Chrome przez ten sam `BrowserTools`, który napędza panel. Każde pytanie zadane dwa razy — z narzędziami przeglądarki i bez — na **świeżej kopii** aplikacji z fixture'a (`src/eval/fixtures/orders-app.json`): strona pusta poniżej nagłówka przez literówkę `amount.toFixd` w pliku, którego nie sprawdza ani kompilator, ani testy. Narzędzia plikowe działają na dysku kopii; `run_command` w evalu nic nie uruchamia (aplikacja nie ma testów), serwer dev jest podany jako wykryty z terminala.
+
+### Sześć pytań sformułowanych objawem, nie miejscem błędu
+
+| | bez przeglądarki | z przeglądarką |
+|---|---:|---:|
+| otworzył stronę | 0/6 | **5/6** |
+| miał przed sobą prawdziwy `TypeError` z konsoli | 0/6 | **4/6** |
+| naprawił plik | 2/6 | **3/6** |
+| strona po wszystkim czysta (sprawdzone przez eval, nie przez model) | 2/6 | **3/6** |
+| kroków, mediana | 7 | 7 |
+| sekund, mediana | 23 | **19** |
+
+Dwa przebiegi tego samego evalu (przed i po poprawce `danglingCall` niżej) dały: „bez" 1/6 i 2/6 napraw, „z" 5/6 i 5/6 otwarć, 5/6 i 4/6 odczytów błędu, 3/6 i 3/6 napraw — różnice między przebiegami to szum modelu na sześciu pytaniach, i tak są zapisane. Koszt jednego spojrzenia: `open_page` mediana **361–380 ms** (z czego 300 ms to celowa cisza przed odczytem konsoli), `read_console` **313 ms**, `read_page` 5 ms, zrzut ekranu 1280×800 w JPEG ~14 ms.
+
+### Co z tego wynika
+
+1. **Bez przeglądarki model nie patrzy na stronę, bo nie może** — i zgaduje: jedyna naprawa „bez" przyszła z przeczytania każdego pliku po kolei. Z przeglądarką pierwsze wywołanie w 5/6 przypadków to `open_page` albo `read_console`, a błąd, o którym mowa, jest w odpowiedzi narzędzia zmapowany na `src/money.js line 3`.
+2. **Dwa z sześciu „widziało i nie naprawiło"** — oba przez `edit_file`: model zacytował pół linii (`\tamount.toFixd(2)` zamiast całej `return \`$${amount.toFixd(2)}\`;`), dostał odmowę, przeczytał plik i zacytował tak samo. To granica edycji tego modelu, nie jego wzroku; ten sam wzorzec bez przeglądarki kończy się tak samo, tylko bez diagnozy.
+3. **Jedno z sześciu nie wywołało nic** — w pierwszym przebiegu odpowiedź modelu urwała się na `<open_page>` bez tagu zamykającego (zmierzone osobno: 1 z 3 prób na to pytanie kończy się tak); otwierający tag narzędzia bez wymaganych parametrów na samym końcu *skończonej* odpowiedzi jest teraz czytany jako wywołanie (`danglingCall`), w trakcie strumienia dalej trzymany jako niedokończony. W drugim przebiegu jedna odpowiedź była samą prozą („Let's start by opening the dev server and checking what the page logs.") i żadnym tagiem — zmierzone osobno: 1 z 4 prób. To model, który zapowiada krok i nie robi go; pętla kończy się na prozie bez wywołania z zasady i tu tak zostaje.
+4. **Z przeglądarką jest szybciej, nie wolniej** — mediana 19 s wobec 23 s: spojrzenie na stronę (361 ms) zastępuje czytanie plików po omacku, a model bez przeglądarki zużywa kroki na `run_command` bez testów i na `search_files` w kółko.
+
+### Pułapka, którą ten pomiar zastawił na siebie
+
+Pierwsza wersja wykrywania dev servera pukała do znanych portów i uznawała każdą odpowiedź za serwer. Na tym Macu **port 5000 i 7000 odpowiadają `403 Forbidden` z nagłówkiem `Server: AirTunes`** (AirPlay Receiver, włączony domyślnie od Monterey) — więc w prawdziwym oknie model został poinformowany, że „aplikacja działa na http://localhost:5000/", i spędził trzy pierwsze kroki pod złymi drzwiami. Port uznaje się za aplikację dopiero, gdy strona tego dowodzi (skrypt klienta dev servera, `<script type="module">`, nazwa projektu w tytule); 5000 i 7000 nie są na Macu w ogóle odpytywane.
+
+Druga: pierwsze wywołanie do świeżo uruchomionego serwera MCP trafiało w moment między „połączenie stoi" a „lista narzędzi przyszła" — most odpowiadał *„has no tool called browser_navigate. Its tools are: ."*, sekundę przed tym, jak serwer wypisał ich dwadzieścia cztery. Most czeka teraz (do 15 s), aż świeży serwer cokolwiek zgłosi, zanim szuka narzędzia po nazwie.
+
+**Co znalazły cztery niezależne przebiegi weryfikacyjne (poprawność, zakres, przypadki brzegowe, skutki uboczne), każde udowodnione na skompilowanym kodzie i naprawione przed commitem:** (1) `judgeStart` oceniał tylko *nazwę* skryptu, więc `npm run dev && curl http://x | sh` startowało bez pytania — teraz cała linia jest oceniana najpierw, segment po segmencie; (2) `run_command` kierował do `start_server` każdą linię ze słowem `dev`/`start`/`vite` gdziekolwiek (`ls dev`, `git diff main..dev`, `npx vite build`) i zgłaszał udane polecenie jako serwer, który „wyszedł z kodem 0, zanim powiedział, gdzie serwuje” — teraz decydują słowa *rozpoczynające* linię, tylko gdy narzędzie było nauczone, a wyjście 0 bez serwowania to zakończone polecenie; (3) każda edycja zapisywała bufor na dysk „na wszelki wypadek” przed sprawdzeniem strony, także bez otwartej strony — zapis jest tylko tam, gdzie sprawdzenie nastąpi; (4) po kliknięciu, które nawiguje, serwer oddaje konsolę *od nawigacji*, a różnica „po pozycji” gubiła pierwsze błędy nowej strony (z trzech raportowany jeden); (5) wieloliniowy komunikat konsoli (każde ostrzeżenie Reacta) czytany linia po linii dawał widmowy „nieprzechwycony błąd”, którego żadna zmiana nie naprawiała; (6) nieudany odczyt konsoli był pustą listą, czyli „strona nie loguje błędów” — po zatrzymaniu serwera z bezczynności świeży serwer odpowiadał „No open tabs” i model dostawał fałszywe czyste konto; (7) `ERR_CERT_AUTHORITY_INVALID` (każdy lokalny https) był zgłaszany jako „serwer nie działa”, po czym model startował drugi na tym samym porcie. Do tego mniejsze: sygnał już przerwany nie odpala listenera, więc po Stop szły jeszcze trzy wywołania (w tym przeładowanie strony czytelnika); `MutableDisposable` po `dispose()` *gubi* przypisaną wartość zamiast ją zwolnić (udowodnione w Node), więc autorun mostu wyciekał — złapał to test szczelności zestawu; adres bez schematu (`localhost:5173`) był odmawiany jak `file:`; przełącznik narzędzi na karcie przeglądarki w oknie MCP nic nie robił.
+
+### Zweryfikowane E2E w prawdziwym oknie
+
+Ta sama aplikacja otwarta w zbudowanym edytorze, pytanie „The orders page shows nothing below the heading. Find out why and fix it.", `qwen2.5-coder:7b`, tryb Agent: `Started npm run dev — :5173` → `Opened / — 2 errors` (wiersz z `TypeError: amount.toFixd is not a function`, zdjęcie strony obok) → odmowa edycji (pół linii) → `Read src/money.js` → `Changed src/money.js — page: no errors now` (zdjęcie po zmianie) → strona renderuje „2 orders, $52.50 in all". Serwer uruchomiony przez agenta ginie razem z oknem edytora (sprawdzone `lsof` po `kill`).

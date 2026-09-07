@@ -19,6 +19,8 @@ import { InlineModelChooser } from './inlineModel';
 import { InlinePromptService } from './inlinePrompt';
 import { InlineStatus } from './inlineStatus';
 import { TerminalWatcher } from './terminalContext';
+import { BrowserServer } from './browserServer';
+import { CommandRunner } from './agent/commandRunner';
 import { TerminalPromptService } from './terminalPrompt';
 import { ProjectRules } from './projectRules';
 import { CloudConnections } from './cloudConnections';
@@ -72,8 +74,14 @@ export function activate(context: vscode.ExtensionContext): void {
 	// integration active it never fills.
 	const terminals = new TerminalWatcher();
 
-	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints, tools, index, terminals);
-	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode);
+	// The browser the agent looks at the app with: provided to the editor here, started by the
+	// editor on the agent's first look, and never before. Its one command of its own is the
+	// download of a browser where the machine has none, which runs in a terminal the reader can
+	// see - the same explicit gesture the model library uses.
+	const browser = new BrowserServer(context, mcp, new CommandRunner(() => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath));
+
+	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints, tools, index, terminals, browser);
+	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode, browser);
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
 		choose: model => chatView.chooseModel(model),
@@ -145,6 +153,14 @@ export function activate(context: vscode.ExtensionContext): void {
 		// followed up, retried or undone is a worse answer than one in the transcript.
 		vscode.commands.registerCommand('nexusAi.explainTerminal', () => chatView.askAboutTerminal('explain')),
 		vscode.commands.registerCommand('nexusAi.fixTerminal', () => chatView.askAboutTerminal('fix')),
+		// The two things the reader may do about the app by hand: fetch a browser for the agent
+		// where the machine has none, and open the app beside the code in a view of their own.
+		vscode.commands.registerCommand('nexusAi.browser.installChromium', () => browser.installChromium()),
+		vscode.commands.registerCommand('nexusAi.browser.openApp', () => chatView.openApp()),
+		// The Always answers the browser remembers are kept out of settings, so this is how they
+		// are taken back: an agreement nobody can see or revoke is one that was never really given.
+		vscode.commands.registerCommand('nexusAi.browser.forget', () => chatView.forgetBrowserPermissions()),
+		browser,
 		// How the editor says a change was accepted or rejected in the file, so the card in the
 		// panel stops offering something that has already been decided. Both of the things that put
 		// a proposal in a file are told, by the proposal's own id: neither knows the other's ids, so

@@ -17,7 +17,7 @@ import { problemNote } from '../pure/diagnostics';
  * and a fake that hands over the reply in one piece would never exercise that at all - which is
  * the part most likely to be wrong.
  */
-class Scripted implements ModelProvider {
+export class Scripted implements ModelProvider {
 
 	readonly id = 'scripted';
 	readonly displayName = 'Scripted';
@@ -67,7 +67,7 @@ class Scripted implements ModelProvider {
 }
 
 /** Tools that answer from a table, and remember what they were asked for. */
-class Bench implements ToolExecutor {
+export class Bench implements ToolExecutor {
 
 	readonly calls: ToolCall[] = [];
 
@@ -80,7 +80,7 @@ class Bench implements ToolExecutor {
 	}
 }
 
-function collect(): { hooks: AgentHooks; text: () => string; steps: () => readonly AgentStep[] } {
+export function collect(): { hooks: AgentHooks; text: () => string; steps: () => readonly AgentStep[] } {
 	let text = '';
 	let steps: readonly AgentStep[] = [];
 	return {

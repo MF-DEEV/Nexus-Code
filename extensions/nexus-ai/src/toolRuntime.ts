@@ -27,9 +27,9 @@ import { ToolCall, ToolDefinition } from './pure/toolWire';
 /** Where an agreement to run a tool without asking is kept. Per workspace, and never in settings. */
 const ALWAYS_ALLOW = 'nexusAi.mcp.alwaysAllow';
 /** Servers the reader has switched off in the MCP window. */
-const DISABLED_SERVERS = 'nexusAi.mcp.disabledServers';
-/** Individual tools the reader has switched off. */
-const DISABLED_TOOLS = 'nexusAi.mcp.disabledTools';
+export const DISABLED_SERVERS = 'nexusAi.mcp.disabledServers';
+/** Individual tools the reader has switched off, by the name the model is taught - a server's qualified, the browser's bare. */
+export const DISABLED_TOOLS = 'nexusAi.mcp.disabledTools';
 
 export type Decision = 'allow' | 'always' | 'deny';
 

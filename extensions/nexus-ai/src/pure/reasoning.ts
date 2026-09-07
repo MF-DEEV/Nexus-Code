@@ -7,6 +7,24 @@ export type StepState = 'running' | 'done' | 'failed';
 
 export type StepKind = 'context' | 'thought' | 'answer' | 'edit' | 'retry' | 'tool';
 
+/** One line the page logged, as a row the panel draws with a mark rather than as text in a `pre`. */
+export interface StepRow {
+	readonly mark: 'error' | 'warning' | 'log';
+	readonly text: string;
+	/** Where it was said - a file and line, or a URL - muted at the end of the row. */
+	readonly where?: string;
+}
+
+/** A picture behind a row: what the agent's browser showed. A reference; the bytes live under their hash. */
+export interface StepImage {
+	readonly id: string;
+	readonly mediaType: string;
+	/** What the picture is, for a screen reader: a fact about it, never the row's label again. */
+	readonly alt: string;
+	/** The data URL, added when the row is drawn. Absent where the copy is gone. */
+	readonly url?: string;
+}
+
 export interface Step {
 	readonly kind: StepKind;
 	readonly label: string;
@@ -14,6 +32,10 @@ export interface Step {
 	readonly items?: readonly string[];
 	readonly ms?: number;
 	readonly state: StepState;
+	/** What the page logged, drawn as rows. Where set, `detail` is what a screen reader gets instead. */
+	readonly rows?: readonly StepRow[];
+	/** What the agent's browser showed after this step. */
+	readonly image?: StepImage;
 }
 
 export interface Reasoning {
@@ -390,7 +412,11 @@ function sameStep(left: Step, right: Step): boolean {
 		&& left.state === right.state
 		&& left.ms === right.ms
 		&& left.detail === right.detail
-		&& sameList(left.items, right.items);
+		&& sameList(left.items, right.items)
+		// A row that gains a picture or rows after the fact has to be drawn again; compared by
+		// identity rather than by bytes, because the bytes are not on the step.
+		&& left.image?.id === right.image?.id
+		&& (left.rows?.length ?? 0) === (right.rows?.length ?? 0);
 }
 
 function sameList(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {

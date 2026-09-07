@@ -34,6 +34,7 @@
 	const stopButton = $('stop');
 	const modelButton = $('model');
 	const toolsButton = $('tools');
+	const browserButton = $('browser');
 	const modeButton = $('mode');
 	const modesPanel = $('modes');
 	const modesList = $('modes-list');
@@ -109,6 +110,7 @@
 		// A tool the assistant reached for. A plug rather than a spanner: what this means is that
 		// something outside the editor was asked, not that something was repaired.
 		tools: 'M5.2 2.2v3.1M8.8 2.2v3.1M3.6 5.3h6.8v2.1a3.4 3.4 0 0 1-3.4 3.4 3.4 3.4 0 0 1-3.4-3.4zM7 10.8v1.4',
+		window: 'M2 3.6a.8.8 0 0 1 .8-.8h8.4a.8.8 0 0 1 .8.8v6.8a.8.8 0 0 1-.8.8H2.8a.8.8 0 0 1-.8-.8zM2 5.8h10M3.8 4.5v.01M5.4 4.5v.01',
 	};
 
 	/** Shapes that mean the thing itself are filled, as in the Blueprint's entry and throw glyphs. */
@@ -832,16 +834,77 @@
 		}
 		row.append(head);
 
+		// What the agent's browser showed after this step, for the reader. Outside the head, which
+		// is a button of its own: a picture with its own click inside a button is two controls in
+		// one, which is what a screen reader lands on as one. The box has its shape before the
+		// bytes arrive, so nothing below it moves when they do.
+		if (step.image) {
+			row.append(figureOf(step.image));
+		}
+
 		if (body) {
 			const detail = document.createElement('div');
-			detail.className = step.items && !step.detail ? 'step-detail is-list' : 'step-detail';
-			detail.textContent = body;
 			detail.hidden = true;
+			if (step.rows && step.rows.length) {
+				// What the page logged, as rows with a mark each, rather than a block of text in a
+				// `pre`. The mark is a shape; only the error mark takes a hue.
+				detail.className = 'step-detail is-console';
+				for (const one of step.rows) {
+					detail.append(consoleRow(one));
+				}
+			} else {
+				detail.className = step.items && !step.detail ? 'step-detail is-list' : 'step-detail';
+				detail.textContent = body;
+			}
 			row.append(detail);
 			if (expandThoughts && step.state === 'running' && step.kind === 'thought') {
 				openStep(row, true);
 			}
 		}
+		return row;
+	}
+
+	/** A picture on a row: a button around the picture, or a word where the copy is gone. */
+	function figureOf(image) {
+		const figure = document.createElement('div');
+		figure.className = 'step-figure';
+		if (!image.url) {
+			figure.append(text('step-figure-missing', 'picture no longer here'));
+			return figure;
+		}
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.className = 'step-figure-open';
+		button.dataset.figure = image.id;
+		button.title = 'Open full size';
+		button.setAttribute('aria-label', `${image.alt}. Open full size.`);
+		const picture = document.createElement('img');
+		picture.src = image.url;
+		picture.alt = '';
+		picture.decoding = 'async';
+		button.append(picture);
+		figure.append(button);
+		return figure;
+	}
+
+	/** One line the page logged: a mark, the text, and where it was said, muted, at the end. */
+	function consoleRow(one) {
+		const row = document.createElement('div');
+		row.className = `console-row is-${one.mark}`;
+		const mark = document.createElement('span');
+		mark.className = 'console-mark';
+		mark.setAttribute('aria-hidden', 'true');
+		if (one.mark === 'error') {
+			mark.append(glyph('close'));
+		} else if (one.mark === 'warning') {
+			mark.append(glyph('warn'));
+		}
+		row.append(mark, text('console-text', one.text));
+		if (one.where) {
+			row.append(text('console-where', one.where));
+		}
+		// What a screen reader hears, since the mark is a drawing.
+		row.setAttribute('aria-label', `${one.mark}: ${one.text}${one.where ? ` at ${one.where}` : ''}`);
 		return row;
 	}
 
@@ -2219,6 +2282,40 @@
 
 	toolsButton.addEventListener('click', () => vscode.postMessage({ type: 'mcp' }));
 
+	/**
+	 * The chip about the app. Everything on it - the port, the sentence, whether it is dimmed -
+	 * arrives composed from `pure/browserChip.ts`; this draws it and nothing else. The dot is by
+	 * shape alone: hollow while a server is known, filled while the agent holds a page on it. It
+	 * does not move, because the trail's running row already does.
+	 */
+	function drawBrowser(chip) {
+		browserButton.replaceChildren();
+		browserButton.hidden = !chip || chip.hidden;
+		if (browserButton.hidden) {
+			return;
+		}
+		browserButton.classList.toggle('is-mute', !!chip.mute);
+		const dot = document.createElement('span');
+		dot.className = `browser-dot is-${chip.dot}`;
+		dot.setAttribute('aria-hidden', 'true');
+		browserButton.append(glyph('window'), dot, text('mode-name browser-long', chip.text), text('mode-name browser-short', chip.short));
+		browserButton.title = chip.title;
+		browserButton.setAttribute('aria-label', `The app: ${chip.text}. ${chip.title}`);
+	}
+
+	browserButton.addEventListener('click', () => vscode.postMessage({ type: 'openApp' }));
+
+	// The pictures on the trail, opened full size. Delegated because a row is redrawn whenever its
+	// step changes.
+	transcript.addEventListener('click', event => {
+		const target = event.target;
+		const button = target instanceof Element ? target.closest('[data-figure]') : null;
+		if (!(button instanceof HTMLElement)) {
+			return;
+		}
+		vscode.postMessage({ type: 'openImage', id: button.dataset.figure });
+	});
+
 	function openPicker() {
 		picker.hidden = false;
 		modelButton.setAttribute('aria-expanded', 'true');
@@ -2627,7 +2724,29 @@
 			button.addEventListener('click', () => ask(starter.prompt));
 			host.append(button);
 		}
+		// A fourth, only while the app is running: the one question this panel can now answer by
+		// looking rather than by reading. It puts the panel in Agent mode, which is the mode that
+		// looks - asked in any other, the page is not among the tools - and the button says so,
+		// in its label and on hover, because a mode switch is a decision the reader has to see:
+		// Agent is the one mode that writes to the workspace, and it stays chosen afterwards.
+		if (appChip && appChip.suggest) {
+			const button = document.createElement('button');
+			button.className = 'starter';
+			button.type = 'button';
+			button.title = 'Switches the panel to Agent mode, which opens the page in a browser of its own and reads what it logs.';
+			button.append(glyph('window'), document.createTextNode(appChip.suggest));
+			button.addEventListener('click', () => {
+				if (mode !== 'agent') {
+					setMode('agent');
+				}
+				ask('The page is not showing what it should. Open it, read what it logs and shows, and find the cause in the code.');
+			});
+			host.append(button);
+		}
 	}
+
+	/** What the extension last said about the app, for the starter that only makes sense while it runs. */
+	let appChip = null;
 
 	// --- what the extension says ------------------------------------------------------------------------------
 
@@ -2716,6 +2835,17 @@
 			// are one answer, in pure/toolBudget.ts, and a second copy in the panel is a second answer.
 			case 'tools': {
 				drawTools(message);
+				break;
+			}
+			case 'browser': {
+				const before = appChip && appChip.suggest;
+				appChip = message.chip || null;
+				drawBrowser(message.chip);
+				// The starter about the page comes and goes with the server, and only the empty
+				// screen shows starters at all.
+				if ((appChip && appChip.suggest) !== before) {
+					drawStarters();
+				}
 				break;
 			}
 

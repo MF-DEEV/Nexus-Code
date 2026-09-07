@@ -45,6 +45,15 @@ export interface ToolParam {
 	readonly required: boolean;
 	/** As it reads in the prompt, so it says what the value is rather than what the type is. */
 	readonly note: string;
+	/**
+	 * Other tags this parameter is read from, never taught.
+	 *
+	 * A model writes the parameter name it was trained on, not the one it was told: Playwright's
+	 * click took `ref` in every version until it took `target`, so a model with last year's weights
+	 * writes `<ref>` under a tool that was taught `target`, and a parameter read by its exact name
+	 * alone reports `target` missing. Read under any of its names, the value is the same value.
+	 */
+	readonly aliases?: readonly string[];
 }
 
 export interface ToolSpec {
@@ -68,6 +77,20 @@ export interface ToolSpec {
 	 * alias is only ever set where exactly one tool would answer to it.
 	 */
 	readonly aliases?: readonly string[];
+	/**
+	 * The trail row while it runs - "Opening the page" - where the tool is not one of the eight the
+	 * loop knows by name. Left out, the row shows the bare identifier for as long as the call takes.
+	 */
+	readonly running?: string;
+	/**
+	 * Whether the same call twice is a thing to do rather than a sign of going round in circles.
+	 *
+	 * The loop ends a run on the third identical call, because a model that asks for the same
+	 * file three times has stopped reasoning. A page is not a file: `open_page` with nothing in
+	 * it opens whatever is running now, and `read_console` after a change is the whole point of
+	 * the change. Those are the same call and a different answer, and are exempt from the rule.
+	 */
+	readonly repeatable?: boolean;
 }
 
 /** Every name a tool answers to, its own first. */
@@ -220,6 +243,34 @@ export function firstToolCall(text: string, available: readonly ToolSpec[] = TOO
 }
 
 /**
+ * A call the model started and never closed, at the very end of a reply that is over.
+ *
+ * Only for a tool with nothing required to fill in, and only where the tag is the last thing
+ * written: measured against `qwen2.5-coder:7b`, one reply in three to "The page is blank. Why?"
+ * ended with `<open_page>` and nothing after it - the model stopped generating with the intent
+ * plainly written and the closing tag never reached. While the reply is still arriving that is
+ * an unfinished call and is held; once the reply is finished it is the whole of what the model
+ * meant, and reading it as prose ended the run with the page never opened.
+ */
+export function danglingCall(text: string, available: readonly ToolSpec[] = TOOLS): ToolCall | undefined {
+	const tail = /<([\w.-]+)(\s+[^<>]*?)?\s*\/?>?\s*$/.exec(text);
+	if (!tail) {
+		return undefined;
+	}
+	const spec = toolNamed(tail[1], available);
+	if (!spec) {
+		return undefined;
+	}
+	// The attribute form the opening tag also accepts: `<open_page url="…">` at the end of a reply
+	// is as much a call as `<open_page>` is, and was read as prose while the other was not.
+	const args = attributesOf(spec, tail[2]);
+	if (spec.params.some(one => one.required && args[one.name] === undefined)) {
+		return undefined;
+	}
+	return { name: spec.name, args, start: tail.index, end: text.length };
+}
+
+/**
  * The prose the model wrote before it reached for a tool.
  *
  * A fence that opens and never closes is dropped along with the call. Measured against
@@ -251,7 +302,7 @@ function openersOf(available: readonly ToolSpec[]): string[] {
 }
 
 function opensALine(available: readonly ToolSpec[]): RegExp {
-	return new RegExp(`^[ \\t]*<(${[...available.flatMap(namesOf).map(escapeName), 'tool_call'].join('|')})\\s*>`, 'im');
+	return new RegExp(`^[ \\t]*<(${[...available.flatMap(namesOf).map(escapeName), 'tool_call'].join('|')})(\\s+[^<>]*?)?\\s*/?>`, 'im');
 }
 
 /** A tool's name inside a pattern. Built-in names are word characters; a server's may not be. */
@@ -269,13 +320,40 @@ function escapeName(name: string): string {
  */
 const openPatterns = new Map<string, RegExp>();
 
+/**
+ * `<open_page>`, and also `<open_page/>`, `<open_page />` and `<open_page url="…">`.
+ *
+ * A tool with nothing to fill in is one a model writes as a single tag as often as a pair - that
+ * is what every markup it was trained on does with an empty element - and a parser that read only
+ * the pair took the single tag as prose, cut it off the end of the answer as an unfinished call,
+ * and ended the run with the model having plainly asked for the page. Attributes are read as
+ * parameters for the same reason: `<open_page url="http://localhost:5173/">` is a call whichever
+ * way it is written.
+ */
 function openPattern(name: string): RegExp {
 	let pattern = openPatterns.get(name);
 	if (!pattern) {
-		pattern = new RegExp(`<${escapeName(name)}\\s*>`, 'i');
+		pattern = new RegExp(`<${escapeName(name)}(\\s+[^<>]*?)?\\s*(/?)>`, 'i');
 		openPatterns.set(name, pattern);
 	}
 	return pattern;
+}
+
+/** `url="http://x/" level='error'` → the parameters written as attributes, by their declared names. */
+function attributesOf(spec: ToolSpec, written: string | undefined): Record<string, string> {
+	const args: Record<string, string> = {};
+	if (!written) {
+		return args;
+	}
+	for (const match of written.matchAll(/([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
+		const name = match[1].toLowerCase();
+		const value = match[2] ?? match[3] ?? match[4] ?? '';
+		const param = spec.params.find(one => one.name.toLowerCase() === name || one.aliases?.some(alias => alias.toLowerCase() === name));
+		if (param) {
+			args[param.name] = value;
+		}
+	}
+	return args;
 }
 
 /**
@@ -357,17 +435,22 @@ export function withoutPartialCall(text: string, available: readonly ToolSpec[] 
  * `edit_file` into a call to something else entirely.
  */
 function tagCall(text: string, available: readonly ToolSpec[]): ToolCall | undefined {
-	let first: { spec: ToolSpec; written: string; at: number; length: number } | undefined;
+	let first: { spec: ToolSpec; written: string; at: number; length: number; attributes: string | undefined; closed: boolean } | undefined;
 	for (const spec of available) {
 		for (const written of namesOf(spec)) {
 			const open = openPattern(written).exec(text);
 			if (open && (!first || open.index < first.at)) {
-				first = { spec, written, at: open.index, length: open[0].length };
+				first = { spec, written, at: open.index, length: open[0].length, attributes: open[1], closed: open[2] === '/' };
 			}
 		}
 	}
 	if (!first) {
 		return undefined;
+	}
+	const fromAttributes = attributesOf(first.spec, first.attributes);
+	if (first.closed) {
+		// `<open_page/>`: whole the moment it is written.
+		return { ...withArgs(first.spec, fromAttributes), start: first.at, end: first.at + first.length };
 	}
 	const bodyAt = first.at + first.length;
 	// Closed by the name it was opened with. A call written short closes short.
@@ -376,7 +459,7 @@ function tagCall(text: string, available: readonly ToolSpec[]): ToolCall | undef
 		return undefined;
 	}
 	return {
-		...withArgs(first.spec, paramsFrom(first.spec, text.slice(bodyAt, bodyAt + closed.index))),
+		...withArgs(first.spec, { ...fromAttributes, ...paramsFrom(first.spec, text.slice(bodyAt, bodyAt + closed.index)) }),
 		start: first.at,
 		end: bodyAt + closed.index + closed[0].length,
 	};
@@ -390,21 +473,25 @@ function tagCall(text: string, available: readonly ToolSpec[]): ToolCall | undef
 function paramsFrom(spec: ToolSpec, body: string): Record<string, string> {
 	const args: Record<string, string> = {};
 	for (const param of spec.params) {
-		// Escaped, and matched case-insensitively at both ends. Neither mattered while the only
-		// parameters were the seven built-in tools' own, which are lowercase words; a server's are
-		// whatever its schema says, and MCP schemas are routinely camelCase. Lowercasing the
-		// haystack and not the needle meant `<perPage>` opened and never closed, so the value became
-		// the whole rest of the call - markup and all - and every check downstream passed it: the
-		// key is there and it is a string. And an unescaped `(` in a property name threw out of a
-		// function that runs on every streamed token.
-		const name = escapeName(param.name);
-		const open = new RegExp(`<${name}\\s*>`, 'i').exec(body);
-		if (!open) {
-			continue;
+		// Under its own name first, and under an alias only where its own name is absent.
+		for (const written of [param.name, ...(param.aliases ?? [])]) {
+			// Escaped, and matched case-insensitively at both ends. Neither mattered while the only
+			// parameters were the seven built-in tools' own, which are lowercase words; a server's
+			// are whatever its schema says, and MCP schemas are routinely camelCase. Lowercasing the
+			// haystack and not the needle meant `<perPage>` opened and never closed, so the value
+			// became the whole rest of the call - markup and all - and every check downstream
+			// passed it: the key is there and it is a string. And an unescaped `(` in a property
+			// name threw out of a function that runs on every streamed token.
+			const name = escapeName(written);
+			const open = new RegExp(`<${name}\\s*>`, 'i').exec(body);
+			if (!open) {
+				continue;
+			}
+			const rest = body.slice(open.index + open[0].length);
+			const close = rest.toLowerCase().lastIndexOf(`</${written.toLowerCase()}>`);
+			args[param.name] = trimEdges(close < 0 ? rest : rest.slice(0, close));
+			break;
 		}
-		const rest = body.slice(open.index + open[0].length);
-		const close = rest.toLowerCase().lastIndexOf(`</${param.name.toLowerCase()}>`);
-		args[param.name] = trimEdges(close < 0 ? rest : rest.slice(0, close));
 	}
 	return args;
 }
@@ -514,7 +601,8 @@ function fromObject(object: Record<string, unknown>, available: readonly ToolSpe
 	const source = nested ?? object;
 	const args: Record<string, string> = {};
 	for (const param of spec.params) {
-		const value = source[param.name];
+		const written = [param.name, ...(param.aliases ?? [])].find(one => source[one] !== undefined);
+		const value = written === undefined ? undefined : source[written];
 		if (typeof value === 'string') {
 			args[param.name] = value;
 		} else if (typeof value === 'number' || typeof value === 'boolean') {

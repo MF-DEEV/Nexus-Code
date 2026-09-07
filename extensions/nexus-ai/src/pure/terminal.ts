@@ -88,6 +88,25 @@ const LEFTOVERS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
  * reading `Donerss` learns nothing a person would have read. Said out loud because the difference
  * is invisible until somebody compares this against a screenshot.
  */
+/**
+ * Forgets the oldest *finished* recordings until `most` are left, and never one still running.
+ *
+ * A dev server started this morning is a command that never ends, and sixteen `git status`
+ * calls in another pane would otherwise push it out - with the banner saying where it serves,
+ * which is the one line the panel reads to know the app is up. Where everything remembered is
+ * still running, nothing goes: the list is then as long as the number of live commands, which is
+ * bounded by how many terminals a person can keep open, not by anything here.
+ */
+export function forgetFinished<T extends { readonly endedAt?: number }>(recordings: T[], most: number): void {
+	while (recordings.length > most) {
+		const oldestEnded = recordings.findIndex(one => one.endedAt !== undefined);
+		if (oldestEnded < 0) {
+			return;
+		}
+		recordings.splice(oldestEnded, 1);
+	}
+}
+
 export function readTerminal(raw: string): string {
 	const text = raw.replace(ESCAPES, '').replace(LEFTOVERS, '');
 	const lines = text.split('\n').map(line => {

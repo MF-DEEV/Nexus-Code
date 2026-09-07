@@ -12,6 +12,7 @@
 
 import { ToolDefinition } from './toolWire';
 import { distinctToolName, qualifyTool, usableServerId } from './toolNames';
+import { isNexusBrowserServer } from './browserLaunch';
 
 export interface McpToolHints {
 	readonly title: string;
@@ -112,7 +113,11 @@ export function offeredServers(state: McpState, disabled: readonly string[]): Mc
 	if (state.access === 'none') {
 		return [];
 	}
-	return state.servers.filter(server => server.enabled && !disabled.includes(server.id) && usableServerId(server.id));
+	// The browser this extension provides is not offered as a server. Its twenty-four tools are
+	// exactly the agent's cap, their qualified names are unreadable, and their own hints would put
+	// an approval in front of every step; the agent is taught it as seven tools of Nexus's own
+	// instead (`pure/browserTools.ts`), and the other modes are not taught it at all.
+	return state.servers.filter(server => server.enabled && !disabled.includes(server.id) && usableServerId(server.id) && !isNexusBrowserServer(server));
 }
 
 /**

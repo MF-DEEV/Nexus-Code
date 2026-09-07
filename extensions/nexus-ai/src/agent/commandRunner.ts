@@ -27,7 +27,8 @@
 // a Windows box fails to parse there, and it is the one shell in common use where that is true.
 
 import * as vscode from 'vscode';
-import { spawn } from 'child_process';
+import { ChildProcess, spawn } from 'child_process';
+import { announcedUrl } from '../pure/devServer';
 
 export interface CommandOutcome {
 	readonly code: number | null;
@@ -60,12 +61,74 @@ export class CommandRunner {
 	 */
 	private waiting: string[] | undefined = [];
 
+	/**
+	 * Processes started to keep running - a dev server - each in a terminal of its own.
+	 *
+	 * Kept here rather than in the runner because they outlive a run: a server started to look at
+	 * a page is wanted by the next question too, and starting it again would find the port taken
+	 * and Vite quietly on 5174 while the model is told 5173.
+	 */
+	private readonly started: StartedProcess[] = [];
+
 	constructor(private readonly cwd: () => string | undefined) { }
 
 	dispose(): void {
+		for (const one of this.started) {
+			one.stop();
+			one.dispose();
+		}
+		this.started.length = 0;
 		this.terminal?.dispose();
 		this.writer.dispose();
 		this.closer.dispose();
+	}
+
+	/** The servers still running, newest last. */
+	running(): readonly StartedProcess[] {
+		return this.started.filter(one => one.alive);
+	}
+
+	/**
+	 * Starts a command and leaves it running.
+	 *
+	 * The other way round from `run`: that one resolves when the process ends and kills it at the
+	 * timeout, which for `npm run dev` means three minutes of a working server followed by SIGKILL.
+	 * This resolves as soon as the process has said where it serves, or has exited, or `waitMs`
+	 * has passed - and then leaves it alone. The same command asked for twice is answered with the
+	 * one already running.
+	 *
+	 * Each one gets a terminal named after it, and that terminal is the handle: closing it stops
+	 * the process, Ctrl+C in it stops the process, and what it prints goes on being printed there
+	 * for as long as it runs - because a server the reader cannot see is a server they cannot stop.
+	 */
+	async start(command: string, waitMs: number, mostChars: number, signal?: AbortSignal, direct?: { readonly file: string; readonly args: readonly string[]; readonly env?: Readonly<Record<string, string>> }): Promise<StartOutcome> {
+		const wanted = command.trim();
+		const already = this.started.find(one => one.alive && one.command === wanted);
+		if (already) {
+			return { process: already, reused: true, announced: already.url !== undefined, exited: false };
+		}
+		const cwd = this.cwd() ?? (direct ? process.cwd() : undefined);
+		if (!cwd) {
+			return { process: undefined, reused: false, announced: false, exited: true, failed: 'there is no folder open to run it in' };
+		}
+		const one = new StartedProcess(wanted, cwd, mostChars, direct);
+		const failed = one.spawn();
+		if (failed) {
+			one.dispose();
+			return { process: undefined, reused: false, announced: false, exited: true, failed };
+		}
+		this.started.push(one);
+		// Forgotten once it is gone, but not before: the reader may still be reading its terminal.
+		while (this.started.length > MOST_STARTED) {
+			const oldest = this.started.findIndex(each => !each.alive);
+			if (oldest < 0) {
+				break;
+			}
+			this.started[oldest].dispose();
+			this.started.splice(oldest, 1);
+		}
+		await one.settled(waitMs, signal);
+		return { process: one, reused: false, announced: one.url !== undefined, exited: !one.alive };
 	}
 
 	async run(command: string, signal: AbortSignal, timeoutMs: number, mostChars: number): Promise<CommandOutcome> {
@@ -179,6 +242,208 @@ export class CommandRunner {
 		}
 		this.writer.fire(text);
 	}
+}
+
+/** How many started processes are remembered, dead ones included, so their terminals can be read. */
+const MOST_STARTED = 8;
+
+/** How often a starting process is looked at for the address it serves. */
+const START_TICK_MS = 200;
+
+export interface StartOutcome {
+	/** Absent only where nothing could be started at all. */
+	readonly process: StartedProcess | undefined;
+	/** True where the same command was already running and nothing new was started. */
+	readonly reused: boolean;
+	/** True where the process said which address it serves before this returned. */
+	readonly announced: boolean;
+	/** True where the process ended before this returned - a server that failed to start. */
+	readonly exited: boolean;
+	readonly failed?: string;
+}
+
+/**
+ * A process started to keep running, and the terminal that shows it.
+ *
+ * What it printed is kept in two pieces: the beginning, which is where a server says its address,
+ * and a rolling tail, which is where it says what went wrong an hour later. A single cap keeping
+ * the beginning alone would leave the model reading a banner from this morning about a server
+ * that has been printing stack traces since lunch.
+ */
+export class StartedProcess {
+
+	readonly startedAt = Date.now();
+	readonly terminalName: string;
+	private child: ChildProcess | undefined;
+	private terminal: vscode.Terminal | undefined;
+	private readonly writer = new vscode.EventEmitter<string>();
+	private readonly closer = new vscode.EventEmitter<number | void>();
+	private waiting: string[] | undefined = [];
+	private head = '';
+	private tail = '';
+	private cut = false;
+	private ended = false;
+	private code: number | null | undefined;
+	private announced: string | undefined;
+
+	/**
+	 * `command` is what the terminal is named and what a second `start` is matched on. Through
+	 * the shell unless `direct` says otherwise; direct is for a program this extension itself
+	 * names with its arguments - the browser download - where a shell would only add quoting.
+	 */
+	constructor(
+		readonly command: string,
+		private readonly cwd: string,
+		private readonly mostChars: number,
+		private readonly direct?: { readonly file: string; readonly args: readonly string[]; readonly env?: Readonly<Record<string, string>> },
+	) {
+		this.terminalName = command.length > 40 ? `${command.slice(0, 39)}…` : command;
+	}
+
+	get alive(): boolean {
+		return this.child !== undefined && !this.ended;
+	}
+
+	get exitCode(): number | null | undefined {
+		return this.code;
+	}
+
+	/** The address it announced, the first time it announced one. */
+	get url(): string | undefined {
+		return this.announced;
+	}
+
+	/** What it has printed: the beginning, and where that was cut, the most recent part too. */
+	get output(): string {
+		return this.cut ? `${this.head}\n…[output cut here; the terminal "${this.terminalName}" has all of it]…\n${this.tail}` : this.head;
+	}
+
+	/** Starts it. Returns why it could not, where it could not. */
+	spawn(): string | undefined {
+		const shell = process.platform === 'win32' ? process.env['ComSpec'] || 'cmd.exe' : '/bin/sh';
+		const args = process.platform === 'win32' ? ['/d', '/s', '/c', this.command] : ['-c', this.command];
+		try {
+			this.child = spawn(this.direct?.file ?? shell, this.direct ? [...this.direct.args] : args, {
+				cwd: this.cwd,
+				windowsVerbatimArguments: !this.direct && process.platform === 'win32',
+				windowsHide: true,
+				detached: process.platform !== 'win32',
+				// Colour is left on here, unlike `run`: this output is for the terminal first and
+				// the model second, and the model's copy is stripped below.
+				env: { ...process.env, CI: '1', ...(this.direct?.env ?? {}) },
+				stdio: ['pipe', 'pipe', 'pipe'],
+			});
+		} catch (error) {
+			return error instanceof Error ? error.message : String(error);
+		}
+		this.child.stdout?.on('data', (chunk: Buffer) => this.take(chunk));
+		this.child.stderr?.on('data', (chunk: Buffer) => this.take(chunk));
+		this.child.on('error', error => {
+			this.show(`\r\n\x1b[31m${error.message}\x1b[0m\r\n`);
+			this.finish(null);
+		});
+		this.child.on('close', code => this.finish(code));
+		this.open();
+		this.show(`\x1b[36m> ${this.command}\x1b[0m\r\n`);
+		return undefined;
+	}
+
+	/** Resolves once it has said where it serves, or ended, or `waitMs` has passed, or the run was stopped. */
+	settled(waitMs: number, signal?: AbortSignal): Promise<void> {
+		return new Promise(resolve => {
+			const until = Date.now() + waitMs;
+			const look = () => {
+				if (this.announced !== undefined || this.ended || Date.now() >= until || signal?.aborted) {
+					clearInterval(timer);
+					resolve();
+				}
+			};
+			const timer = setInterval(look, START_TICK_MS);
+			look();
+		});
+	}
+
+	stop(): void {
+		if (this.alive) {
+			kill(this.child?.pid);
+		}
+	}
+
+	dispose(): void {
+		this.terminal?.dispose();
+		this.writer.dispose();
+		this.closer.dispose();
+	}
+
+	private take(chunk: Buffer): void {
+		const text = chunk.toString('utf8');
+		this.show(text.replace(/\r?\n/g, '\r\n'));
+		const plain = stripAnsi(text);
+		if (this.head.length < this.mostChars) {
+			this.head += plain;
+		} else {
+			this.cut = true;
+			this.tail = (this.tail + plain).slice(-this.mostChars);
+		}
+		if (this.announced === undefined) {
+			this.announced = announcedUrl(this.head)?.url ?? announcedUrl(this.tail)?.url;
+		}
+	}
+
+	private finish(code: number | null): void {
+		if (this.ended) {
+			return;
+		}
+		this.ended = true;
+		this.code = code;
+		this.show(`\r\n\x1b[90m[exited ${code === null ? 'without a code' : code}]\x1b[0m\r\n`);
+	}
+
+	private open(): void {
+		this.terminal = vscode.window.createTerminal({
+			name: this.terminalName,
+			iconPath: new vscode.ThemeIcon('server-process'),
+			pty: {
+				onDidWrite: this.writer.event,
+				onDidClose: this.closer.event,
+				open: () => {
+					const held = this.waiting ?? [];
+					this.waiting = undefined;
+					this.writer.fire('\x1b[90mStarted by the Nexus agent and kept running. Closing this terminal stops it.\x1b[0m\r\n');
+					for (const one of held) {
+						this.writer.fire(one);
+					}
+				},
+				// The terminal is the handle: closed, the process goes with it.
+				close: () => this.stop(),
+				// Ctrl+C is what a person does to a server in a terminal, so it does that here too;
+				// anything else goes to the process, which is how Vite's `h` and `r` keys keep working.
+				handleInput: (data: string) => {
+					if (data === '\x03') {
+						this.stop();
+						return;
+					}
+					this.child?.stdin?.write(data);
+				},
+			},
+		});
+		// Shown, so the reader sees a server come up, and without taking their focus.
+		this.terminal.show(true);
+	}
+
+	private show(text: string): void {
+		if (this.waiting) {
+			this.waiting.push(text);
+			return;
+		}
+		this.writer.fire(text);
+	}
+}
+
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+
+function stripAnsi(text: string): string {
+	return text.replace(ANSI, '');
 }
 
 /**

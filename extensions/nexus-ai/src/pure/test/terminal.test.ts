@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { commandFrom, describeTerminal, lastFailure, lastFinished, looksLikeProse, promptForCommand, questionAbout, RanCommand, readTerminal, tailOf } from '../terminal';
+import { commandFrom, describeTerminal, forgetFinished, lastFailure, lastFinished, looksLikeProse, promptForCommand, questionAbout, RanCommand, readTerminal, tailOf } from '../terminal';
 
 /**
  * A recorded command. An exit code implies the command ended, because the watcher only ever sets
@@ -84,6 +84,20 @@ suite('Nexus AI - reading a terminal', () => {
 		const kept = tailOf('\u{1F642}'.repeat(200), 100);
 		assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(kept),
 			'a lone surrogate survived the cut');
+	});
+
+	test('a running command is never forgotten to make room, and the finished ones go oldest first', () => {
+		const server: { command: string; startedAt: number; endedAt?: number } = { command: 'npm run dev', startedAt: 1 };
+		const finished = (at: number) => ({ command: `git status ${at}`, startedAt: at, endedAt: at + 1 });
+		const ring = [server, finished(2), finished(3), finished(4)];
+		forgetFinished(ring, 2);
+		assert.deepStrictEqual(ring, [server, finished(4)]);
+		const alive = [server, { command: 'npm test -- --watch', startedAt: 5 }];
+		forgetFinished(alive, 1);
+		assert.deepStrictEqual(alive.map(one => one.command), ['npm run dev', 'npm test -- --watch'], 'nothing running goes, however many');
+		const none: { endedAt?: number }[] = [];
+		forgetFinished(none, 0);
+		assert.deepStrictEqual(none, []);
 	});
 });
 
