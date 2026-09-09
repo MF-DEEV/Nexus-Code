@@ -2527,6 +2527,187 @@ reached from a keyboard or from a touch screen. */
 /* Directly above the composer, and gone the moment nothing is waiting. The list opens upward, in
 normal flow rather than over the transcript: an overlay at the 170px floor covers the answer the
 reader is checking the list against. */
+/* --- a conversation that is a background task -------------------------------------------------- */
+
+/* The one affordance in the composer row that works while an answer is streaming, because it does
+not touch the answer. Agent mode only: a task is an agent run. */
+#background {
+	flex: 0 0 auto;
+}
+
+body:not(.is-agent) #background {
+	display: none;
+}
+
+/* Above the pending queue, because a task is about the whole conversation and the queue is about
+one answer. The mark says the state by shape - the hue is the second half of every one of these -
+and it deliberately never pulses: the trail already does, and two things saying the same thing is
+what this panel keeps taking back out. */
+#task-strip {
+	display: flex;
+	align-items: center;
+	gap: var(--s-2);
+	min-width: 0;
+	margin-bottom: var(--s-1);
+	padding: var(--s-2) var(--s-3);
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	font-size: 11px;
+	color: var(--muted);
+}
+
+#task-strip-mark {
+	flex: 0 0 auto;
+	width: 8px;
+	height: 8px;
+	box-sizing: border-box;
+	border: 1px solid currentColor;
+	border-radius: 50%;
+	color: var(--muted);
+}
+
+#task-strip.is-queued #task-strip-mark,
+#task-strip.is-waiting #task-strip-mark {
+	border-style: dotted;
+}
+
+#task-strip.is-running #task-strip-mark,
+#task-strip.is-setting-up #task-strip-mark {
+	background: currentColor;
+	color: var(--vscode-foreground);
+}
+
+#task-strip.is-needs-you {
+	border-color: var(--vscode-inputValidation-warningBorder, var(--hairline));
+}
+
+#task-strip.is-needs-you #task-strip-mark {
+	border-width: 2px;
+	color: var(--vscode-inputValidation-warningBorder, var(--vscode-foreground));
+}
+
+#task-strip.is-done #task-strip-mark,
+#task-strip.is-applied #task-strip-mark {
+	background: currentColor;
+	color: var(--vscode-charts-green, var(--vscode-foreground));
+}
+
+#task-strip.is-failed #task-strip-mark {
+	border-radius: 0;
+	background: currentColor;
+	color: var(--vscode-errorForeground);
+}
+
+#task-strip.is-stopped #task-strip-mark {
+	border-radius: 1px;
+	background: currentColor;
+}
+
+#task-strip.is-interrupted #task-strip-mark {
+	border-radius: 1px;
+	border-style: dashed;
+}
+
+#task-strip.is-kept #task-strip-mark,
+#task-strip.is-lost #task-strip-mark {
+	opacity: 0.6;
+}
+
+#task-strip-said {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+#task-strip-spacer {
+	flex: 1 1 auto;
+}
+
+#task-strip button {
+	flex: 0 0 auto;
+	height: 20px;
+	padding: 0 var(--s-3);
+	font-size: 11px;
+}
+
+/* At the narrow end the mark and the buttons stay and the sentence goes, exactly as the pending
+bar's own does: what is left is still an answerable thing rather than a label nobody can act on. */
+@container panel (max-width: 260px) {
+	#task-strip-said {
+		display: none;
+	}
+}
+
+body.vscode-high-contrast #task-strip {
+	border-color: var(--vscode-contrastBorder, var(--hairline));
+}
+
+/* A chooser a task has taken out of the reader's hands says so by being dim, and says why on
+hover. Hidden, it would be a control that vanished for no reason anybody could see. */
+body.is-task #model[disabled],
+body.is-task #mode[disabled] {
+	opacity: 0.6;
+	cursor: default;
+}
+
+/* The same marks again, small, on the conversations in the history list. */
+.history-mark {
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	margin-right: var(--s-2);
+	box-sizing: border-box;
+	border: 1px solid currentColor;
+	border-radius: 50%;
+	color: var(--muted);
+	vertical-align: middle;
+}
+
+.history-mark.is-queued,
+.history-mark.is-waiting {
+	border-style: dotted;
+}
+
+.history-mark.is-running,
+.history-mark.is-setting-up {
+	background: currentColor;
+	color: var(--vscode-foreground);
+}
+
+.history-mark.is-needs-you {
+	border-width: 2px;
+	color: var(--vscode-inputValidation-warningBorder, var(--vscode-foreground));
+}
+
+.history-mark.is-done,
+.history-mark.is-applied {
+	border-color: var(--vscode-charts-green, var(--muted));
+	background: var(--vscode-charts-green, var(--muted));
+}
+
+.history-mark.is-failed {
+	border-radius: 0;
+	border-color: var(--vscode-errorForeground);
+	background: var(--vscode-errorForeground);
+}
+
+.history-mark.is-stopped {
+	border-radius: 1px;
+	background: currentColor;
+}
+
+.history-mark.is-interrupted {
+	border-radius: 1px;
+	border-style: dashed;
+}
+
+.history-mark.is-kept,
+.history-mark.is-lost {
+	opacity: 0.5;
+}
+
 #pending {
 	display: flex;
 	flex-direction: column;
@@ -2887,4 +3068,10 @@ never is: between two installed variants of one model the tag is the only part t
 	.chooser .model-name {
 		max-width: 56px;
 	}
+	/* Below this the row is already two choosers, the image button and Send. The button goes and the
+	chord stays: a reader who knows the shortcut can still hand a sentence to a task. */
+	#background {
+		display: none;
+	}
+
 }

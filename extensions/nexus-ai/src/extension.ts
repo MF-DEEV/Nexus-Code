@@ -5,6 +5,8 @@
 
 // Nexus Code - Nexus AI extension entry point.
 
+import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { SNAPSHOT_SCHEME } from './changesReview';
 import { CheckpointStore } from './checkpointStore';
@@ -35,6 +37,15 @@ import { RepoIndex } from './repoIndex';
 import { searchCodebase } from './searchCommand';
 import { ModelRouter } from './providers/modelRouter';
 import { OllamaProvider } from './providers/ollamaProvider';
+import { splitModel } from './pure/cloud';
+import { ModelGate } from './pure/tasks/scheduler';
+import { TasksIndicator } from './tasksIndicator';
+import { TasksNotifier } from './tasksNotifier';
+import { TasksWindow } from './tasksWindow';
+import { GatedProvider } from './tasks/gatedProvider';
+import { TaskManager } from './tasks/taskManager';
+import { TaskBaseProvider, TaskReview, TASK_BASE_SCHEME } from './tasks/taskReview';
+import { WorktreeGit } from './tasks/worktreeGit';
 
 export function activate(context: vscode.ExtensionContext): void {
 	// The local backend, and the only one that exists until somebody connects another by hand.
@@ -46,6 +57,13 @@ export function activate(context: vscode.ExtensionContext): void {
 	// What the rest of the extension talks to. It routes on the model's name and nothing else, so
 	// every caller goes on asking one provider about one model exactly as it did before.
 	const provider = new ModelRouter(local, connections);
+	// One request at a time per local model, and the panel's own request first: measured on this
+	// machine, three requests to one Ollama model take three times as long as one and each spends
+	// the same time generating, so they take turns in the server's queue whether or not anybody
+	// says so. Everything that asks a *different* model by design - the completions, the two prompt
+	// bars, the embedder - keeps the raw provider and is never queued behind a task.
+	const gate = new ModelGate(model => splitModel(model) === undefined);
+
 	// Installing is downloading, and only the local backend downloads anything.
 	const installer = new ModelInstaller(local);
 	const catalog = new ModelCatalog(
@@ -80,7 +98,50 @@ export function activate(context: vscode.ExtensionContext): void {
 	// see - the same explicit gesture the model library uses.
 	const browser = new BrowserServer(context, mcp, new CommandRunner(() => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath));
 
-	const chatView = new ChatViewProvider(context, provider, installer, () => catalog.popular(4), checkpoints, tools, index, terminals, browser);
+	const chatView = new ChatViewProvider(
+		context,
+		new GatedProvider(provider, gate, { id: 'panel', title: 'the panel', first: true }),
+		installer, () => catalog.popular(4), checkpoints, tools, index, terminals, browser);
+
+	// Tasks in the background, each in a git worktree of its own. Built here and idle: nothing is
+	// spawned, no folder is made and git is not even looked for until somebody starts one.
+	const hooksDir = path.join(context.globalStorageUri.fsPath, 'git-hooks');
+	void fs.promises.mkdir(hooksDir, { recursive: true }).catch(() => { /* the first task will say so */ });
+	const git = new WorktreeGit({ gitPath: gitBinary(), hooksDir });
+	// The two know about each other: the review reads the worktrees the manager owns, and the
+	// manager opens the review. Annotated so the cycle is a cycle in the types as well as in the code.
+	const taskReview: TaskReview = new TaskReview(git, chatView.review, () => tasks.records().map((one: { worktreePath: string }) => one.worktreePath));
+	const tasks: TaskManager = new TaskManager({
+		context,
+		provider,
+		gate,
+		git,
+		conversations: chatView.conversationStore,
+		checkpoints,
+		rules: new ProjectRules(),
+		review: taskReview,
+		index,
+		panelModel: () => chatView.chosenModel,
+		ollamaAddress: () => vscode.workspace.getConfiguration('nexusAi').get<string>('ollama.baseUrl', 'http://localhost:11434'),
+	});
+	const tasksWindow = new TasksWindow(tasks, {
+		shownConversation: () => chatView.shownConversation(),
+		openConversation: id => chatView.openConversation(id),
+		chosenModel: () => chatView.chosenModel,
+	});
+	const tasksIndicator = new TasksIndicator(
+		tasks, tasksWindow,
+		badge => chatView.setBadge(badge),
+		text => chatView.ask(text),
+		() => chatView.chosenModel);
+	const tasksNotifier = new TasksNotifier(tasks, tasksWindow, id => chatView.isShowing(id));
+	const tasksInPanel = chatView.attachTasks(tasks);
+	// The ledger is put in order before anything is said about it, so the one sentence about tasks
+	// the window came back to is said once and with the right number in it.
+	void tasks.reconcile().then(() => {
+		tasksIndicator.draw();
+		tasksNotifier.sayAboutInterrupted();
+	});
 	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode, browser);
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
@@ -190,6 +251,15 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nexusAi.changes.rejectAll', () => chatView.rejectEverything()),
 		vscode.commands.registerCommand('nexusAi.changes.undoAll', () => chatView.undoEverything()),
 		vscode.commands.registerCommand('nexusAi.changes.session', () => chatView.openSessionWindow()),
+		tasks,
+		taskReview,
+		vscode.workspace.registerTextDocumentContentProvider(TASK_BASE_SCHEME, new TaskBaseProvider(git, id => tasks.find(id)?.worktreePath)),
+		tasksWindow,
+		tasksNotifier,
+		tasksInPanel,
+		...tasksWindow.register(),
+		...tasksIndicator.register(),
+		vscode.commands.registerCommand('nexusAi.tasks.new', () => tasksIndicator.start()),
 		// Deliberately not retainContextWhenHidden: the panel is rebuilt from the extension's own
 		// transcript when it comes back, which costs no memory while it is away and, unlike a
 		// retained view, does not lose an answer that arrived while it was hidden.
@@ -285,6 +355,34 @@ function registerCompletions(completions: NexusInlineCompletionProvider): vscode
 		}
 	});
 	return { dispose: () => { watch.dispose(); registration?.dispose(); } };
+}
+
+/**
+ * Where git is.
+ *
+ * The built-in git extension has already found it and says so; failing that the reader's own
+ * setting, which may name a list of candidates; failing that the name, and the PATH decides. Asked
+ * once, at activation, because a background task spawns git dozens of times and none of those is
+ * the moment to go looking.
+ */
+function gitBinary(): string {
+	try {
+		const api = vscode.extensions.getExtension<{ getAPI(version: 1): { git: { path: string } } }>('vscode.git')?.exports;
+		const found = api?.getAPI(1).git.path;
+		if (found) {
+			return found;
+		}
+	} catch {
+		// The git extension is disabled, or its API is not this one. Git itself is still there.
+	}
+	const setting = vscode.workspace.getConfiguration('git').get<string | string[]>('path');
+	if (typeof setting === 'string' && setting) {
+		return setting;
+	}
+	if (Array.isArray(setting) && setting.length > 0) {
+		return setting[0];
+	}
+	return 'git';
 }
 
 export function deactivate(): void { }

@@ -190,6 +190,16 @@ export interface Surroundings {
 	 * is not told the page is up answers a blank-page question from the source.
 	 */
 	readonly app?: string;
+	/**
+	 * Where a background task is standing - `pure/tasks/taskPrompt.ts`'s paragraph: a fresh checkout
+	 * of the repository, elsewhere, on a branch of its own, with what that implies.
+	 *
+	 * A fact about this run rather than a rule about the tools, like `app`, and placed right after
+	 * the sentence that names the folder, because it is the one thing about that folder the model
+	 * would otherwise get wrong: told it is working in `nexus-fix-the-tests-a1b2c3` and nothing
+	 * more, it reads the listing as the reader's checkout and its edits as landing there.
+	 */
+	readonly checkout?: string;
 }
 
 const AGENT_PROTOCOL = [
@@ -215,6 +225,9 @@ export function promptFor(id: string | undefined, where?: Surroundings, protocol
 		const place = where
 			? `You are working in ${where.root}. Commands run from that folder, in ${where.shell}.`
 			: 'No folder is open, so the file and command tools have nothing to work in.';
+		// Its own paragraph, straight after the folder is named and before the listing: what the
+		// folder *is* has to be read before what is in it.
+		const checkout = where?.checkout ? ['', where.checkout] : [];
 		const listing = where?.listing
 			? ['', 'These are the files that are really in this project. Paths are relative to that folder:', '', where.listing]
 			: [];
@@ -223,7 +236,7 @@ export function promptFor(id: string | undefined, where?: Surroundings, protocol
 		// measured not to.
 		const app = where?.app ? ['', where.app] : [];
 		const said = where?.rules ? ['', where.rules] : [];
-		return [BASE, place, ...listing, ...app, ...said, '', protocol ?? '', '', AGENT_PROTOCOL].join('\n');
+		return [BASE, place, ...checkout, ...listing, ...app, ...said, '', protocol ?? '', '', AGENT_PROTOCOL].join('\n');
 	}
 	if (mode.id === 'plan') {
 		return `${BASE}${rules}\n\n${PLAN_PROTOCOL}`;

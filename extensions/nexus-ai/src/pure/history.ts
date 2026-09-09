@@ -40,13 +40,36 @@ export function titleOf(text: string): string {
  * The list with this conversation at the front, however many times it has been written before.
  * Writing the same one twice must not leave two of it: the panel saves after every answer, so a
  * long conversation would otherwise fill the whole list with copies of itself.
+ *
+ * `pinned` names conversations that are never the ones dropped: a task still running in the
+ * background keeps its transcript here, and a cap that could take it would leave the task with
+ * nothing to continue from. The cap then falls on the oldest of the rest - and where everything
+ * past it is pinned, the list is simply longer than the cap for as long as that lasts. The entry
+ * being written is never dropped either, pinned or not, exactly as before.
  */
 export function remember<Turn>(
 	kept: readonly Remembered<Turn>[],
 	entry: Remembered<Turn>,
 	limit: number,
+	pinned?: ReadonlySet<string>,
 ): Remembered<Turn>[] {
-	return [entry, ...kept.filter(one => one.id !== entry.id)].slice(0, Math.max(1, limit));
+	const ordered = [entry, ...kept.filter(one => one.id !== entry.id)];
+	let over = ordered.length - Math.max(1, limit);
+	if (over <= 0) {
+		return ordered;
+	}
+	// From the old end, so what goes is what nobody was going back to; the front is the entry
+	// just written and is never a candidate.
+	const survivors: Remembered<Turn>[] = [];
+	for (let at = ordered.length - 1; at >= 1; at--) {
+		if (over > 0 && !pinned?.has(ordered[at].id)) {
+			over--;
+			continue;
+		}
+		survivors.unshift(ordered[at]);
+	}
+	survivors.unshift(ordered[0]);
+	return survivors;
 }
 
 /** The list without that conversation. */

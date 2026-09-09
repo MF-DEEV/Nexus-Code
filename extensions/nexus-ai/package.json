@@ -188,6 +188,28 @@
         "command": "nexusAi.browser.forget",
         "title": "Forget What the Agent's Browser Was Allowed",
         "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.tasks.new",
+        "title": "Start a Background Task…",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.tasks.show",
+        "title": "Background Tasks…",
+        "category": "Nexus AI",
+        "icon": "$(tasklist)"
+      },
+      {
+        "command": "nexusAi.tasks.showAttention",
+        "title": "Background Tasks…",
+        "category": "Nexus AI",
+        "icon": "$(bell-dot)"
+      },
+      {
+        "command": "nexusAi.tasks.showMenu",
+        "title": "Background Tasks Status",
+        "category": "Nexus AI"
       }
     ],
     "mcpServerDefinitionProviders": [
@@ -233,6 +255,14 @@
         {
           "command": "nexusAi.showHistory",
           "when": "false"
+        },
+        {
+          "command": "nexusAi.tasks.showAttention",
+          "when": "false"
+        },
+        {
+          "command": "nexusAi.tasks.showMenu",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -245,6 +275,16 @@
           "command": "nexusAi.showHistory",
           "when": "view == nexusAi.chat",
           "group": "navigation@2"
+        },
+        {
+          "command": "nexusAi.tasks.show",
+          "when": "view == nexusAi.chat && !nexusAi.tasks.attention",
+          "group": "navigation@3"
+        },
+        {
+          "command": "nexusAi.tasks.showAttention",
+          "when": "view == nexusAi.chat && nexusAi.tasks.attention",
+          "group": "navigation@3"
         }
       ]
     },
@@ -480,6 +520,47 @@
           "minimum": 0,
           "maximum": 10000,
           "description": "How long the language servers may take to catch up after a change before the agent is told what broke. It returns as soon as they go quiet, so this is a ceiling rather than a delay; raise it on a large project where the type-checker is slow, because a value that is too low reports nothing rather than something wrong. 0 turns the waiting off and reads whatever is there already."
+        },
+        "nexusAi.tasks.maxParallel": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 8,
+          "description": "How many background tasks may be alive at once. This is a count of tasks and not of requests: two tasks on the same local model still take turns, because Ollama answers one request per model at a time, and the Background Tasks window says which of them is waiting and on what. Tasks on a connected service really do run side by side."
+        },
+        "nexusAi.tasks.maxWorktrees": {
+          "type": "number",
+          "default": 10,
+          "minimum": 1,
+          "maximum": 50,
+          "description": "How many task worktrees this repository may have at once. Reaching the limit refuses a new task and names the finished ones to keep or discard; nothing is ever deleted to make room, because a worktree may hold work nobody has applied yet."
+        },
+        "nexusAi.tasks.setupCommand": {
+          "type": "string",
+          "default": "",
+          "restricted": true,
+          "description": "A command run once in a new task worktree before the task starts, which is usually an install. It runs in that task's own terminal where you can read it, and a non-zero exit does not fail the task: the model is told what happened and works around it. Ignored in a workspace you have not trusted, since this is a line a cloned repository could carry."
+        },
+        "nexusAi.tasks.linkDependencies": {
+          "type": "boolean",
+          "default": false,
+          "restricted": true,
+          "description": "Link node_modules from your own checkout into a new task worktree instead of leaving it to be installed. Off by default and deliberately so: a branch that changes package.json then runs against dependencies that do not match its own lockfile, and the failure is silent. The link is removed with the worktree and never followed, so your real node_modules cannot be deleted with it."
+        },
+        "nexusAi.tasks.notify": {
+          "type": "string",
+          "enum": [
+            "off",
+            "windowNotFocused",
+            "always"
+          ],
+          "enumDescriptions": [
+            "Never show a notification about a background task.",
+            "Only while this window is not the one you are looking at.",
+            "Whenever a task finishes or needs you."
+          ],
+          "default": "always",
+          "description": "When a background task finishes or needs an answer, show a notification. One setting covers both on purpose: they are the two moments a task is worth interrupting for, and nothing else is. Nothing is shown while the Background Tasks window is open or while that task's conversation is the one in the panel, whatever this says - it is already on screen."
         },
         "nexusAi.browser.enabled": {
           "type": "boolean",

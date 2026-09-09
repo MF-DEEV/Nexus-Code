@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { MAX_FILE_BYTES, normalisePath, parseGitignore, shouldIndex } from '../ignore';
+import { MAX_FILE_BYTES, globMatcher, normalisePath, parseGitignore, shouldIndex } from '../ignore';
 
 const SMALL = 1024;
 
@@ -124,5 +124,44 @@ suite('index/ignore', () => {
 			indexed: shouldIndex('src\\pure\\fim.ts', SMALL),
 			denied: shouldIndex('node_modules\\x\\y.js', SMALL),
 		}, { normalised: 'src/pure/fim.ts', dotted: 'src/fim.ts', indexed: true, denied: false });
+	});
+
+	test('a search glob names whole files, at any depth unless it says where', () => {
+		const paths = ['a.ts', 'src/a.ts', 'src/b.ts', 'src/x.ts', 'src/deep/b.tsx', 'src/a.js', 'test/a.ts', 'src/[x].ts', 'lib/c.ts'];
+		const matched: Record<string, string[]> = {};
+		for (const glob of ['**/*', '*.ts', '**/*.ts', 'src/**/*.ts', 'src/*.ts', '/a.ts', '**/*.{ts,tsx}', 'src/', 'src/[!a].ts', 'src/[x].ts', '**/*.{ts,{js,jsx}}']) {
+			const matcher = globMatcher(glob);
+			matched[glob] = paths.filter(one => matcher.test(one));
+		}
+
+		assert.deepStrictEqual(matched, {
+			'**/*': paths,
+			// No slash means any depth: it is what a gitignore line means and what a model means.
+			'*.ts': ['a.ts', 'src/a.ts', 'src/b.ts', 'src/x.ts', 'test/a.ts', 'src/[x].ts', 'lib/c.ts'],
+			'**/*.ts': ['a.ts', 'src/a.ts', 'src/b.ts', 'src/x.ts', 'test/a.ts', 'src/[x].ts', 'lib/c.ts'],
+			'src/**/*.ts': ['src/a.ts', 'src/b.ts', 'src/x.ts', 'src/[x].ts'],
+			// One star stops at a separator, so this is the folder's own files and not its children's.
+			'src/*.ts': ['src/a.ts', 'src/b.ts', 'src/x.ts', 'src/[x].ts'],
+			// Anchored at both ends: `a.ts` is not `src/a.ts` and not `a.tsx`.
+			'/a.ts': ['a.ts'],
+			'**/*.{ts,tsx}': ['a.ts', 'src/a.ts', 'src/b.ts', 'src/x.ts', 'src/deep/b.tsx', 'test/a.ts', 'src/[x].ts', 'lib/c.ts'],
+			// A trailing slash is everything under the folder.
+			'src/': ['src/a.ts', 'src/b.ts', 'src/x.ts', 'src/deep/b.tsx', 'src/a.js', 'src/[x].ts'],
+			// A class is one character out of a set, with `!` read as the glob negation and not as
+			// itself - so `[x]` names `x.ts`, and a file whose name really has brackets in it is
+			// not what a class matches.
+			'src/[!a].ts': ['src/b.ts', 'src/x.ts'],
+			'src/[x].ts': ['src/x.ts'],
+			'**/*.{ts,{js,jsx}}': ['a.ts', 'src/a.ts', 'src/b.ts', 'src/x.ts', 'src/a.js', 'test/a.ts', 'src/[x].ts', 'lib/c.ts'],
+		});
+	});
+
+	test('a glob that is not a pattern is taken as a name', () => {
+		// An unclosed bracket is a bracket in a file name, not a class that failed to parse.
+		assert.deepStrictEqual({
+			bracket: globMatcher('notes/[draft.md').test('notes/[draft.md'),
+			other: globMatcher('notes/[draft.md').test('notes/draft.md'),
+			empty: globMatcher('').test('anything.ts'),
+		}, { bracket: true, other: false, empty: false });
 	});
 });

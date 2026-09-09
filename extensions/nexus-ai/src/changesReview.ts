@@ -58,21 +58,41 @@ export class ChangesReview implements vscode.TextDocumentContentProvider {
 		if (files.length === 0) {
 			return false;
 		}
-		await this.closeExisting();
 		const revision = ++this.revision;
-		const resources = files.map(file => ({
-			originalUri: this.snapshotUri(file, revision),
-			modifiedUri: file.uri,
-		}));
+		return await this.openWith(
+			title,
+			files.map(file => ({ originalUri: this.snapshotUri(file, revision), modifiedUri: file.uri })),
+			vscode.Uri.from({ scheme: SOURCE_SCHEME, path: `/${revision}` }),
+			tab => this.isReviewTab(tab));
+	}
+
+	/**
+	 * The same diff, with the caller saying what it is about and which tab it replaces.
+	 *
+	 * A background task's review is a second kind of the same thing - its own base texts, its own
+	 * source uri - and two finished tasks have to be readable at once, so what is closed first is
+	 * only what the caller recognises as its own. The panel's own review still closes the panel's
+	 * own, which is the behaviour it always had: Review there means "this conversation, now".
+	 *
+	 * `modifiedUri` may be absent, for a file the change deleted, and `originalUri` for one it made.
+	 * That is the git extension's own shape, and the editor draws each of them correctly; a uri
+	 * pointed at a file that is not there draws an empty side and an error in the log.
+	 */
+	async openWith(
+		title: string,
+		resources: readonly { readonly originalUri?: vscode.Uri; readonly modifiedUri?: vscode.Uri }[],
+		source: vscode.Uri,
+		closes: (tab: vscode.Tab) => boolean,
+	): Promise<boolean> {
+		if (resources.length === 0) {
+			return false;
+		}
+		await this.closeExisting(closes);
 		try {
 			// A Uri, not a string. The command takes the source as a Uri - the git extension, which
 			// is the precedent for calling this at all, passes one - and a string arrives as an
 			// object with no scheme, which opens nothing and says nothing.
-			await vscode.commands.executeCommand(OPEN_MULTI_DIFF, {
-				title,
-				multiDiffSourceUri: vscode.Uri.from({ scheme: SOURCE_SCHEME, path: `/${revision}` }),
-				resources,
-			});
+			await vscode.commands.executeCommand(OPEN_MULTI_DIFF, { title, multiDiffSourceUri: source, resources });
 			return true;
 		} catch {
 			return false;
@@ -102,11 +122,11 @@ export class ChangesReview implements vscode.TextDocumentContentProvider {
 		return input.textDiffs.some(one => one.original?.scheme === SNAPSHOT_SCHEME);
 	}
 
-	/** Every file the review on screen is about, for the per-file buttons in its toolbar. */
-	private async closeExisting(): Promise<void> {
+	/** The tabs this caller counts as its own, closed so the one it opens is the one on screen. */
+	private async closeExisting(closes: (tab: vscode.Tab) => boolean): Promise<void> {
 		for (const group of vscode.window.tabGroups.all) {
 			for (const tab of group.tabs) {
-				if (this.isReviewTab(tab)) {
+				if (closes(tab)) {
 					await vscode.window.tabGroups.close(tab, true);
 				}
 			}

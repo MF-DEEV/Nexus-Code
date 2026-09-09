@@ -303,3 +303,45 @@ Druga: pierwsze wywołanie do świeżo uruchomionego serwera MCP trafiało w mom
 ### Zweryfikowane E2E w prawdziwym oknie
 
 Ta sama aplikacja otwarta w zbudowanym edytorze, pytanie „The orders page shows nothing below the heading. Find out why and fix it.", `qwen2.5-coder:7b`, tryb Agent: `Started npm run dev — :5173` → `Opened / — 2 errors` (wiersz z `TypeError: amount.toFixd is not a function`, zdjęcie strony obok) → odmowa edycji (pół linii) → `Read src/money.js` → `Changed src/money.js — page: no errors now` (zdjęcie po zmianie) → strona renderuje „2 orders, $52.50 in all". Serwer uruchomiony przez agenta ginie razem z oknem edytora (sprawdzone `lsof` po `kill`).
+
+---
+
+## Zadania w tle — ile żądań naraz obsłuży jeden lokalny model
+
+**Kiedy:** 2026-09-09 · **Gałąź:** `feat/background-tasks` · **Maszyna:** macOS 26 (Apple Silicon), Ollama 0.32.15, `qwen2.5-coder:7b` (Q4_K_M, 5,7 GB w VRAM, `context_length` 32 768)
+**Jak:** `npm run eval-ollama-parallel` — po rozgrzaniu modelu jedno, dwa i trzy identyczne żądania `/api/generate` (96 tokenów, temperatura 0, każde z innym promptem, żeby nic nie szło z cache) wysyłane **naraz**, trzy rundy na każdą liczbę; mediana czasu ściennego partii zestawiona z tym, ile każde żądanie samo liczyło (`eval_duration`), bo to ta różnica mówi, czy serwer liczył je równolegle, czy po kolei.
+
+| równoczesnych żądań | czas ścienny partii (mediana) | `eval_duration` jednego żądania (mediana) | tok/s jednego żądania |
+|---:|---:|---:|---:|
+| 1 | 2,25 s | 2,13 s | 45 |
+| 2 | 4,55 s | 2,14 s | 45 |
+| 3 | 6,83 s | 2,14 s | 45 |
+
+Czas ścienny poszczególnych żądań w partii trzech: 2,25 s, 4,54 s, 6,85 s — jedno po drugim, w kolejności przyjęcia. Trzy żądania trwały **3,0×** jedno.
+
+### Co z tego wynika
+
+1. **Jeden lokalny model odpowiada po kolei.** Czas ścienny rośnie liniowo z liczbą żądań, a czas liczenia każdego z nich nie drgnął (2,13–2,14 s przy 45 tok/s) — drugie i trzecie stały w kolejce serwera. `OLLAMA_NUM_PARALLEL` ma w tej wersji domyślnie 1 i **nie ma API, które by to zdradziło**: `/api/ps` zwraca rozmiar, VRAM i okno kontekstu, ale nie liczbę slotów. Liczba jest więc zmierzona, nie odczytana, i dla użytkownika, który sam ustawił `OLLAMA_NUM_PARALLEL=4`, bramka niżej jest o jeden krok za ostrożna — to jest powiedziane w opisie ustawienia, a nie ukryte.
+2. **Stąd bramka na model, nie tylko limit zadań.** `nexusAi.tasks.maxParallel` (domyślnie 3) mówi, ile zadań *żyje* naraz; `ModelGate` przepuszcza **jedno żądanie na nazwę lokalnego modelu**, a żądanie panelu idzie na czoło kolejki, bo na nie czeka człowiek. Zadanie czekające widzi na swoim wierszu „Waiting for qwen2.5-coder:7b (used by …)” i stopka okna mówi, że ten model „answers one request at a time” — zamiast kręcącego się kółka nad żądaniem, które stoi w kolejce. Usługa z kluczem API nie ma bramki: tam żądania naprawdę idą równolegle.
+3. **Dwa zadania na tym samym lokalnym modelu nie są szybsze niż jedno po drugim** — są tak samo szybkie, tylko przeplatane krok po kroku. Równoległość w tle ma sens przy usłudze w chmurze albo przy dwóch *różnych* lokalnych modelach (za cenę VRAM na oba). Okno tego nie obiecuje więcej, niż serwer daje.
+4. **503 „server busy” to pełna kolejka, nie awaria.** Ollama kolejkuje do `OLLAMA_MAX_QUEUE` (512) żądań i powyżej odpowiada 503; zadanie ponawia z odstępem 1 s → 2 s → 4 s → 8 s → 15 s → 30 s przez najwyżej 10 minut, oddając na czas czekania miejsce w bramce, i mówi o tym w swoim wierszu. Przy tej głębokości pomiaru 503 nie wystąpiło.
+
+### Pułapka, którą ten pomiar zastawił na siebie
+
+Pierwsze żądanie po starcie płaci za wczytanie modelu (`load_duration` 4,4 s tutaj); bez rozgrzania „jedno” wygląda na wolniejsze niż „dwa”. Skrypt rozgrzewa model przed pomiarem i wypisuje `load_duration`, żeby to było widać. Druga: od strony klienta trzy równoczesne żądania *wyglądają* na równoległe — wszystkie trzy połączenia są otwarte od razu — a serwer i tak liczy je po kolei; dlatego miarą jest czas ścienny partii zestawiony z `eval_duration`, a nie to, ile połączeń stoi otwartych.
+
+### Zweryfikowane E2E w prawdziwym oknie
+
+**Kiedy:** 2026-09-09 · zbudowany edytor (`npm run compile`), fixture: małe repo w `/private/tmp` z jednym commitem, **niezacommitowaną** zmianą w `src/money.js` i nieśledzonym `scratch.txt`, model `qwen2.5-coder:7b`.
+
+Jedno zadanie z palety i dwa z kompozytora, sterowane przez CDP:
+
+1. **Start i izolacja.** `Ctrl/Cmd+Shift+Enter` w trybie Agent: pasek stanu panelu mówi „Started in the background: …”, prompt się czyści, panel **nie** przechodzi w stan pracy. Na dysku powstaje `/private/tmp/nexus-task-fixture.worktrees/nexus-<slug>-<id>` z gałęzią `nexus/<slug>-<id>`, a commit bazowy `nexus: base — your files as they were when the task started` niesie **oba**: zmieniony `src/money.js` i nieśledzony `scratch.txt`.
+2. **Praca i commit.** Trail zadania: `Made a worktree at …` → `Carried 1 changed file and 1 untracked file` → `Read src/money.js` → `Changed src/money.js` → `Ran \`npm test\` — exited 1`. Tura kończy się commitem `nexus: turn 1 — …`; `numstat` względem bazy daje `1 file +2 -2`, i to samo pokazuje wiersz w oknie.
+3. **Dwa zadania na jednym lokalnym modelu.** Stopka okna: **„1 of 3 running · 1 waiting for qwen2.5-coder:7b, which answers one request at a time.”**, a wiersz czekającego: `Waiting for qwen2.5-coder:7b (used by "Add a line to README.md…")`. Kolejne odczyty pokazują, jak oba **zamieniają się** rolami krok po kroku — dokładnie to, co znaczy „po jednym żądaniu na model”.
+4. **Apply.** Raport: „Applied 1 file (+2 -2) … to the workspace, unstaged. One undo in the panel puts it back.” W głównym checkoucie plik jest zmieniony, `git diff --cached` **pusty** (nic nie zastageowane), a niedokończona linia czytelnika i jego `scratch.txt` nietknięte. Wiersz przechodzi w `Applied` i traci przycisk Apply.
+5. **Przeładowanie okna.** Ledger przeżywa: pasek stanu dalej mówi `1 to review`, bez fałszywego „interrupted” dla zadania, które zdążyło się skończyć.
+
+**Błąd, który znalazł dopiero ten przebieg, i został naprawiony:** pierwsza wersja Apply pytała gita, czy plik jest zmieniony **względem `HEAD`**, i odmawiała każdego takiego pliku. Ale baza zadania to *pliki czytelnika takie, jakie były* — więc plik, który ktoś miał w połowie edytowany w chwili zlecania zadania, jest zmieniony względem `HEAD` i **identyczny z bazą**, i odmowa dotyczyła najzwyklejszego przypadku: „byłem w środku czegoś, więc oddelegowałem resztę”. Teraz plik stoi na drodze tylko wtedy, gdy różni się od bazy, względem której idzie łatka (`unchangedSinceBase`) — co przy okazji obsługuje drugi Apply po kontynuacji, bo tam bazą jest commit pierwszego Apply.
+
+**Czego ten harness nie dosięga:** potwierdzenie Discard to **natywny** dialog systemowy (Electron), a nie element DOM — CDP go nie kliknie. Samo usuwanie (link, `worktree remove --force`, `branch -D`, znacznik) jest pokryte testem integracyjnym na prawdziwym repozytorium (`extensions/nexus-ai/src/test/worktreeGit.test.ts`, 19 przypadków), w tym ten, który innym edytorom skasował prawdziwe `node_modules`: usuwane jest **dowiązanie**, nie to, na co wskazuje.

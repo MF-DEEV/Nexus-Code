@@ -71,6 +71,22 @@
 		change in them has been accepted is a bar you dismiss, and a thing you dismiss is a thing you
 		stop reading. It sits in the composer stack rather than in a title bar, because this panel
 		draws no bar of its own. -->
+		<!-- This conversation is a background task: where it is, what it is holding on, and the two
+		answers a task most often wants. Above the pending queue because it is about the whole
+		conversation and the queue is about one answer. Its mark says the state by shape, and it
+		deliberately does not pulse - the trail already does, and two things saying the same thing
+		is the thing this panel keeps taking back out. -->
+		<div id="task-strip" hidden role="group" aria-label="This conversation is a background task">
+			<span id="task-strip-mark" aria-hidden="true"></span>
+			<span id="task-strip-said"></span>
+			<span id="task-strip-spacer"></span>
+			<button id="task-strip-allow" class="filled" type="button" hidden></button>
+			<button id="task-strip-always" class="ghost" type="button" hidden></button>
+			<button id="task-strip-deny" class="ghost" type="button" hidden></button>
+			<button id="task-strip-review" class="ghost" type="button" hidden></button>
+			<button id="task-strip-apply" class="filled" type="button" hidden></button>
+			<button id="task-strip-more" class="ghost" type="button" title="Background tasks" aria-label="Background tasks"></button>
+		</div>
 		<div id="pending" hidden>
 			<div id="pending-files" hidden role="list"></div>
 			<div id="pending-row" role="group" aria-label="Changes waiting to be accepted or rejected">
@@ -132,6 +148,12 @@
 				is a second answer that goes stale the day a fifth type is added. -->
 				<input id="attach-input" type="file" multiple hidden aria-hidden="true" tabindex="-1">
 				<span id="composer-spacer"></span>
+				<!-- The one affordance here that works while an answer is streaming, because it does
+				not touch the answer: it hands the sentence to a task in a copy of the folder and
+				leaves this conversation where it was. Agent mode only - a task is an agent run - and
+				the chord is handled in the composer's own keydown rather than contributed, since
+				Ctrl+Shift+Enter is spoken for three times over in the workbench. -->
+				<button id="background" class="ghost" hidden></button>
 				<button id="stop" class="ghost" hidden title="Stop generating (Escape)" aria-label="Stop generating"></button>
 				<button id="send" class="filled" title="Send (Enter)" aria-label="Send"></button>
 			</div>

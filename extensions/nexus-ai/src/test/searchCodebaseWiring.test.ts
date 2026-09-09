@@ -135,11 +135,15 @@ suite('Nexus AI - search_codebase reaches the index it promises', () => {
 	// It spends a setting a reader can find, and does not invent a second one for the same job.
 	test('it spends the setting the composer already spends', () => {
 		const manifest = JSON.parse(read('package.json')) as { contributes: { configuration: { properties: Record<string, unknown> } } };
+		// The read moved into the shared reader when background tasks arrived: the panel and a task
+		// spend the same setting through the same function, which is the same promise one file over.
+		const reader = read('src', 'agentSettings.ts');
 		const panel = read('src', 'chatViewProvider.ts');
 		assert.deepStrictEqual({
 			declared: manifest.contributes.configuration.properties['nexusAi.index.hits'] !== undefined,
-			readForTheAgent: /codebaseHits: settings\.get<number>\('index\.hits'/.test(panel),
-		}, { declared: true, readForTheAgent: true });
+			readForTheAgent: /codebaseHits: settings\.get<number>\('index\.hits'/.test(reader),
+			panelUsesTheReader: /\breadAgentSettings\b/.test(panel),
+		}, { declared: true, readForTheAgent: true, panelUsesTheReader: true });
 	});
 
 	// Every name a built-in answers to is guarded, not only its own. `search_codebase` also answers
