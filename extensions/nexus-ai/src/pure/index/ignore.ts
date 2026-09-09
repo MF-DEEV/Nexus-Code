@@ -100,6 +100,21 @@ export function gitignorePattern(line: string): RegExp | undefined {
 		return undefined;
 	}
 
+	// Unanchored patterns match at any depth, which is what `node_modules` in a gitignore means.
+	const head = anchored ? '^' : '(?:^|.*/)';
+	// A directory pattern also covers everything under it.
+	const tail = directoryOnly ? '/' : '(?:/|$)';
+	return new RegExp(`${head}${expressionOf(pattern)}${tail}`);
+}
+
+/**
+ * The wildcards of one glob as a regular expression, and everything else escaped.
+ *
+ * A `[…]` class is carried across with its `!` turned into the `^` a regular expression wants;
+ * a gitignore line never gets this far with one (it is refused above), so only `globMatcher`
+ * ever reaches that branch. A `[` with nothing to close it is a bracket in a file name.
+ */
+function expressionOf(pattern: string): string {
 	let expression = '';
 	for (let at = 0; at < pattern.length; at++) {
 		const character = pattern[at];
@@ -115,16 +130,59 @@ export function gitignorePattern(line: string): RegExp | undefined {
 			}
 		} else if (character === '?') {
 			expression += '[^/]';
+		} else if (character === '[' && pattern.indexOf(']', at + 2) > at) {
+			const close = pattern.indexOf(']', at + 2);
+			const members = pattern.slice(at + 1, close).replace(/\\/g, '\\\\');
+			expression += `[${members.startsWith('!') ? `^${members.slice(1)}` : members}]`;
+			at = close;
 		} else {
-			expression += character.replace(/[.+^${}()|\\]/g, '\\$&');
+			expression += character.replace(/[.+^${}()|[\\]/g, '\\$&');
 		}
 	}
+	return expression;
+}
 
-	// Unanchored patterns match at any depth, which is what `node_modules` in a gitignore means.
+/**
+ * A glob a person or a model wrote to pick files, as something to test a whole relative path with.
+ *
+ * The same wildcards as a gitignore line, read the same way - a glob without a slash matches at
+ * any depth, one with a slash is anchored at the root, a trailing slash means everything under a
+ * folder - but anchored at both ends, because this is asked "is this file one of them" and not
+ * "is this path, or something above it, ignored". Two things a gitignore line never has are read
+ * here because a search glob has them all the time: `{ts,tsx}` is each of its alternatives in
+ * turn, and `[!x]` is the character class it is in every glob library. The path tested must use
+ * forward slashes, as everything here does.
+ */
+export function globMatcher(glob: string): RegExp {
+	let pattern = glob.trim();
+	const directoryOnly = pattern.endsWith('/');
+	if (directoryOnly) {
+		pattern = pattern.slice(0, -1);
+	}
+	const anchored = pattern.startsWith('/') || pattern.includes('/');
+	if (pattern.startsWith('/')) {
+		pattern = pattern.slice(1);
+	}
 	const head = anchored ? '^' : '(?:^|.*/)';
-	// A directory pattern also covers everything under it.
-	const tail = directoryOnly ? '/' : '(?:/|$)';
-	return new RegExp(`${head}${expression}${tail}`);
+	const tail = directoryOnly ? '/.*$' : '$';
+	const alternatives = expandBraces(pattern).map(expressionOf);
+	const body = alternatives.length === 1 ? alternatives[0] : `(?:${alternatives.join('|')})`;
+	return new RegExp(`${head}${body}${tail}`);
+}
+
+/** `a.{ts,tsx}` → `a.ts`, `a.tsx`; nested groups are expanded from the inside out. */
+function expandBraces(pattern: string): string[] {
+	const group = /\{([^{}]*)\}/.exec(pattern);
+	if (!group) {
+		return [pattern];
+	}
+	const before = pattern.slice(0, group.index);
+	const after = pattern.slice(group.index + group[0].length);
+	const expanded: string[] = [];
+	for (const choice of group[1].split(',')) {
+		expanded.push(...expandBraces(`${before}${choice}${after}`));
+	}
+	return expanded;
 }
 
 export function parseGitignore(text: string): RegExp[] {

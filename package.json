@@ -19,6 +19,7 @@
     "eval-retrieval": "node extensions/nexus-ai/out/eval/retrieval.eval.js",
     "eval-agent-search": "node extensions/nexus-ai/out/eval/agentSearch.eval.js",
     "eval-agent-browser": "node extensions/nexus-ai/out/eval/agentBrowser.eval.js",
+    "eval-ollama-parallel": "node extensions/nexus-ai/out/eval/ollamaParallel.eval.js",
     "eval-blueprint-diff": "node extensions/nexus-blueprint/out/eval/blueprintDiff.eval.js",
     "test-extension": "vscode-test",
     "test-build-scripts": "cd build && npm run test",
