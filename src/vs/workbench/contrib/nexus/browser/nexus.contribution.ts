@@ -8,6 +8,7 @@ import './media/inlineEdit.css';
 import './media/inlinePrompt.css';
 import './media/modelLibrary.css';
 import './media/sessionChanges.css';
+import './media/tasksWindow.css';
 import './media/terminalPrompt.css';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
@@ -29,6 +30,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { INexusLibraryProgress, INexusLibraryState, NexusModelLibrary } from './modelLibrary.js';
 import { INexusMcpWindowState, NexusMcpWindow } from './mcpWindow.js';
 import { INexusSessionState, NexusSessionChanges } from './sessionChanges.js';
+import { INexusTasksState, NexusTasks } from './tasksWindow.js';
 import { registerTerminalContribution } from '../../terminal/browser/terminalExtensions.js';
 import { NexusTerminalPromptController } from './terminalPrompt.js';
 import './nodeCodeCommands.js';
@@ -294,6 +296,26 @@ CommandsRegistry.registerCommand('nexus.sessionChanges.update', (accessor, state
 
 CommandsRegistry.registerCommand('nexus.sessionChanges.close', () => {
 	sessionChanges?.hide();
+});
+
+let tasksWindow: NexusTasks | undefined;
+
+// Answers `true` so the extension can tell a build with this window from one without and fall
+// back to a quick pick there, the way the MCP window's open does.
+CommandsRegistry.registerCommand('nexus.tasks.open', async accessor => {
+	tasksWindow ??= accessor.get(IInstantiationService).createInstance(NexusTasks);
+	await tasksWindow.show();
+	return true;
+});
+
+CommandsRegistry.registerCommand('nexus.tasks.update', (accessor, state: INexusTasksState) => {
+	if (tasksWindow?.isOpen) {
+		tasksWindow.update(state);
+	}
+});
+
+CommandsRegistry.registerCommand('nexus.tasks.close', () => {
+	tasksWindow?.hide();
 });
 
 registerEditorContribution(NodeCodeController.ID, NodeCodeController, EditorContributionInstantiation.AfterFirstRender);
