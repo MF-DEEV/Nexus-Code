@@ -341,8 +341,17 @@ export interface ApplyInput {
 	readonly dirtyInEditor: ReadonlySet<string>;
 	/** Paths that exist in the workspace right now. */
 	readonly existsInMain: ReadonlySet<string>;
-	/** Paths whose text is exactly what the previous Apply of this task left there. */
-	readonly sameAsApplied: ReadonlySet<string>;
+	/**
+	 * Paths whose text in the workspace is exactly the text at the base this patch is against.
+	 *
+	 * Not the same question as "is it dirty". A task starts from the reader's files as they were,
+	 * carried in and committed, so a file the reader had half-typed when they started it is dirty
+	 * against `HEAD` and identical to the task's base - and refusing it would refuse the ordinary
+	 * case, where somebody was in the middle of something when they delegated. After a first Apply
+	 * the base moves to what that Apply wrote, and the same rule keeps its own output from reading
+	 * as the reader's work.
+	 */
+	readonly unchangedSinceBase: ReadonlySet<string>;
 }
 
 export interface ApplyVerdict {
@@ -394,7 +403,7 @@ export function planApply(input: ApplyInput): ApplyPlan {
 			refused.push({ path: file.path, because: APPLY_REASONS.unsaved });
 		} else if (file.kind === 'A' && input.existsInMain.has(file.path)) {
 			refused.push({ path: file.path, because: APPLY_REASONS.alreadyThere });
-		} else if (input.dirtyOnDisk.has(file.path) && !input.sameAsApplied.has(file.path)) {
+		} else if (input.dirtyOnDisk.has(file.path) && !input.unchangedSinceBase.has(file.path)) {
 			refused.push({ path: file.path, because: APPLY_REASONS.uncommitted });
 		} else {
 			apply.push(file.path);

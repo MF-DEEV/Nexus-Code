@@ -289,12 +289,12 @@ suite('Nexus AI - git behind a background task', function () {
 		// What the manager works out before the second Apply: the file is dirty in the main
 		// checkout, and dirty only because the first Apply wrote it.
 		const dirtyOnDisk = new Set((await git.status(root, ['src/a.ts'])).map(one => one.path));
-		const sameAsApplied = new Set<string>();
+		const unchangedSinceBase = new Set<string>();
 		if ((await git.show(wt, appliedHead, 'src/a.ts')).toString('utf8') === await read(root, 'src/a.ts')) {
-			sameAsApplied.add('src/a.ts');
+			unchangedSinceBase.add('src/a.ts');
 		}
 		const plan = planApply({
-			touched: await git.nameStatus(wt, appliedHead), dirtyOnDisk, dirtyInEditor: new Set(), existsInMain: new Set(['src/a.ts']), sameAsApplied,
+			touched: await git.nameStatus(wt, appliedHead), dirtyOnDisk, dirtyInEditor: new Set(), existsInMain: new Set(['src/a.ts']), unchangedSinceBase,
 		});
 		const patch = await git.patchBetween(wt, appliedHead, plan.apply);
 		const checked = await git.checkPatch(root, patch);

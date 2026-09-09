@@ -363,18 +363,21 @@ export class TaskManager implements vscode.Disposable {
 				// Not there, which is what an added file looks like and what a deleted one has become.
 			}
 		}
-		const sameAsApplied = new Set<string>();
-		if (record.applied) {
-			for (const one of dirtyOnDisk) {
-				const asApplied = await this.textAt(record, record.applied.head, one);
-				const now = await this.textOnDisk(record.repoRoot, one);
-				if (asApplied !== undefined && asApplied === now) {
-					sameAsApplied.add(one);
-				}
+		// A file is only in the reader's way where its text differs from the base this patch is
+		// against. Asked of every task and not only of one that has been applied before: the base is
+		// the reader's own files as they were when they delegated, so the file they were halfway
+		// through editing is dirty against `HEAD` and identical to the base - and the first version
+		// of this refused it, which is to say it refused the ordinary case.
+		const unchangedSinceBase = new Set<string>();
+		for (const one of dirtyOnDisk) {
+			const atBase = await this.textAt(record, from, one);
+			const now = await this.textOnDisk(record.repoRoot, one);
+			if (atBase !== undefined && atBase === now) {
+				unchangedSinceBase.add(one);
 			}
 		}
 
-		const plan = planApply({ touched, dirtyOnDisk, dirtyInEditor, existsInMain, sameAsApplied });
+		const plan = planApply({ touched, dirtyOnDisk, dirtyInEditor, existsInMain, unchangedSinceBase });
 		if (plan.apply.length === 0) {
 			return applyReport({
 				title: record.title, applied: 0, added: 0, removed: 0,

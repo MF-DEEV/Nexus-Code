@@ -329,3 +329,19 @@ Czas ścienny poszczególnych żądań w partii trzech: 2,25 s, 4,54 s, 6,85 s �
 ### Pułapka, którą ten pomiar zastawił na siebie
 
 Pierwsze żądanie po starcie płaci za wczytanie modelu (`load_duration` 4,4 s tutaj); bez rozgrzania „jedno” wygląda na wolniejsze niż „dwa”. Skrypt rozgrzewa model przed pomiarem i wypisuje `load_duration`, żeby to było widać. Druga: od strony klienta trzy równoczesne żądania *wyglądają* na równoległe — wszystkie trzy połączenia są otwarte od razu — a serwer i tak liczy je po kolei; dlatego miarą jest czas ścienny partii zestawiony z `eval_duration`, a nie to, ile połączeń stoi otwartych.
+
+### Zweryfikowane E2E w prawdziwym oknie
+
+**Kiedy:** 2026-09-09 · zbudowany edytor (`npm run compile`), fixture: małe repo w `/private/tmp` z jednym commitem, **niezacommitowaną** zmianą w `src/money.js` i nieśledzonym `scratch.txt`, model `qwen2.5-coder:7b`.
+
+Jedno zadanie z palety i dwa z kompozytora, sterowane przez CDP:
+
+1. **Start i izolacja.** `Ctrl/Cmd+Shift+Enter` w trybie Agent: pasek stanu panelu mówi „Started in the background: …”, prompt się czyści, panel **nie** przechodzi w stan pracy. Na dysku powstaje `/private/tmp/nexus-task-fixture.worktrees/nexus-<slug>-<id>` z gałęzią `nexus/<slug>-<id>`, a commit bazowy `nexus: base — your files as they were when the task started` niesie **oba**: zmieniony `src/money.js` i nieśledzony `scratch.txt`.
+2. **Praca i commit.** Trail zadania: `Made a worktree at …` → `Carried 1 changed file and 1 untracked file` → `Read src/money.js` → `Changed src/money.js` → `Ran \`npm test\` — exited 1`. Tura kończy się commitem `nexus: turn 1 — …`; `numstat` względem bazy daje `1 file +2 -2`, i to samo pokazuje wiersz w oknie.
+3. **Dwa zadania na jednym lokalnym modelu.** Stopka okna: **„1 of 3 running · 1 waiting for qwen2.5-coder:7b, which answers one request at a time.”**, a wiersz czekającego: `Waiting for qwen2.5-coder:7b (used by "Add a line to README.md…")`. Kolejne odczyty pokazują, jak oba **zamieniają się** rolami krok po kroku — dokładnie to, co znaczy „po jednym żądaniu na model”.
+4. **Apply.** Raport: „Applied 1 file (+2 -2) … to the workspace, unstaged. One undo in the panel puts it back.” W głównym checkoucie plik jest zmieniony, `git diff --cached` **pusty** (nic nie zastageowane), a niedokończona linia czytelnika i jego `scratch.txt` nietknięte. Wiersz przechodzi w `Applied` i traci przycisk Apply.
+5. **Przeładowanie okna.** Ledger przeżywa: pasek stanu dalej mówi `1 to review`, bez fałszywego „interrupted” dla zadania, które zdążyło się skończyć.
+
+**Błąd, który znalazł dopiero ten przebieg, i został naprawiony:** pierwsza wersja Apply pytała gita, czy plik jest zmieniony **względem `HEAD`**, i odmawiała każdego takiego pliku. Ale baza zadania to *pliki czytelnika takie, jakie były* — więc plik, który ktoś miał w połowie edytowany w chwili zlecania zadania, jest zmieniony względem `HEAD` i **identyczny z bazą**, i odmowa dotyczyła najzwyklejszego przypadku: „byłem w środku czegoś, więc oddelegowałem resztę”. Teraz plik stoi na drodze tylko wtedy, gdy różni się od bazy, względem której idzie łatka (`unchangedSinceBase`) — co przy okazji obsługuje drugi Apply po kontynuacji, bo tam bazą jest commit pierwszego Apply.
+
+**Czego ten harness nie dosięga:** potwierdzenie Discard to **natywny** dialog systemowy (Electron), a nie element DOM — CDP go nie kliknie. Samo usuwanie (link, `worktree remove --force`, `branch -D`, znacznik) jest pokryte testem integracyjnym na prawdziwym repozytorium (`extensions/nexus-ai/src/test/worktreeGit.test.ts`, 19 przypadków), w tym ten, który innym edytorom skasował prawdziwe `node_modules`: usuwane jest **dowiązanie**, nie to, na co wskazuje.

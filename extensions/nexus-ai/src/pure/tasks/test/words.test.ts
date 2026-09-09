@@ -809,8 +809,8 @@ suite('Nexus AI - the labels of setting up and committing', () => {
 			setupDone({ kind: 'setup', command: 'npm ci', exit: 1, seconds: 42 }),
 		], [
 			'Made a worktree at /work/repo.worktrees/nexus-fix-the-tests-a1b2c3',
-			'Carried 3 changed and 2 untracked files',
-			'Carried 1 changed and 0 untracked file',
+			'Carried 3 changed files and 2 untracked files',
+			'Carried 1 changed file',
 			'Nothing to carry: your files matched HEAD',
 			'Copied 2 gitignored files (.env and dist/a.js)',
 			'Copied 5 gitignored files (.env, dist/a.js, dist/b.js and 2 more)',

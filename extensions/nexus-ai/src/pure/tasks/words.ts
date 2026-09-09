@@ -990,10 +990,17 @@ export function setupDone(done: SetupDone): string {
 		case 'worktree':
 			return `Made a worktree at ${done.path}`;
 		case 'carry': {
+			// Each count carries its own noun. Sharing one - "1 changed and 1 untracked files" - reads
+			// as a total that is neither of them, which is what shipped and was caught in a real run.
 			const total = done.tracked + done.untracked;
-			return total === 0
-				? 'Nothing to carry: your files matched HEAD'
-				: `Carried ${done.tracked} changed and ${done.untracked} untracked ${total === 1 ? 'file' : 'files'}`;
+			if (total === 0) {
+				return 'Nothing to carry: your files matched HEAD';
+			}
+			const parts = [
+				done.tracked > 0 ? plural(done.tracked, 'changed file') : '',
+				done.untracked > 0 ? plural(done.untracked, 'untracked file') : '',
+			].filter(Boolean);
+			return `Carried ${parts.join(' and ')}`;
 		}
 		case 'copy': {
 			const named = done.first.slice(0, MOST_NAMED_COPIES);

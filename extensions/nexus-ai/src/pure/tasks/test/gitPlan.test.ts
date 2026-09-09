@@ -185,7 +185,7 @@ suite('Nexus AI - what a task asks git', () => {
 			dirtyOnDisk: new Set(['src/new.ts', 'src/edited.ts', 'src/open.ts']),
 			dirtyInEditor: new Set(['src/open.ts']),
 			existsInMain: new Set(['assets/logo.png', 'src/open.ts', 'src/new.ts', 'src/edited.ts', 'src/clean.ts', 'src/old.ts']),
-			sameAsApplied: new Set(),
+			unchangedSinceBase: new Set(),
 		});
 		assert.deepStrictEqual(plan, {
 			apply: ['src/clean.ts', 'src/fresh.ts', 'src/old.ts'],
@@ -202,13 +202,13 @@ suite('Nexus AI - what a task asks git', () => {
 		assert.deepStrictEqual(Object.values(APPLY_REASONS), [...plan.refused.map(one => one.because), ...plan.skipped.map(one => one.because)]);
 	});
 
-	test('planApply: a file dirty only because the previous Apply of this task wrote it is not dirty', () => {
+	test('planApply: a file whose text is still the base the patch is against is not in the way', () => {
 		assert.deepStrictEqual(planApply({
 			touched: [{ path: 'src/a.ts', kind: 'M' }, { path: 'src/b.ts', kind: 'M' }],
 			dirtyOnDisk: new Set(['src/a.ts', 'src/b.ts']),
 			dirtyInEditor: new Set(),
 			existsInMain: new Set(['src/a.ts', 'src/b.ts']),
-			sameAsApplied: new Set(['src/a.ts']),
+			unchangedSinceBase: new Set(['src/a.ts']),
 		}), {
 			apply: ['src/a.ts'],
 			refused: [{ path: 'src/b.ts', because: 'it has changes in the workspace that are not committed' }],
