@@ -18,7 +18,9 @@
 import * as vscode from 'vscode';
 import { CodebaseSearch, findMentionable, gatherContext, previewContext } from './contextGatherer';
 import { FileIcons } from './fileIcons';
-import { forget, remember, Remembered, titleOf } from './pure/history';
+import { titleOf } from './pure/history';
+import { ConversationStore } from './conversationStore';
+import { newId, Turn } from './turn';
 import { EditService, EditState } from './editService';
 import { CheckpointStore } from './checkpointStore';
 import { ChangesReview } from './changesReview';
@@ -45,14 +47,15 @@ import { addUsage, ModelSpend, NO_USAGE, Purse, report as usageReport, Threshold
 import { PriceOverrides, priceFor } from './pure/prices';
 import { AttachedImage, ChatImage, IMAGE_TYPES, MOST_IMAGES, MOST_IMAGE_BYTES, MOST_IMAGE_EDGE, NOT_AN_IMAGE, cannotSee, describeImages, dataUrl, base64From, extensionOf, imageNote, mediaTypeOf, megabytes, refuseImage, withImageBudget, withoutImages } from './pure/images';
 import { ImageStore } from './imageStore';
-import { historyFrom, rememberable, ToolTurn } from './pure/toolTurns';
+import { historyFrom, ToolTurn } from './pure/toolTurns';
 import { mcpToolProtocol, rescueToolCalls } from './pure/toolProtocol';
 import { Decision, DISABLED_TOOLS, nextCallId, Offer, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
 import { AgentSession, AgentStep } from './agent/agentSession';
 import { Approval, ToolRunner } from './agent/toolRunner';
 import { ToolOutcome } from './pure/agentLoop';
 import { CommandRunner, shellName } from './agent/commandRunner';
-import { DEFAULT_ALLOWED, prefixOf } from './pure/commandSafety';
+import { DEFAULT_ALLOWED } from './pure/commandSafety';
+import { allowCommandPrefix, readAgentSettings } from './agentSettings';
 import { whyNoTools } from './pure/toolPolicy';
 import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure/tools';
 import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
@@ -68,12 +71,6 @@ import { browserChipOf } from './pure/browserChip';
 /** Where the reader's last choice of model is kept, so the panel opens on it next time. */
 const CHOSEN_MODEL = 'nexusAi.model';
 
-/**
- * Past conversations, in the workspace they were about. A question about this code belongs to this
- * project, and following someone into a different one would be the wrong kind of memory.
- */
-const CONVERSATIONS = 'nexusAi.conversations';
-
 /** What the panel may do with an answer here. Per workspace: it is a decision about this project. */
 const MODE = 'nexusAi.mode';
 
@@ -83,9 +80,6 @@ const MODE = 'nexusAi.mode';
  * rather than filling the panel until somebody notices and presses Stop.
  */
 const MOST_REPLY_TOKENS = 4096;
-
-/** How many are kept. Beyond this the oldest goes, which is what nobody was going back to. */
-const REMEMBERED = 30;
 
 /**
  * How many installed models are asked whether they can read a picture, to word one refusal.
@@ -109,87 +103,6 @@ const STREAM_INTERVAL_MS = 60;
  * written against - a log says what broke and the file says what to change.
  */
 const TERMINAL_SHARE = 0.35;
-
-/** One side of one exchange, in the shape the panel draws. */
-interface Turn {
-	readonly role: 'user' | 'assistant';
-	text: string;
-	/** For a question: what the editor handed over with it, as the reader reads it. */
-	attached?: readonly string[];
-	/**
-	 * The same thing as the gatherer names it. Asking again has to send the ids: the labels are
-	 * what a person reads (`checkout()`, `src/checkout.ts`) and match nothing, so a retry that
-	 * replayed them would quietly ask the question again with no context at all.
-	 */
-	asked?: readonly string[];
-	named?: readonly string[];
-	/**
-	 * Whether the reader put `@codebase` in the message. Kept on the turn because a retry replays
-	 * the turn, and a retry that forgot this would silently ask the question again without the one
-	 * source the reader went out of their way to add.
-	 */
-	codebase?: boolean;
-	/**
-	 * Whether the reader put `@terminal` in the message, or asked one of the two questions about a
-	 * command that failed. Kept on the turn for the same reason `codebase` is: a retry replays the
-	 * turn, and the transcript is re-read from the terminal as it is *now* rather than stored, so
-	 * asking again about a run that has since been re-run asks about the new one.
-	 */
-	terminal?: boolean;
-	/**
-	 * What did not fit in the budget. A file left out of an edit request is the whole difference
-	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
-	 */
-	left?: readonly string[];
-	/** Set when the reader stopped this answer, so it still says so after the panel is rebuilt. */
-	stopped?: boolean;
-	/**
-	 * What the model thought on the way to this turn's tool calls, where a backend reported it apart
-	 * from the answer. Kept only on a turn that made calls, and only because DeepSeek V3.2 rejects
-	 * replaying those calls without it - so a conversation that used a tool could otherwise not be
-	 * retried or reopened at all. It is never drawn from here; the trail has its own steps.
-	 */
-	reasoning?: string;
-	/**
-	 * For an answer that proposed changes: what became of each, by the index of its block. Kept on
-	 * the turn so a panel rebuilt after the sidebar hid it does not offer to apply something that
-	 * was applied ten minutes ago.
-	 */
-	edits?: Record<number, { state: EditState | 'proposed'; because: string; loose?: boolean; graphable?: boolean }>;
-	steps?: readonly Step[];
-	/**
-	 * For an answer that used tools: what was called, in the order it happened. Kept on the turn
-	 * for the same reason `edits` is - the view is destroyed the moment the sidebar hides it, and a
-	 * card rebuilt without its decision would offer to run something that already ran.
-	 */
-	calls?: ToolTurn[];
-	/** For an answer: which model gave it, and what it cost. */
-	model?: string;
-	stats?: CompletionStats;
-	error?: string;
-	/**
-	 * What a checkpoint is filed under. An index is not an identity here: a retry slices the array,
-	 * a remembered conversation is cut to its last forty turns, and a reload rebuilds it from disk -
-	 * so a checkpoint named by position would, after any of those, name a different question.
-	 */
-	id?: string;
-	/** For an answer: the id of the question it answers, so both halves name the same checkpoint. */
-	of?: string;
-	/** Set once the files this answer changed have been put back. The transcript is kept either way. */
-	reverted?: boolean;
-	/** What this answer did to the workspace, in the words the row draws. */
-	changes?: TurnChanges;
-	/** For a question: whether there is a way back to before it was asked. */
-	checkpoint?: { restorable: boolean; because?: string };
-	/**
-	 * For a question: the pictures it carried, as references.
-	 *
-	 * References rather than bytes, because a turn is written into `workspaceState` and read back
-	 * whole on every message after it - a megabyte of base64 in here is a megabyte re-serialised
-	 * thirty conversations over. The bytes live under their own hash in `imageStore.ts`.
-	 */
-	images?: readonly AttachedImage[];
-}
 
 /**
  * What a question looks like in the transcript afterwards.
@@ -216,9 +129,6 @@ function editsIn(text: string): { readonly at: number; readonly edit: EditBlock 
 	});
 	return found;
 }
-
-/** One conversation, as it is kept between sessions. */
-type Conversation = Remembered<Turn>;
 
 /** What a turn may hand the model, and whether the backend has a field for it. */
 interface Offered {
@@ -351,6 +261,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	/** Which conversation is on screen. A fresh one is only written down once it has been used. */
 	private conversation = newId();
 	/**
+	 * The list of past conversations, and the only thing that writes it. Public because a task
+	 * running in the background keeps its conversation in the same list, through this same store.
+	 */
+	readonly conversationStore: ConversationStore;
+	/**
 	 * What the panel is allowed to do with an answer. Per workspace, not per machine: whether a
 	 * model may write to these files is a decision about this project.
 	 */
@@ -469,6 +384,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		 */
 		private readonly browserServer?: BrowserServer,
 	) {
+		this.conversationStore = new ConversationStore(context.workspaceState);
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
 		this.mode = modeOf(context.workspaceState.get<string>(MODE)).id;
 		this.pictureStore = new ImageStore(context);
@@ -513,22 +429,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			this.commands,
 			// Read at the moment a tool runs rather than held: letting a command through by
 			// remembering its prefix has to take effect on the next command, not the next window.
-			() => {
-				const settings = vscode.workspace.getConfiguration('nexusAi');
-				return {
-					allowedCommands: settings.get<string[]>('agent.allowedCommands', [...DEFAULT_ALLOWED]),
-					commandTimeoutMs: settings.get<number>('agent.commandTimeoutMs', 180000),
-					searchLimit: settings.get<number>('agent.searchLimit', 4000),
-					// The same setting the composer's `@codebase` spends, because it is the same
-					// search answering the same kind of question. A second knob would be a second
-					// thing to get wrong, and no reason has turned up to set them apart.
-					codebaseHits: settings.get<number>('index.hits', 8),
-					problems: settings.get<boolean>('agent.problems', true),
-					problemsWaitMs: settings.get<number>('agent.problemsWaitMs', 1500),
-				};
-			},
+			readAgentSettings,
 			(command, because) => this.askAbout(command, because),
-			command => this.allowFrom(command),
+			allowCommandPrefix,
 			// The answer being written now. An agent works for minutes and writes many times; every
 			// one of those writes belongs to the question that started it, which is what makes the
 			// whole run reviewable and undoable as one thing.
@@ -661,45 +564,32 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	// --- what was said before ---------------------------------------------------------------------
 
-	private conversations(): Conversation[] {
-		return this.context.workspaceState.get<Conversation[]>(CONVERSATIONS, []);
-	}
-
 	/**
 	 * Writes the conversation on screen into the list, under a title taken from its first question.
-	 * An empty one is not written down: a panel opened and closed is not a conversation.
-	 */
-	/**
-	 * One call, as it is written down.
-	 *
-	 * Two things must not survive the turn they belong to. A tool that answered with eight megabytes
-	 * of text put all eight in `output` - `shown` is the budgeted half - and `workspaceState` then
-	 * carried it, re-serialised on every turn after it, for thirty conversations. What is kept is
-	 * what the card needs to be drawn again, and the card says how much there was.
-	 *
-	 * And a call still waiting on the reader is waiting on a resolver that dies with the process:
-	 * restored, it draws three live buttons whose click reaches nothing. `stale` is a state this
-	 * already has, and it is what that is.
+	 * An empty one is not written down: a panel opened and closed is not a conversation. What is
+	 * kept of the turns, and how many, is the store's decision rather than this method's.
 	 */
 	private remember(): void {
 		const first = this.turns.find(turn => turn.role === 'user');
 		if (!first) {
 			return;
 		}
-		const kept = remember(this.conversations(), {
+		// Over whatever the entry already carries, so a conversation that belongs to a background
+		// task still does after the panel has written it back.
+		void this.conversationStore.put({
+			...this.conversationStore.find(this.conversation),
 			id: this.conversation,
 			title: titleOf(first.text),
 			updatedAt: Date.now(),
-			turns: this.turns.slice(-40).map(turn => turn.calls?.length ? { ...turn, calls: turn.calls.map(rememberable) } : turn),
-		}, REMEMBERED);
-		void this.context.workspaceState.update(CONVERSATIONS, kept);
+			turns: this.turns,
+		});
 	}
 
 	private sendHistory(): void {
 		this.post({
 			type: 'history',
 			current: this.conversation,
-			items: this.conversations().map(one => ({
+			items: this.conversationStore.list().map(one => ({
 				id: one.id,
 				title: one.title,
 				updatedAt: one.updatedAt,
@@ -715,7 +605,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * no longer true.
 	 */
 	private async open(id: string): Promise<void> {
-		const found = this.conversations().find(one => one.id === id);
+		const found = this.conversationStore.find(id);
 		if (!found) {
 			return;
 		}
@@ -762,7 +652,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	private forget(id: string): void {
-		void this.context.workspaceState.update(CONVERSATIONS, forget(this.conversations(), id));
+		void this.conversationStore.forget(id);
 		// The copies go with it. A conversation nobody can read is not one anybody can go back in.
 		this.checkpoints.drop(id);
 		if (id === this.conversation) {
@@ -1900,7 +1790,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * ceiling, and the setting is there for machines where memory is the binding constraint.
 	 */
 	private windowFor(model: string): number {
-		const wanted = vscode.workspace.getConfiguration('nexusAi').get<number>('contextWindow', 16384);
+		const wanted = readAgentSettings().contextWindow;
 		const capable = this.installed.find(one => one.name === model)?.contextTokens;
 		return capable ? Math.min(capable, wanted) : wanted;
 	}
@@ -2031,26 +1921,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return 'always';
 		}
 		return answer === run ? 'run' : 'skip';
-	}
-
-	/**
-	 * Remembers a command's prefix so the same kind of command runs by itself next time. Written to
-	 * the workspace, not the machine: `npm test` being safe here says nothing about anywhere else.
-	 */
-	private async allowFrom(command: string): Promise<void> {
-		const prefix = prefixOf(command);
-		if (!prefix) {
-			return;
-		}
-		const settings = vscode.workspace.getConfiguration('nexusAi');
-		const allowed = settings.get<string[]>('agent.allowedCommands', [...DEFAULT_ALLOWED]);
-		if (allowed.includes(prefix)) {
-			return;
-		}
-		const target = vscode.workspace.workspaceFolders?.length
-			? vscode.ConfigurationTarget.Workspace
-			: vscode.ConfigurationTarget.Global;
-		await settings.update('agent.allowedCommands', [...allowed, prefix], target);
 	}
 
 	/** The active model, shown next to the view's title where VS Code puts a view's description. */
@@ -2295,7 +2165,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				}
 			}
 		};
-		for (const conversation of this.conversations()) {
+		for (const conversation of this.conversationStore.list()) {
 			conversation.turns.forEach(hold);
 		}
 		this.turns.forEach(hold);
@@ -2833,7 +2703,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// because what is visible is the prose with the tool calls taken out - and a call is
 				// only recognised once it is whole, so the tail of the text can shorten as well as grow.
 				const outcome = await this.agent.run(model, messages, {
-					maxSteps: vscode.workspace.getConfiguration('nexusAi').get<number>('agent.maxSteps', 25),
+					maxSteps: readAgentSettings().maxSteps,
 					contextWindow: this.windowFor(model),
 					replyTokens: MOST_REPLY_TOKENS,
 					tools: agentTools,
@@ -3591,11 +3461,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			.replace(/\{\{nonce\}\}/g, nonce)
 			.replace(/\{\{csp\}\}/g, csp);
 	}
-}
-
-/** Enough to tell one conversation from another within a workspace. */
-function newId(): string {
-	return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
 /** A per-panel nonce. Not a secret: it only has to differ from anything else the page might load. */

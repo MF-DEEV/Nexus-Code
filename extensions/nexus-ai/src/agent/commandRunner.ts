@@ -70,7 +70,12 @@ export class CommandRunner {
 	 */
 	private readonly started: StartedProcess[] = [];
 
-	constructor(private readonly cwd: () => string | undefined) { }
+	/**
+	 * `name` is what the terminal everything is mirrored into is called. The panel's agent keeps
+	 * the default; a task running in the background names its own after the task, so the reader
+	 * looking at four terminal tabs can tell which run each one belongs to.
+	 */
+	constructor(private readonly cwd: () => string | undefined, private readonly name = 'Nexus Agent') { }
 
 	dispose(): void {
 		for (const one of this.started) {
@@ -219,7 +224,7 @@ export class CommandRunner {
 		if (!this.terminal || this.terminal.exitStatus) {
 			this.waiting = [];
 			this.terminal = vscode.window.createTerminal({
-				name: 'Nexus Agent',
+				name: this.name,
 				iconPath: new vscode.ThemeIcon('sparkle'),
 				pty: {
 					onDidWrite: this.writer.event,

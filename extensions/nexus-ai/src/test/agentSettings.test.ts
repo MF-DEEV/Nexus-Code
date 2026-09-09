@@ -21,6 +21,32 @@ function manifest(): { contributes: { configuration: { properties: Record<string
 	return JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
 }
 
+/**
+ * Where the agent's settings are read. Two files, not one: the reads themselves live in
+ * `agentSettings.ts`, which is shared by the panel and by a task running in the background, and
+ * the panel still reads a couple of them in place. A scan of either alone would miss the other.
+ */
+const READERS = ['agentSettings.ts', 'chatViewProvider.ts'];
+
+function source(file: string): string {
+	return fs.readFileSync(path.join(__dirname, '..', '..', 'src', file), 'utf8');
+}
+
+/** Everything a fallback written beside a read could be, as the manifest would spell it. */
+function valueOf(literal: string): unknown {
+	const trimmed = literal.trim();
+	if (trimmed === 'true' || trimmed === 'false') {
+		return trimmed === 'true';
+	}
+	if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+		return Number(trimmed);
+	}
+	if (/^'[^']*'$/.test(trimmed)) {
+		return trimmed.slice(1, -1);
+	}
+	return undefined;
+}
+
 suite('Nexus AI - the agent settings say what the code does', () => {
 
 	test('the allow list in package.json is the allow list in the code', () => {
@@ -42,8 +68,8 @@ suite('Nexus AI - the agent settings say what the code does', () => {
 	 * find it, so the feature behind it is off and nothing says why.
 	 */
 	function settingsRead(): string[] {
-		const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'chatViewProvider.ts'), 'utf8');
-		return [...new Set([...source.matchAll(/\bget<[^>]*>\('(agent\.[A-Za-z.]+)'/g)].map(one => `nexusAi.${one[1]}`))].sort();
+		const found = READERS.flatMap(file => [...source(file).matchAll(/\bget<[^>]*>\('(agent\.[A-Za-z.]+)'/g)].map(one => `nexusAi.${one[1]}`));
+		return [...new Set(found)].sort();
 	}
 
 	test('every agent setting the code reads is one a reader can find in Settings', () => {
@@ -62,10 +88,44 @@ suite('Nexus AI - the agent settings say what the code does', () => {
 	test('the kind the code reads a setting as is the kind the manifest declares', () => {
 		const kinds: Record<string, string> = { boolean: 'boolean', number: 'number', string: 'string', 'string[]': 'array' };
 		const properties = manifest().contributes.configuration.properties;
-		const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'chatViewProvider.ts'), 'utf8');
-		const disagreeing = [...source.matchAll(/\bget<([^>]*)>\('(agent\.[A-Za-z.]+)'/g)]
-			.map(one => ({ setting: `nexusAi.${one[2]}`, reads: kinds[one[1]] ?? one[1] }))
-			.filter(one => properties[one.setting]?.type !== one.reads);
+		const disagreeing = READERS.flatMap(file => [...source(file).matchAll(/\bget<([^>]*)>\('(agent\.[A-Za-z.]+)'/g)]
+			.map(one => ({ file, setting: `nexusAi.${one[2]}`, reads: kinds[one[1]] ?? one[1] }))
+			.filter(one => properties[one.setting]?.type !== one.reads));
 		assert.deepStrictEqual(disagreeing, []);
+	});
+
+	/**
+	 * The shared reader is the one place the fallbacks are written in the closure form
+	 * (`settings.get(…)`), which `settings.test.ts` does not scan - its regex reads the direct
+	 * `getConfiguration('nexusAi').get(…)` chain. So the same check is made here, for every key the
+	 * reader spends and not only the `agent.*` ones: a fallback that disagrees with the manifest
+	 * is dead code that lies to the next person who reads it.
+	 */
+	test('every fallback the shared reader writes is the default the manifest declares', () => {
+		const properties = manifest().contributes.configuration.properties;
+		const reads = [...source('agentSettings.ts').matchAll(/\bget<[^>]*>\('([\w.]+)',\s*([^)]+?)\)/g)]
+			.map(one => ({ key: `nexusAi.${one[1]}`, written: valueOf(one[2]) }));
+		assert.deepStrictEqual({
+			atLeastTheEight: reads.length >= 8,
+			undeclared: reads.filter(one => !properties[one.key]).map(one => one.key),
+			disagreeing: reads
+				.filter(one => one.written !== undefined && one.written !== properties[one.key]?.default)
+				.map(one => ({ key: one.key, written: one.written, declared: properties[one.key]?.default })),
+		}, { atLeastTheEight: true, undeclared: [], disagreeing: [] });
+	});
+
+	/**
+	 * The panel spends the shared reader rather than a copy of it. A second closure in the panel
+	 * would pass every test above on its own and still be the drift they exist to catch, because
+	 * the two would be compared to the manifest and never to each other.
+	 */
+	test('the panel reads the agent settings through the shared reader and writes prefixes through it', () => {
+		const panel = source('chatViewProvider.ts');
+		assert.deepStrictEqual({
+			readsThroughIt: /\breadAgentSettings\b/.test(panel),
+			allowsThroughIt: /\ballowCommandPrefix\b/.test(panel),
+			noSecondClosure: !/commandTimeoutMs:\s*settings\.get</.test(panel),
+			noSecondWriter: !panel.includes(`update('agent.allowedCommands'`),
+		}, { readsThroughIt: true, allowsThroughIt: true, noSecondClosure: true, noSecondWriter: true });
 	});
 });

@@ -58,6 +58,38 @@ suite('Nexus AI - keeping what was said before', () => {
 		assert.deepStrictEqual(kept.map(one => one.id), ['d', 'c', 'b']);
 	});
 
+	// A task running in the background keeps its transcript in this list, and a cap that could
+	// drop it would leave the task with nothing to continue from. So a pinned one is never the one
+	// that goes: the cap falls on the oldest of the rest, and where everything past the cap is
+	// pinned the list runs longer than the cap rather than losing one.
+	test('a pinned conversation survives the cap, and the oldest unpinned one goes in its place', () => {
+		const write = (ids: readonly string[], limit: number, pinned: ReadonlySet<string>) => {
+			let kept: Remembered<string>[] = [];
+			for (const id of ids) {
+				kept = remember(kept, entry(id, 1), limit, pinned);
+			}
+			return kept.map(one => one.id);
+		};
+
+		assert.deepStrictEqual({
+			pinnedStays: write(['pinned', 'b', 'c', 'd'], 3, new Set(['pinned'])),
+			unpinnedGoes: write(['pinned', 'b', 'c', 'd'], 3, new Set()),
+			pinnedInTheMiddle: write(['a', 'b', 'pinned', 'c', 'd'], 3, new Set(['pinned'])),
+			allPastTheCapPinned: write(['p1', 'p2', 'p3', 'new'], 2, new Set(['p1', 'p2', 'p3'])),
+			// The one being written is never dropped, even where every other entry is pinned and
+			// the cap is one - the newest is what the reader is looking at.
+			newestNeverGoes: write(['p1', 'p2', 'new'], 1, new Set(['p1', 'p2'])),
+			nothingPinnedIsAsBefore: write(['a', 'b', 'c', 'd'], 3, new Set()),
+		}, {
+			pinnedStays: ['d', 'c', 'pinned'],
+			unpinnedGoes: ['d', 'c', 'b'],
+			pinnedInTheMiddle: ['d', 'c', 'pinned'],
+			allPastTheCapPinned: ['new', 'p3', 'p2', 'p1'],
+			newestNeverGoes: ['new', 'p2', 'p1'],
+			nothingPinnedIsAsBefore: ['d', 'c', 'b'],
+		});
+	});
+
 	test('forgetting one leaves the rest, and forgetting nothing leaves everything', () => {
 		const kept = [entry('a', 1), entry('b', 2)];
 

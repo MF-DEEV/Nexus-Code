@@ -1,0 +1,129 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// One side of one exchange, and the conversation it belongs to.
+//
+// This is the shape the panel draws and the shape a conversation is kept in between sessions, and
+// it lives in a file of its own because the panel is no longer the only thing that writes one: a
+// task running in the background keeps a conversation of its own, in the same list, and rebuilds
+// it after a reload from what is written here. A shape with two writers and one reader cannot be
+// private to either writer.
+//
+// Nothing in here reads the editor, so the file can be loaded where `vscode` cannot be.
+
+import type { EditState } from './editService';
+import { TurnChanges } from './pure/changes';
+import { Remembered } from './pure/history';
+import { AttachedImage } from './pure/images';
+import { Step } from './pure/reasoning';
+import { ToolTurn } from './pure/toolTurns';
+import { CompletionStats } from './providers/modelProvider';
+
+/** One side of one exchange, in the shape the panel draws. */
+export interface Turn {
+	readonly role: 'user' | 'assistant';
+	text: string;
+	/** For a question: what the editor handed over with it, as the reader reads it. */
+	attached?: readonly string[];
+	/**
+	 * The same thing as the gatherer names it. Asking again has to send the ids: the labels are
+	 * what a person reads (`checkout()`, `src/checkout.ts`) and match nothing, so a retry that
+	 * replayed them would quietly ask the question again with no context at all.
+	 */
+	asked?: readonly string[];
+	named?: readonly string[];
+	/**
+	 * Whether the reader put `@codebase` in the message. Kept on the turn because a retry replays
+	 * the turn, and a retry that forgot this would silently ask the question again without the one
+	 * source the reader went out of their way to add.
+	 */
+	codebase?: boolean;
+	/**
+	 * Whether the reader put `@terminal` in the message, or asked one of the two questions about a
+	 * command that failed. Kept on the turn for the same reason `codebase` is: a retry replays the
+	 * turn, and the transcript is re-read from the terminal as it is *now* rather than stored, so
+	 * asking again about a run that has since been re-run asks about the new one.
+	 */
+	terminal?: boolean;
+	/**
+	 * What did not fit in the budget. A file left out of an edit request is the whole difference
+	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
+	 */
+	left?: readonly string[];
+	/** Set when the reader stopped this answer, so it still says so after the panel is rebuilt. */
+	stopped?: boolean;
+	/**
+	 * What the model thought on the way to this turn's tool calls, where a backend reported it apart
+	 * from the answer. Kept only on a turn that made calls, and only because DeepSeek V3.2 rejects
+	 * replaying those calls without it - so a conversation that used a tool could otherwise not be
+	 * retried or reopened at all. It is never drawn from here; the trail has its own steps.
+	 */
+	reasoning?: string;
+	/**
+	 * For an answer that proposed changes: what became of each, by the index of its block. Kept on
+	 * the turn so a panel rebuilt after the sidebar hid it does not offer to apply something that
+	 * was applied ten minutes ago.
+	 */
+	edits?: Record<number, { state: EditState | 'proposed'; because: string; loose?: boolean; graphable?: boolean }>;
+	steps?: readonly Step[];
+	/**
+	 * For an answer that used tools: what was called, in the order it happened. Kept on the turn
+	 * for the same reason `edits` is - the view is destroyed the moment the sidebar hides it, and a
+	 * card rebuilt without its decision would offer to run something that already ran.
+	 */
+	calls?: ToolTurn[];
+	/** For an answer: which model gave it, and what it cost. */
+	model?: string;
+	stats?: CompletionStats;
+	error?: string;
+	/**
+	 * What a checkpoint is filed under. An index is not an identity here: a retry slices the array,
+	 * a remembered conversation is cut to its last forty turns, and a reload rebuilds it from disk -
+	 * so a checkpoint named by position would, after any of those, name a different question.
+	 */
+	id?: string;
+	/** For an answer: the id of the question it answers, so both halves name the same checkpoint. */
+	of?: string;
+	/** Set once the files this answer changed have been put back. The transcript is kept either way. */
+	reverted?: boolean;
+	/** What this answer did to the workspace, in the words the row draws. */
+	changes?: TurnChanges;
+	/** For a question: whether there is a way back to before it was asked. */
+	checkpoint?: { restorable: boolean; because?: string };
+	/**
+	 * For a question: the pictures it carried, as references.
+	 *
+	 * References rather than bytes, because a turn is written into `workspaceState` and read back
+	 * whole on every message after it - a megabyte of base64 in here is a megabyte re-serialised
+	 * thirty conversations over. The bytes live under their own hash in `imageStore.ts`.
+	 */
+	images?: readonly AttachedImage[];
+	/**
+	 * For an answer: the files it changed, so a follow-up after a reload can be told what there is
+	 * to undo.
+	 *
+	 * The panel tells the model this in the history it keeps in memory (`Files I changed while
+	 * answering: …`) and nowhere else, which is fine for a conversation that lives and dies with the
+	 * window. A task in the background outlives the window, and rebuilds the history it continues
+	 * from out of its turns - so what was changed has to be on the turn, or the model picks up a
+	 * task not knowing it has already written to three files.
+	 */
+	wrote?: readonly string[];
+}
+
+/**
+ * One conversation, as it is kept between sessions.
+ *
+ * `task` is the id of the background task this conversation belongs to, where it belongs to one.
+ * It is what tells the panel that a question typed here continues a task rather than starting an
+ * answer of its own, and what keeps the conversation from being dropped off the end of the list
+ * while the task is still running.
+ */
+export type Conversation = Remembered<Turn> & { readonly task?: string };
+
+/** Enough to tell one conversation from another within a workspace. */
+export function newId(): string {
+	return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
