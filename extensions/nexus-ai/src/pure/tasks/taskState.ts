@@ -217,7 +217,10 @@ export function transition(record: TaskRecord, event: TaskEventKind, now?: numbe
 		case 'answered':
 			return without(stamped, ['question']);
 		case 'run':
-			return without(stamped, ['waitingOn']);
+			// Out of the queue is a start too: a continued task has its worktree already and goes
+			// straight to running, and a row sorted and timed by `startedAt` would otherwise show the
+			// first run's clock on the second. From `waiting` or `settingUp` the run is the same run.
+			return without(record.status === 'queued' && now !== undefined ? { ...stamped, startedAt: now } : stamped, ['waitingOn']);
 		case 'finish':
 		case 'fail':
 		case 'stop':
@@ -271,15 +274,19 @@ export function verbsFor(status: TaskStatus): readonly TaskVerb[] {
  * behind - so it is interrupted, which is the state that offers a way on. Then the disk is asked:
  * a task whose folder is gone is lost, whatever it was. In that order, because a task that was
  * running when its folder went is lost and not interrupted, and only the disk can say so.
+ *
+ * `now` is when the editor came back, which is the nearest thing to when the task ended that
+ * anybody can know: the moment it was cut off was never written down, and a row that says a task
+ * ended at its last label change is a row that says it ended before its last step.
  */
-export function reconcile(records: readonly TaskRecord[], exists: (path: string) => boolean): TaskRecord[] {
+export function reconcile(records: readonly TaskRecord[], exists: (path: string) => boolean, now: number): TaskRecord[] {
 	return records.map(record => {
 		let next = record;
 		if (isLive(next.status)) {
-			next = transition(next, 'interrupt');
+			next = transition(next, 'interrupt', now);
 		}
 		if (hasWorktree(next.status) && !exists(next.worktreePath)) {
-			next = transition(next, 'lose');
+			next = transition(next, 'lose', now);
 		}
 		return next;
 	});

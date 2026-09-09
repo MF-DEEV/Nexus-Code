@@ -102,6 +102,21 @@ suite('Nexus AI - where a background task is', () => {
 		]);
 	});
 
+	test('leaving the queue starts the clock, and a run that resumes after a wait keeps it', () => {
+		const waited = record('waiting', { startedAt: 3, waitingOn: { model: 'qwen2.5-coder:7b', heldBy: 'the panel' } });
+		assert.deepStrictEqual([
+			// A continued task: its worktree is there already, so it goes from the queue to running
+			// without setting up, and this is the only move that can stamp its second start.
+			transition(record('queued', { startedAt: 3 }), 'run', 41),
+			transition(waited, 'run', 41),
+			transition(record('settingUp', { startedAt: 3 }), 'run', 41),
+		], [
+			record('running', { updatedAt: 41, startedAt: 41 }),
+			record('running', { updatedAt: 41, startedAt: 3 }),
+			record('running', { updatedAt: 41, startedAt: 3 }),
+		]);
+	});
+
 	test('without a clock the timestamps are left alone', () => {
 		assert.deepStrictEqual([
 			transition(record('queued', { startedAt: 3 }), 'setup'),
@@ -160,7 +175,7 @@ suite('Nexus AI - where a background task is', () => {
 			record(status, { id: `${status}-here` }),
 			record(status, { id: `${status}-gone`, worktreePath: '/gone' }),
 		]);
-		const after = reconcile(ledger, path => !gone.has(path));
+		const after = reconcile(ledger, path => !gone.has(path), 99);
 		assert.deepStrictEqual(Object.fromEntries(after.map(one => [one.id, one.status])), {
 			'queued-here': 'interrupted', 'queued-gone': 'lost',
 			'waiting-here': 'interrupted', 'waiting-gone': 'lost',
@@ -177,11 +192,17 @@ suite('Nexus AI - where a background task is', () => {
 		});
 	});
 
-	test('a record the restart leaves alone is the same record, and one it changes keeps the rest', () => {
+	test('a record the restart leaves alone is the same record, and one it changes keeps the rest and is given the end it never wrote down', () => {
 		const done = record('done', { endedAt: 12 });
 		const asked = record('needsYou', { startedAt: 11, question: { kind: 'change', what: 'src/a.ts', because: '', offerAlways: false, askedAt: 12 } });
-		const [same, changed] = reconcile([done, asked], () => true);
-		assert.deepStrictEqual([same === done, changed], [true, record('interrupted', { startedAt: 11 })]);
+		const running = record('running', { startedAt: 11, worktreePath: '/gone' });
+		const [same, changed, lost] = reconcile([done, asked, running], path => path !== '/gone', 99);
+		assert.deepStrictEqual([same === done, changed, lost], [
+			true,
+			record('interrupted', { startedAt: 11, updatedAt: 99, endedAt: 99 }),
+			// Interrupted and then lost in the same pass: the end it was given is kept.
+			record('lost', { startedAt: 11, updatedAt: 99, endedAt: 99, worktreePath: '/gone' }),
+		]);
 	});
 
 	test('the worktree limit counts folders, not records', () => {

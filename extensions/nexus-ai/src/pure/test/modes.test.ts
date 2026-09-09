@@ -83,6 +83,31 @@ suite('Nexus AI - what the panel is allowed to do', () => {
 		assert.ok(!promptFor('agent', { shell: 'sh', root: 'cartlab' }, 'tools').includes('really in this project'));
 	});
 
+	// A task in a worktree is told so once, in the sentence after the one that names the folder,
+	// and before the listing: what the folder is has to be read before what is in it, or the
+	// model reads a fresh checkout's files as the reader's own. Nowhere else, because the other
+	// modes have no folder to be standing in.
+	test('a background task is told about its checkout after the place and before the listing, in agent mode alone', () => {
+		const where = { shell: 'sh', root: 'nexus-fix-the-tests-a1b2c3', listing: 'src/cart.js', rules: 'THE-PROJECT-RULES', checkout: 'THE-CHECKOUT' };
+		const agent = promptFor('agent', where, 'THE-PROTOCOL');
+		const at = (text: string) => agent.indexOf(text);
+		assert.deepStrictEqual({
+			toldIn: MODES.map(mode => promptFor(mode.id, where, 'THE-PROTOCOL').includes('THE-CHECKOUT')),
+			afterThePlace: at('You are working in nexus-fix-the-tests-a1b2c3') < at('THE-CHECKOUT'),
+			beforeTheListing: at('THE-CHECKOUT') < at('src/cart.js'),
+			onItsOwnLine: agent.includes('\n\nTHE-CHECKOUT\n\n'),
+			absentWhenNotGiven: promptFor('agent', { shell: 'sh', root: 'proj', listing: 'src/cart.js' }, 'THE-PROTOCOL').includes('CHECKOUT'),
+			emptyIsAbsent: promptFor('agent', { shell: 'sh', root: 'proj', checkout: '' }, 'x') === promptFor('agent', { shell: 'sh', root: 'proj' }, 'x'),
+		}, {
+			toldIn: [false, false, false, false, true],
+			afterThePlace: true,
+			beforeTheListing: true,
+			onItsOwnLine: true,
+			absentWhenNotGiven: false,
+			emptyIsAbsent: true,
+		});
+	});
+
 	test('a mode that applies by itself says so, and one that does not says that instead', () => {
 		assert.deepStrictEqual([
 			promptFor('auto').includes('applied to the files as soon as you finish'),

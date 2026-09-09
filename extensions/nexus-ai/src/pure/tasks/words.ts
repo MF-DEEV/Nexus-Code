@@ -5,7 +5,7 @@
 
 import { countLabel, filesLabel } from '../changes';
 import { isAgentItself, splitModel } from '../cloud';
-import { isLive, TASK_STATUSES, TaskCounts, TaskQuestion, TaskRecord, TaskStatus, verbsFor } from './taskState';
+import { isLive, TASK_STATUSES, TaskCounts, TaskQuestion, TaskRecord, TaskStatus, TaskVerb, verbsFor } from './taskState';
 
 // Every word a person reads or hears about a background task.
 //
@@ -1012,4 +1012,91 @@ export function committedLabel(n: number, branch: string, counts: TaskCounts): s
 /** The multi-diff tab's title, with the base named: the reader's files as they were, not `origin/main`. */
 export function reviewTitle(title: string): string {
 	return `Nexus AI · what "${title}" changed, against your files as they were when it started`;
+}
+
+/** Review pressed on a task that has changed no file yet. */
+export function nothingToReviewSentence(): string {
+	return 'There is nothing to review yet.';
+}
+
+/** Apply pressed again with nothing new since the last one: the branch has not moved. */
+export function alreadyAppliedSentence(title: string): string {
+	return `Nothing new to apply: everything "${title}" changed is already in the workspace.`;
+}
+
+/**
+ * The trail row beside a task's first commit. Every git call a task makes runs with the
+ * repository's hooks pointed at an empty folder - a `post-checkout` fires inside `worktree add`
+ * and a `pre-commit` written for the main checkout finds no `node_modules` - and a commit the
+ * hooks never saw is a thing to say once, where the reader can see it.
+ */
+export function hooksSkippedLabel(): string {
+	return 'Committed without running the repository\'s hooks';
+}
+
+/** The row where a turn's commit did not go through; git's own words go behind it. */
+export function commitFailedLabel(n: number): string {
+	return `Could not commit turn ${n}`;
+}
+
+/**
+ * The setup row for copied gitignored files, with the warning the copy earns: what is gitignored
+ * is very often a `.env`, and a review that shows only what the task changed will never show it.
+ */
+export function copiedLabel(count: number, first: readonly string[], capped = false): string {
+	const stopped = capped ? ' — copying stopped at the cap' : '';
+	return `${setupDone({ kind: 'copy', count, first })}${stopped} — these may hold secrets; they are not part of the review`;
+}
+
+/**
+ * Why a worktree was not removed: a link at its top level that Nexus did not make. A removal on
+ * Windows can follow a junction into whatever it points at, which is how another tool came to
+ * delete a reader's real `node_modules`, so a link nobody here made is a folder nobody here removes.
+ */
+export function linkRefusedSentence(path: string, name: string): string {
+	return `The copy at ${path} contains a link (${name}) that Nexus did not make, so it was not deleted. Remove it by hand.`;
+}
+
+/** The button beside that refusal, and beside anything else that ends with a folder to look at. */
+export const OPEN_FOLDER = 'Open Folder';
+
+/** Why the setup command in settings was not run: it is on the short list nothing may run, whoever wrote it. */
+export function setupRefusedSentence(command: string, because: string): string {
+	return `The setup command \`${command}\` was refused and did not run: ${because}.`;
+}
+
+/**
+ * Why a verb cannot be done to a task in this state, or nothing where it can. The surfaces only
+ * offer what `verbsFor` allows, so this is the sentence for a click that raced a change of state.
+ */
+export function verbRefusal(verb: TaskVerb, status: TaskStatus): string | undefined {
+	if (verbsFor(status).includes(verb)) {
+		return undefined;
+	}
+	return isLive(status) ? 'Stop the task first.' : `That cannot be done while the task is ${wordFor(status).toLowerCase()}.`;
+}
+
+/** The question asked before an unusually large set of untracked files is copied into a worktree. */
+export interface CarryQuestion {
+	readonly message: string;
+	readonly detail: string;
+	/** Copy them, as a small set would be copied without asking. */
+	readonly carry: string;
+	/** Leave them out; the task starts from HEAD and the tracked changes alone. */
+	readonly fromHead: string;
+}
+
+/**
+ * Asked only over the constants in the manager - two hundred files or fifty megabytes of untracked
+ * files - because a copy that size is usually a build output or a data folder that was never
+ * meant to travel, and a person is the only one who can say. The tracked changes are carried
+ * either way; only the untracked files are in question.
+ */
+export function carryQuestion(files: number, megabytes: number): CarryQuestion {
+	return {
+		message: `Carry ${plural(files, 'untracked file')} (${megabytes} MB) into the task's worktree?`,
+		detail: 'Your uncommitted changes to tracked files are copied either way, so the task starts from what you see. This many untracked files is unusual for a checkout; starting from HEAD leaves them out.',
+		carry: 'Carry Them',
+		fromHead: 'Start from HEAD',
+	};
 }
