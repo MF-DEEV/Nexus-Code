@@ -193,6 +193,23 @@
         "command": "nexusAi.tasks.new",
         "title": "Start a Background Task…",
         "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.tasks.show",
+        "title": "Background Tasks…",
+        "category": "Nexus AI",
+        "icon": "$(tasklist)"
+      },
+      {
+        "command": "nexusAi.tasks.showAttention",
+        "title": "Background Tasks…",
+        "category": "Nexus AI",
+        "icon": "$(bell-dot)"
+      },
+      {
+        "command": "nexusAi.tasks.showMenu",
+        "title": "Background Tasks Status",
+        "category": "Nexus AI"
       }
     ],
     "mcpServerDefinitionProviders": [
@@ -238,6 +255,14 @@
         {
           "command": "nexusAi.showHistory",
           "when": "false"
+        },
+        {
+          "command": "nexusAi.tasks.showAttention",
+          "when": "false"
+        },
+        {
+          "command": "nexusAi.tasks.showMenu",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -250,6 +275,16 @@
           "command": "nexusAi.showHistory",
           "when": "view == nexusAi.chat",
           "group": "navigation@2"
+        },
+        {
+          "command": "nexusAi.tasks.show",
+          "when": "view == nexusAi.chat && !nexusAi.tasks.attention",
+          "group": "navigation@3"
+        },
+        {
+          "command": "nexusAi.tasks.showAttention",
+          "when": "view == nexusAi.chat && nexusAi.tasks.attention",
+          "group": "navigation@3"
         }
       ]
     },

@@ -195,6 +195,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	static readonly viewType = 'nexusAi.chat';
 
 	private view: vscode.WebviewView | undefined;
+	/** What the container icon says about the background tasks, kept across the view being rebuilt. */
+	private badge: { readonly value: number; readonly tooltip: string } | undefined;
 	/**
 	 * The terminal line that would open the model's own agent on this folder, where the model that
 	 * was just refused Agent mode has one. Set with the refusal and read when its button is pressed.
@@ -459,6 +461,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
 		this.view = webviewView;
+		// The view is new; whatever the tasks were saying about themselves has to be said again.
+		webviewView.badge = this.badge;
 		const setiIcons = this.icons.root;
 		webviewView.webview.options = {
 			enableScripts: true,
@@ -604,6 +608,44 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * described files that have since been edited, and replaying it would describe a past that is
 	 * no longer true.
 	 */
+	/**
+	 * Puts a conversation on screen from outside the panel - a row in the tasks window, a button on a
+	 * notification. The panel is revealed first, because a conversation opened in a view nobody can
+	 * see is a click that did nothing.
+	 */
+	async openConversation(id: string): Promise<void> {
+		try {
+			await vscode.commands.executeCommand('nexusAi.chat.focus');
+		} catch {
+			// The view would not come forward. The conversation is still switched to, and it is
+			// there when the panel is next opened.
+		}
+		await this.open(id);
+	}
+
+	/** Which conversation is on screen, or nothing while the panel is not. */
+	shownConversation(): string | undefined {
+		return this.view?.visible ? this.conversation : undefined;
+	}
+
+	/** Whether this conversation is the one a reader is looking at right now. */
+	isShowing(conversationId: string): boolean {
+		return this.shownConversation() === conversationId;
+	}
+
+	/**
+	 * The count on the panel's own container icon.
+	 *
+	 * Kept, because the view is destroyed and rebuilt whenever the sidebar hides it and a badge set
+	 * on the old one goes with it - so it is put back in `resolveWebviewView` as well.
+	 */
+	setBadge(badge: { readonly value: number; readonly tooltip: string } | undefined): void {
+		this.badge = badge;
+		if (this.view) {
+			this.view.badge = badge;
+		}
+	}
+
 	private async open(id: string): Promise<void> {
 		const found = this.conversationStore.find(id);
 		if (!found) {

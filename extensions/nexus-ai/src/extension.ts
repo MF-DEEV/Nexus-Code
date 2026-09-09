@@ -39,7 +39,9 @@ import { ModelRouter } from './providers/modelRouter';
 import { OllamaProvider } from './providers/ollamaProvider';
 import { splitModel } from './pure/cloud';
 import { ModelGate } from './pure/tasks/scheduler';
-import { newTaskNote, RUN_IN_PANEL } from './pure/tasks/words';
+import { TasksIndicator } from './tasksIndicator';
+import { TasksNotifier } from './tasksNotifier';
+import { TasksWindow } from './tasksWindow';
 import { GatedProvider } from './tasks/gatedProvider';
 import { TaskManager } from './tasks/taskManager';
 import { TaskBaseProvider, TaskReview, TASK_BASE_SCHEME } from './tasks/taskReview';
@@ -122,7 +124,23 @@ export function activate(context: vscode.ExtensionContext): void {
 		panelModel: () => chatView.chosenModel,
 		ollamaAddress: () => vscode.workspace.getConfiguration('nexusAi').get<string>('ollama.baseUrl', 'http://localhost:11434'),
 	});
-	void tasks.reconcile();
+	const tasksWindow = new TasksWindow(tasks, {
+		shownConversation: () => chatView.shownConversation(),
+		openConversation: id => chatView.openConversation(id),
+		chosenModel: () => chatView.chosenModel,
+	});
+	const tasksIndicator = new TasksIndicator(
+		tasks, tasksWindow,
+		badge => chatView.setBadge(badge),
+		text => chatView.ask(text),
+		() => chatView.chosenModel);
+	const tasksNotifier = new TasksNotifier(tasks, tasksWindow, id => chatView.isShowing(id));
+	// The ledger is put in order before anything is said about it, so the one sentence about tasks
+	// the window came back to is said once and with the right number in it.
+	void tasks.reconcile().then(() => {
+		tasksIndicator.draw();
+		tasksNotifier.sayAboutInterrupted();
+	});
 	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode, browser);
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
@@ -235,7 +253,11 @@ export function activate(context: vscode.ExtensionContext): void {
 		tasks,
 		taskReview,
 		vscode.workspace.registerTextDocumentContentProvider(TASK_BASE_SCHEME, new TaskBaseProvider(git, id => tasks.find(id)?.worktreePath)),
-		vscode.commands.registerCommand('nexusAi.tasks.new', () => startTaskFromPalette(tasks, chatView)),
+		tasksWindow,
+		tasksNotifier,
+		...tasksWindow.register(),
+		...tasksIndicator.register(),
+		vscode.commands.registerCommand('nexusAi.tasks.new', () => tasksIndicator.start()),
 		// Deliberately not retainContextWhenHidden: the panel is rebuilt from the extension's own
 		// transcript when it comes back, which costs no memory while it is away and, unlike a
 		// retained view, does not lose an answer that arrived while it was hidden.
@@ -359,26 +381,6 @@ function gitBinary(): string {
 		return setting[0];
 	}
 	return 'git';
-}
-
-/** The palette's way in. The window and the composer have their own; all three end here. */
-async function startTaskFromPalette(tasks: TaskManager, chatView: ChatViewProvider): Promise<void> {
-	const text = await vscode.window.showInputBox({
-		title: vscode.l10n.t('Start a Background Task'),
-		prompt: newTaskNote(chatView.chosenModel),
-		placeHolder: vscode.l10n.t('Describe a task to run in the background'),
-		ignoreFocusOut: true,
-	});
-	if (!text) {
-		return;
-	}
-	const outcome = await tasks.start({ text });
-	if (outcome.refused !== undefined) {
-		const pressed = await vscode.window.showInformationMessage(outcome.refused, ...(outcome.offerPanel ? [RUN_IN_PANEL] : []));
-		if (pressed === RUN_IN_PANEL) {
-			await chatView.ask(text);
-		}
-	}
 }
 
 export function deactivate(): void { }

@@ -19,6 +19,12 @@ suite('Nexus AI - the panel\'s own chrome', () => {
 	// There is one row of chrome above the panel and it is the view's own title bar. A control drawn
 	// in the webview as well lands a second button a few pixels below the one already there, which
 	// is what shipped once: two plus signs, one above the other.
+	//
+	// The list is exhaustive on purpose, so a third button has to be argued for here rather than
+	// simply appearing. The background-tasks pair is one button in two states: a menu item cannot
+	// carry a number, so the count is the container's badge and the icon is all this can change -
+	// a list when nothing wants the reader, a bell when something does. Only one is ever drawn,
+	// which is what the opposed `when` clauses are for.
 	test('the conversation controls are contributed to the view title, and drawn nowhere else', () => {
 		const markup = read('media', 'panel.html');
 		const manifest: { contributes?: { menus?: Record<string, { command?: string; group?: string }[]> } } = JSON.parse(read('package.json'));
@@ -28,7 +34,12 @@ suite('Nexus AI - the panel\'s own chrome', () => {
 			contributed: (manifest.contributes?.menus?.['view/title'] ?? []).map(one => `${one.command} ${one.group}`),
 		}, {
 			drawnInThePanel: [],
-			contributed: ['nexusAi.newChat navigation@1', 'nexusAi.showHistory navigation@2'],
+			contributed: [
+				'nexusAi.newChat navigation@1',
+				'nexusAi.showHistory navigation@2',
+				'nexusAi.tasks.show navigation@3',
+				'nexusAi.tasks.showAttention navigation@3',
+			],
 		});
 	});
 
@@ -46,7 +57,10 @@ suite('Nexus AI - the panel\'s own chrome', () => {
 		};
 		const { contributes } = JSON.parse(read('package.json')) as Manifest;
 		const declared = new Set(contributes.commands.map(one => one.command));
-		const entry = read('src', 'extension.ts');
+		// Activation and the files it builds its own surfaces from: a command registered in one of
+		// those is registered, and looking only at the entry point would make a working button a
+		// failure the day one moved.
+		const entry = ['extension.ts', 'tasksIndicator.ts', 'tasksWindow.ts'].map(one => read('src', one)).join('\n');
 
 		assert.deepStrictEqual({
 			container: contributes.viewsContainers.secondarySidebar[0].title,

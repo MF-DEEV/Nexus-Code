@@ -584,6 +584,23 @@ export function badgeOf(records: readonly TaskRecord[], _now: number): Badge | u
 }
 
 /** What a toast is about. A Stop the reader pressed is not news and gets none. */
+/**
+ * The buttons a toast can carry, named once.
+ *
+ * A notification's button is matched by the string that came back, so the name is a wire between
+ * this file and whoever acts on the answer: written out at both ends they agree until somebody
+ * improves one of them, and then a press quietly does nothing.
+ */
+export const TASK_BUTTONS = {
+	review: 'Review',
+	apply: 'Apply to Workspace',
+	openInPanel: 'Open in Panel',
+	showTasks: 'Show Tasks',
+	allow: 'Allow',
+	always: 'Always Allow',
+	deny: 'Deny',
+} as const;
+
 export type TaskToastEvent = 'finished' | 'failed' | 'stoppedBySteps' | 'needsYou';
 
 export interface TaskToast {
@@ -604,20 +621,20 @@ export function toastFor(event: TaskToastEvent, record: TaskRecord, detail?: str
 	switch (event) {
 		case 'finished':
 			return record.counts.files > 0
-				? { message: `Background task finished: ${title} · ${countsLabel(record.counts)}`, buttons: ['Review', 'Apply to Workspace', 'Open in Panel'], warning: false }
-				: { message: `Background task finished: ${title} · nothing changed`, buttons: ['Open in Panel', 'Show Tasks'], warning: false };
+				? { message: `Background task finished: ${title} · ${countsLabel(record.counts)}`, buttons: [TASK_BUTTONS.review, TASK_BUTTONS.apply, TASK_BUTTONS.openInPanel], warning: false }
+				: { message: `Background task finished: ${title} · nothing changed`, buttons: [TASK_BUTTONS.openInPanel, TASK_BUTTONS.showTasks], warning: false };
 		case 'failed':
-			return { message: `Background task failed: ${title} · ${record.error || 'it did not say why'}`, buttons: ['Open in Panel', 'Show Tasks'], warning: true };
+			return { message: `Background task failed: ${title} · ${record.error || 'it did not say why'}`, buttons: [TASK_BUTTONS.openInPanel, TASK_BUTTONS.showTasks], warning: true };
 		case 'stoppedBySteps':
-			return { message: `Background task stopped: ${title} · ${detail ?? 'used all its steps'}`, buttons: ['Open in Panel', 'Show Tasks'], warning: false };
+			return { message: `Background task stopped: ${title} · ${detail ?? 'used all its steps'}`, buttons: [TASK_BUTTONS.openInPanel, TASK_BUTTONS.showTasks], warning: false };
 		case 'needsYou': {
 			const question = record.question;
 			if (!question) {
-				return { message: `Background task ${title} needs you`, buttons: ['Open in Panel', 'Show Tasks'], warning: true };
+				return { message: `Background task ${title} needs you`, buttons: [TASK_BUTTONS.openInPanel, TASK_BUTTONS.showTasks], warning: true };
 			}
 			return {
 				message: `Background task ${title} wants to ${questionWords(question)}`,
-				buttons: question.offerAlways ? ['Allow', 'Always Allow', 'Deny'] : ['Allow', 'Deny'],
+				buttons: question.offerAlways ? [TASK_BUTTONS.allow, TASK_BUTTONS.always, TASK_BUTTONS.deny] : [TASK_BUTTONS.allow, TASK_BUTTONS.deny],
 				warning: true,
 			};
 		}
@@ -630,7 +647,7 @@ export function interruptedToast(count: number): { readonly message: string; rea
 		message: count === 1
 			? '1 background task was running when the editor closed. It is kept as it was.'
 			: `${count} background tasks were running when the editor closed. They are kept as they were.`,
-		buttons: ['Show Tasks'],
+		buttons: [TASK_BUTTONS.showTasks],
 	};
 }
 
@@ -732,10 +749,10 @@ export function stripOf(record: TaskRecord | undefined): TaskStrip | undefined {
 		spoken: `This conversation is a background task. ${record.title}. ${spokenHeart(record)}`,
 		placeholder: placeholderFor(record.status),
 		modelTitle: `This task runs with ${record.model}`,
-		allow: asking ? 'Allow' : '',
+		allow: asking ? TASK_BUTTONS.allow : '',
 		always: asking && record.question?.offerAlways ? 'Always allow' : '',
-		deny: asking ? 'Deny' : '',
-		review: verbs.has('review') && changed ? 'Review' : '',
+		deny: asking ? TASK_BUTTONS.deny : '',
+		review: verbs.has('review') && changed ? TASK_BUTTONS.review : '',
 		apply: verbs.has('apply') && changed ? 'Apply to workspace' : '',
 	};
 }
