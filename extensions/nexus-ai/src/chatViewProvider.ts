@@ -20,6 +20,8 @@ import { CodebaseSearch, findMentionable, gatherContext, previewContext } from '
 import { FileIcons } from './fileIcons';
 import { titleOf } from './pure/history';
 import { ConversationStore } from './conversationStore';
+import type { TaskManager } from './tasks/taskManager';
+import { RUN_IN_PANEL, stateOf, stripOf, wordFor } from './pure/tasks/words';
 import { newId, Turn } from './turn';
 import { EditService, EditState } from './editService';
 import { CheckpointStore } from './checkpointStore';
@@ -187,6 +189,9 @@ type FromPanel =
 	| { type: 'undoDiff'; index: number }
 	| { type: 'restoreCheckpoint'; index: number }
 	| { type: 'openSessionWindow' }
+	| { type: 'background'; text: string; named?: readonly string[] }
+	| { type: 'taskAction'; action: string }
+	| { type: 'openTasks' }
 	| { type: 'openCli' }
 	| { type: 'clear' };
 
@@ -197,6 +202,23 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private view: vscode.WebviewView | undefined;
 	/** What the container icon says about the background tasks, kept across the view being rebuilt. */
 	private badge: { readonly value: number; readonly tooltip: string } | undefined;
+	/**
+	 * The background tasks, handed in once both exist.
+	 *
+	 * Optional because the panel has to work without them - a window with no folder open, or a build
+	 * where the manager could not be made - and because the manager is built from this panel's own
+	 * conversation store, so one of the two has to come second.
+	 */
+	private tasks: TaskManager | undefined;
+	/**
+	 * The task whose conversation is on screen, while it is.
+	 *
+	 * The panel is a *viewer* here and owns none of it: the turns belong to the run, the abort
+	 * belongs to the manager, and `run`, `chatAbort` and `stream` are untouched. Without that split
+	 * the panel's own single-answer machinery would abort a task the moment anybody asked anything
+	 * else, which is exactly what a background task exists not to do.
+	 */
+	private mirror: { readonly task: string; blocks: readonly Block[]; readonly watching: vscode.Disposable } | undefined;
 	/**
 	 * The terminal line that would open the model's own agent on this folder, where the model that
 	 * was just refused Agent mode has one. Set with the refusal and read when its button is pressed.
@@ -500,6 +522,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// view throws on being written to. New Chat from the command palette with the panel hidden
 		// is exactly that write.
 		this.view = undefined;
+		// The listener would go on posting into a view that is gone. The *task* is untouched: it
+		// keeps running in its own folder, and the mirror is put back when the panel returns.
+		this.detachMirror();
 		this.chatAbort?.abort();
 		// The answer behind them has just been aborted, so a card still offering Allow is offering
 		// to run something that cannot happen. `run` asks the token before it reads the decision,
@@ -527,6 +552,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	/** Starts a new conversation. The view's title bar calls this; so does the command palette. */
 	newChat(): void {
 		void this.inlineReview.clear();
+		this.detachMirror();
 		this.chatAbort?.abort();
 		// Like every other place that abandons an answer. Left out, a card still waiting on the
 		// reader kept the whole offer and the messages behind it parked on an await that only the
@@ -593,12 +619,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.post({
 			type: 'history',
 			current: this.conversation,
-			items: this.conversationStore.list().map(one => ({
-				id: one.id,
-				title: one.title,
-				updatedAt: one.updatedAt,
-				exchanges: one.turns.filter(turn => turn.role === 'user').length,
-			})),
+			items: this.conversationStore.list().map(one => {
+				const task = this.tasks?.taskForConversation(one.id);
+				return {
+					id: one.id,
+					title: one.title,
+					updatedAt: one.updatedAt,
+					exchanges: one.turns.filter(turn => turn.role === 'user').length,
+					...(task ? { task: stateOf(task.status), taskWord: wordFor(task.status) } : {}),
+				};
+			}),
 		});
 	}
 
@@ -646,11 +676,136 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 	}
 
+	/**
+	 * The background tasks, handed in once both this and the manager exist.
+	 *
+	 * Everything here follows from the panel being a viewer of a task rather than its owner: the
+	 * strip is redrawn on every change to the ledger, and a task's conversation on screen is a
+	 * mirror of turns the run holds, not a copy the panel keeps.
+	 */
+	attachTasks(tasks: TaskManager): vscode.Disposable {
+		this.tasks = tasks;
+		return tasks.onDidChange(event => {
+			if (event.task.conversationId === this.conversation) {
+				this.sendTaskStrip();
+			}
+			// The mark on a row in the history is the task's state, so a change of state redraws the
+			// list - but only where somebody has it open.
+			if (event.kind !== 'changed') {
+				this.sendHistory();
+			}
+		});
+	}
+
+	/** A follow-up typed into a task's conversation: the same task again, in the worktree it has. */
+	private async continueHere(id: string, text: string, named: readonly string[]): Promise<void> {
+		const outcome = await this.tasks?.continueTask(id, { text, named });
+		if (outcome?.refused !== undefined) {
+			void vscode.window.showInformationMessage(outcome.refused);
+			return;
+		}
+		this.post({ type: 'begin', text, model: this.model, images: [] });
+		this.watchTask(id);
+		this.sendTaskStrip();
+	}
+
+	/** The strip's own buttons, which are the row's buttons under another name. */
+	private async actOnTask(id: string, action: string): Promise<void> {
+		switch (action) {
+			case 'allow':
+				this.tasks?.answer(id, 'run');
+				return;
+			case 'always':
+				this.tasks?.answer(id, 'always');
+				return;
+			case 'deny':
+				this.tasks?.answer(id, 'skip');
+				return;
+			case 'review':
+				await this.tasks?.review(id);
+				return;
+			case 'apply': {
+				const report = await this.tasks?.apply(id);
+				if (report) {
+					void vscode.window.showInformationMessage(report);
+				}
+				return;
+			}
+			default:
+				return;
+		}
+	}
+
+	/** What the strip above the composer says, or nothing where this conversation is not a task. */
+	private sendTaskStrip(): void {
+		const record = this.tasks?.taskForConversation(this.conversation);
+		this.post({ type: 'task', strip: stripOf(record) ?? null });
+	}
+
+	/**
+	 * Draws a running task's conversation as it happens.
+	 *
+	 * The turns belong to the run; this copies them, works out what changed in the answer's blocks
+	 * and sends the difference, exactly as a streaming reply does - so the trail pulses, the answer
+	 * grows and the panel looks like what it is. When the task leaves a live state the mirror is
+	 * taken down and the conversation is drawn from what was written.
+	 */
+	private mirrorTick(): void {
+		const mirror = this.mirror;
+		const live = mirror && this.tasks?.liveTurns(mirror.task);
+		if (!mirror || !live) {
+			return;
+		}
+		this.turns = live.map(one => ({ ...one }));
+		const answer = this.turns[this.turns.length - 1];
+		if (answer?.role !== 'assistant') {
+			return;
+		}
+		const next = blocksFrom(answer.text);
+		const delta = deltaFrom(mirror.blocks, next);
+		mirror.blocks = next;
+		if (delta) {
+			this.post({ type: 'delta', ...delta });
+		}
+		this.sendSteps(this.turns.length - 1, answer.steps ?? []);
+	}
+
+	/** Watches a task's live turns while its conversation is the one on screen. */
+	private watchTask(id: string): void {
+		this.detachMirror();
+		const tasks = this.tasks;
+		if (!tasks) {
+			return;
+		}
+		this.mirror = { task: id, blocks: [], watching: tasks.onDidChangeTurns(id, () => this.onMirrorTick(id)) };
+		this.mirrorTick();
+	}
+
+	private onMirrorTick(id: string): void {
+		const record = this.tasks?.find(id);
+		this.mirrorTick();
+		if (record && !this.tasks?.liveTurns(id)) {
+			// The run has ended and let its turns go; what it wrote is in the conversation now.
+			this.detachMirror();
+			// Its own message rather than the panel's `done`: what ended is a task in another folder,
+			// not the answer this panel was writing, and the two are worth telling apart on the wire
+			// as much as on screen.
+			this.post({ type: 'taskDone', word: record ? wordFor(record.status) : 'Finished' });
+			this.sendTaskStrip();
+		}
+	}
+
+	private detachMirror(): void {
+		this.mirror?.watching.dispose();
+		this.mirror = undefined;
+	}
+
 	private async open(id: string): Promise<void> {
 		const found = this.conversationStore.find(id);
 		if (!found) {
 			return;
 		}
+		this.detachMirror();
 		this.chatAbort?.abort();
 		this.settleAwaiting();
 		this.run++;
@@ -686,9 +841,23 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		this.history = historyFrom(this.turns.filter(turn => turn.role === 'user' || turn.text.length > 0 || (turn.calls?.length ?? 0) > 0), this.pictures);
 		this.nameView();
+		// A task that is still running holds the truer copy of its own conversation: what was written
+		// down is as far as it had got when the last write went out, which for a run in the middle of
+		// a turn is a paragraph behind.
+		const task = this.tasks?.taskForConversation(id);
+		const live = task && this.tasks?.liveTurns(task.id);
+		if (task && live) {
+			this.turns = live.map(one => ({ ...one }));
+			this.tasks?.markSeen(task.id);
+		} else if (task) {
+			this.tasks?.markSeen(task.id);
+		}
 		void this.refreshChanges().then(() => {
-			this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: false });
+			this.post({ type: 'restore', turns: this.drawable(), pending: this.pending() ?? null, working: !!live, task: stripOf(task) ?? null });
 			this.sendUsage();
+			if (task && live) {
+				this.watchTask(task.id);
+			}
 		});
 		this.sendHistory();
 	}
@@ -884,7 +1053,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	private async receive(message: FromPanel): Promise<void> {
 		switch (message.type) {
-			case 'ready':
+			case 'ready': {
 				// The view was just built, which happens every time the sidebar shows it again. It
 				// knows nothing; everything it should be showing is here.
 				// A view that is rebuilt mid-reply has never seen the blocks the stream is counted
@@ -892,6 +1061,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// index the drawing does not have and the answer would come apart in silence.
 				if (this.stream) {
 					this.stream.blocks = [];
+				}
+				// A task's conversation is drawn from the run rather than from what was written down,
+				// and the mirror went with the view that was destroyed; both are put back here, which
+				// is the only moment a rebuilt view is known to be listening.
+				const shownTask = this.tasks?.taskForConversation(this.conversation);
+				const live = shownTask && this.tasks?.liveTurns(shownTask.id);
+				if (shownTask && live) {
+					this.turns = live.map(one => ({ ...one }));
 				}
 				this.nameView();
 				// The world moved while the panel was hidden. Whether an answer can still be put
@@ -904,7 +1081,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					type: 'restore',
 					turns: this.drawable(),
 					pending: this.pending() ?? null,
-					working: !!this.stream,
+					working: !!this.stream || !!live,
+					task: stripOf(shownTask) ?? null,
 					pulling: this.pulling,
 					mode: this.mode,
 					// The table itself, not just which one is on: what a mode allows is decided in
@@ -916,6 +1094,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					// scaling, but what "too big" means is decided in `pure/images.ts` alone.
 					imageLimits: { enabled: this.imagesAllowed, most: MOST_IMAGES, mostBytes: MOST_IMAGE_BYTES, mostEdge: MOST_IMAGE_EDGE, types: IMAGE_TYPES },
 				});
+				if (shownTask && live) {
+					this.watchTask(shownTask.id);
+				}
+			}
 				this.sendIconFont();
 				this.sendUsage();
 				this.sendHistory();
@@ -952,8 +1134,44 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			case 'browse':
 				await vscode.commands.executeCommand('nexusAi.browseModels');
 				return;
-			case 'chat':
+			case 'chat': {
+				const task = this.tasks?.taskForConversation(this.conversation);
+				if (task) {
+					await this.continueHere(task.id, message.text, message.named ?? []);
+					return;
+				}
 				await this.chat(message.model, message.text, message.attachments, message.named ?? [], message.codebase ?? false, message.terminal ?? false);
+				return;
+			}
+			case 'background': {
+				const outcome = await this.tasks?.start({ text: message.text, named: message.named ?? [] });
+				if (!outcome) {
+					this.post({ type: 'backgroundStarted', ok: false, said: 'Background tasks are not available in this window.' });
+					return;
+				}
+				if (outcome.refused !== undefined) {
+					this.post({ type: 'backgroundStarted', ok: false, said: outcome.refused });
+					if (outcome.offerPanel) {
+						const pressed = await vscode.window.showInformationMessage(outcome.refused, RUN_IN_PANEL);
+						if (pressed === RUN_IN_PANEL) {
+							await this.chat(this.model, message.text, undefined, message.named ?? [], false, false);
+						}
+					}
+					return;
+				}
+				this.post({ type: 'backgroundStarted', ok: true, said: `Started in the background: ${outcome.started.title}` });
+				this.sendHistory();
+				return;
+			}
+			case 'taskAction': {
+				const task = this.tasks?.taskForConversation(this.conversation);
+				if (task) {
+					await this.actOnTask(task.id, message.action);
+				}
+				return;
+			}
+			case 'openTasks':
+				await vscode.commands.executeCommand('nexusAi.tasks.show');
 				return;
 			case 'attachImage':
 				await this.attachImage(message.name, message.url);
@@ -967,10 +1185,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			case 'openApp':
 				await this.openApp();
 				return;
-			case 'stop':
+			case 'stop': {
+				const task = this.mirror && this.tasks?.find(this.mirror.task);
+				if (task) {
+					this.tasks?.stop(task.id);
+					return;
+				}
 				this.chatAbort?.abort();
 				this.settleAwaiting();
 				return;
+			}
 			case 'pick':
 				void this.sendToolsSoon();
 				this.model = message.model;

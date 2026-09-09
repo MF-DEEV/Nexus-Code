@@ -135,6 +135,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		text => chatView.ask(text),
 		() => chatView.chosenModel);
 	const tasksNotifier = new TasksNotifier(tasks, tasksWindow, id => chatView.isShowing(id));
+	const tasksInPanel = chatView.attachTasks(tasks);
 	// The ledger is put in order before anything is said about it, so the one sentence about tasks
 	// the window came back to is said once and with the right number in it.
 	void tasks.reconcile().then(() => {
@@ -255,6 +256,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.workspace.registerTextDocumentContentProvider(TASK_BASE_SCHEME, new TaskBaseProvider(git, id => tasks.find(id)?.worktreePath)),
 		tasksWindow,
 		tasksNotifier,
+		tasksInPanel,
 		...tasksWindow.register(),
 		...tasksIndicator.register(),
 		vscode.commands.registerCommand('nexusAi.tasks.new', () => tasksIndicator.start()),

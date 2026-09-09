@@ -9,6 +9,7 @@ import * as path from 'path';
 import { NOT_TAUGHT_IN_BACKGROUND, BACKGROUND_TOOL_NAMES } from '../pure/tasks/taskTools';
 import { WORKTREE_TOOL_NAMES } from '../tasks/worktreeTools';
 import { TOOLS } from '../pure/tools';
+import { WIRE_STATES } from '../pure/tasks/words';
 
 // The joins a background task rests on that no type checker sees.
 //
@@ -149,6 +150,40 @@ suite('Nexus AI - what a background task is wired to', () => {
 	// checkpoint store took. A second call anywhere in that file is a second undo step.
 	test('putting a turn back is still one edit', () => {
 		assert.strictEqual([...read('src', 'restoreService.ts').matchAll(/applyEdit\(/g)].length, 1);
+	});
+
+	// The panel and its webview are two files that agree only by hand: an id read in one and never
+	// written in the other is a control that silently does nothing, which is how a switch on a card
+	// once shipped doing nothing at all.
+	test('every task control in the markup is reached, and every message has both halves', () => {
+		const markup = read('media', 'panel.html');
+		const drawn = read('media', 'main.js');
+		const provider = read('src', 'chatViewProvider.ts');
+		const styles = read('media', 'main.css');
+		// Everything the markup declares is either reached by the script or painted by the
+		// stylesheet. An id in neither is a control nobody can see and nobody can press.
+		const ids = [...markup.matchAll(/id="(task-strip[\w-]*|background)"/g)].map(one => one[1]);
+		// The five buttons are reached through one loop over their names, so the names are what to
+		// look for rather than the ids they are built into.
+		const actions = ['allow', 'always', 'deny', 'review', 'apply'];
+		assert.deepStrictEqual({
+			// The five action buttons are built by name in one loop, so they are covered by `unbound`
+			// rather than by their own ids; everything else has to be named somewhere.
+			dead: ids
+				.filter(one => !actions.some(each => one === `task-strip-${each}`))
+				.filter(one => !drawn.includes(`'${one}'`) && !styles.includes(`#${one}`)),
+			unbound: actions.filter(one => !drawn.includes(`'${one}'`)),
+			fromThePanel: ['background', 'taskAction', 'openTasks'].filter(one => !provider.includes(`case '${one}'`) || !drawn.includes(`type: '${one}'`)),
+			toThePanel: ['backgroundStarted', 'task', 'taskDone'].filter(one => !provider.includes(`type: '${one}'`) || !drawn.includes(`case '${one}'`)),
+		}, { dead: [], unbound: [], fromThePanel: [], toThePanel: [] });
+	});
+
+	// Every state a row, a strip or a history mark can be in has to be painted, or a task in that
+	// state is a blank space where the shape that says what it is should be.
+	test('every state a task can be in is painted in the panel', () => {
+		const styles = read('media', 'main.css');
+		const missing = WIRE_STATES.filter(one => !styles.includes(`#task-strip.is-${one}`) || !styles.includes(`.history-mark.is-${one}`));
+		assert.deepStrictEqual(missing, []);
 	});
 
 	// One owner for the conversation key, and one shape for a turn. The manager writes conversations

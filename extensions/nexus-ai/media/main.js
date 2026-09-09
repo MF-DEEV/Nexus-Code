@@ -32,6 +32,10 @@
 	const statusEl = $('status');
 	const sendButton = $('send');
 	const stopButton = $('stop');
+	const backgroundButton = $('background');
+	const taskStrip = $('task-strip');
+	/** What the composer's placeholder says while this conversation is a task, or '' where it is not. */
+	let taskPlaceholder = '';
 	const modelButton = $('model');
 	const toolsButton = $('tools');
 	const browserButton = $('browser');
@@ -62,6 +66,8 @@
 	 */
 	const GLYPHS = {
 		send: 'M2 12L12 7L2 2L3.4 7L2 12Z',
+		background: 'M2.2 4.6h6.6v6.6H2.2zM5.2 1.8h6.6v6.6',
+		tasks: 'M2.2 3.4h9.6M2.2 7h9.6M2.2 10.6h9.6',
 		stop: 'M4 4h6v6H4z',
 		copy: 'M5 5h6.5v6.5H5zM2.5 9V2.5H9',
 		check: 'M2.5 7.5L5.5 10.5L11.5 3.5',
@@ -403,9 +409,13 @@
 		// The placeholder answers the question the empty box raises, and with a picture attached
 		// that question has changed: "Ask about this file" is wrong advice next to a screenshot,
 		// and it hides the fact that Enter would send perfectly well with no words at all.
-		prompt.dataset.placeholder = draftImages.length
-			? 'Ask about the image, or just send it'
-			: 'Ask about this file';
+		// A background task's conversation says something else, because Enter there continues a task
+		// in a folder that is not this one - which is worth saying before somebody presses it.
+		prompt.dataset.placeholder = taskPlaceholder
+			? taskPlaceholder
+			: draftImages.length
+				? 'Ask about the image, or just send it'
+				: 'Ask about this file';
 	}
 
 	function say(text, isError) {
@@ -1750,6 +1760,8 @@
 		// The one thing the panel says about itself that is not about this message: a mode that can
 		// write to your files should be visible without opening anything.
 		document.body.classList.toggle('is-writing', !!here.edits);
+		document.body.classList.toggle('is-agent', !!here.tools);
+		backgroundButton.hidden = !here.tools;
 	}
 
 	function drawModes() {
@@ -2388,6 +2400,76 @@
 		return days === 1 ? 'yesterday' : `${days} days ago`;
 	}
 
+	/**
+	 * Hands the sentence in the composer to a task in a copy of the folder.
+	 *
+	 * Deliberately not `ask`: it does not clear the prompt, it does not set the panel working, and
+	 * it leaves this conversation exactly where it was - the whole point is that the reader carries
+	 * on here. The prompt is cleared only once the extension says a task was really started, since
+	 * a refusal with the text already gone is a sentence somebody has to write twice.
+	 */
+	function runInBackground() {
+		const trimmed = promptText().trim();
+		const here = modes.find(one => one.id === mode);
+		if (!here || !here.tools) {
+			say('Background tasks run in Agent mode. Switch with Shift+Tab.', true);
+			return;
+		}
+		if (!current) {
+			say(models.length ? 'Choose a model first' : 'Install a model first', true);
+			return;
+		}
+		if (!trimmed) {
+			say('Say what the task should do first', true);
+			return;
+		}
+		backgroundButton.disabled = true;
+		vscode.postMessage({ type: 'background', text: trimmed, named: promptFiles() });
+	}
+
+	/**
+	 * What the strip above the composer says, or nothing where this conversation is not a task.
+	 *
+	 * Every word arrives composed; a button whose label is empty is one this state does not offer.
+	 * The choosers are dimmed rather than hidden: a task runs on the model it was started with and
+	 * always in Agent mode, and a chooser that silently did nothing would be worse than one that
+	 * says why it cannot.
+	 */
+	function drawTaskStrip(strip) {
+		taskStrip.hidden = !strip;
+		document.body.classList.toggle('is-task', !!strip);
+		if (!strip) {
+			taskPlaceholder = '';
+			refreshEmpty();
+			modelButton.disabled = false;
+			modeButton.disabled = false;
+			sendButton.title = 'Send (Enter)';
+			stopButton.title = 'Stop generating (Escape)';
+			return;
+		}
+		taskStrip.className = `is-${strip.state}`;
+		taskStrip.setAttribute('aria-label', strip.spoken);
+		$('task-strip-said').textContent = strip.said;
+		for (const [id, label] of [['allow', strip.allow], ['always', strip.always], ['deny', strip.deny], ['review', strip.review], ['apply', strip.apply]]) {
+			const button = $(`task-strip-${id}`);
+			button.hidden = !label;
+			button.textContent = label || '';
+		}
+		modelButton.disabled = true;
+		modelButton.title = strip.modelTitle;
+		modeButton.disabled = true;
+		modeButton.title = 'A background task is always in Agent mode';
+		taskPlaceholder = strip.placeholder;
+		refreshEmpty();
+		sendButton.title = 'Send to the task (Enter)';
+		stopButton.title = 'Stop the task (Escape)';
+	}
+
+	for (const id of ['allow', 'always', 'deny', 'review', 'apply']) {
+		$(`task-strip-${id}`).addEventListener('click', () => vscode.postMessage({ type: 'taskAction', action: id }));
+	}
+	$('task-strip-more').addEventListener('click', () => vscode.postMessage({ type: 'openTasks' }));
+
 	function drawHistory(items, currentId) {
 		historyList.replaceChildren();
 		$('history-empty').hidden = items.length > 0;
@@ -2399,8 +2481,17 @@
 			open.className = 'history-open';
 			open.type = 'button';
 			open.title = item.title;
+			if (item.task) {
+				const mark = document.createElement('span');
+				mark.className = `history-mark is-${item.task}`;
+				mark.setAttribute('aria-hidden', 'true');
+				open.append(mark);
+			}
 			open.append(text('history-title', item.title));
-			open.append(text('history-when', `${when(item.updatedAt)} · ${item.exchanges} question${item.exchanges === 1 ? '' : 's'}`));
+			open.append(text('history-when', `${item.task ? 'background task · ' : ''}${when(item.updatedAt)} · ${item.exchanges} question${item.exchanges === 1 ? '' : 's'}`));
+			if (item.taskWord) {
+				open.setAttribute('aria-label', `${item.taskWord}: ${item.title}`);
+			}
 			open.addEventListener('click', () => {
 				closeHistory();
 				vscode.postMessage({ type: 'open', id: item.id });
@@ -2519,6 +2610,12 @@
 
 	sendButton.append(glyph('send'));
 	stopButton.append(glyph('stop'), document.createTextNode('Stop'));
+	backgroundButton.append(glyph('background'));
+	const BACKGROUND_KEY = /Mac|iP(hone|ad)/.test(navigator.platform) ? '\u2318\u21e7Enter' : 'Ctrl+Shift+Enter';
+	backgroundButton.title = `Run in the background (${BACKGROUND_KEY})`;
+	backgroundButton.setAttribute('aria-label', backgroundButton.title);
+	backgroundButton.addEventListener('click', () => runInBackground());
+	$('task-strip-more').append(glyph('tasks'));
 	toBottom.append(glyph('down'));
 
 	$('retry').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
@@ -2658,6 +2755,14 @@
 				closeFiles();
 				return;
 			}
+		}
+		// Handled here rather than contributed as a keybinding: Ctrl/Cmd+Shift+Enter is bound three
+		// times over in the workbench, and a composer that stops the event is the only place it can
+		// mean this without taking the key from anybody.
+		if (event.key === 'Enter' && event.shiftKey && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+			event.preventDefault();
+			runInBackground();
+			return;
 		}
 		// While an input method is composing, Enter is choosing a candidate, not sending. Sending
 		// there would post half a word in every language that needs one.
@@ -2876,6 +2981,28 @@
 				break;
 			}
 
+			case 'backgroundStarted': {
+				backgroundButton.disabled = false;
+				if (message.ok) {
+					clearPrompt();
+					save();
+				}
+				say(message.said || '', !message.ok);
+				return;
+			}
+			case 'task': {
+				drawTaskStrip(message.strip || null);
+				return;
+			}
+			case 'taskDone': {
+				// The composer comes back: what was running was the task, and a follow-up typed here
+				// starts it again in the same folder.
+				live = null;
+				setWorking(false);
+				save();
+				announce(`Task ${(message.word || 'finished').toLowerCase()}`);
+				return;
+			}
 			case 'restore': {
 				// This view was just built - which happens every time the sidebar shows it again -
 				// and the extension is telling it what the conversation actually is. That is the
@@ -2914,6 +3041,9 @@
 				drawMode();
 				render();
 				drawPending(message.pending);
+				// After `drawMode`, which puts the choosers back: a task's conversation dims them
+				// again, and the order decides which of the two wins on a rebuilt view.
+				drawTaskStrip(message.task || null);
 				if (message.working && messages.length) {
 					const element = /** @type {HTMLElement} */ (transcript.querySelector('.message:last-child'));
 					live = {
