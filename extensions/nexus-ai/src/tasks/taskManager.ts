@@ -525,7 +525,12 @@ export class TaskManager implements vscode.Disposable {
 	async reconcile(): Promise<void> {
 		const now = Date.now();
 		const before = this.ledger;
-		this.ledger = reconcileRecords(this.ledger, one => fs.existsSync(one), now);
+		// A task whose folder was never made has not lost one: `baseCommit` is written only once the
+		// worktree exists and its base is committed, so an empty one is a task that was queued when
+		// the window closed. Telling that reader their worktree is gone would name a thing that never
+		// was, and take away the Continue that is the honest offer.
+		const started = new Set(this.ledger.filter(one => one.baseCommit !== '').map(one => one.worktreePath));
+		this.ledger = reconcileRecords(this.ledger, one => !started.has(one) || fs.existsSync(one), now);
 		this.interruptedAtActivation = this.ledger.filter((one, at) => one.status === 'interrupted' && before[at]?.status !== 'interrupted').length;
 		for (const record of this.ledger) {
 			if (record.status === 'interrupted' && fs.existsSync(record.worktreePath)) {

@@ -863,6 +863,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	private forget(id: string): void {
+		const task = this.tasks?.taskForConversation(id);
+		if (task) {
+			// The record would be left naming a transcript nobody can read, and its worktree would be
+			// on disk with nothing on screen pointing at it. Discarding the task is the way, and it
+			// says what goes with it.
+			void vscode.window.showInformationMessage(vscode.l10n.t('This conversation belongs to a background task. Discard the task to remove it, which also takes its copy of the folder.'));
+			return;
+		}
 		void this.conversationStore.forget(id);
 		// The copies go with it. A conversation nobody can read is not one anybody can go back in.
 		this.checkpoints.drop(id);
@@ -3646,6 +3654,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const answer = this.turns[index];
 		const question = this.turns[index - 1];
 		if (!answer || answer.role !== 'assistant' || question?.role !== 'user') {
+			return;
+		}
+		// A retry is a question asked again here, in this folder. In a task's conversation that would
+		// be the foreground agent writing into the reader's own checkout under a transcript that says
+		// a task did it - so it is refused, and the way to ask again is to say so to the task.
+		if (this.tasks?.taskForConversation(this.conversation)) {
+			void vscode.window.showInformationMessage(vscode.l10n.t('This conversation belongs to a background task. Say what to do next in the box instead, and the task will carry on in its own copy of the folder.'));
 			return;
 		}
 		this.chatAbort?.abort();
