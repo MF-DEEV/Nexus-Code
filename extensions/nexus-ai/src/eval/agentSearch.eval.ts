@@ -60,7 +60,7 @@ const MAX_STEPS = 6;
  *
  * Every one of them describes an *effect* and names no identifier, which is the whole point: a
  * question containing the name of the thing is a question `search_files` already answers. `targets`
- * are the files that actually hold the answer, read off the architecture notes in CLAUDE.md.
+ * are the files that actually hold the answer, read off the feature notes CLAUDE.md points to.
  */
 const QUESTIONS: readonly { q: string; targets: readonly string[] }[] = [
 	{

@@ -3,3 +3,6 @@ tsconfig*.json
 **/*.tsbuildinfo
 out/**/test/**
 package-lock.json
+CLAUDE.md
+notes/**
+AGENTS.md
