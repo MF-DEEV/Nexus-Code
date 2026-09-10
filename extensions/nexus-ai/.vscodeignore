@@ -4,3 +4,6 @@ tsconfig*.json
 out/**/test/**
 out/**/eval/**
 package-lock.json
+CLAUDE.md
+notes/**
+AGENTS.md

@@ -2,7 +2,7 @@
 
 Cross-tool instructions for AI coding agents working in **Nexus Code**.
 
-This file is the ecosystem-standard entry point (`AGENTS.md`). The full, detailed guidance lives in **[`CLAUDE.md`](CLAUDE.md)** — read it. This file is a short mirror so any agent/tool finds the essentials.
+This file is the ecosystem-standard entry point (`AGENTS.md`). The full, detailed guidance lives in **[`CLAUDE.md`](CLAUDE.md)** and the per-feature notes it points to (`extensions/*/CLAUDE.md`, `extensions/*/notes/`) — read it, and the note for whatever you are changing. This file is a short mirror so any agent/tool finds the essentials.
 
 ## TL;DR
 

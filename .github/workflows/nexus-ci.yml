@@ -67,6 +67,10 @@ jobs:
       - name: Check API copies
         run: node build/nexus/check-api-copies.ts
 
+      # The root CLAUDE.md loads into every agent session and once outgrew Claude Code's limit.
+      - name: Check agent notes
+        run: node build/nexus/check-agent-notes.ts
+
       # Type errors only — `npm run compile` also emits and mangles, which costs minutes and
       # which the test jobs cannot use anyway (mangled class names break upstream suites).
       - name: Type-check sources
