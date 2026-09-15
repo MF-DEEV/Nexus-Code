@@ -17,6 +17,7 @@ import type { EditState } from './editService';
 import { TurnChanges } from './pure/changes';
 import { Remembered } from './pure/history';
 import { AttachedImage } from './pure/images';
+import { ModeId } from './pure/modes';
 import { Step } from './pure/reasoning';
 import { ToolTurn } from './pure/toolTurns';
 import { CompletionStats } from './providers/modelProvider';
@@ -74,6 +75,23 @@ export interface Turn {
 	 * card rebuilt without its decision would offer to run something that already ran.
 	 */
 	calls?: ToolTurn[];
+	/**
+	 * For a question that ran a project command: which one, where it was read from, and what did
+	 * not go the way the file asked. `text` stays what the reader typed, because that is what they
+	 * will recognise in the transcript.
+	 */
+	command?: { readonly name: string; readonly from: string; readonly note?: string };
+	/**
+	 * For a question that ran a command: the message the model was actually sent. Kept on the turn
+	 * because a history rebuilt after a reopen, a retry or a task picking up again is rebuilt from
+	 * turns, and one rebuilt from `/test` alone would leave the model guessing what that meant.
+	 */
+	said?: string;
+	/**
+	 * For an answer: the mode it was written in. Not always the panel's - a command may run one
+	 * message in another - and what becomes of its edits is decided by the mode it was written for.
+	 */
+	mode?: ModeId;
 	/** For an answer: which model gave it, and what it cost. */
 	model?: string;
 	stats?: CompletionStats;

@@ -66,6 +66,8 @@ export interface Turnish {
 	readonly reasoning?: string;
 	/** On a question: the pictures it carried, as references. The bytes live in `imageStore.ts`. */
 	readonly images?: readonly AttachedImage[];
+	/** On a question that ran a command: what the model was actually sent, in place of what was typed. */
+	readonly said?: string;
 }
 
 export interface HistoryMessage {
@@ -125,9 +127,12 @@ export function historyFrom(turns: readonly Turnish[], pictures?: ReadonlyMap<st
 			// answers about an error it has invented.
 			const found = (turn.images ?? []).map(one => pictures?.get(one.id)).filter((one): one is ChatImage => !!one);
 			const lost = (turn.images ?? []).length - found.length;
+			// What the model was sent, not what was typed: rebuilt from `/test` alone, a follow-up
+			// would be asked of a model that no longer knows what the command said.
+			const asked = turn.said ?? turn.text;
 			const content = lost > 0
-				? `${turn.text}\n\n[${lost === 1 ? 'An image' : `${lost} images`} attached to this message ${lost === 1 ? 'is' : 'are'} no longer available.]`
-				: turn.text;
+				? `${asked}\n\n[${lost === 1 ? 'An image' : `${lost} images`} attached to this message ${lost === 1 ? 'is' : 'are'} no longer available.]`
+				: asked;
 			history.push(found.length > 0 ? { role: 'user', content, images: found } : { role: 'user', content });
 			continue;
 		}

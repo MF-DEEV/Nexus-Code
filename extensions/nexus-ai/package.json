@@ -59,6 +59,11 @@
     },
     "commands": [
       {
+        "command": "nexusAi.newCommand",
+        "title": "New Project Command…",
+        "category": "Nexus AI"
+      },
+      {
         "command": "nexusAi.changeFunction",
         "title": "Change This Function…",
         "category": "Nexus AI"
@@ -311,6 +316,11 @@
           "default": 8000,
           "minimum": 0,
           "description": "How many characters of those instructions are sent. They go with every question, so this is taken out of the context window for the whole conversation. The budget is spent on the nearest file first, and a file that does not fit is cut off and says so."
+        },
+        "nexusAi.commands.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer this project's own prompts as commands: type / at the start of a message to pick one. A command is a Markdown file in .nexus/commands, and prompts written for other tools are read too: .github/prompts/*.prompt.md (Copilot) and .claude/commands (Claude Code), as well as your own in ~/.nexus/commands. What you type after the name goes where the file says $ARGUMENTS, or after the prompt if it does not say. A command can ask for Chat, Plan or Edit, but it only gets Auto or Agent when the panel is already in that mode. Nothing from the project is read in a workspace you have not trusted. Turned off, only the built-in /explain, /review and /test are offered."
         },
         "nexusAi.saveAfterChange": {
           "type": "boolean",

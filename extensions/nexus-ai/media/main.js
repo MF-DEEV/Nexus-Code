@@ -103,6 +103,8 @@
 		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
 		bug: 'M4.6 5.4a2.4 2.4 0 0 1 4.8 0v2.8a2.4 2.4 0 0 1-4.8 0zM4.6 6.6H2.4M9.4 6.6h2.2M4.6 8.8H2.6M9.4 8.8h2M5.4 4.4L4.4 3.2M8.6 4.4l1-1.2',
 		file: 'M3.4 1.9h4.3l3 3v7.2H3.4zM7.6 1.9v3.1h3',
+		slash: 'M9.2 2.2L4.8 11.8',
+		plus: 'M7 2.6v8.8M2.6 7h8.8',
 		// A picture: a frame with a horizon and a sun in it. Told apart from `file` next to it at
 		// 14px by having something inside the box rather than a corner folded off it.
 		image: 'M2.2 3.2h9.6v7.6H2.2zM2.2 9l2.9-2.7 2.3 2.1 1.9-1.6 2.7 2.4M9.3 5.4a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z',
@@ -320,6 +322,87 @@
 		return pill;
 	}
 
+	/**
+	 * One of the project's commands, standing at the start of the message where `/name` was typed.
+	 *
+	 * What it is runs extension-side: the pill only says which, and `promptText` hands it back as
+	 * `/name`, which is also exactly what typing it by hand sends - so there is one way a command
+	 * runs, not two. Everything drawn on it travels in its dataset, because a draft is saved as
+	 * parts and a pill has to come back from them looking as it did.
+	 */
+	function commandElement(one) {
+		const pill = document.createElement('span');
+		pill.className = 'mention mention-command';
+		pill.contentEditable = 'false';
+		pill.dataset.command = one.name;
+		for (const key of ['mode', 'description', 'from', 'label']) {
+			if (one[key]) {
+				pill.dataset[key] = one[key];
+			}
+		}
+		if (one.held) {
+			pill.dataset.held = 'true';
+		}
+		pill.title = commandLabel(one);
+		pill.append(glyph('slash', 'mention-mark'), text('mention-name', one.name));
+		const asks = modeNamed(one.mode);
+		if (asks) {
+			pill.append(glyph(asks.glyph, `mention-mode${one.held ? ' is-held' : ''}`));
+		}
+		return pill;
+	}
+
+	/**
+	 * Marks a pill as just placed, so it settles into the sentence rather than blinking into it, and
+	 * so it can be found again once it is in: the node in the message is a copy made from its HTML.
+	 */
+	function arriving(pill) {
+		pill.classList.add('is-new');
+		pill.dataset.arriving = '';
+		return pill;
+	}
+
+	function caretAfter(node) {
+		const selection = window.getSelection();
+		if (!selection) {
+			return;
+		}
+		const range = document.createRange();
+		range.setStartAfter(node);
+		range.collapse(true);
+		selection.removeAllRanges();
+		selection.addRange(range);
+	}
+
+	function modeNamed(id) {
+		return id ? modes.find(one => one.id === id) : undefined;
+	}
+
+	/**
+	 * What a command will do about its mode, in words. Whether it gets the mode it asks for was
+	 * decided extension-side (`held`), by the rule the message is sent under; this only says it.
+	 */
+	function modeWords(one) {
+		const asks = modeNamed(one.mode);
+		if (!asks) {
+			return '';
+		}
+		if (!one.held) {
+			return `Runs in ${asks.label}`;
+		}
+		const here = modeNamed(mode);
+		return `Asks for ${asks.label}. The panel is in ${here ? here.label : 'another mode'}, so it answers there. Switch the mode (Shift+Tab) to let it`;
+	}
+
+	/** The whole row in one sentence, for a screen reader and for the tooltip a cut description needs. */
+	function commandLabel(one) {
+		if (one.create) {
+			return 'New command. Opens a new file in .nexus/commands';
+		}
+		const where = one.from ? `From ${one.from}` : 'Built into Nexus';
+		return [`/${one.name}`, one.hint, one.description, modeWords(one), where].filter(Boolean).join('. ');
+	}
+
 	function promptParts() {
 		const parts = [];
 		const add = (written) => {
@@ -337,6 +420,11 @@
 			for (const child of node.childNodes) {
 				if (child.nodeType === 3) {
 					add(child.nodeValue);
+				} else if (child instanceof HTMLElement && child.dataset.command) {
+					// Before the file branch: a command pill is a `.mention` with no path, and read
+					// as a file it would reach the model as the word "undefined".
+					const data = child.dataset;
+					parts.push({ kind: 'command', name: data.command, mode: data.mode, held: data.held === 'true', description: data.description, from: data.from, label: data.label });
 				} else if (child instanceof HTMLElement && SCOPES[child.dataset.scope]) {
 					parts.push({ kind: 'scope', scope: child.dataset.scope });
 				} else if (child instanceof HTMLElement && child.classList.contains('mention')) {
@@ -357,7 +445,20 @@
 	// with. Which file that is travels beside the message as an exact path; the name is only what
 	// makes the sentence read like one.
 	function promptText() {
-		return promptParts().map(one => {
+		const parts = promptParts();
+		// A command runs from the front of the message, the only place the extension reads one. A
+		// pill with words typed in front of it is still the command those words go with, so it is
+		// sent first - left where it is, the message went out as a sentence that merely has a slash
+		// in it, while the composer was showing a command.
+		const command = parts.find(one => one.kind === 'command');
+		const ordered = command && parts.indexOf(command) > 0
+			? [command, { kind: 'text', text: ' ' }, ...parts.filter(one => one !== command)]
+			: parts;
+		return ordered.map(one => {
+			// Exactly what typing it by hand sends: the extension reads a leading `/name` either way.
+			if (one.kind === 'command') {
+				return `/${one.name}`;
+			}
 			if (one.kind === 'file') {
 				return one.name;
 			}
@@ -388,7 +489,9 @@
 	function setPrompt(parts) {
 		prompt.replaceChildren();
 		for (const one of parts || []) {
-			if (one.kind === 'file') {
+			if (one.kind === 'command') {
+				prompt.append(commandElement(one));
+			} else if (one.kind === 'file') {
 				prompt.append(mentionElement(one));
 			} else if (one.kind === 'scope') {
 				prompt.append(scopeElement(one.scope));
@@ -975,6 +1078,22 @@
 
 	// --- messages ------------------------------------------------------------------------------------
 
+	/**
+	 * A question as it was typed. One that ran a command shows the command as the pill it was in the
+	 * composer - but only where the extension says it ran one, never by spotting a leading slash
+	 * here, or `/usr/bin is missing` would be drawn as a command that does not exist.
+	 */
+	function drawQuestion(body, entry) {
+		const typed = String(entry.text || '');
+		const name = entry.command && entry.command.name;
+		const lead = typed.trimStart();
+		if (name && lead.slice(0, name.length + 1).toLowerCase() === `/${name}`) {
+			body.replaceChildren(commandElement({ name, from: entry.command.from }), document.createTextNode(lead.slice(name.length + 1)));
+			return;
+		}
+		body.textContent = typed;
+	}
+
 	function addMessage(entry, index) {
 		const element = document.createElement('article');
 		element.className = `message ${entry.role}`;
@@ -990,7 +1109,12 @@
 			if (entry.images && entry.images.length) {
 				element.insertBefore(imageRow(entry.images), body);
 			}
-			body.textContent = entry.text;
+			drawQuestion(body, entry);
+			// What did not go the way the command asked - a mode the panel was not in, a model that
+			// is not here - said under the question, because the trail can be switched off.
+			if (entry.command && entry.command.note) {
+				element.appendChild(quietLine(entry.command.note));
+			}
 			if ((entry.attached && entry.attached.length) || (entry.left && entry.left.length)) {
 				element.appendChild(contextNote(entry.attached || [], entry.left));
 			}
@@ -1183,7 +1307,7 @@
 	 * conversation out again.
 	 */
 	function begin(message) {
-		messages.push({ role: 'user', text: message.text, attached: [], images: message.images || [] });
+		messages.push({ role: 'user', text: message.text, attached: [], images: message.images || [], command: message.command });
 		messages.push({ role: 'assistant', text: '', blocks: [], model: message.model });
 		document.body.classList.remove('is-empty');
 		addMessage(messages[messages.length - 2], messages.length - 2);
@@ -1636,6 +1760,93 @@
 		return found ? { query: found[1], length: found[0].length } : null;
 	}
 
+	// The project's commands, offered in the same list as the files - a different source for the
+	// same list, not a second one. Asked for once each time the list opens, so a command saved a
+	// moment ago is there, and filtered here: it is a few rows, not a workspace.
+	/** @type {null | { name: string, description: string, hint: string, label: string, from: string, mode?: string, held?: boolean }[]} */
+	let commandList = null;
+	let commandsBlocked = false;
+
+	// A `/` counts only as the first thing in the message, which is where a command goes: a path
+	// typed mid-sentence (`src/a.ts`) or a fraction is not the start of one. Nothing before the
+	// caret may be a pill either, and a pill's own words are part of what is read here, so a
+	// message that starts with one never matches.
+	function commandUnderCaret() {
+		const upto = textBeforeCaret();
+		if (upto === null) {
+			return null;
+		}
+		const found = /^\s*\/(?<query>[^\s/]*)$/.exec(upto);
+		return found ? { query: found.groups.query, length: found.groups.query.length + 1, commands: true } : null;
+	}
+
+	function showCommands() {
+		const asked = fileQuery.query.toLowerCase();
+		const first = commandList.filter(one => one.name.startsWith(asked));
+		const then = commandList.filter(one => !one.name.startsWith(asked)
+			&& (one.name.includes(asked) || one.description.toLowerCase().includes(asked)));
+		const found = [...first, ...then].map(one => ({ ...one, command: one.name }));
+		// The way to make one is a row like the others, last, so a keyboard gets to it as a mouse
+		// does. Not offered alone: a list whose only row is "new" would take Enter from a message
+		// that merely starts with a slash.
+		fileMatches = found.length ? [...found, { create: true, name: '' }] : [];
+		drawFiles();
+	}
+
+	function commandCells(one) {
+		if (one.create) {
+			return [glyph('plus', 'file-mark command-mark'), text('command-new', 'New command…')];
+		}
+		const main = document.createElement('span');
+		main.className = 'command-main';
+		const head = document.createElement('span');
+		head.className = 'command-head';
+		head.append(text('command-name', `/${one.name}`));
+		if (one.hint) {
+			head.append(text('command-hint', one.hint));
+		}
+		main.append(head);
+		if (one.description) {
+			main.append(text('command-detail', one.description));
+		}
+		const cells = [glyph('slash', 'file-mark command-mark'), main];
+		const asks = modeNamed(one.mode);
+		if (asks) {
+			cells.push(glyph(asks.glyph, `command-mode${one.held ? ' is-held' : ''}`));
+		}
+		cells.push(text('command-source', one.label));
+		return cells;
+	}
+
+	/** What the list says under its rows, or instead of them. */
+	function drawEmpty(listing) {
+		filesEmpty.replaceChildren();
+		if (!listing) {
+			filesEmpty.textContent = 'No file here matches that.';
+			filesEmpty.hidden = fileMatches.length > 0;
+			return;
+		}
+		filesEmpty.hidden = fileMatches.length > 0 && !commandsBlocked;
+		if (!fileMatches.length) {
+			const asked = fileQuery ? fileQuery.query : '';
+			filesEmpty.append(document.createTextNode(asked ? `No command called /${asked}. ` : 'No commands match. '));
+			const make = document.createElement('button');
+			make.type = 'button';
+			make.className = 'files-make';
+			make.textContent = asked && /^[a-z0-9][a-z0-9._:-]*$/i.test(asked) ? `Create /${asked.toLowerCase()}` : 'Create one';
+			// Keeps the caret in the message, where the blur would otherwise close the list first.
+			make.addEventListener('mousedown', event => event.preventDefault());
+			make.addEventListener('click', () => {
+				closeFiles();
+				vscode.postMessage({ type: 'newCommand', name: asked ? asked.toLowerCase() : undefined });
+			});
+			filesEmpty.append(make);
+		}
+		if (commandsBlocked) {
+			filesEmpty.append(text('files-note', 'Project commands stay off until you trust this workspace.'));
+		}
+	}
+
 	// Selection.modify walks characters the way the caret does - across text nodes, past a pill, and
 	// through whatever the browser left behind - which hand-counted offsets into one text node do
 	// not: an @ typed after an IME candidate, or after a pill, is not in the node the caret is in.
@@ -1666,6 +1877,23 @@
 	}
 
 	function updateFiles() {
+		const asking = commandUnderCaret();
+		if (asking) {
+			const opening = !fileQuery || !fileQuery.commands;
+			fileQuery = asking;
+			clearTimeout(fileAsk);
+			if (opening || !commandList) {
+				// Whatever the list was showing goes with it: file rows left drawn until the commands
+				// arrive would take an Enter in that gap and put a file where the `/` was.
+				commandList = null;
+				fileMatches = [];
+				filesPanel.hidden = true;
+				vscode.postMessage({ type: 'findCommands' });
+			} else {
+				showCommands();
+			}
+			return;
+		}
 		const here = mentionUnderCaret();
 		if (!here) {
 			closeFiles();
@@ -1693,23 +1921,33 @@
 	function drawFiles() {
 		filesList.replaceChildren();
 		fileChoice = Math.max(0, Math.min(fileChoice, fileMatches.length - 1));
+		const listing = !!(fileQuery && fileQuery.commands);
+		filesPanel.setAttribute('aria-label', listing ? 'Commands' : 'Files');
+		filesList.setAttribute('aria-label', listing ? 'Commands you can run' : 'Files in this workspace');
 		fileMatches.forEach((one, at) => {
 			const item = document.createElement('li');
 			item.setAttribute('role', 'presentation');
 			const button = document.createElement('button');
-			button.className = `file-row${at === fileChoice ? ' is-current' : ''}`;
+			const kind = one.create ? ' command-row command-create' : one.command ? ' command-row' : '';
+			button.className = `file-row${kind}${at === fileChoice ? ' is-current' : ''}`;
 			button.type = 'button';
 			button.setAttribute('role', 'option');
 			button.setAttribute('aria-selected', String(at === fileChoice));
-			button.append(
-				one.scope ? glyph((SCOPES[one.scope] || SCOPES.codebase).icon, 'file-mark') : kindMark(one.name, one.icon),
-				text('file-name', one.name),
-				text('file-path', one.path));
+			if (one.command || one.create) {
+				button.append(...commandCells(one));
+				button.setAttribute('aria-label', commandLabel(one));
+				button.title = commandLabel(one);
+			} else {
+				button.append(
+					one.scope ? glyph((SCOPES[one.scope] || SCOPES.codebase).icon, 'file-mark') : kindMark(one.name, one.icon),
+					text('file-name', one.name),
+					text('file-path', one.path));
+			}
 			button.addEventListener('click', () => chooseFile(at));
 			item.append(button);
 			filesList.append(item);
 		});
-		filesEmpty.hidden = fileMatches.length > 0;
+		drawEmpty(listing);
 		filesPanel.hidden = false;
 	}
 
@@ -1721,12 +1959,32 @@
 		if (!one || !fileQuery) {
 			return;
 		}
+		if (one.create) {
+			// What was typed after the slash is the name somebody was reaching for; the box opens
+			// with it, to keep or change.
+			const name = fileQuery.query ? fileQuery.query.toLowerCase() : undefined;
+			closeFiles();
+			vscode.postMessage({ type: 'newCommand', name });
+			return;
+		}
 		prompt.focus();
 		eatBeforeCaret(fileQuery.length);
 		// A pill is drawn, not written: `insertAtCaret` puts *text* in, so handing it an element
 		// stringifies it and the sentence ends up saying `[object HTMLSpanElement]`.
-		insertDrawnAtCaret(one.scope ? scopeElement(one.scope) : mentionElement(one));
+		insertDrawnAtCaret(arriving(one.command ? commandElement(one) : one.scope ? scopeElement(one.scope) : mentionElement(one)));
+		// Put the caret after the pill by hand. Inserted into an empty message - which is where every
+		// command goes - Chromium leaves the caret in front of a node that cannot be edited, so the
+		// space and everything typed next landed before the pill: `/test src/cart.js` was sent as
+		// `src/cart.js/test`, which is not a command at all. Found by driving the real window.
+		const placed = prompt.querySelector('[data-arriving]');
+		if (placed) {
+			placed.removeAttribute('data-arriving');
+			caretAfter(placed);
+		}
 		insertAtCaret(' ');
+		if (one.command) {
+			announce(`/${one.name}. ${modeWords(one) || one.description}`);
+		}
 		closeFiles();
 		prompt.dispatchEvent(new Event('input', { bubbles: true }));
 	}
@@ -1736,8 +1994,17 @@
 		fileQuery = null;
 		fileMatches = [];
 		fileChoice = 0;
+		commandList = null;
 		clearTimeout(fileAsk);
 	}
+
+	// A pill settles in once and then stays still; the class goes as soon as the motion has run,
+	// so a draft saved afterwards does not carry it back in and play it again.
+	prompt.addEventListener('animationend', event => {
+		if (event.target instanceof HTMLElement) {
+			event.target.classList.remove('is-new');
+		}
+	});
 
 	document.addEventListener('pointerdown', event => {
 		const target = /** @type {Node} */ (event.target);
@@ -2745,7 +3012,13 @@
 				drawFiles();
 				return;
 			}
-			if (event.key === 'Enter' || event.key === 'Tab') {
+			// Enter or Tab, and Ctrl/Cmd+Enter as before, choose the row. Shift or Alt with it means
+			// what it means elsewhere in the composer - Ctrl+Shift+Enter is a background task, Shift+Tab
+			// the next mode - and while an input method is composing, Enter is choosing its candidate.
+			// Ctrl/Cmd stay in: let through, Ctrl+Enter reached the send below and posted a half-typed
+			// `@src/ca` as the question.
+			const plain = !event.shiftKey && !event.altKey && !event.isComposing && event.keyCode !== 229;
+			if ((event.key === 'Enter' || event.key === 'Tab') && plain) {
 				event.preventDefault();
 				chooseFile(fileChoice);
 				return;
@@ -2873,6 +3146,16 @@
 						pill.dataset.icon = JSON.stringify(icon);
 						pill.replaceChild(kindMark(pill.dataset.name, icon), pill.firstChild);
 					}
+				}
+				break;
+
+			case 'commands':
+				// Only while the list is still asking for commands: a reply that lands after the `/`
+				// was deleted is dropped rather than drawn over whatever the reader is doing now.
+				if (fileQuery && fileQuery.commands) {
+					commandList = message.commands || [];
+					commandsBlocked = message.blocked === true;
+					showCommands();
 				}
 				break;
 
@@ -3024,6 +3307,7 @@
 					calls: turn.calls,
 					checkpoint: turn.checkpoint,
 					images: turn.images,
+					command: turn.command,
 				}));
 				modes = message.modes || modes;
 				if (typeof message.expandThoughts === 'boolean') {

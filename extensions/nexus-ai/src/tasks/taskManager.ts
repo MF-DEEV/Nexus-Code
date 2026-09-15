@@ -211,7 +211,7 @@ export class TaskManager implements vscode.Disposable {
 
 	// --- starting --------------------------------------------------------------------------------
 
-	async start(request: { readonly model?: string; readonly text: string; readonly named?: readonly string[] }): Promise<StartOutcome> {
+	async start(request: { readonly model?: string; readonly text: string; readonly said?: string; readonly command?: Turn['command']; readonly named?: readonly string[] }): Promise<StartOutcome> {
 		const model = request.model || this.deps.panelModel();
 		const folder = vscode.workspace.workspaceFolders?.[0];
 		const repoRoot = folder ? await this.deps.git.topLevel(folder.uri.fsPath) : undefined;
@@ -258,7 +258,9 @@ export class TaskManager implements vscode.Disposable {
 		this.ledger = [...this.ledger, record];
 		await this.write();
 		await this.writeConversation(record, [
-			{ role: 'user', text: request.text, id: newId(), ...(request.named?.length ? { named: request.named } : {}) },
+			// The title and the transcript keep what was typed; `said` is what the task's model is sent,
+			// where the reader ran one of the project's commands.
+			{ role: 'user', text: request.text, id: newId(), ...commandOf(request), ...(request.named?.length ? { named: request.named } : {}) },
 			{ role: 'assistant', text: '', model },
 		]);
 		this.fire('started', record);
@@ -267,7 +269,7 @@ export class TaskManager implements vscode.Disposable {
 	}
 
 	/** The same task, asked something else, in the worktree it already has. */
-	async continueTask(id: string, request: { readonly text: string; readonly model?: string; readonly named?: readonly string[] }): Promise<StartOutcome> {
+	async continueTask(id: string, request: { readonly text: string; readonly said?: string; readonly command?: Turn['command']; readonly model?: string; readonly named?: readonly string[] }): Promise<StartOutcome> {
 		const record = this.find(id);
 		if (!record) {
 			return { refused: 'That task is no longer here.', offerPanel: false };
@@ -281,7 +283,7 @@ export class TaskManager implements vscode.Disposable {
 		this.patch(id, { status: 'queued', ...(request.model ? { model: request.model } : {}) });
 		const conversation = this.deps.conversations.find(record.conversationId);
 		const turns = [...(conversation?.turns ?? [])];
-		turns.push({ role: 'user', text: request.text, id: newId() }, { role: 'assistant', text: '', model: request.model ?? record.model });
+		turns.push({ role: 'user', text: request.text, id: newId(), ...commandOf(request) }, { role: 'assistant', text: '', model: request.model ?? record.model });
 		await this.writeConversation(this.find(id)!, turns);
 		this.fire('changed', this.find(id)!);
 		void this.pump();
@@ -1068,6 +1070,18 @@ export class TaskManager implements vscode.Disposable {
 			// folder is gone, and an admin entry nobody can reach hurts nothing.
 		}
 	}
+}
+
+/**
+ * What a question that ran one of the project's commands keeps beside what was typed: `said` is what
+ * the task's model is sent, and `command` is what draws the pill in the task's own transcript. The
+ * title and `text` stay what the reader typed.
+ */
+function commandOf(request: { readonly said?: string; readonly command?: Turn['command'] }): Partial<Turn> {
+	return {
+		...(request.said ? { said: request.said } : {}),
+		...(request.command ? { command: request.command } : {}),
+	};
 }
 
 function messageOf(error: unknown): string {

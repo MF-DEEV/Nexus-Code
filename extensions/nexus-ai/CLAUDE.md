@@ -19,6 +19,7 @@ This extension is the AI panel and everything in the product that talks to a mod
 | `imageStore.ts`, `pure/images.ts`, and the image parts of `chatViewProvider.ts`, `pure/toolWire.ts` and `media/main.js` | [`notes/images.md`](notes/images.md) |
 | `repoIndex.ts`, `indexStatus.ts`, `searchCommand.ts`, `index/*`, `pure/index/*`, `search_codebase` in `pure/tools.ts` | [`notes/codebase-index.md`](notes/codebase-index.md) |
 | `projectRules.ts`, `pure/projectRules.ts` | [`notes/project-rules.md`](notes/project-rules.md) |
+| `projectCommands.ts`, `pure/projectCommands.ts`, the `/` list and the command pill in `media/main.js`, `mode`/`said` on `Turn` | [`notes/commands.md`](notes/commands.md) |
 | `contextGatherer.ts`, `graphBridge.ts`, `blueprintBridge.ts`, `filterCommand.ts`, `mapFileCommand.ts`, `changeFunctionCommand.ts`, `pure/blueprintChange.ts`, `api/*` | [`notes/structure.md`](notes/structure.md) |
 
 Several features are half in core, in `src/vs/workbench/contrib/nexus/`; the root [`CLAUDE.md`](../../CLAUDE.md) maps those files to the same notes.

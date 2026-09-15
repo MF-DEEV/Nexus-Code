@@ -293,6 +293,20 @@ export function untrustedStep(paths: readonly string[]): Step | undefined {
 	};
 }
 
+/**
+ * A command the reader ran, named on the answer it produced, with where the prompt came from and
+ * what did not go the way the file asked. A command is a prompt somebody else wrote, and the reader
+ * is owed the name of the file whose words the model was actually given.
+ */
+export function commandStep(ran: { readonly name: string; readonly from: string; readonly mode: string; readonly notes?: readonly string[] }): Step {
+	return {
+		kind: 'context',
+		label: `Ran /${ran.name}${ran.from ? ` from ${ran.from}` : ''} in ${ran.mode}`,
+		...(ran.notes?.length ? { items: ran.notes } : {}),
+		state: 'done',
+	};
+}
+
 export function retryStep(paths: readonly string[]): Step | undefined {
 	if (paths.length === 0) {
 		return undefined;
