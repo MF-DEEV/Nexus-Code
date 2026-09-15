@@ -311,7 +311,7 @@ async function functionName(editor: vscode.TextEditor): Promise<string | undefin
  * `wanted` is the set of parts the reader left attached. A part they dropped is not gathered at
  * all, rather than gathered and discarded, so dropping the file is also what makes the message fast.
  */
-export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[], search?: CodebaseSearch, terminal?: string): Promise<GatheredContext | undefined> {
+export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[], search?: CodebaseSearch, terminal?: string, searchFor?: string): Promise<GatheredContext | undefined> {
 	const editor = vscode.window.activeTextEditor;
 	const asked = (id: string) => !wanted || wanted.includes(id);
 
@@ -330,8 +330,12 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// Only where the reader put @codebase in the message. Nothing here searches the workspace on its
 	// own: reading the file somebody has open is one thing, and reading every file they have is
 	// another, and the second is theirs to ask for.
-	const found = search && question
-		? await searchPart(question, Math.floor(budget * SEARCH_SHARE), search)
+	// `searchFor` is what the reader typed after a command's name. The question itself is then a page
+	// of the command's own prompt, which would swamp a search with the words of the instructions
+	// rather than the words of the thing being asked about.
+	const query = searchFor ?? question;
+	const found = search && query
+		? await searchPart(query, Math.floor(budget * SEARCH_SHARE), search)
 		: undefined;
 
 	// Nothing open, nothing named and nothing found: there is no context, which is different from

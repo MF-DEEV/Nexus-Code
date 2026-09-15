@@ -33,6 +33,8 @@ import { SessionState, SessionTurn, SessionWindow } from './sessionWindow';
 import { InlineReview } from './inlineReview';
 import { ProjectRules, Read } from './projectRules';
 import { DEFAULT_RULE_CHARS } from './pure/projectRules';
+import { ProjectCommands } from './projectCommands';
+import { commandRows, goneNote, invocationNotes, ListedModel, modeFor, movedNote } from './pure/projectCommands';
 import { ModelInstaller } from './modelInstaller';
 import { EditBlock, placeEdit, PROBLEMS, sizeOf } from './pure/edits';
 import { describeDiffRefusal, drawableAsGraph } from './pure/blueprintChange';
@@ -40,7 +42,7 @@ import { describeBlueprintUnavailable, getBlueprintApi } from './blueprintBridge
 import { NexusBlueprintApi } from './api/nexusBlueprint';
 import { nearestRegion, retryPrompt } from './pure/retry';
 import { Block, blocksFrom, deltaFrom } from './pure/markdown';
-import { answerStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, rulesStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps, toolStep, untrustedStep } from './pure/reasoning';
+import { answerStep, commandStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, rulesStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps, toolStep, untrustedStep } from './pure/reasoning';
 import { describeRung } from './pure/index/retrieval';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './pure/modes';
 import { defaultModel, facesOf } from './pure/models';
@@ -176,6 +178,8 @@ type FromPanel =
 	| { type: 'retry'; index: number }
 	| { type: 'mode'; id: string }
 	| { type: 'findFiles'; query: string }
+	| { type: 'findCommands' }
+	| { type: 'newCommand'; name?: string }
 	| { type: 'icons'; paths: readonly string[] }
 	| { type: 'applyEdit'; index: number; block: number }
 	| { type: 'discardEdit'; index: number; block: number }
@@ -237,6 +241,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		context?: Step;
 		/** The project's own instructions, where there are any. Read once, before the question goes out. */
 		rules?: Step;
+		/** The project command this question ran, where it ran one. */
+		command?: Step;
 		/** What the agent has done this turn. Empty in every mode but Agent. */
 		tools: readonly AgentStep[];
 		askedAt: number;
@@ -336,7 +342,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * servers happen to be offering by the time it arrives - a run lasts minutes, and a tool that
 	 * appeared halfway through was never in the prompt and is not what the reader agreed to.
 	 */
-	private offeredForAgent: Offered | undefined;
+	private offeredForAgent: (Offered & { readonly mode: ModeId }) | undefined;
 	/**
 	 * What Agent mode runs commands with, and the loop that drives it. Both are built once and kept:
 	 * the runner owns the terminal everything it runs is mirrored into, and a fresh one per question
@@ -345,6 +351,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private readonly commands = new CommandRunner(() => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
 	/** What this project says about how it is built, tested and written. Read again for every question. */
 	private readonly rules = new ProjectRules();
+	private readonly projectCommands = new ProjectCommands();
 	/** Where the app is running, worked out before each agent question. */
 	private readonly devServers: DevServers;
 	/** The agent's browser tools, where the window has a browser server to drive. */
@@ -699,7 +706,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** A follow-up typed into a task's conversation: the same task again, in the worktree it has. */
 	private async continueHere(id: string, text: string, named: readonly string[]): Promise<void> {
-		const outcome = await this.tasks?.continueTask(id, { text, named });
+		const ran = await this.forTask(text);
+		const outcome = await this.tasks?.continueTask(id, { text, ...ran, named });
 		if (outcome?.refused !== undefined) {
 			void vscode.window.showInformationMessage(outcome.refused);
 			return;
@@ -707,6 +715,36 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.post({ type: 'begin', text, model: this.model, images: [] });
 		this.watchTask(id);
 		this.sendTaskStrip();
+	}
+
+	/**
+	 * What a task is handed for a message that runs one of the project's commands: the prompt it
+	 * stands for, and which command it was, so the task's own transcript draws the pill. Nothing
+	 * for any other message.
+	 */
+	private async forTask(text: string): Promise<{ said?: string; command?: { name: string; from: string } }> {
+		const invoked = await this.projectCommands.resolve(text, this.mode, this.model, () => this.listedModels());
+		return invoked ? { said: invoked.said, command: { name: invoked.name, from: invoked.from } } : {};
+	}
+
+	/**
+	 * The models a command's own `model:` is checked against: the chooser's list, asked for here when
+	 * it has not arrived yet, or a command naming a model that is installed is told it is not.
+	 */
+	private async listedModels(): Promise<readonly ListedModel[]> {
+		if (this.installed.length === 0) {
+			try {
+				this.installed = await this.provider.listModels();
+			} catch {
+				// Nothing answered, so nothing can be chosen, and the note says the model is not there.
+			}
+		}
+		return facesOf(this.installed);
+	}
+
+	/** A new command file in the project, opened for writing. What `Nexus AI: New Project Command` runs. */
+	newCommand(name?: string): Promise<void> {
+		return this.projectCommands.create(name);
 	}
 
 	/** The strip's own buttons, which are the row's buttons under another name. */
@@ -1152,7 +1190,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			}
 			case 'background': {
-				const outcome = await this.tasks?.start({ text: message.text, named: message.named ?? [] });
+				// A command runs in a task as well, as the prompt it stands for. Its mode and model are
+				// not taken: a task is always an agent, on the model it was started with.
+				const ran = await this.forTask(message.text);
+				const outcome = await this.tasks?.start({ text: message.text, ...ran, named: message.named ?? [] });
 				if (!outcome) {
 					this.post({ type: 'backgroundStarted', ok: false, said: 'Background tasks are not available in this window.' });
 					return;
@@ -1224,6 +1265,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.post({ type: 'files', query: message.query, files: found.map(one => ({ ...one, icon: this.icons.of(one.path) })) });
 				return;
 			}
+			case 'findCommands': {
+				// Read again each time the list opens, so a command saved a moment ago is there. Whether
+				// each would get the mode it asks for is decided here, by the same rule the message is
+				// sent under, so the list and the answer cannot disagree about it.
+				const catalog = await this.projectCommands.catalog();
+				this.post({
+					type: 'commands',
+					commands: commandRows(catalog.commands).map(row => ({ ...row, held: modeFor(row.mode, this.mode).wanted !== undefined })),
+					blocked: catalog.blocked,
+				});
+				return;
+			}
+			case 'newCommand':
+				await this.projectCommands.create(message.name);
+				return;
 			case 'icons':
 				this.post({ type: 'icons', icons: Object.fromEntries(message.paths.map(path => [path, this.icons.of(path)])) });
 				return;
@@ -1299,7 +1355,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 */
 	private async settleEdits(index: number): Promise<void> {
 		const turn = this.turns[index];
-		const mode = modeOf(this.mode);
+		// The mode the answer was written in, not the one the panel is in now. A command may run one
+		// message in Edit while the panel stays in Chat, and a mode switched while an answer streams
+		// must not change what becomes of the edits that answer proposed.
+		const mode = modeOf(turn?.mode ?? this.mode);
 		if (!turn || turn.role !== 'assistant' || !mode.edits) {
 			return;
 		}
@@ -1314,7 +1373,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// A block that missed gets one more go, with the lines it was aiming at written out in
 			// front of it. Not a second guess at the edit: whatever comes back is held to exactly
 			// the same rules, and if that misses too the answer is still no.
-			const one = await this.oneMoreGo(proposal, turn.model);
+			const one = await this.oneMoreGo(proposal, turn.model, mode.id);
 			if (one.edit !== proposal.edit) {
 				retried.push(one.edit.path);
 			}
@@ -1372,7 +1431,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * really says there; anything it writes back is parsed by the same parser and placed by the
 	 * same rules, so this can only turn a miss into a hit or leave it a miss.
 	 */
-	private async oneMoreGo(proposal: { at: number; edit: EditBlock }, model: string | undefined): Promise<{ at: number; edit: EditBlock }> {
+	private async oneMoreGo(proposal: { at: number; edit: EditBlock }, model: string | undefined, mode: ModeId = this.mode): Promise<{ at: number; edit: EditBlock }> {
 		const weighed = await this.edits.weigh(proposal.edit);
 		if (weighed.problem !== 'notFound' || !model) {
 			return proposal;
@@ -1389,7 +1448,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			const asked = retryPrompt(proposal.edit.path, proposal.edit.search, nearestRegion(text, proposal.edit.search));
 			const reply = await this.provider.complete(
 				model,
-				[{ role: 'system', content: promptFor(this.mode) }, { role: 'user', content: asked }],
+				// The answer's own mode: Chat's prompt does not teach `nexus-edit`, and a command can
+				// have run this answer in Edit while the panel stayed in Chat.
+				[{ role: 'system', content: promptFor(mode) }, { role: 'user', content: asked }],
 				new AbortController().signal,
 				{ contextWindow: this.windowFor(model), maxTokens: MOST_REPLY_TOKENS });
 			const found = editsIn(reply);
@@ -2296,6 +2357,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private stepsFor(split: Reasoning, ended?: { ms: number; error?: string; cancelled?: boolean }): Step[] {
 		const stream = this.stream;
 		const steps: Step[] = [];
+		// First, because it happened first: which prompt the model was given is what everything
+		// under it was read for.
+		if (stream?.command) {
+			steps.push(stream.command);
+		}
 		if (stream?.context) {
 			steps.push(stream.context);
 		}
@@ -2738,12 +2804,33 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * Both are last and both default, so neither can be handed the other's value by a caller that
 	 * counts arguments.
 	 */
-	private async chat(model: string, text: string, attachments: readonly string[] | undefined, named: readonly string[] = [], codebase = false, terminal = false, replaying?: readonly AttachedImage[]): Promise<void> {
+	private async chat(model: string, text: string, attachments: readonly string[] | undefined, named: readonly string[] = [], codebase = false, terminal = false, replaying?: readonly AttachedImage[], again?: Turn): Promise<void> {
 		this.chatAbort?.abort();
 		this.settleAwaiting();
 		this.stopStream();
 		this.chatAbort = new AbortController();
 		const run = ++this.run;
+
+		// A message that runs one of the project's commands is worked out before anything else,
+		// because it decides three things everything below reads: what the model is sent, in which
+		// mode, and on which model. What was typed stays what the transcript shows. A message that
+		// does not start with `/` costs nothing here.
+		const invoked = await this.projectCommands.resolve(text, this.mode, model, () => this.listedModels());
+		if (run !== this.run) {
+			return;
+		}
+		// A retry of a command whose file has since gone: asked again with what it said last time,
+		// and said so, rather than as a bare `/name` that now means nothing to the model.
+		const gone = !invoked && again?.command && again.said ? { ...again.command, said: again.said } : undefined;
+		const mode = invoked?.mode ?? this.mode;
+		const expanded = invoked?.said ?? gone?.said ?? text;
+		model = invoked?.model ?? model;
+		// And a retry whose command now answers from somewhere else - the project's file deleted and
+		// the built-in of the same name taking over - runs what is there now, and says it is not the
+		// prompt it ran last time.
+		const moved = invoked && again?.command && again.command.from !== invoked.from ? movedNote(invoked.name, again.command.from, invoked.from) : undefined;
+		const notes = invoked ? [...invocationNotes(invoked, mode, model), ...(moved ? [moved] : [])] : gone ? [goneNote(gone.name, gone.from)] : [];
+		const ran = invoked ?? gone;
 
 		// The exchange is drawn before the context is gathered, not after. Gathering asks two other
 		// extensions and is allowed up to a second and a half; a panel that drew nothing until it
@@ -2761,15 +2848,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			this.draftImages = [];
 			void this.sendDraftImages();
 		}
-		const question: Turn = { role: 'user', text, asked: attachments, named, codebase, terminal, id: newId(), ...(pictures.length ? { images: pictures } : {}) };
+		const question: Turn = {
+			role: 'user', text, asked: attachments, named, codebase, terminal, id: newId(),
+			...(pictures.length ? { images: pictures } : {}),
+			...(ran ? { command: { name: ran.name, from: ran.from, ...(notes.length ? { note: notes.join(' ') } : {}) }, said: expanded } : {}),
+		};
 		this.turns.push(question);
-		this.turns.push({ role: 'assistant', text: '', model, of: question.id });
+		this.turns.push({ role: 'assistant', text: '', model, of: question.id, mode });
 		// Opened here and never closed: a change held for review may be applied ten minutes and two
 		// questions later, and it still belongs to the turn that proposed it. Nothing is written
 		// down until a file is actually touched.
 		this.checkpoints.begin(this.conversation, question.id!, titleOf(text));
 		this.nameView();
-		this.post({ type: 'begin', text, model, images: pictures.map(one => ({ ...one, url: this.urlFor(one), size: megabytes(one.bytes) })) });
+		this.post({ type: 'begin', text, model, images: pictures.map(one => ({ ...one, url: this.urlFor(one), size: megabytes(one.bytes) })), command: question.command });
 		const askedAt = Date.now();
 		this.stream = { raw: '', reply: '', thought: '', blocks: [], tools: [], askedAt, model };
 		const answerIndex = this.turns.length - 1;
@@ -2788,7 +2879,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			void vscode.window.showInformationMessage(
 				this.terminals?.why() ?? vscode.l10n.t('There is nothing in the terminal to read yet.'));
 		}
-		const context = await gatherContext(budget, attachments, text, named, codebase ? this.index : undefined, fromTerminal);
+		// The command's own prompt is read for file names - a command that says "follow the helpers in
+		// src/test/fixtures.ts" gets that file - but not its frame, which names the command's own file,
+		// and a workspace search is for what was typed after it.
+		const context = await gatherContext(budget, attachments, invoked?.request ?? text, named, codebase ? this.index : undefined, fromTerminal, invoked?.args);
 		// In that moment the reader may have asked something else or started a new chat, and this
 		// question is no longer the question.
 		if (run !== this.run || !this.stream) {
@@ -2806,6 +2900,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return;
 		}
 		this.stream.rules = rules.blocked ? untrustedStep(rules.dropped) : rulesStep(rules.files, rules.dropped);
+		this.stream.command = ran ? commandStep({ name: ran.name, from: ran.from, mode: modeOf(mode).label, notes }) : undefined;
 		this.stream.context = gatherStep({
 			included: question.attached,
 			dropped: question.left,
@@ -2818,8 +2913,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// Agent mode drives its own loop with its own tools, taught as tags; every other mode goes
 		// through `converse` with the MCP tools. The two are kept apart on purpose - a model handed
 		// both protocols in one prompt writes one inside the other.
-		const working = modeOf(this.mode).tools === true;
-		const offered = await this.offerTools(model);
+		const working = modeOf(mode).tools === true;
+		const offered = await this.offerTools(model, mode);
 		if (run !== this.run || !this.stream) {
 			return;
 		}
@@ -2845,7 +2940,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.browserTools?.beginRun({ detected, taught: browserSpecs.map(one => one.name), vision: looks && this.imagesAllowed, mayShow: () => this.mayShowPictures(model) });
 		this.sendBrowser();
 		const agentTools = working ? this.agentTools(offered, browserSpecs) : TOOLS;
-		this.offeredForAgent = working ? offered : undefined;
+		this.offeredForAgent = working ? { ...offered, mode } : undefined;
 		// Worked out once and given to whichever prompt is built below. The listing inside it is
 		// Agent's alone; the project's own instructions are every mode's, which is the point of them.
 		const app = working
@@ -2895,15 +2990,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					// The second argument is a promise about what will happen, so it follows the
 					// setting: told that errors arrive without asking while that is switched off,
 					// the model reads the silence that follows as the change having been clean.
-					? promptFor(this.mode, where, toolProtocol(agentTools, vscode.workspace.getConfiguration('nexusAi').get<boolean>('agent.problems', true)))
-					: this.systemPrompt(offered, where),
+					? promptFor(mode, where, toolProtocol(agentTools, vscode.workspace.getConfiguration('nexusAi').get<boolean>('agent.problems', true)))
+					: this.systemPrompt(offered, where, mode),
 			},
 			// Stripped for a model that cannot read them, and the turns that had them say so - rather
 			// than sending pictures that come back as a 400, or removing them in silence and
 			// leaving the model to answer "what about the one below it?" from nothing.
 			...(sees ? this.history : withoutImages(this.history)),
 		];
-		const asked = context ? `${context.text}\n\n${text}` : text;
+		const asked = context ? `${context.text}\n\n${expanded}` : expanded;
 		// Several pictures are numbered in the words, because nothing on any of the three wires gives
 		// an image a name and "the second screenshot" has otherwise nothing to resolve against. One
 		// picture gets nothing at all: a note on it was tried, measured against a live model, and
@@ -2926,7 +3021,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// stops that growing without bound is `withImageBudget`, which lets the oldest go and says so.
 		this.history.push({
 			role: 'user',
-			content: preface ? `${preface}\n\n${remembered(text, question.attached ?? [], context?.hits ?? [])}` : remembered(text, question.attached ?? [], context?.hits ?? []),
+			// What the model was sent, so a follow-up to `/test` is asked of a model that still knows
+			// what the command said.
+			content: preface ? `${preface}\n\n${remembered(expanded, question.attached ?? [], context?.hits ?? [])}` : remembered(expanded, question.attached ?? [], context?.hits ?? []),
 			// Not where the model cannot see them. A refused question that put its pictures in the
 			// history anyway poisons every later turn with the same model: the next plain question
 			// carries them and comes back a 400, about an image nobody attached to it.
@@ -3034,7 +3131,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				//
 				// The signal is taken once. The next question makes a fresh AbortController, and a loop
 				// still reading `this.chatAbort` would be cancelling that one's work as it tidied up.
-				const ended = await this.converse(run, answerIndex, model, messages, offered, this.chatAbort.signal);
+				const ended = await this.converse(run, answerIndex, model, messages, offered, this.chatAbort.signal, mode);
 				stats = ended.stats;
 				failure = ended.failure;
 				cancelled = ended.cancelled;
@@ -3127,13 +3224,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * runs its own tool loop answers no, which is what keeps a signed-in CLI from being handed a
 	 * second set of rules over the same files.
 	 */
-	private async offerTools(model: string): Promise<Offered> {
+	private async offerTools(model: string, mode: ModeId = this.mode): Promise<Offered> {
 		const settings = settingsOf();
 		const nothing: Offered = { settings, native: false, offer: undefined };
 		if (!this.mcpTools || !settings.enabled) {
 			return nothing;
 		}
-		const offer = await this.mcpTools.offer(this.mode, settings);
+		const offer = await this.mcpTools.offer(mode, settings);
 		// `offer` is destructive: an agreement whose tool has changed since is dropped from the
 		// workspace there and then, and reported here once. Nobody read it, so the rug-pull defence
 		// fired in silence - the reader was asked again with no hint that anything had changed, and
@@ -3160,8 +3257,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * `find_tools`, and what the servers said about themselves. A model without one is taught the
 	 * fenced shape as well, which is the floor rather than the path.
 	 */
-	private systemPrompt(offered: Offered, where?: Surroundings): string {
-		const base = promptFor(this.mode, where);
+	private systemPrompt(offered: Offered, where?: Surroundings, mode: ModeId = this.mode): string {
+		const base = promptFor(mode, where);
 		if (!offered.offer || offered.offer.selection.offered.length === 0) {
 			return base;
 		}
@@ -3190,7 +3287,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * The step limit is not a tuning knob. Past it a model is looping, and a loop that writes files
 	 * or bills a service is the expensive failure - so it stops, and says that it stopped.
 	 */
-	private async converse(run: number, answerIndex: number, model: string, messages: ChatMessage[], offered: Offered, signal: AbortSignal): Promise<Ended> {
+	private async converse(run: number, answerIndex: number, model: string, messages: ChatMessage[], offered: Offered, signal: AbortSignal, mode: ModeId = this.mode): Promise<Ended> {
 		const cancellation = new vscode.CancellationTokenSource();
 		const stopping = () => cancellation.cancel();
 		signal.addEventListener('abort', stopping);
@@ -3253,8 +3350,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// `settleEdits` already makes about edits, which is that they are not independent.
 				const ran: ToolTurn[] = [];
 				for (const call of calls) {
+					// The turn's mode, as the tools were offered in it: whether a call needs asking about
+					// is judged when it runs, which may be well after the panel's own mode has moved on.
 					const answered = await this.mcpTools.run(call, {
-						mode: this.mode,
+						mode,
 						offer: offered.offer,
 						settings: offered.settings,
 						prompted,
@@ -3519,7 +3618,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				input: mcpInputFromTags(tool.inputSchema, call.args),
 				rawInput: JSON.stringify(call.args),
 			}, {
-				mode: this.mode,
+				// The mode this run was started in. An agent run can call a tool minutes in, and a
+				// command can have run it in a mode the panel is not in.
+				mode: offered.mode,
 				offer: offered.offer,
 				settings: offered.settings,
 				// Read out of tags the prompt taught, which is the agent's own protocol rather than
@@ -3695,7 +3796,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// it", so the `??` silently stripped the open file, the selection, the enclosing function
 		// and the workspace map from every retry of a question asked through `ask()` - which is
 		// every question the two terminal commands put in the transcript.
-		await this.chat(answer.error ? this.model : (answer.model ?? this.model), question.text, question.asked, question.named ?? [], question.codebase ?? false, question.terminal ?? false, question.images);
+		await this.chat(answer.error ? this.model : (answer.model ?? this.model), question.text, question.asked, question.named ?? [], question.codebase ?? false, question.terminal ?? false, question.images, question);
 	}
 
 	/**

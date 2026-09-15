@@ -146,7 +146,7 @@ export function fitRules(files: readonly RuleFile[], budget: number): RuleFile[]
 }
 
 /** Cut to `room` characters, at the last line break in it so the file does not end mid-sentence. */
-function toLineBreak(text: string, room: number): string {
+export function toLineBreak(text: string, room: number): string {
 	const slice = text.slice(0, room);
 	const line = slice.lastIndexOf('\n');
 	return (line > room * 0.5 ? slice.slice(0, line) : slice).trimEnd();

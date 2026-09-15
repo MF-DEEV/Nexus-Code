@@ -1747,6 +1747,175 @@ message visible: a list that covers what you are typing is a list you cannot typ
 	opacity: 0.8;
 }
 
+/* The list rises out of the composer it belongs to, decelerating as it arrives, and the highlight
+follows the keys rather than jumping. Shown again, it rises again: `hidden` takes it out of the
+box tree, so the animation starts over each time the list opens and not on every keystroke. */
+#files:not([hidden]) {
+	animation: rise var(--quick) var(--ease);
+}
+
+@keyframes rise {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+}
+
+.file-row {
+	transition: background-color var(--quick) var(--ease), color var(--quick) var(--ease);
+}
+
+/* --- running one of the project's commands with / ------------------------------------------ */
+
+/* Two lines where a file has one: the name and what to type after it, then what it is for. The
+slash is the one mark in the row with the accent, so a command reads as something that runs rather
+than as one more file. */
+.command-row {
+	align-items: center;
+}
+
+.command-mark {
+	color: var(--accent);
+}
+
+.command-main {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+}
+
+.command-head {
+	display: flex;
+	align-items: baseline;
+	gap: var(--s-2);
+	min-width: 0;
+}
+
+.command-name,
+.command-new {
+	flex: 0 0 auto;
+	font-family: var(--vscode-editor-font-family);
+	white-space: nowrap;
+}
+
+.command-hint,
+.command-detail {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-size: 0.85em;
+	color: var(--muted);
+}
+
+.command-hint {
+	font-family: var(--vscode-editor-font-family);
+}
+
+/* The mode a command asks for, as the chooser draws it. Faded where it will not get it: that the
+panel is not in that mode is said in words on the row's label, and the fading is only the glance. */
+.command-mode {
+	flex: 0 0 auto;
+	width: 12px;
+	height: 12px;
+	opacity: 0.8;
+}
+
+.command-mode.is-held {
+	opacity: 0.3;
+}
+
+.command-source {
+	flex: 0 0 auto;
+	padding: 0 5px;
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-small);
+	font-size: 0.75em;
+	line-height: 1.5;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.file-row.is-current .command-hint,
+.file-row.is-current .command-detail,
+.file-row.is-current .command-source,
+.file-row.is-current .command-mark {
+	color: inherit;
+	opacity: 0.85;
+}
+
+.file-row.is-current .command-source {
+	border-color: currentColor;
+}
+
+.command-create {
+	color: var(--muted);
+}
+
+/* At the panel's floor there is room for the name and what it does, and nothing that repeats it. */
+@media (max-width: 280px) {
+	.command-source,
+	.command-hint {
+		display: none;
+	}
+}
+
+.files-make {
+	padding: 0;
+	background: none;
+	border: none;
+	color: var(--vscode-textLink-foreground, var(--accent));
+	font: inherit;
+	cursor: pointer;
+}
+
+.files-make:hover,
+.files-make:focus-visible {
+	text-decoration: underline;
+}
+
+.files-note {
+	display: block;
+	margin-top: var(--s-2);
+	color: var(--muted);
+}
+
+/* The pill a command becomes. The name in the editor's font, since it is something typed, and the
+slash in the accent, the same mark as its row in the list. */
+.mention-command .mention-mark {
+	color: var(--accent);
+	opacity: 1;
+}
+
+.mention-command .mention-name {
+	font-family: var(--vscode-editor-font-family);
+}
+
+.mention-mode {
+	width: 10px;
+	height: 10px;
+	align-self: center;
+	opacity: 0.7;
+}
+
+.mention-mode.is-held {
+	opacity: 0.3;
+}
+
+/* Settles into the sentence where the typed words were, rather than blinking into it. */
+.mention.is-new {
+	animation: settle-in var(--settle) var(--ease);
+}
+
+@keyframes settle-in {
+	from {
+		opacity: 0;
+		transform: scale(0.92);
+	}
+}
+
 /* --- what the panel may do ------------------------------------------------------------------------ */
 
 /* Beside the model chooser, because they are the same kind of decision - how this message is

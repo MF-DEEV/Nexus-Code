@@ -114,7 +114,7 @@ export function historyOf(turns: readonly Turn[]): ChatMessage[] {
 	const history: ChatMessage[] = [];
 	for (const turn of turns) {
 		if (turn.role === 'user') {
-			history.push({ role: 'user', content: turn.text });
+			history.push({ role: 'user', content: turn.said ?? turn.text });
 			continue;
 		}
 		const answer = splitReasoning(turn.text, true).answer.trim();
@@ -203,7 +203,7 @@ export class TaskRun {
 				}, toolProtocol(taught, false)),
 			},
 			...history,
-			{ role: 'user', content: `${question.text}${namedFilesNote(named)}` },
+			{ role: 'user', content: `${question.said ?? question.text}${namedFilesNote(named)}` },
 		];
 
 		const aborter = new AbortController();
