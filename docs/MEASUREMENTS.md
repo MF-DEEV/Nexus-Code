@@ -397,3 +397,26 @@ Trzy populacje, 1500 commitów: **4 438** epizodów, w których zmienione słowo
 - **Bramka „za szybkie pisanie" (średnio poniżej 120 ms na klawisz) odrzucała wpisanie sześciu liter `amount`** — czyli dokładnie ten gest, dla którego ta funkcja istnieje. Usunięta: 400 ms ciszy mówi „ta edycja się skończyła" lepiej niż tempo.
 
 **Pułapka, którą ten pomiar zastawił na siebie:** asercja E2E sprawdzająca tylko, czy w linii jest nowa nazwa, przeszła na `return amount   + owed; + owed;`. Teraz sprawdzany jest **cały bufor**, znak w znak.
+
+### Etap 2: co potrafi lokalny model, gdy miejsce jest już znalezione
+
+**Kiedy:** 2026-09-16 · **Model:** `qwen2.5-coder:7b` (Q4_K_M), Ollama, ta sama maszyna
+**Jak:** `NEXUS_NEXT_EDIT_MODEL=qwen2.5-coder:7b npm run eval-next-edit` — 60 miejsc, które Etap 1 znalazł i **nie umiał** zapisać (praktycznie same zmiany sygnatury), zadanych prawdziwym promptem i sparsowanych prawdziwym parserem.
+
+| | |
+|---|---:|
+| powiedział „nic tu nie trzeba", gdy commit rzeczywiście nic tam nie zrobił | **6 z 18 — 33%** |
+| napisał cokolwiek, gdy commit coś tam zrobił | 40 z 42 — 95% |
+| napisał **to, co napisał commit** | 19 z 42 — 45% |
+| czas jednego pytania | **p50 1350 ms · p95 2499 ms** |
+
+**Dlatego `nexusAi.nextEdit.useModel` jest domyślnie wyłączone.** Reguła decyzyjna była zapisana przed pomiarem: Etap 2 wchodzi, jeśli podnosi trafność, nie podnosząc fałszywych alarmów, i mieści się w budżecie opóźnienia. Nie spełnia ani jednego z trzech warunków. Środkowy wiersz tabeli to sedno: model **prawie zawsze odpowiada**, także wtedy, gdy poprawną odpowiedzią jest cisza — odmawia w jednym przypadku na trzy. Złożone z trafnością miejsca dla zmian sygnatury (63%) wychodzi z tego mniej więcej co czwarta propozycja pokazana tam, gdzie nie było czego zmieniać. To jest dokładnie ta awaria, o którą chodzi w zgłoszeniu.
+
+Kod Etapu 2 jest napisany, przetestowany i działa — jedno ustawienie go włącza, a `nexusAi.nextEdit.model` pozwala wskazać model trenowany pod to zadanie (Zed opublikował `zeta-2` w GGUF). Brakuje modelu, nie mechanizmu, i to jest zmierzone, a nie przypuszczone.
+
+**Trzy błędy, które znalazł dopiero ten pomiar:**
+- **Ruchome `num_ctx` przeładowuje model** — ta sama lekcja, którą to repozytorium ma zapisaną dla promptu, tylko groźniejsza. Tor next-edit liczył własne okno (2048) przy rezydentnym 8192; żądanie **nie wróciło w ogóle** w 90 sekundach, a funkcja wyglądała po prostu na martwą. Okno jest teraz liczone z tych samych ustawień co tor Tab, bo dwie ścieżki dzielące model muszą dzielić okno.
+- **Termin 1500 ms wyłączał funkcję bez powiedzenia o tym.** Wzięty z budżetu opóźnienia dla *klawisza*, a to jest ścieżka bezczynna. Przy zmierzonym p50 1350 ms połowa pytań nie zdążała. Teraz 3000 ms.
+- **Model zamyka region własną pisownią.** Dostał `>>>>>>> UPDATED`, odpowiedział `>>>>>>> OTHER` i pisał dalej resztę funkcji. Parser, który odrzucał odpowiedź „dłuższą niż jedna linia", wyrzucał przez to odpowiedzi poprawne; teraz odpowiedź jest **ucinana na pierwszym znaczniku konfliktu**, jakkolwiek zapisanym.
+
+**Zweryfikowane E2E w prawdziwym oknie:** do `fmt(a)` dopisane `, 2` → znak na marginesie przy `fmt(b)` → Tab, Tab → `const second = fmt(b, 3);`. Mechanizm działa od początku do końca; model wybrał `3` zamiast `2`, co jest tą samą 45-procentową trafnością co w tabeli, tylko widzianą z bliska.

@@ -34,7 +34,15 @@
 // write there, and offering a jump with nothing at the end of it is the worst of both. With a model,
 // those places become candidates and what goes in them is somebody else's measurement.
 //
+// **The second pass needs a live model and is the one that decides whether stage 2 ships.** With
+// `NEXUS_NEXT_EDIT_MODEL` set, every place stage 1 found but could not write is put to the model in
+// the real prompt, parsed by the real parser, and scored two ways: did it write what the developer
+// wrote where the developer did write something, and - the number that matters - did it say
+// NO_EDITS where the developer did nothing. A model that never refuses is a model that turns every
+// signature change into an interruption.
+//
 //   node extensions/nexus-ai/out/eval/nextEdit.eval.js [commits]
+//   NEXUS_NEXT_EDIT_MODEL=qwen2.5-coder:7b node extensions/nexus-ai/out/eval/nextEdit.eval.js 400
 //
 // Not a test, and deliberately not named like one: it needs a git history and takes a minute. The
 // numbers it prints are the ones quoted in docs/MEASUREMENTS.md.
@@ -42,6 +50,9 @@
 import { execFileSync } from 'child_process';
 import { join } from 'path';
 import { applyPattern, candidatesFor, Candidate, ChangePattern, isWorthJumping, Limits, patternOf, rankCandidates } from '../pure/nextEdit';
+import { frameNextEdit, narrowTo, parseNextEdit } from '../pure/nextEditPrompt';
+import { fimFamilyOf, stopTokensFor } from '../pure/fimFamilies';
+import { OllamaProvider } from '../providers/ollamaProvider';
 
 const ROOT = join(__dirname, '../../../..');
 // The whole editor rather than the Nexus code alone. The retrieval evaluation reads only what this
@@ -284,7 +295,94 @@ function report(name: string, tally: Tally): void {
 		+ `   exact line ${share(tally.written, tally.proposed)}\n`);
 }
 
-function main(): void {
+/** How many questions one run puts to the model. Each is about a second, and the point is a share. */
+const MOST_QUESTIONS = Number(process.env['NEXUS_NEXT_EDIT_QUESTIONS'] ?? 120);
+
+/**
+ * The half that needs a model: places stage 1 found and could not write.
+ *
+ * Scored against what the commit did at that place - which for most of them is nothing, and that is
+ * the interesting half. A model that answers every question has turned a feature into a nuisance.
+ */
+async function askTheModel(episodes: readonly { episode: Episode; answer: Answer }[], model: string): Promise<void> {
+	const provider = new OllamaProvider(() => process.env['OLLAMA_HOST'] ?? 'http://localhost:11434', fetch);
+	const stops = stopTokensFor(model);
+	const family = fimFamilyOf(model);
+	const took: number[] = [];
+	let asked = 0, refused = 0, wrote = 0;
+	let shouldHaveRefused = 0, refusedWhenItShould = 0;
+	let shouldHaveWritten = 0, wroteWhatWasWritten = 0;
+
+	for (const { episode, answer } of episodes.slice(0, MOST_QUESTIONS)) {
+		const line = answer.candidate.line;
+		const hit = episode.rest.find(one => line >= one.at && line <= one.at + Math.max(0, one.removed.length - 1));
+		const site = {
+			path: episode.path,
+			before: episode.after.slice(Math.max(0, line - 8), line),
+			region: episode.after[line] ?? '',
+			after: episode.after.slice(line + 1, line + 9),
+		};
+		const event = {
+			path: episode.path,
+			line: answer.pattern.at,
+			was: episode.before[answer.pattern.at] ?? '',
+			now: episode.after[answer.pattern.at] ?? '',
+		};
+		const framed = frameNextEdit(event, site, family, 'nexus', stops);
+
+		// A deadline on every question. Without one a single request that never answers hangs the
+		// whole run, which is how the first version of this spent twenty minutes at 0% CPU.
+		const abort = new AbortController();
+		const deadline = setTimeout(() => abort.abort(), 20_000);
+		const started = Date.now();
+		let written = '';
+		try {
+			await provider.infill(model, framed.prefix, framed.suffix, chunk => { written += chunk; }, abort.signal, {
+				maxTokens: 96, temperature: 0, contextWindow: 8192, keepAlive: '30m', stop: [...framed.stop],
+			});
+		} catch (error) {
+			if (!abort.signal.aborted) {
+				process.stdout.write(`  (a question could not be asked: ${String(error)})\n`);
+				continue;
+			}
+		} finally {
+			clearTimeout(deadline);
+		}
+		took.push(Date.now() - started);
+		asked++;
+		if (asked % 20 === 0) {
+			process.stdout.write(`  ${asked} asked\n`);
+		}
+
+		const parsed = parseNextEdit(written, site.region, stops);
+		if (hit) {
+			shouldHaveWritten++;
+			if (parsed.kind === 'edit') {
+				wrote++;
+				const narrowed = narrowTo(site.region, parsed.replacement);
+				if (narrowed && hit.added.some(one => one.trim() === parsed.replacement.trim())) {
+					wroteWhatWasWritten++;
+				}
+			}
+		} else {
+			shouldHaveRefused++;
+			if (parsed.kind !== 'edit') {
+				refused++;
+				refusedWhenItShould++;
+			}
+		}
+	}
+
+	took.sort((a, b) => a - b);
+	const at = (share: number) => took.length === 0 ? 0 : took[Math.min(took.length - 1, Math.floor(took.length * share))];
+	process.stdout.write(`\nWith ${model}, ${asked} questions\n`);
+	process.stdout.write(`  said nothing where the commit did nothing   ${refusedWhenItShould} of ${shouldHaveRefused}   ${share(refusedWhenItShould, shouldHaveRefused)}\n`);
+	process.stdout.write(`  wrote something where the commit did        ${wrote} of ${shouldHaveWritten}   ${share(wrote, shouldHaveWritten)}\n`);
+	process.stdout.write(`  wrote what the commit wrote                 ${wroteWhatWasWritten} of ${shouldHaveWritten}   ${share(wroteWhatWasWritten, shouldHaveWritten)}\n`);
+	process.stdout.write(`  p50 ${at(0.5)}ms   p95 ${at(0.95)}ms\n`);
+}
+
+async function main(): Promise<void> {
 	const most = Number(process.argv[2] ?? 1500);
 	const all = commits(most);
 	process.stdout.write(`Reading ${all.length} commits of ${PATHS.join(', ')}\n\n`);
@@ -294,6 +392,7 @@ function main(): void {
 		cached.set(commit, episodesOf(commit));
 	}
 
+	const questions: { episode: Episode; answer: Answer }[] = [];
 	const stage1 = { repeats: empty(), positives: empty() };
 	const stage2 = { repeats: empty(), positives: empty() };
 	let falseStage1 = 0, falseStage2 = 0;
@@ -330,6 +429,9 @@ function main(): void {
 				const kind = byKind.get(two.pattern.kind) ?? empty();
 				score(episode, two, kind);
 				byKind.set(two.pattern.kind, kind);
+				if (two.made === undefined) {
+					questions.push({ episode, answer: two });
+				}
 
 				const hit = episode.rest.some(h =>
 					two.candidate.line >= h.at && two.candidate.line <= h.at + Math.max(0, h.removed.length - 1));
@@ -401,6 +503,13 @@ function main(): void {
 			process.stdout.write(`  ${one}\n`);
 		}
 	}
+
+	const model = process.env['NEXUS_NEXT_EDIT_MODEL'];
+	if (model) {
+		await askTheModel(questions, model);
+	} else {
+		process.stdout.write(`\n(${questions.length} places stage 1 found and could not write. Set NEXUS_NEXT_EDIT_MODEL to put them to a model.)\n`);
+	}
 }
 
-main();
+main().catch(error => { process.stderr.write(`${String(error)}\n`); process.exit(1); });

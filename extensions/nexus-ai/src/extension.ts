@@ -16,6 +16,7 @@ import { showMcpServers } from './mcpServers';
 import { McpWindow } from './mcpWindow';
 import { ToolRuntime } from './toolRuntime';
 import { CompletionContext } from './completionContext';
+import { NextEditModel } from './nextEditModel';
 import { NextEditWatch } from './nextEditWatch';
 import { NexusInlineCompletionProvider } from './inlineCompletionProvider';
 import { InlineModelChooser } from './inlineModel';
@@ -177,6 +178,16 @@ export function activate(context: vscode.ExtensionContext): void {
 	const inlineModels = new InlineModelChooser(provider);
 	const completions = new NexusInlineCompletionProvider(provider, inlineModels, completionContext, nextEdit);
 	const inlineStatus = new InlineStatus(completions, provider, installer, nextEdit);
+	// The half of next-edit prediction that costs something. It shares the completion model, and
+	// pays for that by reading the completion prompt again the moment it is done: the server keeps
+	// only the last prompt it evaluated, and a next-edit question is a different one.
+	const nextEditModel = new NextEditModel(provider, inlineModels, () => {
+		const editor = vscode.window.activeTextEditor;
+		if (editor) {
+			void completions.warm(editor.document, editor.selection.active);
+		}
+	});
+	nextEdit.asks(nextEditModel);
 	const indexStatus = new IndexStatus(index, installer);
 
 	// What was connected last time, put back. Not awaited: activation must not wait on a keychain,
@@ -202,6 +213,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		{ dispose: () => chatView.disposeAgent() },
 		completions,
 		nextEdit,
+		nextEditModel,
 		...nextEdit.register(),
 		...completionContext.register(),
 		...inlineStatus.register(),
@@ -213,6 +225,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.workspace.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('nexusAi.inline.model') || event.affectsConfiguration('nexusAi.ollama.baseUrl')) {
 				completions.reset();
+				nextEditModel.forget();
+			}
+			if (event.affectsConfiguration('nexusAi.nextEdit')) {
+				nextEditModel.forget();
 			}
 		}),
 		...library.register(),

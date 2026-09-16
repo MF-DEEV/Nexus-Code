@@ -739,6 +739,31 @@
           },
           "description": "Which languages get next-edit jumps, by language id, with * as the fallback. Prose is off: the same word in two sentences is not the same thing twice."
         },
+        "nexusAi.nextEdit.useModel": {
+          "type": "boolean",
+          "default": false,
+          "description": "Ask a local model what goes at a place found by reading the code, for the changes that cannot be repeated by substitution - a parameter added to a signature does not turn the other call sites into the same text. Off by default, and the reason is measured rather than cautious: over sixty questions qwen2.5-coder:7b wrote what the developer wrote 45% of the time and said nothing where nothing was needed only one time in three, at 1350ms a question. Point nexusAi.nextEdit.model at a model trained for this and turn it on."
+        },
+        "nexusAi.nextEdit.model": {
+          "type": "string",
+          "default": "",
+          "description": "The model that answers a next-edit question. Empty shares the Tab completion model, which is deliberate: Ollama serves one request at a time per model, so a second model here is a second few gigabytes in memory and a second cold load rather than a second worker."
+        },
+        "nexusAi.nextEdit.contextLines": {
+          "type": "number",
+          "default": 8,
+          "description": "How much code either side of the place the model is shown. Enough to see what the line is part of, not enough to make it read a file."
+        },
+        "nexusAi.nextEdit.maxTokens": {
+          "type": "number",
+          "default": 96,
+          "description": "The most a model may write for one next edit. It is rewriting a line, not writing a function."
+        },
+        "nexusAi.nextEdit.timeoutMs": {
+          "type": "number",
+          "default": 3000,
+          "description": "How long a next-edit question may take before it is dropped. Measured against qwen2.5-coder:7b on this machine, one question is 1350ms at the median and 2500ms at the 95th - so a shorter deadline is not caution, it is switching the feature off without saying so. Nothing is kept from a late answer, and any keystroke abandons the question outright."
+        },
         "nexusAi.nextEdit.settleMs": {
           "type": "number",
           "default": 400,

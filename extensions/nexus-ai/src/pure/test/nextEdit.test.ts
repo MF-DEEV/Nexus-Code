@@ -95,6 +95,24 @@ suite('Nexus AI - where the next change goes', () => {
 		assert.strictEqual(applyPattern('const b = sum(y);', 10, pattern), undefined);
 	});
 
+	/** Where the name is merely mentioned is not where a call changed. */
+	test('a changed signature is looked for where the name is called, not where it is listed', () => {
+		const text = lines('const a = sum(x);\nmodule.exports = { sum };\n// call sum when you need it\nconst b = sum(y);');
+		const pattern = { kind: 'signature', callee: 'sum', before: 'sum(x)', after: 'sum(x, r)', at: 0 } as const;
+		assert.deepStrictEqual(candidatesFor(pattern, text, { from: 0, to: 0 }).map(one => one.line), [3]);
+	});
+
+	/**
+	 * `fmt` is three characters and is called three times, and the ceiling meant for short *names*
+	 * refused it in a real window - nothing appeared at all. A short function name is ordinary, and
+	 * its places are the ones where it is called, which is already a narrow match.
+	 */
+	test('the ceiling on short names does not apply to a changed signature', () => {
+		const pattern = { kind: 'signature', callee: 'fmt', before: 'fmt(a)', after: 'fmt(a, 2)', at: 0 } as const;
+		const several: Candidate[] = Array.from({ length: 4 }, (_, i) => ({ line: i + 6, column: 0, length: 3, before: 'x' }));
+		assert.strictEqual(isWorthJumping(pattern, several, 5, LIMITS), true);
+	});
+
 	test('the same substitution is made at the candidate, and refused where the text moved under it', () => {
 		const pattern = { kind: 'rename', from: 'total', to: 'amount', at: 0 } as const;
 		assert.strictEqual(applyPattern('return total;', 7, pattern), 'return amount;');

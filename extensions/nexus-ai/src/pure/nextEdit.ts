@@ -248,6 +248,10 @@ export function candidatesFor(pattern: ChangePattern, lines: readonly string[], 
 	if (needle === undefined) {
 		return [];
 	}
+	// A changed signature is looked for where the name is *called*, not merely mentioned. Without
+	// that, `module.exports = { fmt, report }` is a place to change a call at, and so is every
+	// comment that names the function.
+	const called = pattern.kind === 'signature';
 	const found: Candidate[] = [];
 	for (let line = 0; line < lines.length; line++) {
 		if (line >= skip.from && line <= skip.to) {
@@ -256,7 +260,8 @@ export function candidatesFor(pattern: ChangePattern, lines: readonly string[], 
 		const text = lines[line];
 		let at = text.indexOf(needle);
 		while (at >= 0) {
-			if (!isWordChar(text[at - 1]) && !isWordChar(text[at + needle.length])) {
+			const after = text[at + needle.length];
+			if (!isWordChar(text[at - 1]) && !isWordChar(after) && (!called || after === '(')) {
 				found.push({ line, column: at, length: needle.length, before: text });
 			}
 			at = text.indexOf(needle, at + 1);
@@ -319,7 +324,13 @@ export function isWorthJumping(pattern: ChangePattern, candidates: readonly Cand
 	if (needle === undefined || needle.length < limits.minLength) {
 		return false;
 	}
-	if (needle.length < limits.shortName && candidates.length > limits.shortNameCandidates) {
+	// The ceiling on short names is about *text* matching everywhere, so it is about the patterns
+	// that are a substitution. A short function name is not a risk of the same kind: its places are
+	// the ones where it is called, which is a far narrower match, and short function names are
+	// ordinary. Measured the hard way - `fmt`, used three times, was refused by this rule in a real
+	// window and nothing appeared at all.
+	const substitution = pattern.kind === 'rename' || pattern.kind === 'literal';
+	if (substitution && needle.length < limits.shortName && candidates.length > limits.shortNameCandidates) {
 		return false;
 	}
 	return candidates.some(one => one.line !== cursorLine);

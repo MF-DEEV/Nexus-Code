@@ -47,9 +47,11 @@
 // filtered, because a filter that has to recognise them would have to be right every time.
 
 import * as vscode from 'vscode';
+import { NextEditModel } from './nextEditModel';
 import { newProblems, Problem, severityOf } from './pure/diagnostics';
+import { EditEvent } from './pure/nextEditPrompt';
 import {
-	AcceptanceWindow, Candidate, ChangePattern, applyPattern, candidatesFor,
+	AcceptanceWindow, Candidate, ChangePattern, applyPattern, candidatesFor, changedSpan,
 	isWorthJumping, patternOf, rankCandidates, relocate,
 } from './pure/nextEdit';
 
@@ -124,12 +126,23 @@ export class NextEditWatch {
 	 */
 	private reviewing: () => boolean = () => false;
 
+	/**
+	 * Who to ask when the change cannot be repeated by substitution. Absent until it is set, and
+	 * absent for good in a window where `nexusAi.nextEdit.useModel` is off - in which case this
+	 * feature is the textual half and nothing else, which is a smaller feature and not a broken one.
+	 */
+	private model: NextEditModel | undefined;
+
 	constructor() {
 		this.window = new AcceptanceWindow(this.minRate());
 	}
 
 	watchReviews(reviewing: () => boolean): void {
 		this.reviewing = reviewing;
+	}
+
+	asks(model: NextEditModel): void {
+		this.model = model;
 	}
 
 	/**
@@ -274,8 +287,10 @@ export class NextEditWatch {
 			return;
 		}
 		// Any change at all takes the offer off the table. The editor will not do this and the cost
-		// of leaving it up is a Tab that jumps somewhere nobody is looking at any more.
+		// of leaving it up is a Tab that jumps somewhere nobody is looking at any more. A question
+		// in flight goes with it: aborting closes the connection, so the model's queue frees too.
 		this.forget();
+		this.model?.abort();
 
 		const refuse = this.writing > 0
 			|| this.reviewing()
@@ -355,7 +370,9 @@ export class NextEditWatch {
 		if (!pattern) {
 			return;
 		}
-		if (!this.setting('useModel', false) && pattern.kind !== 'rename' && pattern.kind !== 'literal') {
+		const mechanical = pattern.kind === 'rename' || pattern.kind === 'literal';
+		if (!mechanical && !(this.model && this.setting('useModel', false))) {
+			// A place with nothing to put in it is the worst of both: a jump that ends in nothing.
 			return;
 		}
 		if (this.window.resting(Date.now()) || this.reviewing()) {
@@ -366,12 +383,27 @@ export class NextEditWatch {
 			? vscode.window.activeTextEditor.selection.active.line
 			: pattern.at;
 
-		this.offerFrom(document, lines, pattern, cursor, new Set<number>());
+		// `pattern.at` is the line as it stands now; the line it replaced is at the same index only
+		// while the file has not changed length, so the before-picture is taken from the span
+		// rather than assumed. A model shown the wrong "before" is a model answering a question
+		// nobody asked.
+		const span = changedSpan(shadow.lines, lines);
+		const event: EditEvent = {
+			path: relativeOf(document.uri),
+			line: pattern.at,
+			was: shadow.lines[span?.before.from ?? pattern.at] ?? '',
+			now: lines[pattern.at] ?? '',
+		};
+		this.offerFrom(document, lines, pattern, event, cursor, new Set<number>());
 
 		// The language servers are still thinking. What they underline is the strongest evidence
 		// there is that something is now wrong somewhere, so a moment is given to it - but only to
 		// re-order what was already found, never to hold up saying anything.
-		const waitMs = this.setting('diagnosticsMs', 600);
+		//
+		// Only for a change that can be repeated without asking anybody. Re-ranking a model-backed
+		// pattern would mean a second question about a second place, and one burst of typing is
+		// worth one question on a model a keystroke is also waiting for.
+		const waitMs = mechanical ? this.setting('diagnosticsMs', 600) : 0;
 		if (waitMs > 0) {
 			setTimeout(() => {
 				if (document.isClosed) {
@@ -383,7 +415,7 @@ export class NextEditWatch {
 				}
 				const lit = new Set(fresh.filter(one => one.path === relativeOf(document.uri)).map(one => one.line - 1));
 				if (lit.size > 0) {
-					this.offerFrom(document, document.getText().split('\n'), pattern, cursor, lit);
+					this.offerFrom(document, document.getText().split('\n'), pattern, event, cursor, lit);
 				}
 			}, waitMs);
 		}
@@ -396,7 +428,7 @@ export class NextEditWatch {
 	 * enough - but it also makes the editor load a text model inside the path that draws, and one
 	 * file is where nearly all of the value is.
 	 */
-	private offerFrom(document: vscode.TextDocument, lines: string[], pattern: ChangePattern, cursor: number, lit: ReadonlySet<number>): void {
+	private offerFrom(document: vscode.TextDocument, lines: string[], pattern: ChangePattern, event: EditEvent, cursor: number, lit: ReadonlySet<number>): void {
 		const limits = {
 			maxCandidates: this.setting('maxCandidates', 20),
 			shortName: SHORT_NAME,
@@ -408,37 +440,84 @@ export class NextEditWatch {
 			return;
 		}
 		const ranked = rankCandidates(found, cursor, lit);
-		const candidate = ranked.find(one => one.line !== cursor && this.canWrite(one, pattern));
-		if (!candidate) {
+
+		if (pattern.kind === 'rename' || pattern.kind === 'literal') {
+			const candidate = ranked.find(one => one.line !== cursor && this.canWrite(one, pattern));
+			if (!candidate) {
+				return;
+			}
+			// The item replaces the candidate's own span and nothing else, so what goes in it is
+			// the pattern's new text - no arithmetic over the line. An earlier version rebuilt the
+			// whole line and sliced the span back out of it, and got the slice wrong: in a real
+			// window the third jump of a chain produced `return amount   + owed; + owed;`.
+			const was = candidate.before.slice(candidate.column, candidate.column + candidate.length);
+			if (was !== pattern.from || was === pattern.to) {
+				return;
+			}
+			this.offer(document, candidate.line, candidate.before, candidate.column, candidate.length, pattern.to, pattern);
 			return;
 		}
-		// The item replaces the candidate's own span and nothing else, so what goes in it is the
-		// pattern's new text - no arithmetic over the line. An earlier version rebuilt the whole
-		// line and sliced the span back out of it, and got the slice wrong: in a real window the
-		// third jump of a chain produced `return amount   + owed; + owed;`.
-		const was = candidate.before.slice(candidate.column, candidate.column + candidate.length);
-		const becomes = pattern.kind === 'rename' || pattern.kind === 'literal' ? pattern.to : undefined;
-		if (becomes === undefined || was !== (pattern.kind === 'rename' || pattern.kind === 'literal' ? pattern.from : was) || was === becomes) {
+
+		// Nothing here can be written by substitution, so exactly one place is asked about, once.
+		// Asking about the rest of them would turn a burst of typing into a queue of questions on
+		// the one model a keystroke also needs.
+		const candidate = ranked.find(one => one.line !== cursor);
+		if (!candidate || !this.model) {
 			return;
 		}
-		this.offer({
-			id: `nexus-next-edit:${this.announced + 1}`,
-			uri: document.uri,
-			line: candidate.line,
-			before: candidate.before,
-			column: candidate.column,
-			length: candidate.length,
-			replacement: becomes,
-			pattern,
-			origin: pattern.at,
-		});
+		void this.askAbout(document, lines, pattern, event, candidate);
+	}
+
+	private async askAbout(
+		document: vscode.TextDocument,
+		lines: readonly string[],
+		pattern: ChangePattern,
+		event: EditEvent,
+		candidate: Candidate,
+	): Promise<void> {
+		const around = this.setting('contextLines', 8);
+		// What the file was when the question went out. A cached answer comes back in the same tick
+		// and an asked one a second later, and in that second the reader may have typed, moved,
+		// undone or closed the thing being asked about.
+		const asked = document.version;
+		const answer = await this.model!.ask(pattern, event, {
+			path: relativeOf(document.uri),
+			before: lines.slice(Math.max(0, candidate.line - around), candidate.line),
+			region: candidate.before,
+			after: lines.slice(candidate.line + 1, candidate.line + 1 + around),
+		}, vscode.workspace.workspaceFolders?.[0]?.name ?? 'workspace');
+
+		// Everything is asked again, because a second of thinking is long enough for all of it to
+		// have stopped being true.
+		if (!answer || document.isClosed || document.version !== asked) {
+			return;
+		}
+		if (this.reviewing() || this.window.resting(Date.now())) {
+			return;
+		}
+		if (document.getText().split('\n')[candidate.line] !== candidate.before) {
+			return;
+		}
+		this.offer(document, candidate.line, candidate.before, answer.column, answer.length, answer.text, pattern);
 	}
 
 	private canWrite(candidate: Candidate, pattern: ChangePattern): boolean {
 		return applyPattern(candidate.before, candidate.column, pattern) !== undefined;
 	}
 
-	private offer(proposal: Proposal): void {
+	private offer(
+		document: vscode.TextDocument,
+		line: number,
+		before: string,
+		column: number,
+		length: number,
+		replacement: string,
+		pattern: ChangePattern,
+	): void {
+		const proposal: Proposal = {
+			id: `nexus-next-edit:${this.announced + 1}`,
+			uri: document.uri, line, before, column, length, replacement, pattern, origin: pattern.at,
+		};
 		if (this.proposal
 			&& this.proposal.uri.toString() === proposal.uri.toString()
 			&& this.proposal.line === proposal.line
