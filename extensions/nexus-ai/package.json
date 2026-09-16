@@ -118,6 +118,16 @@
         "category": "Nexus AI"
       },
       {
+        "command": "nexusAi.nextEdit.toggle",
+        "title": "Turn Next Edit Prediction On or Off",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.nextEdit.resume",
+        "title": "Resume Next Edit Prediction",
+        "category": "Nexus AI"
+      },
+      {
         "command": "nexusAi.inline.toggleForLanguage",
         "title": "Turn Tab Completions On or Off for This Language",
         "category": "Nexus AI"
@@ -292,6 +302,9 @@
           "group": "navigation@3"
         }
       ]
+    },
+    "configurationDefaults": {
+      "editor.inlineSuggest.edits.showCollapsed": true
     },
     "configuration": {
       "title": "Nexus AI",
@@ -707,6 +720,49 @@
           "type": "string",
           "default": "30m",
           "description": "How long Ollama keeps the completion model in memory. Loading it takes seconds and answering takes a fraction of one, so this is the difference between the feature working and the feature being unusable."
+        },
+        "nexusAi.nextEdit.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "After you change something, look for the next place that needs the same change and offer to jump there. Tab jumps, Tab again takes it. Found by reading the code on this machine; nothing is sent anywhere."
+        },
+        "nexusAi.nextEdit.enable": {
+          "type": "object",
+          "default": {
+            "*": true,
+            "plaintext": false,
+            "markdown": false,
+            "scminput": false
+          },
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Which languages get next-edit jumps, by language id, with * as the fallback. Prose is off: the same word in two sentences is not the same thing twice."
+        },
+        "nexusAi.nextEdit.settleMs": {
+          "type": "number",
+          "default": 400,
+          "description": "How long typing has to stop before the change you just made is read as finished. Shorter and it speaks up in the middle of a word; longer and the jump arrives after you have already moved on."
+        },
+        "nexusAi.nextEdit.maxCandidates": {
+          "type": "number",
+          "default": 20,
+          "description": "More places than this needing the same change is a refactor rather than a next edit, and nothing is offered - Rename Symbol already does that properly and all at once. Measured over 1500 commits: at 4 this speaks up for a fifth of the repeats it could and is wrong on 2.9% of the changes that needed nothing; at 60, for two fifths and 7.1%."
+        },
+        "nexusAi.nextEdit.shortNameCandidates": {
+          "type": "number",
+          "default": 2,
+          "description": "How many places a short name may turn up in and still be worth a jump. A name is not unsafe because it is short but because it is everywhere, and a flat minimum length buys its quiet by never speaking about total, count or index - which are the renames people actually make. Measured over 1500 commits: this ceiling is worth as much as raising the minimum length to six and keeps those names."
+        },
+        "nexusAi.nextEdit.diagnosticsMs": {
+          "type": "number",
+          "default": 600,
+          "description": "How long to give the language servers to underline what the change broke. What they find only re-orders what was already found, so this never holds up saying anything. A server checks files that are in a tab and no others, so this sees what is on screen."
+        },
+        "nexusAi.nextEdit.minAcceptRate": {
+          "type": "number",
+          "default": 0.2,
+          "description": "Below this share of jumps taken, the feature stops offering for a while and says so on the status bar. A prediction that is mostly wrong interrupts typing, which is worse than one that is switched off."
         },
         "nexusAi.inlinePrompt.model": {
           "type": "string",

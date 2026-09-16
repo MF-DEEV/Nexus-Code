@@ -6,6 +6,7 @@ This extension is the AI panel and everything in the product that talks to a mod
 |---|---|
 | `providers/*`, `cloudConnections.ts`, `pure/cloud.ts`, `modelCatalog.ts`, `modelInstaller.ts`, `modelLibrary.ts`, `pure/{catalog,library,models}.ts`, `media/logos.js` | [`notes/cloud-and-models.md`](notes/cloud-and-models.md) |
 | `inlineCompletionProvider.ts`, `inlineModel.ts`, `completionContext.ts`, `inlineStatus.ts`, `pure/{fim,fimFamilies,completionShape,completionCache}.ts` | [`notes/tab-completion.md`](notes/tab-completion.md) |
+| `nextEditWatch.ts`, `pure/nextEdit.ts`, the next-edit half of `inlineCompletionProvider.ts` and `inlineStatus.ts` | [`notes/next-edit.md`](notes/next-edit.md) |
 | `inlinePrompt.ts`, `pure/inlinePrompt.ts` | [`notes/inline-prompt.md`](notes/inline-prompt.md) |
 | `terminalContext.ts`, `terminalPrompt.ts`, `pure/terminal.ts` | [`notes/terminal.md`](notes/terminal.md) |
 | `browserServer.ts`, `devServers.ts`, `agent/browserTools.ts`, `pure/{browserTools,browserWords,browserConsole,browserLaunch,browserChip,devServer}.ts` | [`notes/browser.md`](notes/browser.md) |

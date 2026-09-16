@@ -19,6 +19,7 @@ import * as vscode from 'vscode';
 import { InlineState, InlineTiming, NexusInlineCompletionProvider } from './inlineCompletionProvider';
 import { SUGGESTED_MODEL } from './inlineModel';
 import { ModelInstaller } from './modelInstaller';
+import { NextEditWatch } from './nextEditWatch';
 import { ModelRouter } from './providers/modelRouter';
 
 export class InlineStatus {
@@ -29,6 +30,11 @@ export class InlineStatus {
 		private readonly completions: NexusInlineCompletionProvider,
 		private readonly provider: ModelRouter,
 		private readonly installer: ModelInstaller,
+		/**
+		 * The other half of Tab. It shares this item rather than adding one: two entries for one key
+		 * would be two things to understand where there is one thing happening.
+		 */
+		private readonly nextEdit: NextEditWatch,
 	) {
 		// Left of the editor's own AI-stats entry, which sits at 100 on the right.
 		this.item = vscode.window.createStatusBarItem('nexusAi.inline', vscode.StatusBarAlignment.Right, 99);
@@ -42,17 +48,20 @@ export class InlineStatus {
 		return [
 			this.item,
 			this.completions.onDidChangeState(() => this.draw()),
+			this.nextEdit.onDidChangeCounts(() => this.draw()),
 			vscode.commands.registerCommand('nexusAi.inline.showMenu', () => this.showMenu()),
 			vscode.commands.registerCommand('nexusAi.inline.toggle', () => this.toggle()),
 			vscode.commands.registerCommand('nexusAi.inline.toggleForLanguage', () => this.toggleForLanguage()),
 			vscode.commands.registerCommand('nexusAi.inline.pickModel', () => this.pickModel()),
+			vscode.commands.registerCommand('nexusAi.nextEdit.toggle', () => this.toggleNextEdit()),
+			vscode.commands.registerCommand('nexusAi.nextEdit.resume', () => this.nextEdit.resume()),
 		];
 	}
 
 	private draw(): void {
 		const state = this.completions.currentState;
 		this.item.text = textFor(state);
-		this.item.tooltip = tooltipFor(state, this.completions.lastTiming, this.completions.counts);
+		this.item.tooltip = tooltipFor(state, this.completions.lastTiming, this.completions.counts, this.nextEdit.counts);
 		this.item.backgroundColor = state.kind === 'offline' || state.kind === 'no-model'
 			? new vscode.ThemeColor('statusBarItem.warningBackground')
 			: undefined;
@@ -73,10 +82,24 @@ export class InlineStatus {
 				run: () => this.installer.install(SUGGESTED_MODEL),
 			});
 		}
+		const jumps = vscode.workspace.getConfiguration('nexusAi').get<boolean>('nextEdit.enabled', true);
+		const resting = this.nextEdit.counts.resting;
+		if (resting) {
+			choices.push({
+				label: '$(debug-continue) Resume Next Edit Prediction',
+				detail: 'Paused itself because the last few jumps went unused.',
+				run: () => this.nextEdit.resume(),
+			});
+		}
 		choices.push(
 			{
 				label: on ? '$(circle-slash) Turn Off Completions' : '$(check) Turn On Completions',
 				run: () => this.toggle(),
+			},
+			{
+				label: jumps ? '$(circle-slash) Turn Off Next Edit Prediction' : '$(check) Turn On Next Edit Prediction',
+				detail: 'After a change, point at the next place that needs the same one.',
+				run: () => this.toggleNextEdit(),
 			},
 			...(language ? [{
 				label: `$(circle-slash) Turn Off for ${language}`,
@@ -103,6 +126,11 @@ export class InlineStatus {
 			placeHolder: 'What would you like to do?',
 		});
 		await picked?.run();
+	}
+
+	private async toggleNextEdit(): Promise<void> {
+		const settings = vscode.workspace.getConfiguration('nexusAi');
+		await settings.update('nextEdit.enabled', !settings.get<boolean>('nextEdit.enabled', true), vscode.ConfigurationTarget.Global);
 	}
 
 	private async toggle(): Promise<void> {
@@ -182,7 +210,12 @@ function plainly(state: InlineState): string {
 	}
 }
 
-function tooltipFor(state: InlineState, timing: InlineTiming | undefined, counts: { shown: number; accepted: number }): vscode.MarkdownString {
+function tooltipFor(
+	state: InlineState,
+	timing: InlineTiming | undefined,
+	counts: { shown: number; accepted: number },
+	jumps: { shown: number; accepted: number; resting: boolean; restLeftMs: number },
+): vscode.MarkdownString {
 	const lines: string[] = [];
 	switch (state.kind) {
 		case 'ready':
@@ -203,6 +236,13 @@ function tooltipFor(state: InlineState, timing: InlineTiming | undefined, counts
 	}
 	if (counts.shown > 0) {
 		lines.push('', `${counts.accepted} of ${counts.shown} shown were kept.`);
+	}
+	// The next-edit half keeps its own count on purpose. Tab completions are taken far more often,
+	// and one number covering both would hide a run of jumps nobody wanted behind them.
+	if (jumps.resting) {
+		lines.push('', `Next edit: paused for ${Math.ceil(jumps.restLeftMs / 1000)}s - the last few jumps went unused.`);
+	} else if (jumps.shown > 0) {
+		lines.push('', `Next edit: ${jumps.accepted} of ${jumps.shown} jumps taken.`);
 	}
 	const markdown = new vscode.MarkdownString(lines.join('\n'));
 	markdown.isTrusted = false;

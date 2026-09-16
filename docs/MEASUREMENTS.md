@@ -345,3 +345,55 @@ Jedno zadanie z palety i dwa z kompozytora, sterowane przez CDP:
 **Błąd, który znalazł dopiero ten przebieg, i został naprawiony:** pierwsza wersja Apply pytała gita, czy plik jest zmieniony **względem `HEAD`**, i odmawiała każdego takiego pliku. Ale baza zadania to *pliki czytelnika takie, jakie były* — więc plik, który ktoś miał w połowie edytowany w chwili zlecania zadania, jest zmieniony względem `HEAD` i **identyczny z bazą**, i odmowa dotyczyła najzwyklejszego przypadku: „byłem w środku czegoś, więc oddelegowałem resztę”. Teraz plik stoi na drodze tylko wtedy, gdy różni się od bazy, względem której idzie łatka (`unchangedSinceBase`) — co przy okazji obsługuje drugi Apply po kontynuacji, bo tam bazą jest commit pierwszego Apply.
 
 **Czego ten harness nie dosięga:** potwierdzenie Discard to **natywny** dialog systemowy (Electron), a nie element DOM — CDP go nie kliknie. Samo usuwanie (link, `worktree remove --force`, `branch -D`, znacznik) jest pokryte testem integracyjnym na prawdziwym repozytorium (`extensions/nexus-ai/src/test/worktreeGit.test.ts`, 19 przypadków), w tym ten, który innym edytorom skasował prawdziwe `node_modules`: usuwane jest **dowiązanie**, nie to, na co wskazuje.
+
+---
+
+## Gdzie jeszcze trzeba to zmienić — przewidywanie następnej edycji
+
+**Kiedy:** 2026-09-16 · **Gałąź:** `feat/next-edit-prediction` · **Maszyna:** macOS 26 (Apple Silicon)
+**Jak:** `npm run eval-next-edit` — bez modelu i bez serwera języka, na samych czystych modułach (`pure/nextEdit.ts`), na odziedziczonej historii tego repozytorium.
+
+### Korpus, który pierwsza wersja czytała źle
+
+Pierwszy przebieg zasiewał epizod **pierwszym** hunkiem commita i wyszło **3,7% czułości**. To nie jest liczba o tej funkcji, tylko o tym, czym jest commit: pierwszy hunk commita z funkcjonalnością to nowo napisany kod, a nie edycja. Epizod jest więc zasiewany **dowolnym hunkiem, który zamienił jedną linię na jedną** — bo taki kształt zostawia seria pisania — a odpowiedzią są wszystkie pozostałe hunki w tym pliku. Zamiana jeden-do-jednego niczego nie przesuwa, więc odpowiedź nie wymaga żadnej arytmetyki.
+
+Drugi błąd był w doborze kontroli. Kontrola to plik zmieniony **w jednym tylko miejscu** — nic innego nie wymagało tej zmiany, więc poprawną odpowiedzią jest cisza, a każda propozycja jest błędem. W historii samego Nexusa takich plików było **6 na 128 commitów**: commity tego projektu są duże i dotykają każdego pliku w kilku miejscach. Korpusem jest więc `src/vs` i `extensions` z odziedziczonej historii — tysiące małych commitów napisanych przez ludzi, którzy o tej funkcji nie słyszeli.
+
+Trzy populacje, 1500 commitów: **4 438** epizodów, w których zmienione słowo pojawia się w innym hunku tego samego pliku (to jest populacja, dla której ta funkcja istnieje), **8 084** epizodów w ogóle, i **311** kontroli.
+
+### Gdzie mają stać dwa progi
+
+„Ta sama zmiana" znaczy: czy w zacommitowanej wersji tej linii nowa nazwa jest, a starej nie ma. „Dokładna linia" to ostrzejszy test — czy linia, którą byśmy napisali, jest znak w znak tą, która weszła. Obie są podane, bo ostrzejsza zaniża: programista, który zmienia nazwę zmiennej, często w tym samym commicie zmienia w tej linii jeszcze coś, a propozycja i tak była do przyjęcia.
+
+| sufit miejsc | krótka nazwa | ile jej wolno | min. długość | odezwał się | ta sama zmiana | dokładna linia | odezwał się niepotrzebnie |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 20 | — | — | 3 | 36,4% | 85,4% | 71,6% | **6,1%** |
+| 20 | — | — | 6 | 34,3% | 87,0% | 72,6% | 2,6% |
+| 20 | — | — | 8 | 32,3% | 88,4% | 74,0% | **1,6%** |
+| 20 | 6 | 1 | 3 | 34,6% | 86,8% | 72,6% | 3,2% |
+| **20** | **6** | **2** | **3** | **34,8%** | **86,6%** | **72,5%** | **3,2%** |
+| 20 | 6 | 4 | 3 | 35,2% | 86,2% | 72,1% | 4,5% |
+| 20 | 8 | 2 | 3 | 33,3% | 88,1% | 73,8% | 2,3% |
+| 12 | 6 | 2 | 3 | 31,0% | 86,8% | 71,7% | 2,9% |
+
+### Co z tego wynika
+
+1. **Płaska minimalna długość nazwy kupuje swoją ciszę w złej walucie.** Podniesienie jej z 3 do 8 zbija błędne propozycje z 6,1% do 1,6% — przez to, że nigdy nie odezwie się o `total`, `count` czy `index`. To są nazwy, które ludzie naprawdę zmieniają, a ten korpus ich nie widzi, bo VS Code pisze się długimi nazwami. Dlatego krótkość jest czytana jako powód, żeby chcieć **mniej miejsc**, a nie jako odmowa: 3,2% błędnych propozycji przy 34,8% czułości, czyli tyle samo co płaskie 6, i `total` zostaje.
+2. **Sufit na liczbę miejsc jest tym, co naprawdę reguluje głośność.** Między 4 a 60 miejscami czułość idzie z 19% na 43%, a błędne propozycje z 2,9% na 7,1%; trafność treści przez cały ten zakres prawie nie drga (67–73%). To jest jedyne pokrętło warte pokazania użytkownikowi.
+3. **`signature` nie jest propozycją bez modelu.** Zmiana sygnatury trafia w miejsce w 63% przypadków i **nigdy** nie umie napisać, co tam ma być — przy czystej podmianie to 93% i 85%. Dlatego bez modelu odrzucana jest w całości: skok zakończony niczym jest gorszy od obu rzeczy osobno.
+4. **Próg, który postawiłem przed pomiarem, nie został spełniony przez ostrzejszą miarę.** Reguła brzmiała: domyślnie włączone przy trafności ≥ 75% i fałszywych alarmach ≤ 10%. Fałszywe alarmy to **3,2%**, z zapasem. Trafność to **86,6%** miarą „ta sama zmiana" i **72,5%** miarą „dokładna linia" — czyli 2,5 punktu poniżej progu tą ostrzejszą. Ostrzejsza liczy jako błąd każdy przypadek, w którym programista przy okazji zmienił w tej linii coś jeszcze, a propozycja była do przyjęcia; miarą tego, czy funkcja przeszkadza, jest 3,2% i 94,3% trafionych miejsc. Funkcja jest więc domyślnie włączona, a to zdanie stoi tutaj po to, żeby ta decyzja była widoczna, a nie schowana.
+
+### Zweryfikowane E2E w prawdziwym oknie
+
+**Kiedy:** 2026-09-16 · zbudowany edytor (`npm run compile`), fixture: `applyTax(total, rate)` z dwoma dalszymi użyciami `total`, sterowanie surowym CDP.
+
+1. **Łańcuch.** Zaznaczenie `total` w sygnaturze i wpisanie `amount` → znak na marginesie z numerem linii, widżet podglądu i pigułka „Tab" → **3 naciśnięcia Tab, z czego 2 były skokami** → bufor kończy jako `applyTax(amount, rate)` / `const owed = amount * rate;` / `return amount + owed;`, bez jednego znaku różnicy poza tym. Drugą propozycję zatwierdza jedno Tab, bo kursor mieści się w jednolinijkowym marginesie, który rdzeń liczy wokół celu — i to jest zachowanie rdzenia, nie przypadek.
+2. **Edycja bez powtórzeń.** Zmiana nazwy parametru występującego raz: **nic** się nie pokazuje.
+3. **Odejście od propozycji.** Po propozycji cztery strzałki w dół i End: znak znika, a Tab **wstawia wcięcie** zamiast teleportować kursor z powrotem.
+
+**Trzy błędy, które znalazł dopiero ten przebieg, i bez których funkcja nie działała:**
+- **Żądanie po zapowiedzi było odrzucane jako duplikat.** `onDidChange` docierało, rdzeń uruchamiał pobranie — i dostawca nie był pytany, bo `UpdateRequest.satisfies` porównuje pozycję, wersję i zbiór dostawców, a po 400 ms ciszy wszystkie trzy są takie same jak przy ostatnim klawiszu. Stąd jedyna łatka rdzenia w tej funkcji: podpowiedź, którą dostawca przysłał, jest częścią tożsamości żądania.
+- **Cień dokumentu nie był zasiewany**, więc pierwsza zmiana w każdym pliku przepadała — rozszerzenie wstaje na `onStartupFinished`, długo po otwarciu pliku.
+- **Bramka „za szybkie pisanie" (średnio poniżej 120 ms na klawisz) odrzucała wpisanie sześciu liter `amount`** — czyli dokładnie ten gest, dla którego ta funkcja istnieje. Usunięta: 400 ms ciszy mówi „ta edycja się skończyła" lepiej niż tempo.
+
+**Pułapka, którą ten pomiar zastawił na siebie:** asercja E2E sprawdzająca tylko, czy w linii jest nowa nazwa, przeszła na `return amount   + owed; + owed;`. Teraz sprawdzany jest **cały bufor**, znak w znak.

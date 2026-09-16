@@ -31,6 +31,7 @@ import { ChangesState, PendingChanges, SessionChanges, TurnChanges, UndoFile, Un
 import { CurrentFile, OMISSIONS, TurnSummary, planRestore, stillChanged, summarise } from './pure/checkpoints';
 import { SessionState, SessionTurn, SessionWindow } from './sessionWindow';
 import { InlineReview } from './inlineReview';
+import { NextEditWatch } from './nextEditWatch';
 import { ProjectRules, Read } from './projectRules';
 import { DEFAULT_RULE_CHARS } from './pure/projectRules';
 import { ProjectCommands } from './projectCommands';
@@ -414,6 +415,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		 * the agent is simply not taught the page where there is nothing to look with.
 		 */
 		private readonly browserServer?: BrowserServer,
+		/**
+		 * The watch that points at the next place a change belongs, where this window has one.
+		 * It is handed the two services that write so it can tell our writing from somebody's
+		 * editing, and told about reviews so it stays quiet while a change of ours is on screen.
+		 */
+		nextEdit?: NextEditWatch,
 	) {
 		this.conversationStore = new ConversationStore(context.workspaceState);
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
@@ -430,11 +437,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}));
 		// Before the tool runner, which writes through the same EditService and so has to be handed
 		// the one that keeps copies.
-		this.edits = new EditService(checkpoints);
+		const holdNextEdit = nextEdit ? () => nextEdit.aiIsEditing() : undefined;
+		this.edits = new EditService(checkpoints, holdNextEdit);
 		this.inlineReview = new InlineReview((message, block, applied) => this.markEdit(message, block, applied
 			? { state: 'applied', because: '' }
 			: { state: 'discarded', because: '' }), checkpoints);
-		this.restores = new RestoreService(checkpoints, this.edits, this.inlineReview);
+		this.restores = new RestoreService(checkpoints, this.edits, this.inlineReview, holdNextEdit);
+		nextEdit?.watchReviews(() => this.inlineReview.reviewing);
 		this.review = new ChangesReview(checkpoints);
 		this.session = new SessionWindow(this);
 		this.devServers = new DevServers(

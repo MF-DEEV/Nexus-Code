@@ -574,6 +574,22 @@ class UpdateRequest {
 	}
 
 	public satisfies(other: UpdateRequest): boolean {
+		// NEXUS PATCH: a request made because a provider *announced* something is not the request
+		// that was already answered here.
+		//
+		// `onDidChange` exists so a provider can say "ask me again, I have something now" when
+		// nothing about the document has changed - which is exactly the shape of a next-edit
+		// suggestion, worked out after typing stopped. But a request is identified by position,
+		// version and provider set, and after typing stops all three are the same as the request
+		// the last keystroke already made. So the announced request was answered from the earlier
+		// result, the provider was never asked, and the suggestion never appeared: measured in a
+		// running window, `$emitInlineCompletionsChange` arrived, the fetch was triggered, and
+		// `provideInlineCompletionItems` was not called at all.
+		//
+		// The hint the provider sent is therefore part of what makes a request the request it is.
+		if (other.context.changeHint !== undefined && this.context.changeHint?.data !== other.context.changeHint.data) {
+			return false;
+		}
 		return this.position.equals(other.position)
 			&& equalsIfDefined(this.context.selectedSuggestionInfo, other.context.selectedSuggestionInfo, thisEqualsC())
 			&& (other.context.triggerKind === InlineCompletionTriggerKind.Automatic
