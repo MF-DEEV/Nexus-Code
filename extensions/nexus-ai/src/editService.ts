@@ -60,7 +60,20 @@ export class EditService {
 	 * Optional so anything that only wants to weigh an edit need not build a store to do it, and so
 	 * the checkpoint machinery can be switched off without this file knowing.
 	 */
-	constructor(private readonly checkpoints?: CheckpointStore) { }
+	constructor(
+		private readonly checkpoints?: CheckpointStore,
+		/**
+		 * Held while this writes, so the next-edit watch does not read our own writing as somebody's
+		 * editing. Optional like the store: nothing here needs it to work, and a window without the
+		 * watch simply has nobody to tell.
+		 */
+		private readonly hold?: () => vscode.Disposable,
+	) { }
+
+	/** A hold, or a disposable that holds nothing, so every caller can write the same two lines. */
+	private holding(): vscode.Disposable {
+		return this.hold?.() ?? new vscode.Disposable(() => { });
+	}
 
 	/** The file an edit names, for anything that needs it before deciding what to do with it. */
 	uriOf(path: string): vscode.Uri | undefined {
@@ -147,10 +160,15 @@ export class EditService {
 			change.replace(uri, new vscode.Range(document.positionAt(placed.start), document.positionAt(placed.end)), placed.replacement);
 		}
 
-		if (!await vscode.workspace.applyEdit(change)) {
-			return { state: 'failed', because: 'the editor refused the change' };
+		const held = this.holding();
+		try {
+			if (!await vscode.workspace.applyEdit(change)) {
+				return { state: 'failed', because: 'the editor refused the change' };
+			}
+			await saveIfWanted(uri);
+		} finally {
+			held.dispose();
 		}
-		await saveIfWanted(uri);
 		// What this turn left here, so a later restore can tell its own work from somebody else's.
 		// After the save, never before it: saving is where format-on-save runs, and a copy taken
 		// ahead of it records a file the editor is about to rewrite - which reads, at the next
@@ -198,10 +216,15 @@ export class EditService {
 			const document = await vscode.workspace.openTextDocument(uri);
 			change.replace(uri, new vscode.Range(document.positionAt(0), document.positionAt(before.length)), content);
 		}
-		if (!await vscode.workspace.applyEdit(change)) {
-			return { state: 'failed', because: 'the editor refused the change' };
+		const held = this.holding();
+		try {
+			if (!await vscode.workspace.applyEdit(change)) {
+				return { state: 'failed', because: 'the editor refused the change' };
+			}
+			await saveIfWanted(uri);
+		} finally {
+			held.dispose();
 		}
-		await saveIfWanted(uri);
 		if (turn) {
 			await this.checkpoints?.settle(turn, path, uri);
 		}

@@ -16,6 +16,8 @@ import { showMcpServers } from './mcpServers';
 import { McpWindow } from './mcpWindow';
 import { ToolRuntime } from './toolRuntime';
 import { CompletionContext } from './completionContext';
+import { NextEditModel } from './nextEditModel';
+import { NextEditWatch } from './nextEditWatch';
 import { NexusInlineCompletionProvider } from './inlineCompletionProvider';
 import { InlineModelChooser } from './inlineModel';
 import { InlinePromptService } from './inlinePrompt';
@@ -98,10 +100,16 @@ export function activate(context: vscode.ExtensionContext): void {
 	// see - the same explicit gesture the model library uses.
 	const browser = new BrowserServer(context, mcp, new CommandRunner(() => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath));
 
+	// Where the next change goes. Built before the panel because the panel owns the two services
+	// that write, and this has to be handed to them: a patch the agent applies is a content change
+	// like any other, and read as somebody's editing it would answer an agent's own work with a
+	// storm of jumps.
+	const nextEdit = new NextEditWatch();
+
 	const chatView = new ChatViewProvider(
 		context,
 		new GatedProvider(provider, gate, { id: 'panel', title: 'the panel', first: true }),
-		installer, () => catalog.popular(4), checkpoints, tools, index, terminals, browser);
+		installer, () => catalog.popular(4), checkpoints, tools, index, terminals, browser, nextEdit);
 
 	// Tasks in the background, each in a git worktree of its own. Built here and idle: nothing is
 	// spawned, no folder is made and git is not even looked for until somebody starts one.
@@ -168,8 +176,18 @@ export function activate(context: vscode.ExtensionContext): void {
 	// for anything that has to be built first.
 	const completionContext = new CompletionContext();
 	const inlineModels = new InlineModelChooser(provider);
-	const completions = new NexusInlineCompletionProvider(provider, inlineModels, completionContext);
-	const inlineStatus = new InlineStatus(completions, provider, installer);
+	const completions = new NexusInlineCompletionProvider(provider, inlineModels, completionContext, nextEdit);
+	const inlineStatus = new InlineStatus(completions, provider, installer, nextEdit);
+	// The half of next-edit prediction that costs something. It shares the completion model, and
+	// pays for that by reading the completion prompt again the moment it is done: the server keeps
+	// only the last prompt it evaluated, and a next-edit question is a different one.
+	const nextEditModel = new NextEditModel(provider, inlineModels, () => {
+		const editor = vscode.window.activeTextEditor;
+		if (editor) {
+			void completions.warm(editor.document, editor.selection.active);
+		}
+	});
+	nextEdit.asks(nextEditModel);
 	const indexStatus = new IndexStatus(index, installer);
 
 	// What was connected last time, put back. Not awaited: activation must not wait on a keychain,
@@ -179,6 +197,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	if (vscode.window.activeTextEditor) {
 		completionContext.seed(vscode.window.activeTextEditor.document.uri);
 	}
+	nextEdit.seed();
 
 	context.subscriptions.push(
 		index,
@@ -193,6 +212,9 @@ export function activate(context: vscode.ExtensionContext): void {
 		connections,
 		{ dispose: () => chatView.disposeAgent() },
 		completions,
+		nextEdit,
+		nextEditModel,
+		...nextEdit.register(),
 		...completionContext.register(),
 		...inlineStatus.register(),
 		registerCompletions(completions),
@@ -203,6 +225,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.workspace.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('nexusAi.inline.model') || event.affectsConfiguration('nexusAi.ollama.baseUrl')) {
 				completions.reset();
+				nextEditModel.forget();
+			}
+			if (event.affectsConfiguration('nexusAi.nextEdit')) {
+				nextEditModel.forget();
 			}
 		}),
 		...library.register(),

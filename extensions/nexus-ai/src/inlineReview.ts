@@ -95,6 +95,11 @@ export class InlineReview {
 		await this.resolve(id, 'nexus.inlineEdit.reject', false);
 	}
 
+	/** Whether any change of ours is on screen waiting to be kept or put back. */
+	get reviewing(): boolean {
+		return this.pending.size > 0;
+	}
+
 	/** The review for one block of one answer, where there is one still open. */
 	idFor(message: number, block: number): string | undefined {
 		for (const review of this.pending.values()) {

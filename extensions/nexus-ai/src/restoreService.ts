@@ -54,6 +54,11 @@ export class RestoreService {
 		private readonly store: CheckpointStore,
 		private readonly edits: EditService,
 		private readonly reviews: InlineReview,
+		/**
+		 * Held while this writes, so the next-edit watch does not read a restore as somebody
+		 * editing. Optional: nothing here needs it, and a window without the watch has nobody to tell.
+		 */
+		private readonly hold?: () => vscode.Disposable,
 	) { }
 
 	/** This turn and everything after it, put back. */
@@ -164,15 +169,21 @@ export class RestoreService {
 
 		// The one apply. See the note at the top of this file: this is what makes the whole turn
 		// one entry on the undo stack.
-		const applied = wrote.length > 0 ? await vscode.workspace.applyEdit(change) : true;
-		if (applied) {
-			// Put back on disk too, or the editor says the file is as it was while everything else
-			// on the machine still reads what the turn wrote.
-			for (const verdict of doing) {
-				if (verdict.kind === 'write') {
-					await saveIfWanted(uris.get(verdict.path)!);
+		const held = this.hold?.() ?? new vscode.Disposable(() => { });
+		let applied: boolean;
+		try {
+			applied = wrote.length > 0 ? await vscode.workspace.applyEdit(change) : true;
+			if (applied) {
+				// Put back on disk too, or the editor says the file is as it was while everything
+				// else on the machine still reads what the turn wrote.
+				for (const verdict of doing) {
+					if (verdict.kind === 'write') {
+						await saveIfWanted(uris.get(verdict.path)!);
+					}
 				}
 			}
+		} finally {
+			held.dispose();
 		}
 		if (first && applied) {
 			await this.reveal(first);

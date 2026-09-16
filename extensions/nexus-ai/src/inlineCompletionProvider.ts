@@ -37,6 +37,7 @@ import {
 	isExtremeRepetition, isWorthShowing, limitToLines, pendingStopLength, rewritesLineAbove,
 	shouldBeSingleLine, trimOverlapWithSuffix, withEol, withoutRepeatedIndent,
 } from './pure/completionShape';
+import { NextEditWatch } from './nextEditWatch';
 import { ModelRouter } from './providers/modelRouter';
 
 /** What the status bar is told, so it can say what is happening without asking. */
@@ -80,11 +81,26 @@ export class NexusInlineCompletionProvider implements vscode.InlineCompletionIte
 	private shown = 0;
 	private accepted = 0;
 
+	private readonly changed = new vscode.EventEmitter<vscode.InlineCompletionChangeHint>();
+	/**
+	 * How the next-edit half asks to be collected.
+	 *
+	 * The editor is told only that this provider has something new; it comes back and asks in the
+	 * ordinary way, carrying the token in `changeHint`, and that token is the whole of how this
+	 * method tells "somebody is typing and wants grey text" from "the thing I announced is being
+	 * picked up". There is no other way to know: whether the editor wanted a completion or an
+	 * inline edit is decided on its side and never crosses into an extension host.
+	 */
+	readonly onDidChange = this.changed.event;
+
 	constructor(
 		private readonly provider: ModelRouter,
 		private readonly models: InlineModelChooser,
 		private readonly context: CompletionContext,
-	) { }
+		private readonly nextEdit: NextEditWatch,
+	) {
+		this.nextEdit.onDidFindNextEdit(token => this.changed.fire({ data: token }));
+	}
 
 	get currentState(): InlineState { return this.state; }
 	get lastTiming(): InlineTiming | undefined { return this.timing; }
@@ -94,6 +110,7 @@ export class NexusInlineCompletionProvider implements vscode.InlineCompletionIte
 		this.inFlight?.abort();
 		this.warming?.abort();
 		this.stateChanged.dispose();
+		this.changed.dispose();
 	}
 
 	/** After an install, a change of model, or a change of setting: what was worked out is stale. */
@@ -108,6 +125,16 @@ export class NexusInlineCompletionProvider implements vscode.InlineCompletionIte
 		context: vscode.InlineCompletionContext,
 		token: vscode.CancellationToken,
 	): Promise<vscode.InlineCompletionItem[] | undefined> {
+		// A collection rather than a keystroke. Nothing is asked of a model on this path: the answer
+		// was worked out while nobody was waiting, and all that is left is to check it is still true
+		// of the file. Returning undefined here is also how a proposal is *taken back* - the watch
+		// announces a new token with nothing behind it, and the editor clears what it was showing.
+		const announced = typeof context.changeHint?.data === 'string' ? context.changeHint.data : undefined;
+		if (announced !== undefined) {
+			const item = this.nextEdit.itemFor(announced, document);
+			return item ? [item] : undefined;
+		}
+
 		const ready = await this.prepare(document, position);
 		if (!ready) {
 			return undefined;
@@ -393,12 +420,23 @@ export class NexusInlineCompletionProvider implements vscode.InlineCompletionIte
 		return item;
 	}
 
-	handleDidShowCompletionItem(): void {
+	// Both halves come back through the same two callbacks, so an item says which it was. Mixing
+	// the counts would make the acceptance rate the next-edit half watches itself by meaningless:
+	// Tab completions are taken far more often, and would hide a run of jumps nobody wanted.
+	handleDidShowCompletionItem(item: vscode.InlineCompletionItem): void {
+		if (this.nextEdit.owns(item)) {
+			this.nextEdit.shown();
+			return;
+		}
 		this.shown++;
 		this.stateChanged.fire();
 	}
 
-	handleEndOfLifetime(_item: vscode.InlineCompletionItem, reason: vscode.InlineCompletionEndOfLifeReason): void {
+	handleEndOfLifetime(item: vscode.InlineCompletionItem, reason: vscode.InlineCompletionEndOfLifeReason): void {
+		if (this.nextEdit.owns(item)) {
+			this.nextEdit.ended(reason);
+			return;
+		}
 		if (reason.kind === vscode.InlineCompletionEndOfLifeReasonKind.Accepted) {
 			this.accepted++;
 			this.stateChanged.fire();
