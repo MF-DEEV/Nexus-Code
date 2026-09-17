@@ -13,9 +13,10 @@
 import * as vscode from 'vscode';
 import { getBlueprintApi } from './blueprintBridge';
 import { getGraphApi } from './graphBridge';
-import { assembleContext, ContextPart, describeCode, describeFunction, describeNeighbourhood } from './pure/context';
+import { assembleContext, ContextPart, describeCode, describeFolder, describeFunction, describeNeighbourhood, ReadFile } from './pure/context';
 import { citationOf, describePassages, Hit, Passage, Rung } from './pure/index/retrieval';
-import { namesToRead } from './pure/mentions';
+import { namesToRead, normalName } from './pure/mentions';
+import { chooseFolderFiles, coversName, linesOfSelection, Pinned, pinnedLabel } from './pure/picked';
 
 /** How the structure is divided up when there is room for all of it. */
 const FUNCTION_SHARE = 0.35;
@@ -47,6 +48,15 @@ const MOST_MATCHES = 2;
 /** Never; not even where a question names one. Reading it wastes the whole message. */
 const NEVER = '{**/node_modules/**,**/.git/**,**/out/**,**/dist/**,**/.build/**}';
 
+/**
+ * How many of a folder's files are worth naming. A folder is context for a question, not the
+ * subject of one - the subject is what `@codebase` and the agent's own search are for.
+ */
+const MOST_FOLDER_FILES = 12;
+
+/** Bigger than this and a folder's file is named rather than read. A bundle is not source. */
+const MOST_FOLDER_FILE_BYTES = 65536;
+
 export interface GatheredContext {
 	readonly text: string;
 	/** What was attached, for showing the reader rather than leaving them to guess. */
@@ -61,6 +71,13 @@ export interface GatheredContext {
 	readonly hits?: readonly string[];
 	/** Which search answered: by meaning as well as words, by words alone, or not at all. */
 	readonly rung?: Rung;
+	/**
+	 * What the reader pointed at and could not be read at all - gone since the pill was made, or
+	 * binary, or a range that no longer exists. Apart from `dropped` because "did not fit" is a
+	 * different thing to say and one of them would be a lie. A pill somebody placed on purpose that
+	 * contributes nothing has to say so; a name merely scraped out of a sentence does not.
+	 */
+	readonly unread: readonly string[];
 }
 
 /**
@@ -141,13 +158,39 @@ async function workspacePart(editor: vscode.TextEditor, budget: number): Promise
  * A name that matches nothing contributes nothing, which is the same failure everything else here
  * has. What was read is named on the message afterwards, as always.
  */
-async function mentionedParts(question: string, picked: readonly string[], budget: number): Promise<{ parts: ContextPart[]; searched: number }> {
-	const names = namesToRead(question, picked);
-	if (names.length === 0 || !vscode.workspace.workspaceFolders?.length) {
-		return { parts: [], searched: 0 };
+async function mentionedParts(question: string, picked: readonly string[], pinned: readonly Pinned[], budget: number): Promise<{ parts: ContextPart[]; searched: number; unread: string[] }> {
+	// A name the *sentence* used that something pinned already covers is dropped, or a question
+	// reading `cart.ts:12-48` - which is what a pinned range's own pill puts there - would have
+	// `cart.ts` scraped back out of it and the whole file read beside the range.
+	//
+	// Only the sentence. A path the reader picked off the `@` list is left alone: pinning forty lines
+	// and then picking the file is two deliberate acts, and dropping the second was silent at both
+	// ends - the name never reached `parts`, so it was in neither `included` nor `dropped`, while the
+	// pill went on sitting in the box claiming the file had gone.
+	const chosen = new Set((picked ?? []).map(normalName));
+	const names = namesToRead(question, picked).filter(one => chosen.has(one) || !coversName(pinned, one));
+	const parts: ContextPart[] = [];
+	const unread: string[] = [];
+	// Divided between the things pointed at, with the names keeping one share between them - which is
+	// what they always had. Handing every part the whole share is survivable for a file a sentence
+	// named and not for ten things somebody pointed at one after another; dividing it by the names as
+	// well would have quietly narrowed a path that has nothing to do with this feature.
+	const share = Math.max(1, Math.floor(budget / Math.max(1, pinned.length + (names.length ? 1 : 0))));
+
+	// First, because they are the most deliberate thing in the message: somebody pointed at these.
+	for (const one of pinned) {
+		const part = one.folder ? await folderPart(one, share) : await pinnedPart(one, share);
+		if (part) {
+			parts.push(part);
+		} else {
+			unread.push(pinnedLabel(one));
+		}
 	}
 
-	const parts: ContextPart[] = [];
+	if (names.length === 0 || !vscode.workspace.workspaceFolders?.length) {
+		return { parts, searched: 0, unread };
+	}
+
 	const seen = new Set<string>();
 	for (const name of names) {
 		const pattern = name.includes('/') ? `**/${name}` : `**/${name}`;
@@ -167,14 +210,92 @@ async function mentionedParts(question: string, picked: readonly string[], budge
 				const document = await vscode.workspace.openTextDocument(uri);
 				parts.push({
 					title: relative,
-					body: describeCode(relative, document.languageId, document.getText(), budget),
+					body: describeCode(relative, document.languageId, document.getText(), share),
 				});
 			} catch {
 				// Unreadable, binary, or gone since the search. Nothing to say about it.
 			}
 		}
 	}
-	return { parts, searched: names.length };
+	return { parts, searched: names.length, unread };
+}
+
+/**
+ * One thing the reader pointed at, read by opening it.
+ *
+ * `Uri.parse` and not `findFiles`: a name in a sentence has to be searched for, and a resource
+ * somebody right-clicked does not. That is the whole difference, and it is what makes this work
+ * for a file in `dist`, a file with a namesake in another root of the workspace, an untitled
+ * buffer and a file over a remote - all four of which the search gives up on.
+ *
+ * Nothing is remembered from when the pill was made. The lines are taken from the file as it is
+ * now and the part is titled with the range that was actually read, because a range the reader
+ * pinned yesterday may point at the middle of a different function today, and a snippet that
+ * disagrees with the file on screen is worse than no snippet - the same rule the codebase index
+ * follows. Where it cannot be read at all the caller says so out loud.
+ */
+async function pinnedPart(one: Pinned, budget: number): Promise<ContextPart | undefined> {
+	let document: vscode.TextDocument;
+	try {
+		document = await vscode.workspace.openTextDocument(vscode.Uri.parse(one.uri));
+	} catch {
+		// Gone since the pill was made, or binary, or a scheme nothing can open.
+		return undefined;
+	}
+	if (one.start === undefined) {
+		return { title: one.path, body: describeCode(one.path, document.languageId, document.getText(), budget) };
+	}
+	// Clamped, and guarded against a number that is not one: a range is carried through a webview
+	// draft and back, and `lineAt` of a NaN throws where nothing catches it.
+	const asked = Number.isInteger(one.start) ? one.start : 1;
+	const upto = Number.isInteger(one.end) ? one.end as number : asked;
+	const start = Math.min(Math.max(1, asked), document.lineCount);
+	const end = Math.min(Math.max(start, upto), document.lineCount);
+	const text = document.getText(new vscode.Range(start - 1, 0, end - 1, document.lineAt(end - 1).text.length));
+	if (text.trim() === '') {
+		return undefined;
+	}
+	const label = pinnedLabel({ ...one, start, end });
+	return { title: label, body: describeCode(label, document.languageId, text, budget) };
+}
+
+/** A folder, as one part: what is in it, and as many of those files as the share pays for. */
+async function folderPart(one: Pinned, budget: number): Promise<ContextPart | undefined> {
+	const base = vscode.Uri.parse(one.uri);
+	const found = await withinTime(
+		Promise.resolve(vscode.workspace.findFiles(new vscode.RelativePattern(base, '**/*'), NEVER, MOST_FOLDER_FILES * 8)),
+		GRAPH_PATIENCE_MS) ?? [];
+	const where = new Map<string, vscode.Uri>();
+	for (const uri of found) {
+		where.set(vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/'), uri);
+	}
+	// Everything the folder holds that is worth reading at all, before the cap - so the listing can
+	// say how big the folder really is rather than how much of it fitted.
+	const worth = chooseFolderFiles([...where.keys()], Number.MAX_SAFE_INTEGER);
+	const chosen = worth.slice(0, MOST_FOLDER_FILES);
+	if (chosen.length === 0) {
+		return undefined;
+	}
+	// Sized before being read, so a folder holding one minified bundle is not decoded whole in order
+	// to be thrown away by the truncation two lines later.
+	const read: ReadFile[] = [];
+	for (const path of chosen) {
+		const uri = where.get(path);
+		if (!uri) {
+			continue;
+		}
+		try {
+			if ((await vscode.workspace.fs.stat(uri)).size > MOST_FOLDER_FILE_BYTES) {
+				continue;
+			}
+			const document = await vscode.workspace.openTextDocument(uri);
+			read.push({ path, language: document.languageId, text: document.getText() });
+		} catch {
+			// Named in the listing either way, which is what the listing is for.
+		}
+	}
+	const label = pinnedLabel(one);
+	return { title: label, body: describeFolder(label, chosen, read, budget, worth.length) };
 }
 
 /**
@@ -311,15 +432,15 @@ async function functionName(editor: vscode.TextEditor): Promise<string | undefin
  * `wanted` is the set of parts the reader left attached. A part they dropped is not gathered at
  * all, rather than gathered and discarded, so dropping the file is also what makes the message fast.
  */
-export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[], search?: CodebaseSearch, terminal?: string, searchFor?: string): Promise<GatheredContext | undefined> {
+export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[], search?: CodebaseSearch, terminal?: string, searchFor?: string, pinned?: readonly Pinned[]): Promise<GatheredContext | undefined> {
 	const editor = vscode.window.activeTextEditor;
 	const asked = (id: string) => !wanted || wanted.includes(id);
 
 	// First, because it is the file the question is about. It is not one of the chips: a chip is
 	// something the editor offered, and this is something the reader wrote. Nothing to opt into.
-	const mentioned = question || picked?.length
-		? await mentionedParts(question ?? '', picked ?? [], Math.floor(budget * MENTION_SHARE))
-		: { parts: [], searched: 0 };
+	const mentioned = question || picked?.length || pinned?.length
+		? await mentionedParts(question ?? '', picked ?? [], pinned ?? [], Math.floor(budget * MENTION_SHARE))
+		: { parts: [], searched: 0, unread: [] };
 	const named = mentioned.parts;
 
 	// What a terminal has been doing, where the reader asked for it - `@terminal` in the composer,
@@ -343,17 +464,37 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	if (!editor) {
 		const alone = [...named, ...(terminalPart ? [terminalPart] : []), ...(found?.part ? [found.part] : [])];
 		if (alone.length === 0) {
-			return undefined;
+			// Nothing read - but something pointed at that could not be read is still worth saying,
+			// and with no editor open there is nothing else in this message to say it beside.
+			return mentioned.unread.length === 0 ? undefined : {
+				text: '', included: [], dropped: [], searched: mentioned.searched, unread: mentioned.unread,
+			};
 		}
 		const only = assembleContext(alone, budget);
 		return only.text === '' ? undefined : {
 			text: `Context:\n${only.text}`, included: only.included, dropped: only.dropped,
-			searched: mentioned.searched, hits: found?.hits, rung: found?.rung,
+			searched: mentioned.searched, hits: found?.hits, rung: found?.rung, unread: mentioned.unread,
 		};
 	}
 
 	const selection = editor.selection;
-	const usingSelection = !selection.isEmpty && asked('selection');
+	// What the editor is about to offer, where somebody has already pointed at exactly that.
+	//
+	// Measured rather than reasoned about: Ctrl+L with nothing selected pins the file that is open,
+	// and the editor then offered the same file again as the part it always offers - so the commonest
+	// press of this key sent the whole file twice and the trail named it twice. The pinned copy is the
+	// one that survives the cursor moving, so it is the one that stays, and the trail is where the
+	// reader sees which of the two actually went.
+	const here = editor.document.uri.toString();
+	const lines = linesOfSelection(selection.start.line, selection.end.line, selection.end.character);
+	const pinnedWhole = pinned?.some(one => !one.folder && one.start === undefined && one.uri === here) ?? false;
+	const pinnedTheseLines = pinned?.some(one =>
+		!one.folder && one.uri === here && one.start === lines.start && one.end === lines.end) ?? false;
+	// Two flags and not one: a selection means "do not send the whole file", and that goes on holding
+	// when the selection itself is dropped for being pinned already - otherwise suppressing the
+	// selection would quietly put the entire file back in its place.
+	const hasSelection = !selection.isEmpty && asked('selection');
+	const usingSelection = hasSelection && !pinnedTheseLines;
 	const fileName = vscode.workspace.asRelativePath(editor.document.uri, false);
 	// What this part is called on the message afterwards. A file opened with no folder around it
 	// has no relative name, and a line of temp directories tells the reader nothing.
@@ -390,7 +531,7 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 		}
 	}
 
-	if (!usingSelection && asked('file')) {
+	if (!hasSelection && asked('file') && !pinnedWhole) {
 		parts.push({
 			title: shortName,
 			body: describeCode(fileName, editor.document.languageId, editor.document.getText(), budget),
@@ -398,11 +539,12 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	}
 
 	const assembled = assembleContext(parts, budget);
-	if (assembled.text === '') {
+	if (assembled.text === '' && mentioned.unread.length === 0) {
 		return undefined;
 	}
 	return {
-		text: `Context:\n${assembled.text}`, included: assembled.included, dropped: assembled.dropped,
-		searched: mentioned.searched, hits: found?.hits, rung: found?.rung,
+		text: assembled.text === '' ? '' : `Context:\n${assembled.text}`,
+		included: assembled.included, dropped: assembled.dropped,
+		searched: mentioned.searched, hits: found?.hits, rung: found?.rung, unread: mentioned.unread,
 	};
 }

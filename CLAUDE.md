@@ -37,6 +37,7 @@ The full vision, phased plan, and MVP scope are in `docs/ROADMAP.md` and `docs/M
   - [`images.md`](extensions/nexus-ai/notes/images.md) — a picture in the question.
   - [`codebase-index.md`](extensions/nexus-ai/notes/codebase-index.md) — `@codebase` and the agent's `search_codebase`: the index, BM25F + embeddings fused by rank.
   - [`project-rules.md`](extensions/nexus-ai/notes/project-rules.md) — the project's own `AGENTS.md` given to the model with every question.
+  - [`add-to-chat.md`](extensions/nexus-ai/notes/add-to-chat.md) — pointing at something and saying "this": Ctrl+L, the editor and Explorer menus, the pinned pill and how what it points at is read.
   - [`commands.md`](extensions/nexus-ai/notes/commands.md) — `/` in the composer: the project's own prompts (`.nexus/commands`, `.github/prompts`, `.claude/commands`), run by name, one message in the mode the file asks for when that raises nothing.
   - [`structure.md`](extensions/nexus-ai/notes/structure.md) — chat context from the graph and Blueprint, and the AI commands that drive the graph, Node-Code and Blueprint.
 - `extensions/nexus-graph` — dependency graph (side bar): import-scan analyzer behind `DependencyAnalyzer`, vendored Cytoscape webview, two-way editor sync, `nexusGraph.*` settings. E2E verified. Notes: [`extensions/nexus-graph/CLAUDE.md`](extensions/nexus-graph/CLAUDE.md) — the layered layout, what the panel is for, dragged positions, Visual Debugging (core patch in `debugModel.ts`) and the Explorer/Architecture tabs (core patch in `explorerViewlet.ts`).

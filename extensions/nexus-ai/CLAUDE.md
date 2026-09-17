@@ -22,6 +22,7 @@ This extension is the AI panel and everything in the product that talks to a mod
 | `projectRules.ts`, `pure/projectRules.ts` | [`notes/project-rules.md`](notes/project-rules.md) |
 | `projectCommands.ts`, `pure/projectCommands.ts`, the `/` list and the command pill in `media/main.js`, `mode`/`said` on `Turn` | [`notes/commands.md`](notes/commands.md) |
 | `contextGatherer.ts`, `graphBridge.ts`, `blueprintBridge.ts`, `filterCommand.ts`, `mapFileCommand.ts`, `changeFunctionCommand.ts`, `pure/blueprintChange.ts`, `api/*` | [`notes/structure.md`](notes/structure.md) |
+| `addToChat.ts`, `pure/picked.ts`, the pinned pills and `stagePinned` in `media/main.js`, `pinned`/`unread` on `Turn`, the `pinned` half of `contextGatherer.ts` | [`notes/add-to-chat.md`](notes/add-to-chat.md) |
 
 Several features are half in core, in `src/vs/workbench/contrib/nexus/`; the root [`CLAUDE.md`](../../CLAUDE.md) maps those files to the same notes.
 

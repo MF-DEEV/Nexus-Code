@@ -82,12 +82,19 @@ suite('Nexus AI - a command runs one way, from the list, from the keyboard and f
 		const manager = read('extensions/nexus-ai/src/tasks/taskManager.ts');
 		assert.deepStrictEqual({
 			live: provider.includes('remembered(expanded,'),
-			sentToTheModel: provider.includes('const asked = context ? `${context.text}\\n\\n${expanded}` : expanded;'),
+			// `context?.text` and not `context`: a message that read nothing and has only something to
+			// say about what it could not read is still an object, and prefixing the question with its
+			// empty text put two blank lines above it.
+			sentToTheModel: provider.includes('const asked = context?.text ? `${context.text}\\n\\n${expanded}` : expanded;'),
 			taskHistory: task.includes('content: turn.said ?? turn.text'),
 			taskQuestion: task.includes('question.said ?? question.text'),
 			background: provider.includes('const ran = await this.forTask(message.text);') && provider.includes('const ran = await this.forTask(text);'),
 			keptOnTheTask: manager.includes('...(request.said ? { said: request.said } : {})') && manager.includes('...(request.command ? { command: request.command } : {})'),
-			retriedWhenGone: provider.includes('question.images, question);') && provider.includes('goneNote(gone.name, gone.from)'),
+			// Not anchored on the closing bracket: `chat()` has grown a tail since, and what this is
+			// checking is that the retry hands the turn back, not how many arguments follow it.
+			// The trailing comma matters: without it this also matches `question.images, question.pinned`,
+			// which is the very shape - the turn dropped from the retry - that it exists to catch.
+			retriedWhenGone: provider.includes('question.images, question,') && provider.includes('goneNote(gone.name, gone.from)'),
 		}, { live: true, sentToTheModel: true, taskHistory: true, taskQuestion: true, background: true, keptOnTheTask: true, retriedWhenGone: true });
 	});
 

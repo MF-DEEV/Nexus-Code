@@ -667,6 +667,14 @@ offered it is one you stop trusting. */
 	color: var(--vscode-inputValidation-warningForeground, var(--muted));
 }
 
+/* Something the reader pointed at that is not there any more. Its own line and its own colour,
+because "did not fit" is advice about the budget and this is news about the file. */
+.context-unread {
+	flex: 1 1 100%;
+	padding-left: 20px;
+	color: var(--vscode-inputValidation-errorForeground, var(--muted));
+}
+
 .context-note .glyph {
 	transform: translateY(2px);
 }
@@ -1160,6 +1168,20 @@ path on itself so nobody has to read a path in their own question. */
 its mark and by a dotted edge - it stands for something with no path, and a solid border alongside
 the file pills would read as one more file. Colour is not the cue: the default themes here are
 monochrome, so the difference has to survive with no hue at all. */
+/* The range a pinned selection carries, in the editor's font because it is a pair of line numbers
+and not a word, and quieter than the name because the name is what the pill is. */
+.mention-lines .mention-range {
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.9em;
+	align-self: center;
+	opacity: 0.7;
+}
+
+/* A folder is one thing among files, so it says so with its mark rather than with a colour. */
+.mention-folder .mention-name {
+	font-style: italic;
+}
+
 .mention-scope {
 	border-style: dashed;
 }
