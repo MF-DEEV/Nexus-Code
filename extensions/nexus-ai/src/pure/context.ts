@@ -154,6 +154,70 @@ export function describeCode(fileName: string, language: string, content: string
 }
 
 /**
+ * A folder, as **one** part rather than one per file.
+ *
+ * One part because of what the alternative measured out at: each part is handed the whole mention
+ * share, `assembleContext` drops a part entirely when it will not fit, and `remembered` re-sends
+ * every included title on every later turn - so a folder of twelve files sent about two, said "ten
+ * did not fit", and then carried twelve names through the rest of the conversation. As one part it
+ * costs one line of the trail and says for itself which files it got to.
+ *
+ * `held` is how many files the folder really has, which is not `files.length`: the caller has
+ * already capped and filtered. Saying `files.length` there was a plain untruth about the workspace
+ * handed to a model with nothing to flag it - a folder of five hundred read as "holds 12 files".
+ *
+ * Everything here is fitted to the budget rather than allowed to overrun it, because the assembler
+ * drops an oversized part **whole** - so a folder that overran by fifty characters came back as
+ * nothing at all, listing included. The listing is what survives when room runs short: knowing what
+ * is in a folder is worth more per character than another half-read file.
+ */
+export function describeFolder(label: string, files: readonly string[], read: readonly ReadFile[], budget: number, held = files.length): string {
+	const head = held === files.length
+		? `${label} holds ${held} file${held === 1 ? '' : 's'}:`
+		: `${label} holds ${held} files; these are the ${files.length} nearest the top:`;
+	// Kept back for the sentence below, so adding it cannot be what pushes this over.
+	const room = Math.max(head.length, budget - MOST_FOLDER_NOTE);
+	let used = head.length;
+
+	const rows: string[] = [];
+	for (const one of files) {
+		const row = `\n  ${one}`;
+		if (used + row.length > room) {
+			break;
+		}
+		rows.push(row);
+		used += row.length;
+	}
+
+	const blocks: string[] = [];
+	const shown = new Set<string>();
+	for (const one of read) {
+		const block = `\n\n${one.path}:\n\`\`\`${one.language}\n${one.text}\n\`\`\``;
+		if (used + block.length > room) {
+			continue;
+		}
+		blocks.push(block);
+		shown.add(one.path);
+		used += block.length;
+	}
+
+	// Said rather than left to be worked out from the answer, which is the rule everywhere else here.
+	const missed = held - shown.size;
+	const note = missed <= 0 ? '' : `\n\nThe other ${missed} file${missed === 1 ? '' : 's'} here ${missed === 1 ? 'is' : 'are'} named or counted but not included.`;
+	return `${head}${rows.join('')}${blocks.join('')}${note}`;
+}
+
+/** Enough for the sentence above, whatever the numbers in it. */
+const MOST_FOLDER_NOTE = 110;
+
+/** One file of a folder, read. */
+export interface ReadFile {
+	readonly path: string;
+	readonly language: string;
+	readonly text: string;
+}
+
+/**
  * Puts the parts together in the order they were given, which is the order they matter in, and
  * stops when the budget is spent. What did not fit is named rather than silently missing, so the
  * reader can see that the assistant was answering with less than the whole picture.

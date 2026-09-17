@@ -100,7 +100,7 @@ suite('Nexus AI - the trail the extension sends is the trail the panel draws', (
 				&& panel.includes('.map(scope => ({ scope, name: scope, path: SCOPES[scope].detail }))'),
 			drawn: panel.includes('pill.dataset.scope = scope;'),
 			chosen: panel.includes('one.scope ? scopeElement(one.scope) : mentionElement(one)'),
-			readsAsASentence: panel.includes(`one.kind === 'scope' ? (SCOPES[one.scope] || SCOPES.codebase).reads : one.text`),
+			readsAsASentence: panel.includes(`return (SCOPES[one.scope] || SCOPES.codebase).reads;`),
 			survivesTheDraft: panel.includes('prompt.append(scopeElement(one.scope))'),
 			// It carries no path, so nothing on the file-icon path is ever asked about it.
 			noPath: !panel.includes(`scope: 'codebase', path: one`),

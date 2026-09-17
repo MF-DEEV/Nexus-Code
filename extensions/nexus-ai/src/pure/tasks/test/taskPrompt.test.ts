@@ -46,6 +46,26 @@ suite('Nexus AI - what a background task is told about where it is', () => {
 			]);
 	});
 
+	/**
+	 * A reader who points at a range or a folder rather than typing a name gets `src/cart.ts:12-48` or
+	 * `src/cart/` in this list - a task gathers no context, so labels are all it can be told - and a
+	 * model handed that without being told is a model looking for a file with a colon in its name.
+	 * Said only where one is actually there, so the ordinary sentence above is the one it always was.
+	 */
+	test('a range and a folder are explained, and a plain path is not', () => {
+		assert.deepStrictEqual([
+			namedFilesNote(['src/cart.ts:12-48']),
+			namedFilesNote(['src/cart.ts:12']),
+			namedFilesNote(['src/cart/']),
+			namedFilesNote(['src/cart.ts:12-48', 'src/cart/']),
+		], [
+			'\n\nThe reader named this file: src/cart.ts:12-48. Here `path:from-to` is those lines of that file. Read it with read_file before you change anything.',
+			'\n\nThe reader named this file: src/cart.ts:12. Here `path:from-to` is those lines of that file. Read it with read_file before you change anything.',
+			'\n\nThe reader named this file: src/cart/. Here a name ending in `/` is a folder. Read it with read_file before you change anything.',
+			'\n\nThe reader named these files: src/cart.ts:12-48, src/cart/. Here `path:from-to` is those lines of that file, and a name ending in `/` is a folder. Read them with read_file before you change anything.',
+		]);
+	});
+
 	test('a setup command that failed is reported with its exit, and one that never finished without one', () => {
 		assert.deepStrictEqual(
 			[setupNote(1, 'npm ci'), setupNote(127, 'pnpm install --frozen-lockfile'), setupNote(null, 'npm ci')],

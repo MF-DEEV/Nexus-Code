@@ -175,6 +175,31 @@
         "category": "Nexus AI"
       },
       {
+        "command": "nexusAi.addToChat",
+        "title": "Add to Chat",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.addSelectionToChat",
+        "title": "Add Selection to Chat",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.addFileToChat",
+        "title": "Add File to Chat",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.addFolderToChat",
+        "title": "Add Folder to Chat",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.explainSelection",
+        "title": "Explain This",
+        "category": "Nexus AI"
+      },
+      {
         "command": "nexusAi.fixTerminal",
         "title": "Fix the Last Terminal Error",
         "category": "Nexus AI"
@@ -243,9 +268,44 @@
         "command": "nexusAi.changes.review",
         "key": "ctrl+alt+d",
         "mac": "cmd+alt+d"
+      },
+      {
+        "command": "nexusAi.addToChat",
+        "key": "ctrl+l",
+        "mac": "cmd+l",
+        "when": "editorTextFocus && !notebookEditorFocused && config.nexusAi.chat.useCtrlL != false"
       }
     ],
     "menus": {
+      "editor/context": [
+        {
+          "command": "nexusAi.addSelectionToChat",
+          "when": "editorHasSelection",
+          "group": "1_modification@7"
+        },
+        {
+          "command": "nexusAi.addFileToChat",
+          "when": "!editorHasSelection",
+          "group": "1_modification@7"
+        },
+        {
+          "command": "nexusAi.explainSelection",
+          "when": "editorHasSelection",
+          "group": "1_modification@8"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "nexusAi.addFileToChat",
+          "when": "!explorerResourceIsFolder",
+          "group": "5_chat@1"
+        },
+        {
+          "command": "nexusAi.addFolderToChat",
+          "when": "explorerResourceIsFolder",
+          "group": "5_chat@1"
+        }
+      ],
       "terminal/context": [
         {
           "command": "nexusAi.fixTerminal",
@@ -260,6 +320,26 @@
         {
           "command": "nexusAi.showHistory",
           "when": "false"
+        },
+        {
+          "command": "nexusAi.addToChat",
+          "when": "false"
+        },
+        {
+          "command": "nexusAi.addFolderToChat",
+          "when": "false"
+        },
+        {
+          "command": "nexusAi.addSelectionToChat",
+          "when": "editorHasSelection"
+        },
+        {
+          "command": "nexusAi.explainSelection",
+          "when": "editorHasSelection"
+        },
+        {
+          "command": "nexusAi.addFileToChat",
+          "when": "editorIsOpen"
         },
         {
           "command": "nexusAi.tasks.showAttention",
@@ -321,6 +401,12 @@
           "type": "boolean",
           "default": true,
           "description": "Offer this project's own prompts as commands: type / at the start of a message to pick one. A command is a Markdown file in .nexus/commands, and prompts written for other tools are read too: .github/prompts/*.prompt.md (Copilot) and .claude/commands (Claude Code), as well as your own in ~/.nexus/commands. What you type after the name goes where the file says $ARGUMENTS, or after the prompt if it does not say. A command can ask for Chat, Plan or Edit, but it only gets Auto or Agent when the panel is already in that mode. Nothing from the project is read in a workspace you have not trusted. Turned off, only the built-in /explain, /review and /test are offered."
+        },
+        "nexusAi.chat.useCtrlL": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Add what you are pointing at to the Nexus AI chat with Ctrl+L (Cmd+L on macOS) \u2014 the selection where there is one, the file where there is not. That key is not free: it is Expand Line Selection, and on Windows and Linux it is also Center Active Cell in a notebook. While this is on, neither of those fires in an editor. Nexus AI: Add to Chat works from the Command Palette and the editor's own context menu whatever this is set to."
         },
         "nexusAi.saveAfterChange": {
           "type": "boolean",

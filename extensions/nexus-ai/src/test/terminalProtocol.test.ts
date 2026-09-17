@@ -209,7 +209,7 @@ suite('Nexus AI - asking the panel about a terminal', () => {
 		const at = panel.indexOf('async ask(question: string');
 		assert.ok(at >= 0, 'ask() moved and this test is no longer reading it');
 		const body = panel.slice(at, panel.indexOf('\n\t}', at));
-		assert.ok(/options\.terminal === true, \[\]\)/.test(body),
+		assert.ok(/options\.terminal === true, \[\]/.test(body),
 			'ask() hands in no pictures, so it takes and clears the composer\'s draft');
 	});
 

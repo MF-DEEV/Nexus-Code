@@ -63,9 +63,29 @@ export function namedFilesNote(named: readonly string[]): string {
 		return '';
 	}
 	const list = named.join(', ');
+	const key = keyToNames(named);
 	return named.length === 1
-		? `\n\nThe reader named this file: ${list}. Read it with read_file before you change anything.`
-		: `\n\nThe reader named these files: ${list}. Read them with read_file before you change anything.`;
+		? `\n\nThe reader named this file: ${list}.${key} Read it with read_file before you change anything.`
+		: `\n\nThe reader named these files: ${list}.${key} Read them with read_file before you change anything.`;
+}
+
+/**
+ * What a name means where it is not simply a path.
+ *
+ * A reader who points at a range or a folder rather than typing a name gets `src/cart.ts:12-48` or
+ * `src/cart/` in this list, and a model handed that without being told is a model looking for a
+ * file with a colon in it. Said only where one is actually there, so the ordinary case is the
+ * sentence it always was.
+ */
+function keyToNames(named: readonly string[]): string {
+	const said: string[] = [];
+	if (named.some(one => /:\d+(?:-\d+)?$/.test(one))) {
+		said.push('`path:from-to` is those lines of that file');
+	}
+	if (named.some(one => one.endsWith('/'))) {
+		said.push('a name ending in `/` is a folder');
+	}
+	return said.length === 0 ? '' : ` Here ${said.join(', and ')}.`;
 }
 
 /**

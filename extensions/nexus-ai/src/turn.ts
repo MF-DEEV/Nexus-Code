@@ -18,6 +18,7 @@ import { TurnChanges } from './pure/changes';
 import { Remembered } from './pure/history';
 import { AttachedImage } from './pure/images';
 import { ModeId } from './pure/modes';
+import { Pinned } from './pure/picked';
 import { Step } from './pure/reasoning';
 import { ToolTurn } from './pure/toolTurns';
 import { CompletionStats } from './providers/modelProvider';
@@ -36,6 +37,16 @@ export interface Turn {
 	asked?: readonly string[];
 	named?: readonly string[];
 	/**
+	 * What the reader pointed at rather than named: a file, a range of lines, a folder, each with
+	 * the resource it was pointed at. Beside `named` rather than folded into it because the two are
+	 * resolved differently - a name is searched for, a resource is opened - and because a
+	 * conversation already written down carries `named` alone and has to go on loading.
+	 *
+	 * Kept on the turn for the same reason `codebase` is: a retry replays the turn, and a retry that
+	 * forgot these would quietly ask the question again about the whole file, or about nothing.
+	 */
+	pinned?: readonly Pinned[];
+	/**
 	 * Whether the reader put `@codebase` in the message. Kept on the turn because a retry replays
 	 * the turn, and a retry that forgot this would silently ask the question again without the one
 	 * source the reader went out of their way to add.
@@ -53,6 +64,12 @@ export interface Turn {
 	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
 	 */
 	left?: readonly string[];
+	/**
+	 * What was pointed at and could not be read at all. Apart from `left` because "did not fit" and
+	 * "is not there any more" are different things to tell somebody, and saying the first about the
+	 * second is a lie they would act on.
+	 */
+	unread?: readonly string[];
 	/** Set when the reader stopped this answer, so it still says so after the panel is rebuilt. */
 	stopped?: boolean;
 	/**

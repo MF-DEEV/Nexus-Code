@@ -269,6 +269,9 @@ export class TaskManager implements vscode.Disposable {
 	}
 
 	/** The same task, asked something else, in the worktree it already has. */
+	// `named` is written onto the turn here as well as in `start`. It was accepted and then dropped,
+	// so a follow-up that named a file - or, now, pointed at a range or a folder - reached the agent
+	// as a bare sentence with nothing to read.
 	async continueTask(id: string, request: { readonly text: string; readonly said?: string; readonly command?: Turn['command']; readonly model?: string; readonly named?: readonly string[] }): Promise<StartOutcome> {
 		const record = this.find(id);
 		if (!record) {
@@ -283,7 +286,9 @@ export class TaskManager implements vscode.Disposable {
 		this.patch(id, { status: 'queued', ...(request.model ? { model: request.model } : {}) });
 		const conversation = this.deps.conversations.find(record.conversationId);
 		const turns = [...(conversation?.turns ?? [])];
-		turns.push({ role: 'user', text: request.text, id: newId(), ...commandOf(request) }, { role: 'assistant', text: '', model: request.model ?? record.model });
+		turns.push(
+			{ role: 'user', text: request.text, id: newId(), ...commandOf(request), ...(request.named?.length ? { named: request.named } : {}) },
+			{ role: 'assistant', text: '', model: request.model ?? record.model });
 		await this.writeConversation(this.find(id)!, turns);
 		this.fire('changed', this.find(id)!);
 		void this.pump();

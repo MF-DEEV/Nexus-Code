@@ -16,8 +16,11 @@
 /**
  * Extensions worth taking a bare `name.ext` for. Kept to what a person edits, because without this
  * every sentence ending in a word and a full stop is a file: `... in the loop. Then` is not `loop.T`.
+ *
+ * Exported because `picked.ts` needs the same answer about a folder's files: one list of what
+ * somebody edits, not two that drift.
  */
-const SOURCE = new Set([
+export const SOURCE = new Set([
 	'bash', 'c', 'cc', 'cfg', 'cjs', 'conf', 'cpp', 'cs', 'css', 'csv', 'dart', 'go', 'gradle', 'graphql',
 	'h', 'hpp', 'htm', 'html', 'ini', 'java', 'js', 'json', 'jsonc', 'jsx', 'kt', 'less', 'lock', 'lua',
 	'md', 'mjs', 'php', 'pl', 'proto', 'ps1', 'py', 'rb', 'rs', 'sass', 'scss', 'sh', 'sql', 'svelte',
@@ -62,10 +65,15 @@ export function mentionsIn(text: string): string[] {
 	return found;
 }
 
+/** A path as this module compares them: one separator, no leading `./`, no surrounding space. */
+export function normalName(one: string): string {
+	return one.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
 export function namesToRead(question: string, picked: readonly string[] = []): string[] {
 	const found: string[] = [];
 	for (const one of picked) {
-		const normal = one.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+		const normal = normalName(one);
 		if (normal && !found.includes(normal)) {
 			found.push(normal);
 		}

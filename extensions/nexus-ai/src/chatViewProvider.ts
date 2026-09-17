@@ -65,6 +65,7 @@ import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure
 import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
 import { CliHandoff, cliHandoff, isAgentItself, serviceOf, splitModel } from './pure/cloud';
 import { describeTerminal, lastFailure, lastFinished, questionAbout, RanCommand } from './pure/terminal';
+import { explainQuestion, Pinned, pinnedLabel, samePinned } from './pure/picked';
 import { BrowserServer, browserSettingsOf } from './browserServer';
 import { BrowserTools } from './agent/browserTools';
 import { Detected, DevServers } from './devServers';
@@ -167,7 +168,7 @@ type FromPanel =
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
 	| { type: 'browse' }
-	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; codebase?: boolean; terminal?: boolean }
+	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; pinned?: readonly Pinned[]; codebase?: boolean; terminal?: boolean }
 	| { type: 'attachImage'; name: string; url: string }
 	| { type: 'dropImage'; id: string }
 	| { type: 'openImage'; id: string }
@@ -193,7 +194,7 @@ type FromPanel =
 	| { type: 'undoDiff'; index: number }
 	| { type: 'restoreCheckpoint'; index: number }
 	| { type: 'openSessionWindow' }
-	| { type: 'background'; text: string; named?: readonly string[] }
+	| { type: 'background'; text: string; named?: readonly string[]; pinned?: readonly Pinned[] }
 	| { type: 'taskAction'; action: string }
 	| { type: 'openTasks' }
 	| { type: 'openCli' }
@@ -204,6 +205,22 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	static readonly viewType = 'nexusAi.chat';
 
 	private view: vscode.WebviewView | undefined;
+	/**
+	 * The view that has said `ready`, rather than a flag saying one has.
+	 *
+	 * `dispose()` runs every time the sidebar hides the panel and shares its `disposables` with the
+	 * view resolved next, so a boolean can be left standing by an ordering nobody controls. Holding
+	 * the view itself and comparing it to `this.view` cannot be wrong about which one is listening.
+	 */
+	private readyView: vscode.WebviewView | undefined;
+	/**
+	 * What the editor has handed the composer and the panel has not taken yet.
+	 *
+	 * A queue and not a post, because "add this to the chat" is most often pressed with the panel
+	 * closed: `post()` is a no-op with no view, and unlike the pictures - which are re-sent whole on
+	 * every `ready` - handing these over twice would leave two pills.
+	 */
+	private staged: Pinned[] = [];
 	/** What the container icon says about the background tasks, kept across the view being rebuilt. */
 	private badge: { readonly value: number; readonly tooltip: string } | undefined;
 	/**
@@ -529,6 +546,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// view throws on being written to. New Chat from the command palette with the panel hidden
 		// is exactly that write.
 		this.view = undefined;
+		this.readyView = undefined;
 		// The listener would go on posting into a view that is gone. The *task* is untouched: it
 		// keeps running in its own folder, and the mirror is put back when the panel returns.
 		this.detachMirror();
@@ -702,6 +720,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.sendHistory();
 			}
 		});
+	}
+
+	/**
+	 * What a task is told about the things the reader pointed at.
+	 *
+	 * Labels and not resources: a task works in a worktree of its own, so the `file://` a pill
+	 * carries points at a checkout the agent is not in, and a range read here would be a range of
+	 * the wrong copy. A task gathers no context at all - what the reader named becomes a sentence
+	 * and the agent reads the files itself with `read_file` - so a label is exactly the right
+	 * shape, and this is also what stops a pinned range being dropped on the floor on its way to a
+	 * task, which is what happened to it before.
+	 */
+	private static namedForTask(named: readonly string[], pinned: readonly Pinned[] = []): string[] {
+		const all = [...pinned.map(pinnedLabel), ...named];
+		return [...new Set(all)];
 	}
 
 	/** A follow-up typed into a task's conversation: the same task again, in the worktree it has. */
@@ -1100,6 +1133,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private async receive(message: FromPanel): Promise<void> {
 		switch (message.type) {
 			case 'ready': {
+				// Which view is listening, rather than a flag saying one is - see `readyView`.
+				this.readyView = this.view;
+				this.flushStaged();
 				// The view was just built, which happens every time the sidebar shows it again. It
 				// knows nothing; everything it should be showing is here.
 				// A view that is rebuilt mid-reply has never seen the blocks the stream is counted
@@ -1183,17 +1219,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			case 'chat': {
 				const task = this.tasks?.taskForConversation(this.conversation);
 				if (task) {
-					await this.continueHere(task.id, message.text, message.named ?? []);
+					await this.continueHere(task.id, message.text, ChatViewProvider.namedForTask(message.named ?? [], message.pinned));
 					return;
 				}
-				await this.chat(message.model, message.text, message.attachments, message.named ?? [], message.codebase ?? false, message.terminal ?? false);
+				await this.chat(message.model, message.text, message.attachments, message.named ?? [], message.codebase ?? false, message.terminal ?? false, undefined, undefined, message.pinned ?? []);
 				return;
 			}
 			case 'background': {
 				// A command runs in a task as well, as the prompt it stands for. Its mode and model are
 				// not taken: a task is always an agent, on the model it was started with.
 				const ran = await this.forTask(message.text);
-				const outcome = await this.tasks?.start({ text: message.text, ...ran, named: message.named ?? [] });
+				const outcome = await this.tasks?.start({ text: message.text, ...ran, named: ChatViewProvider.namedForTask(message.named ?? [], message.pinned) });
 				if (!outcome) {
 					this.post({ type: 'backgroundStarted', ok: false, said: 'Background tasks are not available in this window.' });
 					return;
@@ -1203,7 +1239,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					if (outcome.offerPanel) {
 						const pressed = await vscode.window.showInformationMessage(outcome.refused, RUN_IN_PANEL);
 						if (pressed === RUN_IN_PANEL) {
-							await this.chat(this.model, message.text, undefined, message.named ?? [], false, false);
+							await this.chat(this.model, message.text, undefined, message.named ?? [], false, false, undefined, undefined, message.pinned ?? []);
 						}
 					}
 					return;
@@ -2740,7 +2776,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * what was read. `attachments` is left undefined on purpose - there is no composer state to
 	 * carry, so what the editor is offering is what it offers.
 	 */
-	async ask(question: string, options: { terminal?: boolean } = {}): Promise<void> {
+	async ask(question: string, options: { terminal?: boolean; pinned?: readonly Pinned[] } = {}): Promise<void> {
 		// Revealing the panel is a courtesy and asking the question is the job, so a failure to
 		// reveal must not take the question with it. `<viewId>.focus` is minted by the workbench
 		// rather than registered here, and a question that vanished because a *view* would not come
@@ -2760,13 +2796,84 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				vscode.l10n.t('Nexus AI is still answering. Wait for it to finish, or press Stop in the panel.'));
 			return;
 		}
+		// The composer has refused to send without a model since it was written; this surface did
+		// not, and on a fresh install it drew a question and then an error from the backend. The
+		// list is asked for first because the panel may only just have been revealed, and until it
+		// has answered `ready` nothing here has been told what is installed.
+		if (!this.model) {
+			await this.sendStatusAndModels();
+		}
+		if (!this.model) {
+			void vscode.window.showInformationMessage(this.installed.length
+				? vscode.l10n.t('Choose a model in the Nexus AI panel first.')
+				: vscode.l10n.t('Install a model first. Open the Nexus AI panel to browse them.'));
+			return;
+		}
 		// An empty list of pictures rather than none at all, and the difference is the whole point.
 		// `chat()` reads "no pictures handed in" as "take whatever the composer is holding, and
 		// clear it" - which is right for a question somebody typed there, and wrong for one fired
 		// from the palette: a screenshot staged for the half-written question would be swallowed by
 		// a question about the terminal and cleared out of the composer on the way. Handing in an
 		// empty list takes none and leaves the draft alone.
-		await this.chat(this.model, question, undefined, [], false, options.terminal === true, []);
+		await this.chat(this.model, question, undefined, [], false, options.terminal === true, [], undefined, options.pinned ?? []);
+	}
+
+	/**
+	 * The editor the reader was last in.
+	 *
+	 * `activeTextEditor` is the right answer while they are in one and the wrong answer the moment
+	 * they are not: a command run from the palette runs with the composer focused, and one run from
+	 * the file tree runs with the tree focused. The panel already follows this for the context chips,
+	 * which is why there is something here to fall back on.
+	 */
+	get lastTextEditor(): vscode.TextEditor | undefined {
+		return vscode.window.activeTextEditor ?? this.lastEditor;
+	}
+
+	/**
+	 * Something in the editor put in the composer, and nothing sent.
+	 *
+	 * The panel is revealed and then handed the pills, in that order and not the other way round:
+	 * `post()` is a no-op with no view, and a view that exists has still not attached its listener
+	 * until it has said `ready` - so what cannot be handed over now waits in `staged` and goes over
+	 * the moment one does. Adding to the chat with the panel closed is the ordinary case, not the
+	 * edge one.
+	 */
+	async stage(parts: readonly Pinned[]): Promise<void> {
+		if (parts.length === 0) {
+			return;
+		}
+		for (const one of parts) {
+			if (!this.staged.some(already => samePinned(already, one))) {
+				this.staged.push(one);
+			}
+		}
+		try {
+			await vscode.commands.executeCommand('nexusAi.chat.focus');
+		} catch {
+			// The view would not come forward. What was pointed at is still waiting in `staged`, and
+			// goes into the composer whenever the panel is next opened.
+		}
+		this.flushStaged();
+	}
+
+	/** Handed over once and taken off the queue, because two of the same pill is not one pill. */
+	private flushStaged(): void {
+		if (this.staged.length === 0 || !this.view || this.readyView !== this.view) {
+			return;
+		}
+		const parts = this.staged;
+		this.staged = [];
+		// The icon travels with the pill, exactly as it does for a row of the `@` list: what the file
+		// tree draws is something only this side knows, and a pill that had to ask for it afterwards
+		// wore the letters of its extension until the answer came back - `refreshIcons` runs when the
+		// icon font arrives and not when a pill does, so for a pill staged after that it never came.
+		this.post({ type: 'stage', parts: parts.map(one => ({ ...one, icon: one.folder ? undefined : this.icons.of(one.path) })) });
+	}
+
+	/** A selection explained, which is the one entry in the menu that asks rather than stages. */
+	async askAboutSelection(one: Pinned): Promise<void> {
+		await this.ask(explainQuestion(one), { pinned: [one] });
 	}
 
 	/**
@@ -2802,9 +2909,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * Two optional tails, added by two features that never meet: `terminal` says the reader asked
 	 * for the terminal to be read, and `replaying` hands back the pictures a retry is repeating.
 	 * Both are last and both default, so neither can be handed the other's value by a caller that
-	 * counts arguments.
+	 * counts arguments. The third, `pinned`, is one record and not two lists for the same reason.
 	 */
-	private async chat(model: string, text: string, attachments: readonly string[] | undefined, named: readonly string[] = [], codebase = false, terminal = false, replaying?: readonly AttachedImage[], again?: Turn): Promise<void> {
+	private async chat(model: string, text: string, attachments: readonly string[] | undefined, named: readonly string[] = [], codebase = false, terminal = false, replaying?: readonly AttachedImage[], again?: Turn, pinned: readonly Pinned[] = []): Promise<void> {
 		this.chatAbort?.abort();
 		this.settleAwaiting();
 		this.stopStream();
@@ -2850,6 +2957,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		const question: Turn = {
 			role: 'user', text, asked: attachments, named, codebase, terminal, id: newId(),
+			...(pinned.length ? { pinned } : {}),
 			...(pictures.length ? { images: pictures } : {}),
 			...(ran ? { command: { name: ran.name, from: ran.from, ...(notes.length ? { note: notes.join(' ') } : {}) }, said: expanded } : {}),
 		};
@@ -2882,7 +2990,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// The command's own prompt is read for file names - a command that says "follow the helpers in
 		// src/test/fixtures.ts" gets that file - but not its frame, which names the command's own file,
 		// and a workspace search is for what was typed after it.
-		const context = await gatherContext(budget, attachments, invoked?.request ?? text, named, codebase ? this.index : undefined, fromTerminal, invoked?.args);
+		const context = await gatherContext(budget, attachments, invoked?.request ?? text, named, codebase ? this.index : undefined, fromTerminal, invoked?.args, pinned);
 		// In that moment the reader may have asked something else or started a new chat, and this
 		// question is no longer the question.
 		if (run !== this.run || !this.stream) {
@@ -2892,7 +3000,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// you offered it is one you stop trusting.
 		question.attached = context?.included ?? [];
 		question.left = context?.dropped ?? [];
-		this.post({ type: 'attached', included: question.attached, dropped: question.left });
+		// A pill the reader placed on purpose that contributed nothing has to say so, and "did not
+		// fit" is the wrong sentence for a file that is not there any more. Same rule the terminal
+		// pill already follows a few lines up; this is the surface that was still missing it.
+		question.unread = context?.unread ?? [];
+		this.post({ type: 'attached', included: question.attached, dropped: question.left, unread: question.unread });
 		// Read here rather than where the system prompt is built, so a file that is being followed is
 		// named on the trail beside everything else that was read for this question.
 		const rules = await this.projectRules();
@@ -2998,7 +3110,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// leaving the model to answer "what about the one below it?" from nothing.
 			...(sees ? this.history : withoutImages(this.history)),
 		];
-		const asked = context ? `${context.text}\n\n${expanded}` : expanded;
+		// `context.text` and not `context`: a message that read nothing and has only something to say
+		// about what it could not read is still an object, and prefixing the question with its empty
+		// text put two blank lines above every such question.
+		const asked = context?.text ? `${context.text}\n\n${expanded}` : expanded;
 		// Several pictures are numbered in the words, because nothing on any of the three wires gives
 		// an image a name and "the second screenshot" has otherwise nothing to resolve against. One
 		// picture gets nothing at all: a note on it was tried, measured against a live model, and
@@ -3796,7 +3911,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// it", so the `??` silently stripped the open file, the selection, the enclosing function
 		// and the workspace map from every retry of a question asked through `ask()` - which is
 		// every question the two terminal commands put in the transcript.
-		await this.chat(answer.error ? this.model : (answer.model ?? this.model), question.text, question.asked, question.named ?? [], question.codebase ?? false, question.terminal ?? false, question.images, question);
+		await this.chat(answer.error ? this.model : (answer.model ?? this.model), question.text, question.asked, question.named ?? [], question.codebase ?? false, question.terminal ?? false, question.images, question, question.pinned ?? []);
 	}
 
 	/**

@@ -5,7 +5,7 @@
 
 import * as assert from 'assert';
 import { BlueprintDto } from '../../api/nexusBlueprint';
-import { assembleContext, describeCode, describeFunction, describeNeighbourhood } from '../context';
+import { assembleContext, describeCode, describeFolder, describeFunction, describeNeighbourhood } from '../context';
 
 const node = (over: Partial<BlueprintDto['nodes'][number]>): BlueprintDto['nodes'][number] => ({
 	id: 'n', kind: 'call', title: 'x', startLine: 1, endLine: 1, value: false, values: [], produces: [], ...over,
@@ -124,6 +124,36 @@ suite('Nexus AI - what the assistant is told about the code', () => {
 
 		assert.deepStrictEqual({ included: assembled.included, dropped: assembled.dropped, text: assembled.text }, {
 			included: ['code'], dropped: [], text: 'x',
+		});
+	});
+
+	/**
+	 * A folder is one part, and the numbers in it are the folder's, not the part's.
+	 *
+	 * Both halves of this were wrong once and each was a plain untruth handed to a model: the count
+	 * was the capped subset, so a folder of five hundred read as "holds 12 files"; and the sentence at
+	 * the end was appended without being budgeted, so a folder that overran by fifty characters was
+	 * dropped **whole** by the assembler - listing included - and the reader was told it did not fit.
+	 */
+	test('a folder says how big it really is, and never overruns the budget it was given', () => {
+		const twelve = Array.from({ length: 12 }, (_, at) => `src/cart/f${at}.ts`);
+		const read = twelve.slice(0, 3).map(path => ({ path, language: 'ts', text: 'x'.repeat(60) }));
+		const fits = (budget: number) => describeFolder('src/cart/', twelve, read, budget, 500).length <= budget;
+		assert.deepStrictEqual({
+			capped: describeFolder('src/cart/', twelve, [], 5000, 500).split('\n')[0],
+			whole: describeFolder('src/cart/', twelve, [], 5000).split('\n')[0],
+			alone: describeFolder('src/cart/', ['a.ts'], [], 5000).split('\n')[0],
+			withinBudget: [150, 200, 400, 900, 4000].map(fits),
+			// Everything read and nothing held back says nothing at the end.
+			nothingHeldBack: describeFolder('src/c/', ['a.ts'], [{ path: 'a.ts', language: 'ts', text: 'x' }], 5000).includes('not included'),
+			oneHeldBack: describeFolder('src/c/', ['a.ts', 'b.ts'], [{ path: 'a.ts', language: 'ts', text: 'x' }], 5000).split('\n').pop(),
+		}, {
+			capped: 'src/cart/ holds 500 files; these are the 12 nearest the top:',
+			whole: 'src/cart/ holds 12 files:',
+			alone: 'src/cart/ holds 1 file:',
+			withinBudget: [true, true, true, true, true],
+			nothingHeldBack: false,
+			oneHeldBack: 'The other 1 file here is named or counted but not included.',
 		});
 	});
 });

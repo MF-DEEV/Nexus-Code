@@ -299,8 +299,10 @@ suite('Nexus AI - what the review leans on upstream', () => {
 			perFile: /nexusAi\.changes\.(keep|undo)File/.test(manifest),
 			// Listed exhaustively on purpose, so that a menu added anywhere has to be looked at here.
 			// `terminal/context` is the two questions about a command that failed, which answer in the
-			// panel and touch nothing in the review.
-		}, { menus: ['commandPalette', 'terminal/context', 'view/title'], perFile: false });
+			// panel and touch nothing in the review; `editor/context` and `explorer/context` are Add to
+			// Chat, which puts a pill in the composer and sends nothing. None of the three offers to
+			// keep or undo a file, which is what this test is really about.
+		}, { menus: ['commandPalette', 'editor/context', 'explorer/context', 'terminal/context', 'view/title'], perFile: false });
 	});
 
 	// The headline of the whole review surface, and it is not ours: reverting one hunk from the

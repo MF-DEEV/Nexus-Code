@@ -103,6 +103,8 @@
 		graph: 'M3.4 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM10.6 7.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4.7 5.6l4.8 2.6',
 		bug: 'M4.6 5.4a2.4 2.4 0 0 1 4.8 0v2.8a2.4 2.4 0 0 1-4.8 0zM4.6 6.6H2.4M9.4 6.6h2.2M4.6 8.8H2.6M9.4 8.8h2M5.4 4.4L4.4 3.2M8.6 4.4l1-1.2',
 		file: 'M3.4 1.9h4.3l3 3v7.2H3.4zM7.6 1.9v3.1h3',
+		// A folder, drawn as the tree draws one: a tab on the left and a body under it.
+		folder: 'M2 3.4h3.4l1.2 1.4h5.4v6.4H2z',
 		slash: 'M9.2 2.2L4.8 11.8',
 		plus: 'M7 2.6v8.8M2.6 7h8.8',
 		// A picture: a frame with a horizon and a sun in it. Told apart from `file` next to it at
@@ -263,9 +265,11 @@
 
 	/** Icons for the files a draft still carries, asked for again whenever they could have changed. */
 	function refreshIcons() {
-		const paths = promptFiles();
+		// The pinned ones as well, or a pill put there by Add to Chat is the only one in the box
+		// wearing the letters of its extension while the ones beside it wear the real icon.
+		const paths = [...promptFiles(), ...promptPinned().filter(one => !one.folder).map(one => one.path)];
 		if (paths.length) {
-			vscode.postMessage({ type: 'icons', paths });
+			vscode.postMessage({ type: 'icons', paths: [...new Set(paths)] });
 		}
 	}
 
@@ -281,7 +285,77 @@
 		}
 		pill.append(kindMark(one.name, one.icon));
 		pill.append(text('mention-name', one.name));
+		// A file the reader pointed at rather than picked off the `@` list carries the resource it
+		// was pointed at, and is read by opening that rather than by searching for its name. It looks
+		// exactly like any other file pill, because it is one.
+		if (one.uri) {
+			pill.dataset.uri = one.uri;
+		}
 		return pill;
+	}
+
+	/**
+	 * A range of lines, pointed at in the editor and held still.
+	 *
+	 * The lines are not copied in. What is held is where they were - the resource and the two line
+	 * numbers - and they are read from the file as it is now when the message is sent, so a pill
+	 * made this morning cannot hand over this morning's copy of a file somebody has since changed.
+	 * The range is in the pill's own text so that what it says and what its accessible name says are
+	 * the same sentence.
+	 */
+	function linesElement(one) {
+		const pill = document.createElement('span');
+		pill.className = 'mention mention-lines';
+		pill.contentEditable = 'false';
+		pill.dataset.uri = one.uri;
+		pill.dataset.path = one.path;
+		pill.dataset.name = one.name || fileName(one.path);
+		pill.dataset.start = String(one.start);
+		// `end` is optional on the type - one line is a start and nothing else - and `String(undefined)`
+		// here is the word "undefined", which `Number()` reads back as NaN and `lineAt(NaN)` throws on,
+		// from outside the one try there is. That left the panel spinning with no answer and no error.
+		pill.dataset.end = String(one.end ?? one.start);
+		pill.title = rangeLabel(one.path, one.start, one.end);
+		if (one.icon && one.icon.char) {
+			pill.dataset.icon = JSON.stringify(one.icon);
+		}
+		// The mark stays the first child: the `icons` message replaces `firstChild` on every pill
+		// carrying a path, and a pill that put its name first would have its name replaced instead.
+		pill.append(kindMark(pill.dataset.name, one.icon));
+		pill.append(text('mention-name', pill.dataset.name));
+		pill.append(text('mention-range', `:${lineRange(one.start, one.end)}`));
+		return pill;
+	}
+
+	/** A folder, pointed at in the file tree. What is in it is worked out extension-side. */
+	function folderElement(one) {
+		const pill = document.createElement('span');
+		pill.className = 'mention mention-folder';
+		pill.contentEditable = 'false';
+		pill.dataset.uri = one.uri;
+		pill.dataset.folder = one.path;
+		pill.title = `${trimSlash(one.path)}/`;
+		pill.append(glyph('folder', 'mention-mark'));
+		pill.append(text('mention-name', `${fileName(one.path)}/`));
+		return pill;
+	}
+
+	/** `12-48`, or `12` where it is one line - the same shape the extension writes on the trail. */
+	function lineRange(start, end) {
+		return !end || end === start ? String(start) : `${start}-${end}`;
+	}
+
+	function rangeLabel(path, start, end) {
+		return `${path}:${lineRange(start, end)}`;
+	}
+
+	function trimSlash(path) {
+		return String(path || '').replace(/[\\/]+$/, '');
+	}
+
+	/** The last segment of a path, whichever separator it was written with. */
+	function fileName(path) {
+		return trimSlash(path).split(/[\\/]/).pop() || String(path || '');
 	}
 
 	/**
@@ -362,6 +436,26 @@
 		return pill;
 	}
 
+	/**
+	 * The caret at the very end of the composer, wherever it was - or was not - before.
+	 *
+	 * `caretSomewhere` only answers the empty box; a pill arriving from the editor arrives into a box
+	 * that may have a half-written question in it and no selection at all, because the panel was shut
+	 * a moment ago. Inserted against no caret, `execCommand` puts the pill nowhere.
+	 */
+	function caretAtEnd() {
+		const selection = window.getSelection();
+		if (!selection) {
+			return;
+		}
+		caretSomewhere();
+		const range = document.createRange();
+		range.selectNodeContents(prompt);
+		range.collapse(false);
+		selection.removeAllRanges();
+		selection.addRange(range);
+	}
+
 	function caretAfter(node) {
 		const selection = window.getSelection();
 		if (!selection) {
@@ -427,8 +521,18 @@
 					parts.push({ kind: 'command', name: data.command, mode: data.mode, held: data.held === 'true', description: data.description, from: data.from, label: data.label });
 				} else if (child instanceof HTMLElement && SCOPES[child.dataset.scope]) {
 					parts.push({ kind: 'scope', scope: child.dataset.scope });
+				} else if (child instanceof HTMLElement && child.dataset.start) {
+					// Above the file branch for the same reason the command pill is: read as a file
+					// this would lose its range, and the model would be handed the whole file while
+					// the pill on screen went on claiming it was handed forty lines.
+					const data = child.dataset;
+					const from = Number(data.start);
+					const to = Number(data.end);
+					parts.push({ kind: 'lines', uri: data.uri, path: data.path, name: data.name, start: from, end: Number.isInteger(to) ? to : from, icon: data.icon ? JSON.parse(data.icon) : undefined });
+				} else if (child instanceof HTMLElement && child.dataset.folder) {
+					parts.push({ kind: 'folder', uri: child.dataset.uri, path: child.dataset.folder });
 				} else if (child instanceof HTMLElement && child.classList.contains('mention')) {
-					parts.push({ kind: 'file', path: child.dataset.path, name: child.dataset.name, icon: child.dataset.icon ? JSON.parse(child.dataset.icon) : undefined });
+					parts.push({ kind: 'file', path: child.dataset.path, name: child.dataset.name, uri: child.dataset.uri, icon: child.dataset.icon ? JSON.parse(child.dataset.icon) : undefined });
 				} else if (child instanceof HTMLElement) {
 					if (child.tagName === 'BR' || child.tagName === 'DIV' || child.tagName === 'P') {
 						add('\n');
@@ -462,7 +566,20 @@
 			if (one.kind === 'file') {
 				return one.name;
 			}
-			return one.kind === 'scope' ? (SCOPES[one.scope] || SCOPES.codebase).reads : one.text;
+			// The bare name and the range, never the path: a pill sits in the middle of a sentence,
+			// and which file it is travels beside the message as it always has.
+			if (one.kind === 'lines') {
+				return `${one.name || fileName(one.path)}:${lineRange(one.start, one.end)}`;
+			}
+			if (one.kind === 'folder') {
+				return `${fileName(one.path)}/`;
+			}
+			if (one.kind === 'scope') {
+				return (SCOPES[one.scope] || SCOPES.codebase).reads;
+			}
+			// A draft written down by a build that knew a kind this one does not. Stepped over rather
+			// than read as text, or the sentence says the word "undefined" where the pill used to be.
+			return one.kind === 'text' ? one.text : '';
 		}).join('');
 	}
 
@@ -479,11 +596,110 @@
 	function promptFiles() {
 		const paths = [];
 		for (const one of promptParts()) {
-			if (one.kind === 'file' && one.path && !paths.includes(one.path)) {
+			// A file pill carrying a resource travels as something pointed at, not as a name to be
+			// searched for - the two are resolved differently at the other end, and searching is what
+			// fails for a file in `dist` or a namesake in another root of the workspace.
+			if (one.kind === 'file' && one.path && !one.uri && !paths.includes(one.path)) {
 				paths.push(one.path);
 			}
 		}
 		return paths;
+	}
+
+	/** Whether these are the same thing pointed at twice - the resource decides, never the path. */
+	function samePointed(a, b) {
+		return a.uri === b.uri && a.start === b.start && a.end === b.end && !!a.folder === !!b.folder;
+	}
+
+	/** What was added, said once, for somebody who cannot see the box fill. */
+	function pointedWords(one) {
+		if (one.folder) {
+			return `the folder ${fileName(one.path)}`;
+		}
+		if (one.start === undefined) {
+			return one.path;
+		}
+		return one.end && one.end !== one.start
+			? `${one.path} lines ${one.start} to ${one.end}`
+			: `${one.path} line ${one.start}`;
+	}
+
+	/**
+	 * Things the editor pointed at, put in the composer and nothing sent.
+	 *
+	 * Appended at the end rather than at the caret: this arrives from a keystroke in the editor, so
+	 * there is no caret here to speak of and the end of the half-written question is where a reader
+	 * would have put it. The same thing pointed at twice is one pill - pressing the key again on the
+	 * same selection is the commonest second press there is - and what went in is announced, since
+	 * the box may be scrolled out of sight or the panel only now opening.
+	 */
+	function stagePinned(parts) {
+		const already = promptPinned();
+		const added = [];
+		for (const one of parts || []) {
+			if (!one || !one.uri) {
+				continue;
+			}
+			if (already.some(have => samePointed(have, one)) || added.some(have => samePointed(have, one))) {
+				continue;
+			}
+			added.push(one);
+		}
+		if (added.length === 0) {
+			announce('Already in the message');
+			return;
+		}
+		// Only where it is not here already: the first press brings the panel forward, and a second
+		// one must not take the caret off whatever the reader has started typing.
+		if (!prompt.contains(document.activeElement)) {
+			prompt.focus();
+		}
+		caretAtEnd();
+		for (const one of added) {
+			const written = promptText();
+			if (written && !/\s$/.test(written)) {
+				insertAtCaret(' ');
+			}
+			// Drawn through the same route the `@` list uses, which is what makes one Ctrl+Z take the
+			// pill back and one Backspace take the whole of it.
+			insertDrawnAtCaret(arriving(one.folder
+				? folderElement(one)
+				: one.start !== undefined
+					? linesElement(one)
+					: mentionElement({ path: one.path, name: fileName(one.path), uri: one.uri, icon: one.icon })));
+			const placed = prompt.querySelector('[data-arriving]');
+			if (placed) {
+				placed.removeAttribute('data-arriving');
+				caretAfter(placed);
+			}
+			insertAtCaret(' ');
+		}
+		announce(added.length === 1
+			? `Added ${pointedWords(added[0])}`
+			: `Added ${added.length} things to the message`);
+		// The one input path: the draft is saved, the placeholder redrawn and the `@` list closed off
+		// this event, and doing any of them by hand here would be a second answer to each. The icons
+		// are not among them - they arrive with the pill, because `refreshIcons` runs when the icon
+		// font arrives rather than when a pill does.
+		prompt.dispatchEvent(new Event('input', { bubbles: true }));
+	}
+
+	/** Everything in the box that was pointed at rather than named, in the order it was put there. */
+	function promptPinned() {
+		const pinned = [];
+		for (const one of promptParts()) {
+			if (!one.uri) {
+				continue;
+			}
+			if (one.kind === 'lines') {
+				pinned.push({ uri: one.uri, path: one.path, start: one.start, end: one.end });
+			} else if (one.kind === 'folder') {
+				pinned.push({ uri: one.uri, path: one.path, folder: true });
+			} else if (one.kind === 'file') {
+				pinned.push({ uri: one.uri, path: one.path });
+			}
+		}
+		return pinned;
 	}
 
 	function setPrompt(parts) {
@@ -491,13 +707,20 @@
 		for (const one of parts || []) {
 			if (one.kind === 'command') {
 				prompt.append(commandElement(one));
+			} else if (one.kind === 'lines') {
+				prompt.append(linesElement(one));
+			} else if (one.kind === 'folder') {
+				prompt.append(folderElement(one));
 			} else if (one.kind === 'file') {
 				prompt.append(mentionElement(one));
 			} else if (one.kind === 'scope') {
 				prompt.append(scopeElement(one.scope));
-			} else {
+			} else if (one.kind === 'text') {
 				prompt.append(document.createTextNode(one.text));
 			}
+			// Anything else is a part written down by a build that knew a kind this one does not.
+			// Dropped rather than drawn, because a draft saved by a newer build is not a reason to
+			// put the word "undefined" in somebody's message.
 		}
 		refreshEmpty();
 	}
@@ -1115,8 +1338,8 @@
 			if (entry.command && entry.command.note) {
 				element.appendChild(quietLine(entry.command.note));
 			}
-			if ((entry.attached && entry.attached.length) || (entry.left && entry.left.length)) {
-				element.appendChild(contextNote(entry.attached || [], entry.left));
+			if ((entry.attached && entry.attached.length) || (entry.left && entry.left.length) || (entry.unread && entry.unread.length)) {
+				element.appendChild(contextNote(entry.attached || [], entry.left, entry.unread));
 			}
 			element.appendChild(questionFoot(index, entry.checkpoint));
 		} else {
@@ -1178,7 +1401,7 @@
 		return row;
 	}
 
-	function contextNote(attached, left) {
+	function contextNote(attached, left, unread) {
 		const note = document.createElement('div');
 		note.className = 'context-note';
 		note.append(glyph('insert'), document.createTextNode(attached.length ? `sent with ${attached.join(', ')}` : 'sent with nothing attached'));
@@ -1186,6 +1409,15 @@
 		// from nowhere, so it is said rather than left for the reader to work out from the answer.
 		if (left && left.length) {
 			note.append(text('context-left', `${left.join(', ')} did not fit`));
+		}
+		// And a separate line, because "did not fit" and "is not there any more" are different things
+		// to tell somebody: a pill the reader placed on a file that has since gone, or on lines that
+		// no longer exist, would otherwise be the one thing in this box that says nothing at all.
+		if (unread && unread.length) {
+			// Not "could not be read": that is right for a file that has gone and wrong for a range of
+			// blank lines or a folder with nothing worth sending in it, and the wrong one is a sentence
+			// somebody would act on. This is true of all three.
+			note.append(text('context-unread', `nothing was read from ${unread.join(', ')}`));
 		}
 		return note;
 	}
@@ -1288,6 +1520,9 @@
 		}
 		const attached = attachedOverride || attachments.filter(one => !one.off).map(one => one.id);
 		const files = filesOverride || promptFiles();
+		// Read before `clearPrompt`, like the files beside them, or the box is empty by the time they
+		// would have been asked for.
+		const pointedAt = promptPinned();
 		const searching = codebaseOverride !== undefined ? codebaseOverride : promptHasScope('codebase');
 		const reading = terminalOverride !== undefined ? terminalOverride : promptHasScope('terminal');
 		clearPrompt();
@@ -1298,7 +1533,7 @@
 		atBottom = true;
 		document.body.classList.remove('is-adrift');
 		save();
-		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files, codebase: searching, terminal: reading });
+		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files, pinned: pointedAt, codebase: searching, terminal: reading });
 	}
 
 	/**
@@ -2691,7 +2926,7 @@
 			return;
 		}
 		backgroundButton.disabled = true;
-		vscode.postMessage({ type: 'background', text: trimmed, named: promptFiles() });
+		vscode.postMessage({ type: 'background', text: trimmed, named: promptFiles(), pinned: promptPinned() });
 	}
 
 	/**
@@ -3149,6 +3384,10 @@
 				}
 				break;
 
+			case 'stage':
+				stagePinned(message.parts);
+				break;
+
 			case 'commands':
 				// Only while the list is still asking for commands: a reply that lands after the `/`
 				// was deleted is dropped rather than drawn over whatever the reader is doing now.
@@ -3296,6 +3535,7 @@
 					blocks: turn.blocks,
 					attached: turn.attached,
 					left: turn.left,
+					unread: turn.unread,
 					model: turn.model,
 					usage: turn.usage,
 					error: turn.error,
@@ -3391,10 +3631,11 @@
 				break;
 
 			case 'attached':
-				if (live && live.question && ((message.included || []).length || (message.dropped || []).length)) {
+				if (live && live.question && ((message.included || []).length || (message.dropped || []).length || (message.unread || []).length)) {
 					messages[live.index - 1].attached = message.included || [];
 					messages[live.index - 1].left = message.dropped || [];
-					live.question.appendChild(contextNote(message.included || [], message.dropped));
+					messages[live.index - 1].unread = message.unread || [];
+					live.question.appendChild(contextNote(message.included || [], message.dropped, message.unread));
 					stick();
 				}
 				break;
