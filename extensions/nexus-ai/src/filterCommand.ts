@@ -17,6 +17,8 @@ import { parseAction, PLAN_SCHEMA } from './pure/plan';
 import { ModelProvider } from './providers/modelProvider';
 
 const PLAN_TIMEOUT_MS = 20000;
+/** A plan is a handful of terms and a label: measured at 28 to 58 tokens. */
+const PLAN_MOST_TOKENS = 256;
 
 /** The model used for planning: the configured one, else whatever is installed. */
 export async function resolveModel(provider: ModelProvider): Promise<string | undefined> {
@@ -77,7 +79,7 @@ async function planWithModel(
 		model,
 		[{ role: 'system', content: buildSystemPrompt(vocabulary) }, { role: 'user', content: sentence }],
 		signal,
-		{ json: PLAN_SCHEMA as unknown as Record<string, unknown>, temperature: 0, timeoutMs: PLAN_TIMEOUT_MS },
+		{ json: PLAN_SCHEMA as unknown as Record<string, unknown>, temperature: 0, maxTokens: PLAN_MOST_TOKENS, timeoutMs: PLAN_TIMEOUT_MS },
 	);
 
 	const parsed = parseAction(reply);

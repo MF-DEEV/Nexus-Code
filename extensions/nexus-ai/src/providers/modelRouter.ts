@@ -18,6 +18,9 @@
 import { splitModel } from '../pure/cloud';
 import { ChatMessage, CompletionOptions, CompletionStats, EmbedOptions, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
 
+/** The longest `setTimeout` will actually wait: 2^31 - 1 ms, a little under 25 days. */
+const MOST_TIMER_MS = 2 ** 31 - 1;
+
 /**
  * What the router needs to know about the connected services. Implemented by `cloudConnections.ts`,
  * which owns the keys, the state and the lifetimes; this file owns none of those.
@@ -103,11 +106,11 @@ export class ModelRouter implements ModelProvider {
 	}
 
 	async chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
-		return this.providerFor(model).chat(this.nameFor(model), messages, onToken, signal, options);
+		return inTime(model, signal, options?.timeoutMs, inTimeSignal => this.providerFor(model).chat(this.nameFor(model), messages, onToken, inTimeSignal, options));
 	}
 
 	async complete(model: string, messages: readonly ChatMessage[], signal: AbortSignal, options?: CompletionOptions): Promise<string> {
-		return this.providerFor(model).complete(this.nameFor(model), messages, signal, options);
+		return inTime(model, signal, options?.timeoutMs, inTimeSignal => this.providerFor(model).complete(this.nameFor(model), messages, inTimeSignal, options));
 	}
 
 	/**
@@ -124,7 +127,7 @@ export class ModelRouter implements ModelProvider {
 		if (!provider.infill) {
 			throw new Error(`${provider.displayName} cannot fill in code.`);
 		}
-		return provider.infill(this.nameFor(model), prefix, suffix, onToken, signal, options);
+		return inTime(model, signal, options?.timeoutMs, inTimeSignal => provider.infill!(this.nameFor(model), prefix, suffix, onToken, inTimeSignal, options));
 	}
 
 	/**
@@ -181,5 +184,48 @@ export class ModelRouter implements ModelProvider {
 	async supportsTools(model: string): Promise<boolean> {
 		const provider = this.providerFor(model);
 		return provider.supportsTools ? provider.supportsTools(this.nameFor(model)) : false;
+	}
+}
+
+/**
+ * A request that gives up when `timeoutMs` says it should.
+ *
+ * Kept here rather than in each backend because every request passes through this class and
+ * `timeoutMs` means the same thing on every wire: the most time the whole answer may take, from
+ * asking to its last token. Written once per backend it was written by none of them - five callers
+ * passed it while nothing read it, and a schema reply that never ended left a spinner on screen for
+ * as long as somebody was willing to watch it.
+ *
+ * The caller's own signal still stops the request as it always did, and its own failure is what the
+ * caller hears then: the deadline only speaks for itself. And it speaks whether the backend threw or
+ * not, because not every backend does - a signed-in CLI that is stopped hands back what it had
+ * written so far, and a half-written answer returned as though it were whole is the one outcome
+ * worse than the spinner.
+ */
+async function inTime<T>(model: string, signal: AbortSignal, timeoutMs: number | undefined, ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+	// Past the longest a timer can wait, Node does not wait longer - it waits one millisecond. A
+	// reader who writes a huge number means "never", and would get every answer refused at once.
+	if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MOST_TIMER_MS) {
+		return ask(signal);
+	}
+	const deadline = new AbortController();
+	const late = new Error(`${model} did not finish answering within ${timeoutMs >= 1000 ? `${Number((timeoutMs / 1000).toFixed(1))} s` : `${Math.round(timeoutMs)} ms`}.`);
+	// Not once the caller has stopped: a backend still winding down after Stop would otherwise have
+	// the reader's own Stop reported to them as the model being slow.
+	const timer = setTimeout(() => {
+		if (!signal.aborted) {
+			deadline.abort(late);
+		}
+	}, timeoutMs);
+	try {
+		const answer = await ask(AbortSignal.any([signal, deadline.signal]));
+		if (deadline.signal.aborted) {
+			throw late;
+		}
+		return answer;
+	} catch (error) {
+		throw deadline.signal.aborted ? late : error;
+	} finally {
+		clearTimeout(timer);
 	}
 }

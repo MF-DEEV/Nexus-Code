@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { numberLines, parseProposals } from '../proposal';
+import { numberLines, parseProposals, PROPOSAL_SCHEMA } from '../proposal';
 
 function ranges(raw: string, lineCount = 100): string[] {
 	return parseProposals(raw, lineCount).map(p => `${p.startLineNumber}-${p.endLineNumber} ${p.name}`);
@@ -86,6 +86,16 @@ suite('Nexus AI - node proposals', () => {
 		}, {
 			empty: [], prose: [], wrongShape: [], truncated: [],
 		});
+	});
+
+	// A list with no end is one a small model can keep writing; this one ends at twice what is kept,
+	// because parts that cannot be applied are dropped before they are counted.
+	test('the schema ends the list, with room for the parts that are dropped', () => {
+		const nodes = Array.from({ length: 20 }, (_, index) => ({ startLine: index * 3 + 1, endLine: index * 3 + 2, name: `part ${index}` }));
+
+		assert.deepStrictEqual(
+			{ allowed: PROPOSAL_SCHEMA.properties.nodes.maxItems, kept: ranges(JSON.stringify({ nodes })).length },
+			{ allowed: 16, kept: 8 });
 	});
 
 	test('numbering lines lets the model answer in line numbers, and respects a budget', () => {

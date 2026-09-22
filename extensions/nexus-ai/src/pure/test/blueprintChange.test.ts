@@ -128,6 +128,17 @@ suite('Nexus AI - changes proposed on a Blueprint', () => {
 		assert.strictEqual(resolve({ changes }).changes.length, 12);
 	});
 
+	// Unbounded, a small model asked to comment on each step of a long function writes one per line
+	// and keeps going, and a limit in tokens would cut the list where it no longer parses. So the
+	// schema ends the list exactly where the reading stops.
+	test('the schema lets the model write no more changes than are read', () => {
+		const changes = Array.from({ length: 30 }, () => ({ op: 'remove', line: 3 }));
+
+		assert.deepStrictEqual(
+			{ allowed: CHANGE_SCHEMA.properties.changes.maxItems, read: resolve({ changes }).changes.length },
+			{ allowed: 12, read: 12 });
+	});
+
 	test('the schema stays small enough for a small model to follow', () => {
 		const properties = CHANGE_SCHEMA.properties.changes.items.properties;
 

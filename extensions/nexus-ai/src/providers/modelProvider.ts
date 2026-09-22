@@ -126,6 +126,13 @@ export interface CompletionOptions {
 	 * repeating itself will do so until somebody notices, and this is where that stops.
 	 */
 	readonly maxTokens?: number;
+	/**
+	 * The most time the whole answer may take, from asking to its last token. Past it the request is
+	 * abandoned and the call rejects saying so, whether or not the backend would have answered.
+	 *
+	 * Honoured by `ModelRouter`, which every request passes through, rather than by each backend:
+	 * written once per backend, it was read by none of them.
+	 */
 	readonly timeoutMs?: number;
 	/**
 	 * Where the answer must stop, whatever the model thinks. A code completion runs on into the
@@ -187,7 +194,6 @@ export interface EmbedOptions {
 	readonly contextWindow?: number;
 	/** Cut an over-long passage rather than refusing it. There is nothing useful to do with a refusal. */
 	readonly truncate?: boolean;
-	readonly timeoutMs?: number;
 	readonly keepAlive?: string;
 }
 

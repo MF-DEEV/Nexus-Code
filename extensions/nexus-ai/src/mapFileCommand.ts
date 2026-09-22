@@ -13,6 +13,8 @@ import { ModelProvider } from './providers/modelProvider';
 
 const FILE_BUDGET_CHARS = 12000;
 const MAP_TIMEOUT_MS = 60000;
+/** Room for the sixteen parts the schema allows: measured at about 32 tokens a part, laid out. */
+const MAP_MOST_TOKENS = 768;
 
 interface INodeCodeCreateSpec {
 	readonly startLineNumber: number;
@@ -44,7 +46,7 @@ async function proposeNodes(provider: ModelProvider, model: string, document: vs
 			{ role: 'user', content },
 		],
 		signal,
-		{ json: PROPOSAL_SCHEMA as unknown as Record<string, unknown>, temperature: 0, timeoutMs: MAP_TIMEOUT_MS },
+		{ json: PROPOSAL_SCHEMA as unknown as Record<string, unknown>, temperature: 0, maxTokens: MAP_MOST_TOKENS, timeoutMs: MAP_TIMEOUT_MS },
 	);
 	return parseProposals(reply, truncatedAt ?? document.lineCount);
 }

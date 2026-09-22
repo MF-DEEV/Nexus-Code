@@ -20,6 +20,14 @@ import { ModelProvider } from './providers/modelProvider';
 
 const FUNCTION_BUDGET_CHARS = 8000;
 const CHANGE_TIMEOUT_MS = 90000;
+/**
+ * Room for the twelve changes the schema allows. Measured against `qwen2.5-coder:7b`: twelve
+ * comments in 270 to 311 tokens, and 437 to 500 when asked for comments near the 200 characters
+ * that are kept of one - with a `setValue` carrying a `find` besides its text, twelve long ones
+ * reach about a thousand. What this stops is a model going round inside one string, which the
+ * schema does not bound; a list cut short by it does not parse, so it sits well above an answer.
+ */
+const CHANGE_MOST_TOKENS = 1536;
 
 const SYSTEM_PROMPT = `You are changing one function, shown to you with every line numbered.
 Answer with JSON only: a list of changes, each naming a line of the function.
@@ -167,7 +175,7 @@ export async function changeFunction(provider: ModelProvider, resolveModel: () =
 						{ role: 'user', content: `${instruction.trim()}\n\nThe function:\n${numberedFunction(source, blueprint.startLine, FUNCTION_BUDGET_CHARS)}\n\nWhat each line does:\n${describeDrawing(blueprint)}` },
 					],
 					controller.signal,
-					{ json: CHANGE_SCHEMA as unknown as Record<string, unknown>, temperature: 0, timeoutMs: CHANGE_TIMEOUT_MS },
+					{ json: CHANGE_SCHEMA as unknown as Record<string, unknown>, temperature: 0, maxTokens: CHANGE_MOST_TOKENS, timeoutMs: CHANGE_TIMEOUT_MS },
 				);
 			},
 		);

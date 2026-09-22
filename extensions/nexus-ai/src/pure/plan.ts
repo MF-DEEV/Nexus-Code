@@ -42,7 +42,9 @@ export const PLAN_SCHEMA = {
 	required: ['op', 'include', 'label'],
 	properties: {
 		op: { type: 'string', enum: ['filterGraph', 'none'] },
-		include: { type: 'array', items: { type: 'string' } },
+		// A list that has to end, so a model that starts repeating itself closes it rather than running
+		// on. Twice what is kept, because empty and glob terms are dropped before the count.
+		include: { type: 'array', maxItems: MAX_TERMS * 2, items: { type: 'string' } },
 		expand: {
 			type: 'object',
 			properties: {
