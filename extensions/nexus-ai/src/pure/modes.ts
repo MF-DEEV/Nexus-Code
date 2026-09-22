@@ -200,6 +200,15 @@ export interface Surroundings {
 	 * more, it reads the listing as the reader's checkout and its edits as landing there.
 	 */
 	readonly checkout?: string;
+	/**
+	 * What this project's tests are run with, where anything knows - `pure/testLoop.ts`'s line.
+	 *
+	 * A fact about this run rather than a rule, so it sits with the listing and the app. It is here
+	 * for two reasons: a model that is told the command runs the right one instead of guessing
+	 * `npm test` at a project that has no such script, and a model that is told the editor runs
+	 * them when it finishes stops spending a step on proving what it has just been promised.
+	 */
+	readonly tests?: string;
 }
 
 const AGENT_PROTOCOL = [
@@ -235,8 +244,9 @@ export function promptFor(id: string | undefined, where?: Surroundings, protocol
 		// placed here is what moves the first tool call, where a bullet in the advice below was
 		// measured not to.
 		const app = where?.app ? ['', where.app] : [];
+		const tested = where?.tests ? ['', where.tests] : [];
 		const said = where?.rules ? ['', where.rules] : [];
-		return [BASE, place, ...checkout, ...listing, ...app, ...said, '', protocol ?? '', '', AGENT_PROTOCOL].join('\n');
+		return [BASE, place, ...checkout, ...listing, ...app, ...tested, ...said, '', protocol ?? '', '', AGENT_PROTOCOL].join('\n');
 	}
 	if (mode.id === 'plan') {
 		return `${BASE}${rules}\n\n${PLAN_PROTOCOL}`;

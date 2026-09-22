@@ -251,6 +251,9 @@ export function activate(context: vscode.ExtensionContext): void {
 		// The Always answers the browser remembers are kept out of settings, so this is how they
 		// are taken back: an agreement nobody can see or revoke is one that was never really given.
 		vscode.commands.registerCommand('nexusAi.browser.forget', () => chatView.forgetBrowserPermissions()),
+		// The way out of a wrong answer about the tests, and the way to give one without editing
+		// AGENTS.md: the loop asks once and remembers, and remembering needs a way back.
+		vscode.commands.registerCommand('nexusAi.tests.setCommand', () => chatView.setTestCommand()),
 		browser,
 		// How the editor says a change was accepted or rejected in the file, so the card in the
 		// panel stops offering something that has already been decided. Both of the things that put

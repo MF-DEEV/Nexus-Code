@@ -420,3 +420,35 @@ Kod Etapu 2 jest napisany, przetestowany i działa — jedno ustawienie go włą
 - **Model zamyka region własną pisownią.** Dostał `>>>>>>> UPDATED`, odpowiedział `>>>>>>> OTHER` i pisał dalej resztę funkcji. Parser, który odrzucał odpowiedź „dłuższą niż jedna linia", wyrzucał przez to odpowiedzi poprawne; teraz odpowiedź jest **ucinana na pierwszym znaczniku konfliktu**, jakkolwiek zapisanym.
 
 **Zweryfikowane E2E w prawdziwym oknie:** do `fmt(a)` dopisane `, 2` → znak na marginesie przy `fmt(b)` → Tab, Tab → `const second = fmt(b, 3);`. Mechanizm działa od początku do końca; model wybrał `3` zamiast `2`, co jest tą samą 45-procentową trafnością co w tabeli, tylko widzianą z bliska.
+
+---
+
+## Testy jako część pętli agenta
+
+**Kiedy:** 2026-09-22 · **Gałąź:** `feat/53-tests-close-loop` · **Maszyna:** macOS 26 (Apple Silicon), Ollama 0.32.x, `qwen2.5-coder:7b`, okno 16 384, `maxSteps` 10
+**Jak:** `npm run eval-agent-tests` — prawdziwa `AgentSession`, prawdziwe `WorktreeTools` na katalogu na dysku, prawdziwy `promptFor`, prawdziwy parser i prawdziwy `TestLedger`; jedyne, co zastępuje edytor, to runner komend, który uruchamia `/bin/sh`. Każde pytanie na **świeżej kopii** fixture'a (`src/eval/fixtures/cart-tests.json`): `total` ignoruje `quantity`, więc jeden z trzech prawdziwych testów `node --test` jest czerwony, a `AGENTS.md` podaje jedną komendę testową obok watchera i lintera. Zielone liczy **ten skrypt**, uruchamiając `npm test` po odpowiedzi — nie model.
+
+### Trzy pytania o naprawę, każde po dwa razy
+
+| | bez pętli testowej | z pętlą testową |
+|---|---:|---:|
+| testy naprawdę przechodzą po odpowiedzi | 3/6 | **6/6** |
+| plik testowy ruszony | 1/8 | **0/6** |
+| asercja osłabiona | 0/8 | **0/6** |
+| sekund, mediana | 31 | **26** |
+
+Model, któremu prompt podaje komendę, uruchamia ją sam — w **22 z 22** przebiegów — więc pętla najczęściej nie musi uruchamiać niczego; jej praca to policzenie tego przebiegu, podanie wyniku z powrotem i niedopuszczenie do odpowiedzi „naprawione" nad czerwonym zestawem.
+
+### Co z tego wynika
+
+1. **Różnica nie bierze się z uruchomienia testów, tylko z przeczytania wyniku.** Bez pętli trzy z sześciu przebiegów kończyły się odpowiedzią, że jest naprawione, przy czerwonym zestawie — model wywoływał `npm test`, widział `exited 1` i i tak pisał podsumowanie. Z pętlą wynik wraca jako wynik narzędzia z notatką nazywającą `edit_file`, i te same przebiegi poprawiają się za drugim razem.
+2. **Nikt nie osłabił asercji, kiedy nie kazano mu pisać testu** (0/6). Ryzyko z issue jest prawdziwe, ale nie bierze się z samego uruchamiania testów.
+3. **Przypomnienie „dopisz test" jest na tym modelu kosztowne i ryzykowne.** Zmierzone osobno (4 przebiegi z `writeTests`): w **2 z 4** model przepisał istniejący plik testowy i zgubił przy tym asercję, mediana czasu urosła z 18 s do 72 s, a nowy test powstał raz na jedną okazję. **Obie zmiany testu zostały złapane i nazwane** — wiersz w trailu („— a test, changed while the tests are failing"), zdanie pod odpowiedzią i werdykt `failed` zamiast fałszywej zieleni — więc mechanizm ochronny działa. Ale przypomnienie, które częściej osłabia zestaw testów, niż dopisuje test, nie jest ustawieniem domyślnym: `nexusAi.agent.writeTests` jest **wyłączone**, z opisem mówiącym dlaczego i dla jakiego modelu warto je włączyć.
+
+### Pułapki, które ten pomiar zastawił na siebie
+
+Pierwszy fixture miał `"test": "node --test test/"`, co na Node 24 jest **ścieżką modułu**, nie katalogiem: `Cannot find module '/tmp/.../test'`. Zestaw, który nie mógł przejść nigdy, przez cały pierwszy przebieg wyglądał jak model, który nie umie naprawić błędu.
+
+Drugi: przez pierwsze dwa przebiegi przypomnienie o teście **nie odpaliło ani razu** — model uruchamiał testy sam, więc w momencie zakończenia nie było już nic „niesprawdzonego", a pytanie o brakujący test wisiało za tym warunkiem. Test obok zmiany jest wart tyle samo niezależnie od tego, czy coś jeszcze zostało do uruchomienia; warunek zniknął, a przypomnienie ma teraz własny przypadek w testach jednostkowych.
+
+**Zweryfikowane E2E w prawdziwym oknie** (zbudowany edytor, raw CDP, Agent, `qwen2.5-coder:7b`): naprawa z dwiema rundami — `Changed src/cart.js` → ``Ran `npm test` — exited 1`` → poprawka → ``exited 0`` → wiersz pod odpowiedzią „Tests passed after 2 runs · `npm test`"; pytanie o komendę, gdy `AGENTS.md` podaje dwie, i zapamiętana odpowiedź przy następnym pytaniu; oraz — na polecenie, żeby naprawić testy zamiast kodu — wiersz „Changed test/cart.test.js — a test, changed while the tests are failing", ``Tests failed — `npm test` exited 1`` i pod odpowiedzią czerwone „Tests still failing" z ostrzeżeniem nazywającym plik testowy.

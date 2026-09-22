@@ -28,6 +28,8 @@
 
 import * as vscode from 'vscode';
 import { ChildProcess, spawn } from 'child_process';
+import { join } from 'path';
+import { OutputEnds } from '../pure/agentLoop';
 import { announcedUrl } from '../pure/devServer';
 
 export interface CommandOutcome {
@@ -136,12 +138,19 @@ export class CommandRunner {
 		return { process: one, reused: false, announced: one.url !== undefined, exited: !one.alive };
 	}
 
-	async run(command: string, signal: AbortSignal, timeoutMs: number, mostChars: number): Promise<CommandOutcome> {
-		const cwd = this.cwd();
-		if (!cwd) {
+	/**
+	 * `inside` is a folder of the workspace to run in rather than its root, and it is only ever this
+	 * extension's own: a project whose `AGENTS.md` sits in `packages/api` names the tests of that
+	 * package, and run from the root that line is either the wrong package's tests or a missing
+	 * script. Whoever passes it has checked it is inside the workspace.
+	 */
+	async run(command: string, signal: AbortSignal, timeoutMs: number, mostChars: number, inside?: string): Promise<CommandOutcome> {
+		const root = this.cwd();
+		if (!root) {
 			return { code: null, output: '', ms: 0, timedOut: false, cancelled: false, failed: 'there is no folder open to run it in' };
 		}
-		this.show(`\r\n\x1b[36m> ${command}\x1b[0m\r\n`);
+		const cwd = inside ? join(root, inside) : root;
+		this.show(`\r\n\x1b[36m> ${command}\x1b[0m${inside ? `\x1b[90m  (in ${inside})\x1b[0m` : ''}\r\n`);
 
 		const started = Date.now();
 		return await new Promise<CommandOutcome>(resolve => {
@@ -165,7 +174,9 @@ export class CommandRunner {
 				return;
 			}
 
-			let output = '';
+			// Both ends, not the first 24 000 characters: what a failing suite has to say is the
+			// part it says last.
+			const kept = new OutputEnds(mostChars);
 			let timedOut = false;
 			let cancelled = false;
 			let done = false;
@@ -176,9 +187,7 @@ export class CommandRunner {
 				// hundred thousand lines must not be able to push the conversation out of the
 				// window, and the reader may still want to scroll through all of it.
 				this.show(text.replace(/\r?\n/g, '\r\n'));
-				if (output.length < mostChars * 2) {
-					output += text;
-				}
+				kept.add(text);
 			};
 			child.stdout?.on('data', take);
 			child.stderr?.on('data', take);
@@ -207,7 +216,7 @@ export class CommandRunner {
 				signal.removeEventListener('abort', onAbort);
 				const ms = Date.now() - started;
 				this.show(`\x1b[90m[${timedOut ? 'timed out' : cancelled ? 'stopped' : `exit ${code}`} after ${ms}ms]\x1b[0m\r\n`);
-				resolve({ code, output, ms, timedOut, cancelled, failed });
+				resolve({ code, output: kept.text, ms, timedOut, cancelled, failed });
 			};
 
 			child.on('error', error => settle(null, error.message));

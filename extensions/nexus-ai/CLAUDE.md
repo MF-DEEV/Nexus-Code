@@ -13,6 +13,7 @@ This extension is the AI panel and everything in the product that talks to a mod
 | `inlineReview.ts`, `editService.ts`, `checkpointStore.ts`, `restoreService.ts`, `changesReview.ts`, `sessionWindow.ts`, `pure/{checkpoints,changes}.ts`, the pending-changes bar and the undo dialog in `media/main.js` | [`notes/changes.md`](notes/changes.md) |
 | `tasksWindow.ts`, `tasksIndicator.ts`, `tasksNotifier.ts`, `tasks/*`, `pure/tasks/*` | [`notes/background-tasks.md`](notes/background-tasks.md) |
 | `agent/{agentSession,toolRunner,commandRunner,problemWatch}.ts`, `pure/{tools,agentLoop,commandSafety,diagnostics}.ts`, `cliHandoff` in `pure/cloud.ts` | [`notes/agent.md`](notes/agent.md) |
+| `pure/testLoop.ts`, the end point and `runTests` in `agent/agentSession.ts`, `testsHook`/`askTestCommand` in `chatViewProvider.ts`, `testsFor` in `tasks/taskManager.ts`, `Read.tests`, `tests` on `Turn`, the line under the answer in `media/main.js` | [`notes/tests.md`](notes/tests.md) |
 | `pure/{modes,edits,safety,retry}.ts` | [`notes/modes-and-edits.md`](notes/modes-and-edits.md) |
 | `mcpBridge.ts`, `mcpServers.ts`, `mcpWindow.ts`, `toolRuntime.ts`, `pure/tool*.ts`, `pure/{mcpState,mcpAgentTools}.ts` | [`notes/tools-and-mcp.md`](notes/tools-and-mcp.md) |
 | `pure/{usage,prices}.ts`, `#usage` in `media/main.js` | [`notes/usage.md`](notes/usage.md) |

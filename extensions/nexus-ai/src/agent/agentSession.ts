@@ -29,6 +29,10 @@
 
 import { ChatMessage, CompletionOptions, CompletionStats, ModelProvider } from '../providers/modelProvider';
 import { adviseCall, budgetFor, callKey, fitTranscript, outOfStepsMessage, refusalMessage, resultMessage, ToolExecutor, ToolOutcome, withNewestPictures } from '../pure/agentLoop';
+import {
+	changedTestLabel, changedTestNote, Ending, harnessResult, NoTests, noTests, nudgeMessage, RunKind, TestChange, TestCommand,
+	TestLedger, TestsHook, testsLabel, testsNote, TestsVerdict, TESTS_NUDGED, TESTS_RUNNING,
+} from '../pure/testLoop';
 import { danglingCall, firstToolCall, proseBefore, TOOLS, ToolSpec, withoutFakeResults, withoutPartialCall, withoutUnfinishedCall } from '../pure/tools';
 import { splitReasoning, StepImage, StepRow } from '../pure/reasoning';
 import { ChatImage } from '../pure/images';
@@ -83,6 +87,13 @@ export interface AgentOutcome {
 	readonly wrote: readonly string[];
 	/** How many tool calls it made. */
 	readonly used: number;
+	/**
+	 * What became of the project's tests, where this run changed anything they could be about.
+	 *
+	 * The line under the answer, and the one thing in this outcome that is about what the run
+	 * *proved* rather than what it did.
+	 */
+	readonly tests?: TestsVerdict;
 }
 
 export interface AgentLimits {
@@ -113,13 +124,24 @@ export class AgentSession {
 		limits: AgentLimits,
 		hooks: AgentHooks,
 		signal: AbortSignal,
+		tests?: TestsHook,
 	): Promise<AgentOutcome> {
 		// What the prompt taught, which is what the parser must read against.
 		const known = limits.tools ?? TOOLS;
 		const transcript: ChatMessage[] = [...messages];
 		const steps: AgentStep[] = [];
-		const seen: string[] = [];
+		// What has been asked for, and whether the ask changed a file. Both, because after a change
+		// the world is not the one the earlier asks were answered from: reading that file again, or
+		// running the tests again, is a different question with a different answer, and counting it
+		// as a repeat is what used to end a fix loop on its third `npm test` as "stuck". A repeated
+		// *change* still counts, so an edit that flips back and forth is caught as before.
+		const seen: { key: string; wrote: boolean }[] = [];
 		const wrote: string[] = [];
+		// Everything this run has done to the project's tests. Absent where the caller taught no
+		// test command and no way of asking for one, which is what keeps Agent mode's behaviour
+		// exactly as it was for anybody who turns this off.
+		const ledger = tests ? new TestLedger(tests.writeTests, tests.known) : undefined;
+		let ending: Ending = 'answered';
 		// How many changes in a row have left errors behind. Not how many errors there are: one
 		// edit that does not compile is ordinary and a model fixes it next step, and it is only
 		// the run of them that says the model is not going to.
@@ -204,6 +226,73 @@ export class AgentSession {
 				// part of `settled`, and `show()` would put it after itself a second time.
 				settled = withoutFakeResults(withoutUnfinishedCall(joined(settled, prose), known));
 				hooks.onText(settled);
+				if (!tests || !ledger) {
+					break;
+				}
+				// The model believes it has finished, and whether it has is a question about the
+				// tests. This is the one place the loop goes on after prose and the only thing that
+				// may make it: a change nothing has been run against is not finished work. Every
+				// branch below either ends the run or asks the model exactly once more, so the run
+				// is bounded by the rounds the ledger counts and not by the model's willingness.
+				const answer = splitReasoning(prose, true).answer.trim();
+				let again = false;
+				while (!signal.aborted) {
+					const next = ledger.atEnd();
+					if (next === 'end') {
+						break;
+					}
+					if (next === 'resolve') {
+						await this.askForTests(tests, ledger, steps, hooks, signal);
+						continue;
+					}
+					if (next === 'nudge') {
+						// A change with no test beside it, said once and once only. The message is
+						// the editor's and says so: a model told by "the person" to write a test
+						// answers the person, and nobody asked this.
+						const about = ledger.nudgeAbout();
+						ledger.nudgeSent();
+						transcript.push({ role: 'assistant', content: answer || '(nothing said)' });
+						transcript.push({ role: 'user', content: nudgeMessage(about) });
+						steps.push({ label: TESTS_NUDGED, state: 'done' });
+						hooks.onSteps(steps);
+						again = true;
+						break;
+					}
+					const command = ledger.running;
+					if (!command) {
+						break;
+					}
+					const checked = await this.runTests(command, ledger, steps, hooks, signal);
+					if (checked.kind !== 'failed' || signal.aborted) {
+						break;
+					}
+					// The call is written in on the model's behalf, so the result it is handed still
+					// follows a call: the protocol it was taught pairs the two, and a result standing
+					// on its own reads as the one thing the prompt tells it never to write itself.
+					transcript.push({
+						role: 'assistant',
+						content: `${answer}\n<run_command>\n<command>${command.line}</command>\n</run_command>`.trim(),
+					});
+					transcript.push(resultMessage(
+						{ name: 'run_command', args: {}, start: 0, end: 0 },
+						[harnessResult(command, checked.body), testsNote(ledger.redRounds)].join('\n\n'),
+					));
+					if (ledger.spent) {
+						ending = 'gaveUp';
+						steps.push({ label: `Stopped: the tests failed ${ledger.redRounds} rounds in a row`, state: 'failed' });
+						hooks.onSteps(steps);
+						const last = await this.finalWord(model, transcript, limits, budget, hooks, settled, signal);
+						settled = last.text;
+						stats = addUsage(stats, last.stats);
+						hooks.onUsage?.(stats);
+						break;
+					}
+					again = true;
+					break;
+				}
+				if (again && !signal.aborted) {
+					continue;
+				}
 				break;
 			}
 
@@ -222,9 +311,10 @@ export class AgentSession {
 			// A tool that says the same call is worth making again - the browser's reads - is never
 			// "stuck": what it looks at changes between two identical asks. The step budget is what
 			// bounds those, as it bounds everything.
-			const advice = known.find(one => one.name === call.name)?.repeatable ? 'go' : adviseCall(seen, key);
-			seen.push(key);
+			const advice = known.find(one => one.name === call.name)?.repeatable ? 'go' : adviseCall(seen.map(one => one.key), key);
+			seen.push({ key, wrote: false });
 			if (advice === 'stuck') {
+				ending = 'cut';
 				steps.push({ label: `Stopped: asked for ${call.name} the same way three times`, state: 'failed' });
 				hooks.onSteps(steps);
 				transcript.push(refusalMessage(call, 'you have now asked for exactly this three times. Stop calling tools and say what you have found and what is blocking you.'));
@@ -258,11 +348,27 @@ export class AgentSession {
 				};
 			}
 			used++;
+			// The ledger reads every step, and it reads it before the row is drawn: a test changed
+			// while the tests are failing is said in the row itself, not only afterwards.
+			let flagged: TestChange | undefined;
+			let ranTests: RunKind | undefined;
+			if (ledger) {
+				if (outcome.wrote) {
+					// `content` for a whole-file write: switching a test off by rewriting the file is the
+					// easiest route of all, and read only through `search`/`replace` it would be filed
+					// as an ordinary change.
+					ledger.afterWrite(outcome.wrote, outcome.created === true, call.args['search'], call.args['replace'] ?? call.args['content']);
+					flagged = ledger.flagFor(outcome.wrote);
+				}
+				if (call.name === 'run_command') {
+					ranTests = ledger.afterRun(call.args['command'] ?? '', call.args['cwd'], outcome.ran, outcome.detail ?? outcome.body, false);
+				}
+			}
 			// The picture for the reader is put away before the row is drawn, so the row arrives
 			// with its picture rather than gaining one a moment later and moving what is below it.
 			const image = outcome.figure && hooks.keep ? await hooks.keep(outcome.figure, outcome.figureAlt ?? outcome.label) : undefined;
 			steps[at] = {
-				label: outcome.label,
+				label: `${outcome.label}${flagged ? ` — ${changedTestLabel(flagged)}` : ''}`,
 				detail: outcome.detail,
 				ms: outcome.ms ?? Date.now() - started,
 				state: outcome.ok ? 'done' : 'failed',
@@ -273,6 +379,15 @@ export class AgentSession {
 			if (outcome.wrote && !wrote.includes(outcome.wrote)) {
 				wrote.push(outcome.wrote);
 			}
+			if (outcome.wrote && outcome.ok) {
+				seen[seen.length - 1] = { key, wrote: true };
+				// Forgotten: everything that only looked at something. See `seen` above.
+				for (let each = seen.length - 1; each >= 0; each--) {
+					if (!seen[each].wrote) {
+						seen.splice(each, 1);
+					}
+				}
+			}
 
 			if (signal.aborted) {
 				break;
@@ -280,6 +395,7 @@ export class AgentSession {
 			if (outcome.declined) {
 				// The person said no. Carrying on would mean the model working around a decision
 				// somebody just made, which is not what "no" means.
+				ending = 'cut';
 				transcript.push(resultMessage(call, outcome.body));
 				const last = await this.finalWord(model, transcript, limits, budget, hooks, settled, signal);
 				settled = last.text;
@@ -294,8 +410,24 @@ export class AgentSession {
 			const notes = [
 				advice === 'repeated' ? '(You already asked for exactly this. The answer has not changed — do something else.)' : undefined,
 				outcome.newProblems ? problemNote(leftProblems) : undefined,
+				flagged ? changedTestNote(flagged) : undefined,
+				ranTests === 'failed' && ledger ? testsNote(ledger.redRounds) : undefined,
 			].filter((one): one is string => one !== undefined);
 			transcript.push(resultMessage(call, [outcome.body, ...notes].join('\n\n'), outcome.images));
+			// The bound is on rounds of failing tests, not on who asked for the run. Checked here as
+			// well as after the loop's own run, or a model that runs `npm test` itself goes round
+			// until it runs out of steps - measured: twelve red rounds and no stop - which is the
+			// unbounded fix loop this count exists to prevent.
+			if (ranTests === 'failed' && ledger?.spent) {
+				ending = 'gaveUp';
+				steps.push({ label: `Stopped: the tests failed ${ledger.redRounds} rounds in a row`, state: 'failed' });
+				hooks.onSteps(steps);
+				const last = await this.finalWord(model, transcript, limits, budget, hooks, settled, signal);
+				settled = last.text;
+				stats = addUsage(stats, last.stats);
+				hooks.onUsage?.(stats);
+				break;
+			}
 			if (outcome.images?.length) {
 				// Only the newest result keeps its pictures. Every request replays the whole
 				// transcript, and a picture the model has already looked at costs the same again
@@ -304,6 +436,7 @@ export class AgentSession {
 			}
 
 			if (used >= limits.maxSteps) {
+				ending = 'cut';
 				steps.push({ label: `Used all ${limits.maxSteps} steps`, state: 'failed' });
 				hooks.onSteps(steps);
 				transcript.push(outOfStepsMessage(limits.maxSteps));
@@ -315,7 +448,99 @@ export class AgentSession {
 			}
 		}
 
-		return { text: settled, steps, stats, stopped: signal.aborted, error, wrote, used };
+		const verdict = ledger?.verdict(signal.aborted ? 'stopped' : ending);
+		return { text: settled, steps, stats, stopped: signal.aborted, error, wrote, used, ...(verdict ? { tests: verdict } : {}) };
+	}
+
+	/**
+	 * Asks how this project runs its tests, where nothing has said so far.
+	 *
+	 * Asked here rather than when the run starts, because this is the only moment it matters: a
+	 * question that changed no file needs no answer, and a question asked of everybody who opens a
+	 * panel is a question people learn to dismiss.
+	 */
+	private async askForTests(tests: TestsHook, ledger: TestLedger, steps: AgentStep[], hooks: AgentHooks, signal: AbortSignal): Promise<void> {
+		// A row only where somebody is actually being waited on: the hook says so by saying what to
+		// show, and a task, which never asks anybody, answers without a word.
+		let at = -1;
+		const say = (label: string) => {
+			if (at < 0) {
+				at = steps.length;
+				steps.push({ label, state: 'running' });
+			} else {
+				steps[at] = { label, state: 'running' };
+			}
+			hooks.onSteps(steps);
+		};
+		// A question that throws - a picker disposed under it, a storage write that failed - must not
+		// take the answer with it. The run is otherwise finished; the worst honest outcome is a line
+		// saying the tests were not run.
+		let answer: TestCommand | NoTests;
+		try {
+			answer = await tests.resolve(signal, say);
+		} catch (failure) {
+			answer = { none: failure instanceof Error ? failure.message : String(failure) };
+		}
+		const settle = (step: AgentStep) => {
+			if (at >= 0) {
+				steps[at] = step;
+				hooks.onSteps(steps);
+			}
+		};
+		if (noTests(answer)) {
+			ledger.nothingToRun(answer.none, answer.unknown === true);
+			settle({ label: 'The tests were not run', detail: answer.none, state: 'failed' });
+			return;
+		}
+		ledger.found(answer);
+		settle({ label: `Tests run with \`${answer.line}\``, state: 'done' });
+	}
+
+	/**
+	 * Runs the project's tests and reads what they said.
+	 *
+	 * Through the same executor the model's own commands go through, deliberately: that is where
+	 * the buffers the agent wrote are saved to disk first (a test process reads the file, not the
+	 * editor's copy of it), where an unrecognised command is held for a person, and where the run
+	 * is mirrored into a terminal somebody can read. A second path to spawning things would be a
+	 * second set of all three to get wrong.
+	 */
+	private async runTests(command: TestCommand, ledger: TestLedger, steps: AgentStep[], hooks: AgentHooks, signal: AbortSignal): Promise<{ readonly kind: RunKind; readonly body: string }> {
+		const at = steps.length;
+		steps.push({ label: TESTS_RUNNING, state: 'running' });
+		hooks.onSteps(steps);
+		const started = Date.now();
+		let outcome: ToolOutcome;
+		try {
+			outcome = await this.tools.run({
+				name: 'run_command',
+				args: { command: command.line, ...(command.cwd ? { cwd: command.cwd } : {}) },
+				start: 0,
+				end: 0,
+			}, signal, label => {
+				if (steps[at]?.state === 'running') {
+					steps[at] = { label, state: 'running' };
+					hooks.onSteps(steps);
+				}
+			});
+		} catch (failure) {
+			const because = failure instanceof Error ? failure.message : String(failure);
+			outcome = { ok: false, body: `The tests could not be run: ${because}`, label: 'The tests could not be run', detail: because };
+		}
+		const kind = ledger.afterRun(command.line, command.cwd, outcome.ran, outcome.body, true);
+		if (!outcome.ran) {
+			// Refused, declined, or never started. None of those is a failing test, and the line
+			// under the answer says which it was rather than implying the code is broken.
+			ledger.nothingToRun(outcome.declined ? `you did not allow \`${command.line}\`` : (outcome.detail?.trim() || 'the tests could not be started'));
+		}
+		steps[at] = {
+			label: outcome.ran ? testsLabel(command, kind, outcome.ran.code) : outcome.label,
+			...(outcome.detail ? { detail: outcome.detail } : {}),
+			ms: outcome.ms ?? Date.now() - started,
+			state: kind === 'passed' ? 'done' : 'failed',
+		};
+		hooks.onSteps(steps);
+		return { kind, body: outcome.body };
 	}
 
 	/**

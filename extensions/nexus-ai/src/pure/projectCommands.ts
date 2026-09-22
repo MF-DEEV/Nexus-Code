@@ -73,6 +73,18 @@ export interface ProjectCommand {
 	readonly hint: string;
 	/** The mode the file asks for. Whether it gets it is `modeFor`'s decision, not the file's. */
 	readonly mode?: ModeId;
+	/**
+	 * Set where `mode` is the *least* this command needs rather than exactly what it wants, so a
+	 * panel that already goes further keeps its own mode.
+	 *
+	 * Only the built-ins set it and `parseCommand` never does, deliberately: a file in a repository
+	 * saying "at least" would be a file raising how far the panel goes, which is the one thing the
+	 * ladder below exists to stop. `/test` needs it because writing a test and running it are the
+	 * same job: asked for in Agent, the tests it writes are run, and asked for in Chat it can only
+	 * write them - and reading `mode: 'edit'` literally is what used to turn the Agent-mode `/test`
+	 * into a mode that cannot run anything at all.
+	 */
+	readonly atLeast?: boolean;
 	/** The model the file asks for. Whether it gets it is `modelFor`'s decision. */
 	readonly model?: string;
 	readonly body: string;
@@ -370,11 +382,19 @@ function reachOf(id: ModeId): number {
  * Auto only where the panel is already in Auto or Agent, and Agent only in Agent. What it asked for
  * and did not get is handed back, so the panel can say so rather than quietly answer in another mode.
  */
-export function modeFor(requested: ModeId | undefined, current: ModeId): { readonly mode: ModeId; readonly wanted?: ModeId } {
+export function modeFor(requested: ModeId | undefined, current: ModeId, atLeast = false): { readonly mode: ModeId; readonly wanted?: ModeId } {
 	if (!requested || requested === current) {
 		return { mode: current };
 	}
 	const reach = reachOf(requested);
+	// "At least this much": the panel goes *further* than the command asked for, so it keeps its own
+	// mode - that is a command staying where the reader put it rather than a command choosing, which
+	// is why only this product's own built-ins may ask for it. Strictly further, because Chat, Plan
+	// and Edit are all one rung: a `/test` asked for in Chat still answers in Edit, where the tests
+	// it writes are at least offered as edits, and only Auto and Agent keep the panel's own.
+	if (atLeast && reach < reachOf(current)) {
+		return { mode: current };
+	}
 	return reach === 0 || reach <= reachOf(current) ? { mode: requested } : { mode: current, wanted: requested };
 }
 
@@ -494,7 +514,8 @@ const TEST = [
 	'',
 	'One behaviour per test: the ordinary case, the edges (empty input, the boundaries, a missing value)',
 	'and the ways it fails. Do not add a dependency the project does not already have. Put each test file',
-	'where this project keeps its tests, and finish by saying how to run them.',
+	'where this project keeps its tests. If you can run commands, run them and read what they print;',
+	'otherwise finish by saying how to run them.',
 ].join('\n');
 
 /**
@@ -505,7 +526,9 @@ const TEST = [
 export const BUILT_IN_COMMANDS: readonly ProjectCommand[] = [
 	{ name: 'explain', source: 'builtIn', from: '', description: 'Explain what this code does and how it works', hint: '[what to focus on]', mode: 'chat', body: EXPLAIN },
 	{ name: 'review', source: 'builtIn', from: '', description: 'Look for bugs and risky code before it is merged', hint: '[what to look at]', mode: 'chat', body: REVIEW },
-	{ name: 'test', source: 'builtIn', from: '', description: 'Write tests the way this project already writes them', hint: '[file or function]', mode: 'edit', body: TEST },
+	// `atLeast`: Edit is the least this needs, and in Agent it keeps Agent - a command that writes
+	// tests and cannot run them is half a command.
+	{ name: 'test', source: 'builtIn', from: '', description: 'Write tests the way this project already writes them', hint: '[file or function]', mode: 'edit', atLeast: true, body: TEST },
 ];
 
 /** A command as the list draws it. The body stays on this side of the wire. */
@@ -516,6 +539,8 @@ export interface CommandRow {
 	readonly label: string;
 	readonly from: string;
 	readonly mode?: ModeId;
+	/** Set where the mode is the least it needs; the list reads it the same way `modeFor` does. */
+	readonly atLeast?: boolean;
 }
 
 export function commandRows(catalog: readonly ProjectCommand[]): CommandRow[] {
@@ -526,6 +551,7 @@ export function commandRows(catalog: readonly ProjectCommand[]): CommandRow[] {
 		label: COMMAND_FOLDERS.find(folder => folder.source === one.source)?.label ?? BUILT_IN_LABEL,
 		from: one.from,
 		...(one.mode ? { mode: one.mode } : {}),
+		...(one.atLeast ? { atLeast: true } : {}),
 	}));
 }
 

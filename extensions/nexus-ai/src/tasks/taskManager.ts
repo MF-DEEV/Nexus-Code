@@ -33,9 +33,10 @@ import * as vscode from 'vscode';
 import { AgentCodebaseSearch, Approval } from '../agent/toolRunner';
 import { CommandRunner } from '../agent/commandRunner';
 import { readAgentSettings, allowCommandPrefix } from '../agentSettings';
+import { chooseTestCommand, KeptTestCommand, noTests, rememberedTestCommand, TestsHook, TEST_COMMAND_KEY } from '../pure/testLoop';
 import { CheckpointStore } from '../checkpointStore';
 import { ConversationStore } from '../conversationStore';
-import { ProjectRules } from '../projectRules';
+import { ProjectRules, Read } from '../projectRules';
 import { ModelProvider } from '../providers/modelProvider';
 import { splitModel } from '../pure/cloud';
 import { titleOf } from '../pure/history';
@@ -630,7 +631,10 @@ export class TaskManager implements vscode.Disposable {
 				return { maxSteps: settings.maxSteps, contextWindow: settings.contextWindow };
 			},
 			taught: async () => backgroundTools(this.deps.index?.searchable() === true, []),
-			rules: async () => (await this.deps.rules.read(undefined, 8000, vscode.workspace.isTrusted)).prompt,
+			rules: () => this.deps.rules.read(undefined, 8000, vscode.workspace.isTrusted),
+			// Handed the rules this turn already read: `read` walks 26 candidate paths, which is a
+			// round trip each over a remote file system, and reading them twice a turn buys nothing.
+			tests: read => this.testsFor(settled.worktreePath, read),
 			checkout: () => `${checkoutParagraph({
 				repoName: path.basename(settled.repoRoot),
 				worktreePath: settled.worktreePath,
@@ -860,6 +864,41 @@ export class TaskManager implements vscode.Disposable {
 	}
 
 	// --- the ledger --------------------------------------------------------------------------------
+
+	/**
+	 * How a task's turn checks itself, or nothing.
+	 *
+	 * Three differences from the panel's, all of them about nobody being here: the command is only
+	 * ever one somebody already settled - `AGENTS.md`, the setting, or the answer the panel
+	 * remembers - and a task never asks; and a worktree that has no dependencies installed is not a
+	 * place where a red suite means anything, so it is said outright instead of being run. Without
+	 * that last check the ordinary case would be three rounds of a model trying to fix a missing
+	 * `node_modules` in a folder nobody is looking at.
+	 */
+	private async testsFor(worktreePath: string, read: Read): Promise<TestsHook | undefined> {
+		const settings = readAgentSettings();
+		// The same two gates the panel keeps: the reader's switch, and never running something
+		// through a tool this run was not taught.
+		if (!settings.runTests || !backgroundTools(this.deps.index?.searchable() === true, []).some(one => one.name === 'run_command')) {
+			return undefined;
+		}
+		const chosen = chooseTestCommand({
+			setting: vscode.workspace.isTrusted ? settings.testCommand : '',
+			remembered: rememberedTestCommand(this.deps.context.workspaceState.get<KeptTestCommand>(TEST_COMMAND_KEY)),
+			...(read.tests ? { fromRules: read.tests } : {}),
+		});
+		const missing = await dependenciesMissing(worktreePath);
+		return {
+			...(chosen && !noTests(chosen) && !missing ? { known: chosen } : {}),
+			writeTests: settings.writeTests,
+			resolve: async () => (missing
+				? { none: 'this copy of the repository has no node_modules — set nexusAi.tasks.linkDependencies or a setup command' }
+				// `unknown`: nobody said how, rather than "there are no tests here" - so a change with
+				// no test beside it is still worth asking about, which is what a task would otherwise
+				// never do.
+				: { none: 'nothing here says how this project runs its tests, and a background task does not ask', unknown: true }),
+		};
+	}
 
 	private setting<T>(name: string, fallback: T): T {
 		return vscode.workspace.getConfiguration('nexusAi').get<T>(`tasks.${name}`, fallback);
@@ -1095,3 +1134,22 @@ function messageOf(error: unknown): string {
 
 /** Re-exported so the palette command and the panel can offer the same button. */
 export { RUN_IN_PANEL };
+
+/**
+ * Whether this copy of the repository is a Node project whose dependencies were never installed.
+ *
+ * A worktree starts without `node_modules` unless somebody asked for it (`tasks.linkDependencies`)
+ * or a setup command put them there, and `npm test` in one is a red suite that says nothing about
+ * the code. Checked rather than discovered from the output, because the point is not to run it.
+ */
+async function dependenciesMissing(worktreePath: string): Promise<boolean> {
+	const there = async (name: string) => {
+		try {
+			await fs.promises.stat(path.join(worktreePath, name));
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	return await there('package.json') && !(await there('node_modules'));
+}

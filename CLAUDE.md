@@ -30,6 +30,7 @@ The full vision, phased plan, and MVP scope are in `docs/ROADMAP.md` and `docs/M
   - [`changes.md`](extensions/nexus-ai/notes/changes.md) — reviewing a change in the file (core patch), checkpoints and going back, and the pending-changes bar.
   - [`background-tasks.md`](extensions/nexus-ai/notes/background-tasks.md) — background tasks, each in a worktree of its own, and how their work comes home.
   - [`agent.md`](extensions/nexus-ai/notes/agent.md) — Agent mode: the tag protocol, the loop, running commands, reading the editor's problems.
+  - [`tests.md`](extensions/nexus-ai/notes/tests.md) — the tests as part of the loop: the command read out of `AGENTS.md`, three rounds of red, a test written beside the change, and a test changed while the tests were failing said out loud.
   - [`modes-and-edits.md`](extensions/nexus-ai/notes/modes-and-edits.md) — the five modes and the `nexus-edit` conflict-block edit path.
   - [`tools-and-mcp.md`](extensions/nexus-ai/notes/tools-and-mcp.md) — the MCP bridge (core patch) and tool calling over three wires.
   - [`usage.md`](extensions/nexus-ai/notes/usage.md) — what a question used and cost.

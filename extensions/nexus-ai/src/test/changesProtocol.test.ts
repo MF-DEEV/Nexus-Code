@@ -183,7 +183,7 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 		// assertion used to check a single field, so the next field added to that copy - `images`
 		// was - could have been left out with this test still green and every question's pictures
 		// vanishing the moment the sidebar was hidden.
-		for (const field of ['checkpoint', 'calls', 'edits', 'steps', 'attached', 'left', 'images']) {
+		for (const field of ['checkpoint', 'calls', 'edits', 'steps', 'attached', 'left', 'images', 'tests']) {
 			assert.ok(restore.includes(`${field}: turn.${field}`), `restore does not copy ${field}`);
 		}
 	});

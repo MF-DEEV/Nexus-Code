@@ -225,6 +225,11 @@
         "category": "Nexus AI"
       },
       {
+        "command": "nexusAi.tests.setCommand",
+        "title": "Set the Command That Runs the Tests…",
+        "category": "Nexus AI"
+      },
+      {
         "command": "nexusAi.browser.forget",
         "title": "Forget What the Agent's Browser Was Allowed",
         "category": "Nexus AI"
@@ -629,6 +634,22 @@
           "minimum": 0,
           "maximum": 10000,
           "description": "How long the language servers may take to catch up after a change before the agent is told what broke. It returns as soon as they go quiet, so this is a ceiling rather than a delay; raise it on a large project where the type-checker is slow, because a value that is too low reports nothing rather than something wrong. 0 turns the waiting off and reads whatever is there already."
+        },
+        "nexusAi.agent.runTests": {
+          "type": "boolean",
+          "default": true,
+          "description": "When the agent finishes a series of changes, run this project's tests and hand it the result if they fail. The command comes from your AGENTS.md; where that file does not name one, you are asked once and the answer is remembered. Three rounds of failing tests and the agent is told to stop changing files and say what is wrong, and any test it changed while the tests were failing is named under the answer — a suite made green by weakening a test is the way this goes wrong."
+        },
+        "nexusAi.agent.writeTests": {
+          "type": "boolean",
+          "default": false,
+          "description": "Ask the agent once, after a series of changes, for a test of what it just changed — where it changed code and wrote no test. It may answer that the change needs none (a rename, a comment, configuration) and say why in one sentence. Off by default on the strength of a measurement rather than an opinion: asked this on qwen2.5-coder:7b, a small model rewrote the test file it already had in 2 of 4 runs and lost an assertion doing it, and each run took about four times as long. Both of those changes were caught and named under the answer, so nothing passed silently — but a reminder that produces a weaker test suite more often than a new test is not a default. Worth turning on for a model that writes tests well."
+        },
+        "nexusAi.agent.testCommand": {
+          "type": "string",
+          "default": "",
+          "restricted": true,
+          "description": "The command that runs this project's tests, where you would rather say it here than in AGENTS.md. Set, it is used in preference to anything a file says and to anything you answered when asked. Empty, the command is read from the project's own AGENTS.md. Ignored in a workspace you have not trusted, since this is a line a cloned repository could carry."
         },
         "nexusAi.tasks.maxParallel": {
           "type": "number",

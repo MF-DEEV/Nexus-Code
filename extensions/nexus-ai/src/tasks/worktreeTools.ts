@@ -28,7 +28,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { CommandOutcome } from '../agent/commandRunner';
 import type { AgentCodebaseSearch, Approval, ToolSettings } from '../agent/toolRunner';
-import { MOST_RESULT_CHARS, ToolExecutor, ToolOutcome, trimResult } from '../pure/agentLoop';
+import { failureFirst, MOST_RESULT_CHARS, plainText, ToolExecutor, ToolOutcome, trimResult } from '../pure/agentLoop';
 import { judgeCommand } from '../pure/commandSafety';
 import { placeEdit, PROBLEMS, sizeOf } from '../pure/edits';
 import { globMatcher } from '../pure/index/ignore';
@@ -42,7 +42,8 @@ import { BuiltInToolName, ToolCall } from '../pure/tools';
  * which is the one thing in it that needs the editor.
  */
 export interface WorktreeCommandRunner {
-	run(command: string, signal: AbortSignal, timeoutMs: number, mostChars: number): Promise<CommandOutcome>;
+	/** `inside` is a folder of the worktree, which only the loop's own test run ever asks for. */
+	run(command: string, signal: AbortSignal, timeoutMs: number, mostChars: number, inside?: string): Promise<CommandOutcome>;
 }
 
 /** The names this executor answers to, in the order the switch below reads them. */
@@ -512,11 +513,14 @@ export class WorktreeTools implements ToolExecutor {
 			}
 		}
 
-		const outcome = await this.commands.run(command, signal, settings.commandTimeoutMs, MOST_RESULT_CHARS);
+		const outcome = await this.commands.run(command, signal, settings.commandTimeoutMs, MOST_RESULT_CHARS, folderIn(call.args['cwd']));
 		if (outcome.failed) {
 			return { ok: false, body: `\`${command}\` could not be started: ${outcome.failed}`, label: `Could not run \`${command}\``, detail: outcome.failed };
 		}
-		const printed = outcome.output.trim().length > 0 ? trimResult(outcome.output.trim()) : '(it printed nothing)';
+		// The same two changes as the foreground's: the escape codes out, and a failing command cut
+		// from its first failure rather than from its middle.
+		const said = plainText(outcome.output).trim();
+		const printed = said.length > 0 ? (outcome.code === 0 ? trimResult(said) : failureFirst(said)) : '(it printed nothing)';
 		const ended = outcome.timedOut
 			? `timed out after ${settings.commandTimeoutMs}ms and was killed`
 			: outcome.cancelled ? 'was stopped' : `exited ${outcome.code}`;
@@ -526,6 +530,7 @@ export class WorktreeTools implements ToolExecutor {
 			label: `Ran \`${command}\` — ${ended}`,
 			detail: printed,
 			ms: outcome.ms,
+			ran: { code: outcome.code, timedOut: outcome.timedOut, cancelled: outcome.cancelled },
 		};
 	}
 
@@ -623,6 +628,7 @@ export class WorktreeTools implements ToolExecutor {
 			body: `${relative} ${creating ? 'created' : 'replaced'} — ${count} line${count === 1 ? '' : 's'}.`,
 			label: `${creating ? 'Created' : 'Rewrote'} ${relative}`,
 			wrote: relative,
+			...(creating ? { created: true } : {}),
 		};
 	}
 }
@@ -653,4 +659,13 @@ function escapeRegex(text: string): string {
 
 function messageOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A folder inside the worktree to run something in, or nothing. The same guard as the foreground's,
+ * for the same reason: the value came out of a file in the repository.
+ */
+function folderIn(value: string | undefined): string | undefined {
+	const path = tidyPath(value).replace(/\/+$/, '');
+	return path && insideWorkspace(path) ? path : undefined;
 }

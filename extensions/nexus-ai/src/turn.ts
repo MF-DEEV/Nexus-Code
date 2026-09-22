@@ -20,6 +20,7 @@ import { AttachedImage } from './pure/images';
 import { ModeId } from './pure/modes';
 import { Pinned } from './pure/picked';
 import { Step } from './pure/reasoning';
+import { TestsVerdict } from './pure/testLoop';
 import { ToolTurn } from './pure/toolTurns';
 import { CompletionStats } from './providers/modelProvider';
 
@@ -125,6 +126,14 @@ export interface Turn {
 	reverted?: boolean;
 	/** What this answer did to the workspace, in the words the row draws. */
 	changes?: TurnChanges;
+	/**
+	 * For an answer that changed something the project's tests could be about: what became of them.
+	 *
+	 * On the turn rather than only on the wire, for the reason every field here is: the view is
+	 * destroyed the moment the sidebar hides it, and an answer rebuilt without this would go from
+	 * saying the tests are still failing to saying nothing at all - which reads as passing.
+	 */
+	tests?: TestsVerdict;
 	/** For a question: whether there is a way back to before it was asked. */
 	checkpoint?: { restorable: boolean; because?: string };
 	/**
