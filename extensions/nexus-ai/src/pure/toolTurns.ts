@@ -17,6 +17,7 @@
 // answer is gone, which is the truth, rather than being handed an incomplete exchange.
 
 import { AttachedImage, ChatImage } from './images';
+import { describeTests, TestsVerdict } from './testLoop';
 import { ToolCall } from './toolWire';
 
 /** What became of one call, as the panel drew it. */
@@ -68,6 +69,15 @@ export interface Turnish {
 	readonly images?: readonly AttachedImage[];
 	/** On a question that ran a command: what the model was actually sent, in place of what was typed. */
 	readonly said?: string;
+	/**
+	 * On an answer that changed something: what became of the project's tests.
+	 *
+	 * Carried into the rebuilt history for the reason a background task carries it: a conversation
+	 * reopened after the sidebar was hidden, or replayed from a checkpoint, would otherwise hand the
+	 * model an answer that said "fixed it" with nothing about the suite still being red - and the
+	 * next question is then answered by a model that believes the last change worked.
+	 */
+	readonly tests?: TestsVerdict;
 }
 
 export interface HistoryMessage {
@@ -136,18 +146,20 @@ export function historyFrom(turns: readonly Turnish[], pictures?: ReadonlyMap<st
 			history.push(found.length > 0 ? { role: 'user', content, images: found } : { role: 'user', content });
 			continue;
 		}
+		// The one line the loop knows and the answer does not say: whether the change was ever checked.
+		const proved = turn.tests ? `\n\n(${describeTests(turn.tests).text}.)` : '';
 		const calls = turn.calls ?? [];
 		if (calls.length === 0) {
-			history.push({ role: 'assistant', content: turn.text });
+			history.push({ role: 'assistant', content: `${turn.text}${proved}` });
 			continue;
 		}
 		if (orphanedCalls(turn).length > 0) {
-			history.push({ role: 'assistant', content: inProse(turn) });
+			history.push({ role: 'assistant', content: `${inProse(turn)}${proved}` });
 			continue;
 		}
 		history.push({
 			role: 'assistant',
-			content: turn.text,
+			content: `${turn.text}${proved}`,
 			toolCalls: calls.map(call => ({ id: call.id, name: call.name, input: call.input, rawInput: call.inputText })),
 			// Only where there is any. A key present and undefined is not the same as no key, and
 			// every test here compares these messages whole.

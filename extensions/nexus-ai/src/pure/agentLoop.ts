@@ -48,6 +48,17 @@ export interface ToolOutcome {
 	readonly ms?: number;
 	/** The file this changed, where it changed one. */
 	readonly wrote?: string;
+	/** True where the file it wrote did not exist before. A new test is nobody's weakened test. */
+	readonly created?: boolean;
+	/**
+	 * What the process did, and **only** where one actually ran.
+	 *
+	 * Its absence is the answer to a question `ok` cannot answer: a command that was refused, was
+	 * declined, or could not start is not a command that failed. The loop runs the project's tests
+	 * itself, and "the tests are red" and "there is no runner installed here" are two different
+	 * things to tell somebody - one of them is three rounds of a model trying to fix a machine.
+	 */
+	readonly ran?: { readonly code: number | null; readonly timedOut: boolean; readonly cancelled: boolean };
 	/**
 	 * How many new errors the change left behind, where this was a change and the editor was asked.
 	 *
@@ -106,6 +117,105 @@ export function trimResult(text: string, limit = MOST_RESULT_CHARS): string {
 	const tail = limit - head;
 	const cut = text.length - head - tail;
 	return `${text.slice(0, head)}\n\n… ${cut} characters cut from the middle …\n\n${text.slice(text.length - tail)}`;
+}
+
+/**
+ * What a command printed, with the terminal's own escape codes taken out.
+ *
+ * Two things, both of which have reached a model as nonsense. Colour: `FORCE_COLOR=0` and
+ * `NO_COLOR=1` go into the environment of everything spawned here and are still ignored by enough
+ * runners to matter. And a **carriage return**: a progress bar rewrites one line a thousand times,
+ * and what a terminal shows is the last of those - so each line is cut to whatever follows its last
+ * `\r`, which is the line a person actually saw.
+ */
+export function plainText(output: string): string {
+	return output
+		// CSI (colour, cursor moves), OSC (window titles), and the two-character escapes.
+		.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+		.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+		.replace(/\u001b[@-Z\\-_]/g, '')
+		// CRLF is a line ending, not a rewrite, and it goes first. Taken the other way round - split
+		// on `\n`, then cut each line at its last `\r` - **every** line of Windows output ends up
+		// empty, because every one of them ends in `\r`. Measured on the real chain: a two-line
+		// failure came out as "\n\n", and this is the primary platform.
+		.replace(/\r\n/g, '\n')
+		.split('\n')
+		.map(line => (line.includes('\r') ? line.slice(line.lastIndexOf('\r') + 1) : line))
+		.join('\n');
+}
+
+/**
+ * Both ends of something being printed while it is still being printed.
+ *
+ * A single cap that keeps the beginning is the bug this replaces, and it was a quiet one: the
+ * buffer handed to the model stopped growing after the first 24 000 characters, and **every test
+ * runner there is prints its failures and its summary last**. So a suite of any size reported
+ * "exited 1" followed by a screenful of passing tests, and the model was asked to fix a failure it
+ * had never been shown. `StartedProcess` already keeps two ends for a server for the same reason;
+ * this is that, for something that finishes.
+ */
+export class OutputEnds {
+
+	private head = '';
+	private tail = '';
+	private dropped = 0;
+
+	/** Each end may grow to `limit`, so what is held is at most twice it. */
+	constructor(private readonly limit: number) { }
+
+	add(text: string): void {
+		if (this.head.length < this.limit) {
+			const room = this.limit - this.head.length;
+			this.head += text.slice(0, room);
+			text = text.slice(room);
+			if (!text) {
+				return;
+			}
+		}
+		const kept = (this.tail + text).slice(-this.limit);
+		this.dropped += this.tail.length + text.length - kept.length;
+		this.tail = kept;
+	}
+
+	/** What was printed, or both ends of it with a line saying what is missing between them. */
+	get text(): string {
+		if (!this.tail) {
+			return this.head;
+		}
+		// Only where something really went: between one and two limits' worth of output fits in both
+		// ends with nothing missing, and a "0 characters cut" spliced into the middle of a line is a
+		// lie about the output as well as being unreadable.
+		return this.dropped > 0
+			? `${this.head}\n\n… ${this.dropped} characters cut from the middle …\n\n${this.tail}`
+			: `${this.head}${this.tail}`;
+	}
+}
+
+/** Where a test runner starts saying what went wrong. Each is the line one of them prints. */
+const FAILED_AT = /^(?:\s*\d+\s+failing\b|FAIL\b|not ok \d+|=+ (?:FAILURES|ERRORS|short test summary)|-{3} FAIL|FAILED\b|Failures:|ERROR:|\s*\u2717|\s*\u2716|\s*\u00d7|Error: |AssertionError|panic: |thread '.*' panicked)/m;
+
+/**
+ * One command's output, cut to fit, keeping the part that says what failed.
+ *
+ * `trimResult` keeps the first 60% and the last 40%, which is right for a file and wrong for a test
+ * run: the middle it drops is where the first failure is, and the head it keeps is a list of tests
+ * that passed. So the beginning is kept short - enough to see what was run - and the rest of the
+ * budget starts at the first failure the output names.
+ */
+export function failureFirst(text: string, limit = MOST_RESULT_CHARS): string {
+	if (text.length <= limit) {
+		return text;
+	}
+	const opening = Math.min(1500, Math.floor(limit * 0.25));
+	const failed = FAILED_AT.exec(text);
+	if (!failed || failed.index <= opening) {
+		// Nothing named a failure, so the end is the best guess at where the answer is.
+		const tail = Math.floor(limit * 0.75);
+		const head = limit - tail;
+		return `${text.slice(0, head)}\n\n… ${text.length - head - tail} characters cut …\n\n${text.slice(text.length - tail)}`;
+	}
+	const rest = trimResult(text.slice(failed.index), limit - opening);
+	return `${text.slice(0, opening)}\n\n… ${failed.index - opening} characters cut, up to the first failure …\n\n${rest}`;
 }
 
 /**

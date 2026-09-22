@@ -296,6 +296,22 @@ suite('Nexus AI - commands a project keeps', () => {
 		});
 	});
 
+	// `/test` is the one command whose mode is the least it needs rather than what it wants: writing
+	// tests and running them are the same job, so in Auto or Agent it stays there and can run what
+	// it wrote. Anywhere else it is Edit, exactly as before.
+	test('a built-in asking for at least a mode keeps the panel\'s own where that goes further', () => {
+		const ids: ModeId[] = MODES.map(one => one.id);
+		assert.deepStrictEqual(Object.fromEntries(ids.map(panel => [panel, modeFor('edit', panel, true).mode])),
+			{ chat: 'edit', edit: 'edit', auto: 'auto', plan: 'edit', agent: 'agent' });
+		assert.deepStrictEqual(modeFor('edit', 'agent', true), { mode: 'agent' }, 'and nothing to say about it, because nothing was refused');
+		assert.deepStrictEqual(BUILT_IN_COMMANDS.filter(one => one.atLeast).map(one => one.name), ['test']);
+	});
+
+	test('a file in a repository can never ask for at least a mode', () => {
+		const asked = parseCommand(NEXUS, 'test.md', '---\nmode: edit\natLeast: true\nat-least: true\n---\nWrite tests.');
+		assert.strictEqual(asked?.atLeast, undefined);
+	});
+
 	// Handed back so the panel can say "asks for Agent - answered in Chat" instead of quietly
 	// answering in a mode the file did not ask for.
 	test('what a file asked for and did not get is handed back, so the panel can say so', () => {

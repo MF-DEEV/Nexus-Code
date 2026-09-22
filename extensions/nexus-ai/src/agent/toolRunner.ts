@@ -27,7 +27,7 @@ import { CommandRunner } from './commandRunner';
 import { insideWorkspace, judgeAgentWrite } from '../pure/safety';
 import { sizeOf } from '../pure/edits';
 import { judgeCommand, startsAServer } from '../pure/commandSafety';
-import { MOST_RESULT_CHARS, ToolExecutor, ToolOutcome, trimResult } from '../pure/agentLoop';
+import { failureFirst, MOST_RESULT_CHARS, plainText, ToolExecutor, ToolOutcome, trimResult } from '../pure/agentLoop';
 import { ToolCall } from '../pure/tools';
 import { citationOf, describeSearchResult, Hit, Passage, Rung, withinPath } from '../pure/index/retrieval';
 import { couldNotLook, countOf, describeProblems, nothingFound, onlyErrors, Problem } from '../pure/diagnostics';
@@ -609,6 +609,10 @@ export class ToolRunner implements ToolExecutor {
 		if (command.length === 0) {
 			return { ok: false, body: 'There was no command to run.', label: 'Empty command' };
 		}
+		// A folder to run in, which only the loop's own test run ever sets: `cwd` is not a parameter
+		// any tool declares, and the parser reads declared parameters only, so a model cannot put one
+		// here. Checked all the same, because the value came out of a file in the repository.
+		const inside = folderIn(call.args['cwd']);
 		const settings = this.settings();
 		// A server is not a command that finishes. Handed to `run` it would be waited on for the
 		// whole timeout and then killed as a group - three minutes of a working server followed by
@@ -652,11 +656,14 @@ export class ToolRunner implements ToolExecutor {
 		}
 
 		const saved = await this.saveWhatWasWritten();
-		const outcome = await this.commands.run(command, signal, settings.commandTimeoutMs, MOST_RESULT_CHARS);
+		const outcome = await this.commands.run(command, signal, settings.commandTimeoutMs, MOST_RESULT_CHARS, inside);
 		if (outcome.failed) {
 			return { ok: false, body: `\`${command}\` could not be started: ${outcome.failed}`, label: `Could not run \`${command}\``, detail: outcome.failed };
 		}
-		const printed = outcome.output.trim().length > 0 ? trimResult(outcome.output.trim()) : '(it printed nothing)';
+		// A command that failed is cut from its first failure rather than from its middle: a test
+		// runner prints what went wrong last, and the middle is where the whole of it used to go.
+		const said = plainText(outcome.output).trim();
+		const printed = said.length > 0 ? (outcome.code === 0 ? trimResult(said) : failureFirst(said)) : '(it printed nothing)';
 		const ended = outcome.timedOut
 			? `timed out after ${settings.commandTimeoutMs}ms and was killed`
 			: outcome.cancelled ? 'was stopped' : `exited ${outcome.code}`;
@@ -669,6 +676,7 @@ export class ToolRunner implements ToolExecutor {
 			label: `Ran \`${command}\` — ${ended}`,
 			detail: `${note}${printed}`,
 			ms: outcome.ms,
+			ran: { code: outcome.code, timedOut: outcome.timedOut, cancelled: outcome.cancelled },
 		};
 	}
 
@@ -816,6 +824,7 @@ export class ToolRunner implements ToolExecutor {
 				label: `${before === undefined ? 'Created' : 'Rewrote'} ${path}${caused?.label ?? ''}${page?.label ?? ''}`,
 				...(detail ? { detail } : {}),
 				wrote: path,
+				...(before === undefined ? { created: true } : {}),
 				...(caused || page ? { newProblems: (caused?.count ?? 0) + (page?.fresh ?? 0) } : {}),
 				...(page ? { rows: page.rows, ...(page.figure ? { figure: page.figure, figureAlt: page.figureAlt } : {}) } : {}),
 			};
@@ -847,4 +856,16 @@ function numberOf(value: string | undefined): number | undefined {
 
 function escapeRegex(text: string): string {
 	return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * A folder inside the workspace to run something in, or nothing.
+ *
+ * `insideWorkspace` is the same check every write goes through, and it is the whole of the guard:
+ * this value is read out of a file in the repository, so `../` in it has to mean nothing rather
+ * than mean the folder above the project.
+ */
+function folderIn(value: string | undefined): string | undefined {
+	const path = tidyPath(value).replace(/\/+$/, '');
+	return path && insideWorkspace(path) ? path : undefined;
 }

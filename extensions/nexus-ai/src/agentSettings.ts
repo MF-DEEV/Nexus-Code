@@ -22,6 +22,15 @@ import { DEFAULT_ALLOWED, prefixOf } from './pure/commandSafety';
 export interface AgentSettings extends ToolSettings {
 	/** How many rounds a run may take before it is told to stop and say where it got to. */
 	readonly maxSteps: number;
+	/** Whether the loop runs the project's tests after a series of changes and reads the result. */
+	readonly runTests: boolean;
+	/** Whether it asks once for a test of a change that has none. */
+	readonly writeTests: boolean;
+	/**
+	 * The command somebody typed into settings, which wins over anything a file says. Empty is the
+	 * ordinary case: the command is then the project's own `AGENTS.md`, or what they were asked.
+	 */
+	readonly testCommand: string;
 	/**
 	 * How much the model is asked to hold at once. A ceiling the model's own limit still applies
 	 * to, and a correctness setting rather than a tuning knob: Ollama's default drops everything
@@ -42,6 +51,9 @@ export function readAgentSettings(): AgentSettings {
 		// and no reason has turned up to set them apart.
 		codebaseHits: settings.get<number>('index.hits', 8),
 		problems: settings.get<boolean>('agent.problems', true),
+		runTests: settings.get<boolean>('agent.runTests', true),
+		writeTests: settings.get<boolean>('agent.writeTests', false),
+		testCommand: settings.get<string>('agent.testCommand', ''),
 		problemsWaitMs: settings.get<number>('agent.problemsWaitMs', 1500),
 		maxSteps: settings.get<number>('agent.maxSteps', 25),
 		contextWindow: settings.get<number>('contextWindow', 16384),

@@ -1356,6 +1356,9 @@
 			} else if (!entry.text && entry.done) {
 				body.appendChild(quietLine('The model returned nothing.'));
 			}
+			if (entry.tests) {
+				body.appendChild(testsLine(entry.tests));
+			}
 			if (entry.calls && entry.calls.length) {
 				element.appendChild(toolStrip(entry.calls));
 			}
@@ -1445,6 +1448,33 @@
 			line.appendChild(actions);
 		}
 		return line;
+	}
+
+	/**
+	 * What became of the project's tests, under the answer that changed something.
+	 *
+	 * Under the answer and not only in the trail, because the trail can be switched off and this is
+	 * the one line that says whether "fixed it" was ever checked. The words are the extension's: what
+	 * "not run after the last change" is called is not the panel's decision, like every other
+	 * sentence in here.
+	 */
+	function testsLine(tests) {
+		const box = document.createElement('div');
+		box.className = `tests-note is-${tests.tone || 'unproven'}`;
+		const said = document.createElement('div');
+		said.className = 'tests-said';
+		// What the tone means was decided extension-side; this only draws it.
+		said.append(glyph(tests.tone === 'good' ? 'check' : tests.tone === 'bad' ? 'close' : 'warn'), text('', tests.text));
+		box.appendChild(said);
+		// Its own line, in its own colour: not whether the tests pass, but what was done to them on
+		// the way - which is the one thing nobody should have to go looking for.
+		if (tests.warning) {
+			const warned = document.createElement('div');
+			warned.className = 'tests-warning';
+			warned.append(glyph('warn'), text('', tests.warning));
+			box.appendChild(warned);
+		}
+		return box;
 	}
 
 	function quietLine(text) {
@@ -3545,6 +3575,7 @@
 					// out of this list is one that vanishes every time the sidebar is hidden - with
 					// nothing on screen to say it ever existed.
 					calls: turn.calls,
+					tests: turn.tests,
 					checkpoint: turn.checkpoint,
 					images: turn.images,
 					command: turn.command,
@@ -3693,6 +3724,7 @@
 					entry.usage = message.usage;
 					entry.error = message.error;
 					entry.stopped = message.cancelled;
+					entry.tests = message.tests;
 					entry.done = true;
 					live.body.querySelector('.thinking')?.remove();
 					if (message.error) {
@@ -3700,8 +3732,15 @@
 					} else if (!entry.text) {
 						live.body.appendChild(quietLine(message.cancelled ? 'Stopped before it said anything.' : 'The model returned nothing.'));
 					}
+					if (message.tests) {
+						live.body.appendChild(testsLine(message.tests));
+					}
 					live.element.appendChild(foot(entry, live.index));
-					announce(message.error ? `Failed: ${message.error}` : message.cancelled ? 'Stopped' : 'Answer ready');
+					// Said out loud too: an answer whose tests are red is the case a screen reader
+					// would otherwise be told is simply ready.
+					announce(message.error
+						? `Failed: ${message.error}`
+						: message.cancelled ? 'Stopped' : message.tests ? `Answer ready. ${message.tests.text}` : 'Answer ready');
 				}
 				live = null;
 				setWorking(false);

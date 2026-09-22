@@ -106,7 +106,7 @@ export class ProjectCommands {
 		if (!found) {
 			return undefined;
 		}
-		const chosenMode = modeFor(found.command.mode, mode);
+		const chosenMode = modeFor(found.command.mode, mode, found.command.atLeast);
 		// The models are asked for only where the file names one, and then fetched if the chooser's
 		// list has not arrived yet - checked against an empty list, a model that is right there would
 		// be reported as not installed.

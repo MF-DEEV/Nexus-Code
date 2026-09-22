@@ -679,6 +679,49 @@ because "did not fit" is advice about the budget and this is news about the file
 	transform: translateY(2px);
 }
 
+/* What became of the project's tests, under an answer that changed something. A row of its own
+rather than a sentence in the answer: it is the harness speaking, not the model. */
+.tests-note {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s-1);
+	margin-top: var(--s-2);
+	font-size: 0.9em;
+}
+
+.tests-said,
+.tests-warning {
+	display: flex;
+	align-items: baseline;
+	gap: var(--s-2);
+}
+
+.tests-said .glyph,
+.tests-warning .glyph {
+	transform: translateY(2px);
+}
+
+.tests-note.is-good .tests-said {
+	color: var(--vscode-testing-iconPassed, var(--vscode-charts-green, var(--muted)));
+}
+
+/* Failing, and given up on after three rounds, read the same to somebody scanning: the change is
+not proved. */
+.tests-note.is-bad .tests-said {
+	color: var(--vscode-errorForeground);
+}
+
+/* Not run, not finished, never checked: none of these is a failure and none of them is a pass, and
+drawing either is the lie this line exists to avoid. */
+.tests-note.is-unproven .tests-said {
+	color: var(--vscode-inputValidation-warningForeground, var(--muted));
+}
+
+.tests-warning {
+	padding-left: 20px;
+	color: var(--vscode-inputValidation-warningForeground, var(--muted));
+}
+
 .message-foot {
 	display: flex;
 	align-items: center;

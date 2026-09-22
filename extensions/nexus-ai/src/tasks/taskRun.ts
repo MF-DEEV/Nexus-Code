@@ -33,7 +33,9 @@ import { TaskCounts, TaskRecord } from '../pure/tasks/taskState';
 import { commitFailedLabel, committedLabel, hooksSkippedLabel } from '../pure/tasks/words';
 import { promptFor } from '../pure/modes';
 import { answerStep, splitReasoning, Step, stoppedStep } from '../pure/reasoning';
+import { describeTests, TestsHook, testsPrompt } from '../pure/testLoop';
 import { toolProtocol, ToolSpec } from '../pure/tools';
+import { Read } from '../projectRules';
 import { Turn } from '../turn';
 import { WorktreeGit } from './worktreeGit';
 import { WorktreeTools } from './worktreeTools';
@@ -73,7 +75,16 @@ export interface TaskRunDeps {
 	/** The tools this run may call, built where the prompt is built so the parser reads back the same list. */
 	readonly taught: () => Promise<readonly ToolSpec[]>;
 	/** What the project says about itself, read again for every turn as the panel reads it. */
-	readonly rules: () => Promise<string>;
+	readonly rules: () => Promise<Read>;
+	/**
+	 * How this turn checks itself, or nothing where nothing can.
+	 *
+	 * A task never asks anybody: the reader is not looking at this window, and a question that waits
+	 * on somebody who has gone home is a task that never finishes. So the command is whatever the
+	 * project's own `AGENTS.md`, the setting, or an answer the panel already remembers says - and
+	 * where none of them says anything, the tests are simply not run and the row says so.
+	 */
+	readonly tests?: (rules: Read) => Promise<TestsHook | undefined>;
 	/** The paragraph about the checkout, which setup composes once and every turn repeats. */
 	readonly checkout: () => string;
 	readonly contextLimit?: (model: string) => Promise<number | undefined>;
@@ -119,7 +130,10 @@ export function historyOf(turns: readonly Turn[]): ChatMessage[] {
 		}
 		const answer = splitReasoning(turn.text, true).answer.trim();
 		const wrote = turn.wrote?.length ? `(Files I changed while answering: ${turn.wrote.join(', ')}.)` : '';
-		const said = [answer, wrote].filter(Boolean).join('\n\n');
+		// And what became of the tests, for the same reason: a task picks itself up from these turns,
+		// and one that does not know its last change left the tests red starts by believing it passed.
+		const proved = turn.tests ? `(${describeTests(turn.tests).text}.)` : '';
+		const said = [answer, wrote, proved].filter(Boolean).join('\n\n');
 		if (said.length > 0) {
 			history.push({ role: 'assistant', content: said });
 		}
@@ -184,7 +198,9 @@ export class TaskRun {
 		this.hooks.turns();
 
 		const taught = await this.deps.taught();
-		const rules = await this.deps.rules();
+		const read = await this.deps.rules();
+		const rules = read.prompt;
+		const tests = await this.deps.tests?.(read);
 		const listing = (await this.deps.tools.listing('', 2, 200)).join('\n');
 		const limits = this.deps.limits();
 		const capable = await this.deps.contextLimit?.(this.deps.model);
@@ -197,6 +213,7 @@ export class TaskRun {
 					checkout: this.deps.checkout(),
 					...(listing ? { listing } : {}),
 					...(rules ? { rules } : {}),
+					...(tests?.known ? { tests: testsPrompt(tests.known) } : {}),
 					// `false`: nothing in a worktree is in a tab, so no language server looks at it and
 					// no errors arrive after a change. Promised and then silent, the model reads the
 					// silence as the change having been clean.
@@ -235,7 +252,7 @@ export class TaskRun {
 					}
 				},
 				onUsage: usage => { answer.stats = usage; },
-			}, aborter.signal);
+			}, aborter.signal, tests);
 		} finally {
 			clearInterval(this.timer);
 			this.timer = undefined;
@@ -251,6 +268,7 @@ export class TaskRun {
 		answer.error = outcome.error;
 		answer.stopped = outcome.stopped;
 		answer.wrote = outcome.wrote;
+		answer.tests = outcome.tests;
 		const ending = outcome.stopped ? 'stopped' : undefined;
 		const ended: Step = outcome.error
 			? answerStep('failed', undefined, outcome.error)

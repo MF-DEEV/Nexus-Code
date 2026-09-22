@@ -98,7 +98,9 @@ suite('Nexus AI - the browser is wired where it is said to be', () => {
 
 	test('the loop puts a picture away before it draws the row, and keeps pictures only on the newest result', () => {
 		const session = read('src/agent/agentSession.ts');
-		assert.ok(session.indexOf('await hooks.keep(outcome.figure') < session.indexOf('label: outcome.label,'));
+		// The finished row is the one written over several lines; the single-line `steps[at] = {…}`
+		// above it is the "waiting for you" label, which has nothing to do with a picture.
+		assert.ok(session.indexOf('await hooks.keep(outcome.figure') < session.indexOf('steps[at] = {\n'));
 		assert.ok(session.includes('withNewestPictures(transcript)'));
 	});
 

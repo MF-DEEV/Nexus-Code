@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { adviseCall, budgetFor, callKey, disarm, fitTranscript, framedPage, refusalMessage, resultMessage, trimResult } from '../agentLoop';
+import { adviseCall, budgetFor, callKey, disarm, failureFirst, fitTranscript, framedPage, OutputEnds, plainText, refusalMessage, resultMessage, trimResult } from '../agentLoop';
 import { ChatMessage } from '../../providers/modelProvider';
 import { ToolCall } from '../tools';
 
@@ -132,5 +132,59 @@ suite('Nexus AI - keeping the agent loop sane', () => {
 	test('the budget leaves room for the reply and never goes to nothing', () => {
 		assert.ok(budgetFor(16384, 4096) > budgetFor(8192, 4096));
 		assert.ok(budgetFor(2048, 4096) >= 2000);
+	});
+});
+
+suite('Nexus AI - what a command printed, as the model is handed it', () => {
+
+	test('a Windows line ending is a line ending, not a line rewritten to nothing', () => {
+		// The bug this test exists for: cutting each line at its last `\r` *after* splitting on `\n`
+		// empties every line of CRLF output, which is all output on the primary platform.
+		assert.strictEqual(plainText('1 failing\r\n  AssertionError: nope\r\n'), '1 failing\n  AssertionError: nope\n');
+		assert.strictEqual(plainText('ok\n'), 'ok\n');
+	});
+
+	test('a line rewritten in place is shown as the reader last saw it', () => {
+		assert.strictEqual(plainText('building\rbuilding.\rbuilding..\ndone\n'), 'building..\ndone\n');
+		assert.strictEqual(plainText('a\rb\r\nc\r\n'), 'b\nc\n');
+	});
+
+	test('colour and window titles come out, and the words stay', () => {
+		assert.strictEqual(plainText('\u001b[31m1 failing\u001b[0m\n'), '1 failing\n');
+		assert.strictEqual(plainText('\u001b]0;npm test\u0007passing\n'), 'passing\n');
+	});
+
+	test('both ends of a long run are kept, and nothing says it was cut when it was not', () => {
+		const ends = new OutputEnds(10);
+		ends.add('abcdefghij');
+		ends.add('klmno');
+		assert.strictEqual(ends.text, 'abcdefghijklmno', 'it fits in the two ends, so nothing is missing');
+
+		const long = new OutputEnds(10);
+		long.add('0123456789');
+		long.add('X'.repeat(30));
+		long.add('tail is what failed');
+		assert.ok(long.text.startsWith('0123456789'), 'the beginning says what was run');
+		assert.ok(long.text.endsWith('hat failed'), 'and the end says what it said last, as much of it as the limit allows');
+		assert.ok(/… \d+ characters cut from the middle …/.test(long.text));
+		assert.ok(!long.text.includes('… 0 characters'), 'a cut of nothing is not a cut');
+	});
+
+	test('a failing command is cut from its first failure, not from its middle', () => {
+		const passing = `${'ok, a passing test\n'.repeat(400)}`;
+		const output = `${passing}1 failing\n\n  cart totals:\n  AssertionError: expected 3 to equal 7.5\n`;
+		const kept = failureFirst(output, 600);
+		assert.ok(kept.includes('AssertionError: expected 3 to equal 7.5'), 'the failure survives');
+		assert.ok(kept.startsWith('ok, a passing test'), 'and so does the beginning, so the run is recognisable');
+		assert.ok(kept.length <= 700, `it fits: ${kept.length}`);
+		assert.ok(/characters cut, up to the first failure/.test(kept));
+	});
+
+	test('with nothing naming a failure, the end is what is kept', () => {
+		const output = 'x'.repeat(2000) + 'THE LAST WORD';
+		const kept = failureFirst(output, 400);
+		assert.ok(kept.endsWith('THE LAST WORD'));
+		assert.ok(kept.length <= 500);
+		assert.strictEqual(failureFirst('short and fine', 400), 'short and fine');
 	});
 });

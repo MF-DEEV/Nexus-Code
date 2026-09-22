@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { candidatesIn, fitRules, folderChain, RuleFile, rulesPrompt } from './pure/projectRules';
+import { nearestTestCommands, TestCommandsFound } from './pure/testLoop';
 
 /**
  * `AGENTS.md`, read off the workspace.
@@ -27,6 +28,23 @@ export interface Read {
 	readonly dropped: readonly string[];
 	/** Set where the files exist and were left unread because the workspace is not trusted. */
 	readonly blocked?: boolean;
+	/**
+	 * The workspace folder these were read from, where anything was read.
+	 *
+	 * Worth knowing because it is not always the folder commands run in: in a multi-root workspace
+	 * the rules come from the folder holding the open file and `CommandRunner` runs in the first
+	 * folder, so a test command read from one of them would be run in the other.
+	 */
+	readonly root?: string;
+	/**
+	 * The test commands the nearest of these files names, where any of them does.
+	 *
+	 * Read from the **whole** of each file rather than from `files` above, which have already been
+	 * trimmed to the prompt's budget: a test command written at the end of a long house style is
+	 * exactly the line the budget drops, and losing it would mean asking a person about a project
+	 * that had already answered.
+	 */
+	readonly tests?: TestCommandsFound;
 }
 
 export class ProjectRules {
@@ -100,11 +118,12 @@ export class ProjectRules {
 			return text === undefined ? undefined : { path: one.path, text };
 		}));
 		const found: RuleFile[] = read.filter((one): one is RuleFile => one !== undefined);
+		const tests = nearestTestCommands(found);
 		const files = fitRules(found, budget);
 		// Found, and then not sent because the budget ran out before it. Said out loud rather than
 		// left to be noticed: a rule that was never handed over looks exactly like one being ignored.
 		const dropped = found.filter(one => one.text.trim() && !files.some(kept => kept.path === one.path)).map(one => one.path);
-		return { prompt: rulesPrompt(files), files, dropped };
+		return { prompt: rulesPrompt(files), files, dropped, root: root.uri.toString(), ...(tests ? { tests } : {}) };
 	}
 
 	/** The file, where there is one worth reading there. */

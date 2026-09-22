@@ -61,6 +61,10 @@ import { ToolOutcome } from './pure/agentLoop';
 import { CommandRunner, shellName } from './agent/commandRunner';
 import { DEFAULT_ALLOWED } from './pure/commandSafety';
 import { allowCommandPrefix, readAgentSettings } from './agentSettings';
+import {
+	chooseTestCommand, describeTests, keepTestCommand, KeptTestCommand, NoTests, noTests, rememberedTestCommand, TestCommand,
+	TestCommandsFound, TestsHook, testsPrompt, TestsVerdict, TEST_COMMAND_KEY, TESTS_ASKING,
+} from './pure/testLoop';
 import { whyNoTools } from './pure/toolPolicy';
 import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure/tools';
 import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
@@ -374,6 +378,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private readonly devServers: DevServers;
 	/** The agent's browser tools, where the window has a browser server to drive. */
 	private readonly browserTools: BrowserTools | undefined;
+	/**
+	 * Set once the question about the test command was dismissed, so it is asked once a window and
+	 * not once an answer. Deliberately not remembered any longer than that: Escape means "not now",
+	 * and a "no" that outlives the window is what the palette command is for.
+	 */
+	private testsAsked = false;
+	/** Set by the picker where the reader chose to forget what they had answered. */
+	private forgotTests = false;
 	/** What detection last found, for the chip: redrawn between questions from this, not from a probe. */
 	private lastDetected: Detected = { servers: [] };
 	/** The conversation the reader agreed to send screenshots off this machine for. */
@@ -989,6 +1001,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// and whether an answer is shown a price at all is the single most consequential
 			// decision in this feature - it is made in `pure/usage.ts`, once, and read here.
 			usage: this.usageLine(turn, settings),
+			// What became of the tests, in words, so a panel rebuilt after the sidebar hid it still
+			// says whether the change was ever checked.
+			tests: turn.tests ? describeTests(turn.tests) : undefined,
 			// The bytes travel with the drawing rather than being fetched by the page: a webview
 			// cannot read the extension's storage, and a picture whose copy is gone comes through
 			// with no url at all, which is what the chip draws as "no longer here" rather than as
@@ -1317,7 +1332,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				const catalog = await this.projectCommands.catalog();
 				this.post({
 					type: 'commands',
-					commands: commandRows(catalog.commands).map(row => ({ ...row, held: modeFor(row.mode, this.mode).wanted !== undefined })),
+					// The mode each row would actually run in, worked out by the same rule the message is
+					// sent under - `atLeast` included, or the list would draw `/test` as an Edit command
+					// in the one mode where it runs as an Agent.
+					commands: commandRows(catalog.commands).map(row => {
+						const would = modeFor(row.mode, this.mode, row.atLeast);
+						// Only a row that asked for a mode is drawn with one: `modeFor(undefined, …)` answers
+						// with the panel's own, and writing that back would put a mode glyph and a
+						// "Runs in Agent" tooltip on every command that never asked for either.
+						return { ...row, ...(row.mode && would.mode !== row.mode ? { mode: would.mode } : {}), held: would.wanted !== undefined };
+					}),
 					blocked: catalog.blocked,
 				});
 				return;
@@ -2183,7 +2207,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * It also carries what the project says about itself, which every mode gets - hence the flag:
 	 * this is asked for in Chat as well, where the listing would be a page of paths nobody can act on.
 	 */
-	private async surroundings(listing: boolean, rules: string, app?: string): Promise<Surroundings | undefined> {
+	private async surroundings(listing: boolean, rules: string, app?: string, tests?: string): Promise<Surroundings | undefined> {
 		const root = vscode.workspace.workspaceFolders?.[0];
 		if (!root) {
 			return undefined;
@@ -2198,6 +2222,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			listing: found.length ? found.join('\n') : undefined,
 			rules: rules || undefined,
 			...(app ? { app } : {}),
+			...(tests ? { tests } : {}),
 		};
 	}
 
@@ -2229,6 +2254,188 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			editor?.document.uri,
 			settings.get<number>('projectRules.maxChars', DEFAULT_RULE_CHARS),
 			vscode.workspace.isTrusted);
+	}
+
+	/**
+	 * How this run checks itself, or nothing where it does not.
+	 *
+	 * Nothing has three causes and they are all deliberate: the reader turned it off, this mode has
+	 * no way to run a command, or the model was not taught `run_command` - the loop must not run
+	 * something through a tool the prompt never offered, because the trail would then show a
+	 * command nobody can account for.
+	 */
+	private testsHook(rules: Read, agentTools: readonly ToolSpec[]): TestsHook | undefined {
+		const settings = readAgentSettings();
+		if (!settings.runTests || !agentTools.some(one => one.name === 'run_command')) {
+			return undefined;
+		}
+		const chosen = this.chosenTests(rules, settings.testCommand);
+		return {
+			...(chosen && !noTests(chosen) ? { known: chosen } : {}),
+			writeTests: settings.writeTests,
+			resolve: async (signal, note) => {
+				// Read again rather than closed over: the question is asked minutes after the run
+				// started, and by then the answer may have arrived from somewhere else - the command
+				// in the palette, or a hand-typed setting.
+				const now = this.chosenTests(rules, readAgentSettings().testCommand);
+				if (now) {
+					return now;
+				}
+				if (this.testsAsked) {
+					return { none: vscode.l10n.t('nothing says how this project runs its tests'), unknown: true };
+				}
+				note(TESTS_ASKING);
+				const answer = await this.askTestCommand(rules.tests, false, signal);
+				if (!answer) {
+					// Dismissed: not asked again in this window, because a question that comes back on
+					// every answer is one people learn to press Escape on without reading. Stopping the
+					// answer is **not** dismissing the question, though - the picker is taken away by
+					// the Stop - and holding that against every later question would quietly turn the
+					// feature off for the rest of the window.
+					if (!signal.aborted) {
+						this.testsAsked = true;
+					}
+					return { none: vscode.l10n.t('you have not said how the tests are run'), unknown: true };
+				}
+				if (!signal.aborted) {
+					await this.rememberTests(answer);
+				}
+				return answer;
+			},
+		};
+	}
+
+	/** The command as far as anything but a person knows it. */
+	private chosenTests(rules: Read, typed: string): TestCommand | NoTests | undefined {
+		// A command read out of one folder's AGENTS.md and run in another folder is the wrong
+		// project's tests, reported as this change's verdict. In a multi-root workspace the rules
+		// follow the open file and commands run in the first folder, so where those two differ the
+		// project has not, in the only sense that matters here, said anything - and a person is
+		// asked instead.
+		const runsIn = vscode.workspace.workspaceFolders?.[0]?.uri.toString();
+		const sameFolder = rules.root === undefined || rules.root === runsIn;
+		return chooseTestCommand({
+			setting: vscode.workspace.isTrusted ? typed : '',
+			remembered: this.rememberedTests(),
+			...(rules.tests && sameFolder ? { fromRules: rules.tests } : {}),
+		});
+	}
+
+	/**
+	 * What the reader answered when they were asked, per workspace.
+	 *
+	 * In workspace state and not in settings, which is the difference between remembering an answer
+	 * and writing in somebody's repository: `.vscode/settings.json` is a checked-in file in plenty
+	 * of projects - this one included - and a panel that edits it to remember a question has made a
+	 * commit out of a click. `nexusAi.agent.testCommand` is there for anybody who *wants* it written
+	 * down, and the palette command is the way back out of a wrong answer.
+	 */
+	private rememberedTests(): TestCommand | NoTests | undefined {
+		return rememberedTestCommand(this.context.workspaceState.get<KeptTestCommand>(TEST_COMMAND_KEY));
+	}
+
+	private async rememberTests(answer: TestCommand | NoTests): Promise<void> {
+		await this.context.workspaceState.update(TEST_COMMAND_KEY, keepTestCommand(answer));
+	}
+
+	/**
+	 * How this project runs its tests, asked once.
+	 *
+	 * A quick pick rather than the modal every approval here uses, and the reason is the difference
+	 * between the two questions: an approval is about something that is about to happen and must
+	 * survive the panel being hidden, while this is a fact about the project that the reader may
+	 * want to type. `ignoreFocusOut` is what keeps it standing while they go and look it up.
+	 *
+	 * What the project itself named is offered first, with the line it was read from underneath, so
+	 * the answer to "why is it suggesting that" is on screen. Nothing is preselected: this repository
+	 * names two commands, one for the extensions and one for the core, and either of them chosen for
+	 * somebody would be wrong half the time - which is the whole reason there is a question here.
+	 */
+	private async askTestCommand(found: TestCommandsFound | undefined, forgettable = false, signal?: AbortSignal): Promise<TestCommand | NoTests | undefined> {
+		type Row = vscode.QuickPickItem & { readonly command?: TestCommand; readonly none?: string; readonly forget?: boolean };
+		const named: Row[] = (found?.commands ?? []).map(one => ({
+			label: one.line,
+			description: one.cwd ? vscode.l10n.t('from {0}, run in {1}', one.from, one.cwd) : vscode.l10n.t('from {0}', one.from),
+			...(one.context ? { detail: one.context } : {}),
+			command: one,
+		}));
+		const rest: Row[] = [
+			{ label: vscode.l10n.t('This project has no tests'), description: vscode.l10n.t('nothing will be run'), none: vscode.l10n.t('you said this project has no tests') },
+			...(forgettable ? [{ label: vscode.l10n.t('Forget what I answered'), description: vscode.l10n.t('go back to reading AGENTS.md'), forget: true }] : []),
+		];
+		const picker = vscode.window.createQuickPick<Row>();
+		try {
+			picker.title = vscode.l10n.t('How are this project\'s tests run?');
+			picker.placeholder = named.length
+				? vscode.l10n.t('Pick one, or type the command to run')
+				: vscode.l10n.t('Type the command that runs the tests, for example: npm test');
+			// The question is asked in the middle of an answer, and the window's focus is wherever the
+			// reader put it. Left to close on focus, it would vanish the moment they looked at a file
+			// to work out what to type.
+			picker.ignoreFocusOut = true;
+			picker.matchOnDetail = true;
+			picker.items = [...named, ...rest];
+			picker.onDidChangeValue(value => {
+				const typed = value.trim();
+				// What they are typing is the first row, so Enter runs it. Without this the only way
+				// to give a command the project never names is to know that Enter on a filter that
+				// matches nothing does nothing at all.
+				picker.items = typed
+					? [{ label: typed, description: vscode.l10n.t('run this'), command: { line: typed, from: 'you' } }, ...named, ...rest]
+					: [...named, ...rest];
+			});
+			const chosen = await new Promise<Row | undefined>(resolve => {
+				picker.onDidAccept(() => resolve(picker.selectedItems[0]));
+				picker.onDidHide(() => resolve(undefined));
+				// Stop takes the question with it. Left standing, it would be a picker about a run that
+				// is over, and an answer to it would be remembered as though somebody had meant it now.
+				if (signal) {
+					if (signal.aborted) {
+						resolve(undefined);
+						return;
+					}
+					signal.addEventListener('abort', () => picker.hide(), { once: true });
+				}
+				picker.show();
+			});
+			if (!chosen) {
+				return undefined;
+			}
+			if (chosen.forget) {
+				await this.context.workspaceState.update(TEST_COMMAND_KEY, undefined);
+				this.testsAsked = false;
+				this.forgotTests = true;
+				return undefined;
+			}
+			return chosen.none ? { none: chosen.none } : chosen.command;
+		} finally {
+			picker.dispose();
+		}
+	}
+
+	/**
+	 * `Nexus AI: Set the Command That Runs the Tests…`, which is the way out of a wrong answer.
+	 *
+	 * The same question as the one the loop asks, with what was answered before offered back for
+	 * forgetting - and it says what it settled, because a command that silently does nothing
+	 * visible is one people run twice.
+	 */
+	async setTestCommand(): Promise<void> {
+		const rules = await this.projectRules();
+		this.forgotTests = false;
+		const answer = await this.askTestCommand(rules.tests, this.rememberedTests() !== undefined);
+		if (!answer) {
+			// Forgetting is an answer too, and one that leaves nothing on screen unless it says so.
+			if (this.forgotTests) {
+				void vscode.window.showInformationMessage(vscode.l10n.t('Nexus will read the test command out of this project again.'));
+			}
+			return;
+		}
+		await this.rememberTests(answer);
+		this.testsAsked = false;
+		void vscode.window.showInformationMessage(noTests(answer)
+			? vscode.l10n.t('Nexus will not run tests in this project.')
+			: vscode.l10n.t('Nexus will run the tests with `{0}`.', answer.line));
 	}
 
 	/**
@@ -3070,9 +3277,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				...(browserSpecs.some(one => one.name === 'start_server') ? { start: 'start_server' } : {}),
 			})
 			: undefined;
+		// How this run proves itself, worked out before the prompt is built because the prompt says
+		// what it is: a model told the command runs that one instead of guessing `npm test` at a
+		// project whose `npm test` prints "please run one of the test scripts".
+		const testing = working ? this.testsHook(rules, agentTools) : undefined;
 		// Said only where the page can be opened: a paragraph naming open_page to a model that was
 		// not taught it is an instruction to call a tool that does not exist.
-		const where = await this.surroundings(working, rules.prompt, browserSpecs.some(one => one.name === 'open_page') ? app : undefined);
+		const where = await this.surroundings(
+			working,
+			rules.prompt,
+			browserSpecs.some(one => one.name === 'open_page') ? app : undefined,
+			testing?.known ? testsPrompt(testing.known) : undefined);
 		// The bytes for this turn's pictures, and only the ones actually in hand. A reference whose
 		// blob is gone - swept, or a write that failed - must not be counted anywhere below: named
 		// in the words as attached, refused over, or promised to a model that will not receive it.
@@ -3166,6 +3381,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		let stats: CompletionStats = NO_USAGE;
 		let failure: string | undefined;
 		let cancelled = false;
+		// What became of the project's tests, where anything ran them. Read off the loop's outcome
+		// rather than worked out here: whether a change was proved is the loop's own finding.
+		let verdict: TestsVerdict | undefined;
 		let changed: readonly string[] = [];
 		/** How much of the answer the tool loop has already put in the history. */
 		let committed = 0;
@@ -3231,10 +3449,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 						this.pictures.set(kept.id, image);
 						return { id: kept.id, mediaType: kept.mediaType, alt };
 					},
-				}, this.chatAbort.signal);
+				}, this.chatAbort.signal, testing);
 				if (run !== this.run) {
 					return;
 				}
+				verdict = outcome.tests;
 				stats = outcome.stats;
 				failure = outcome.error;
 				cancelled = outcome.stopped;
@@ -3290,7 +3509,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// model its own first round twice, and left the live conversation disagreeing with the one
 		// the same chat is rebuilt from after a restore or a retry.
 		const untold = committed > 0 ? splitReasoning(rawAtEnd.slice(committed), true).answer.trim() : reply;
-		const noted = changed.length ? `${untold}\n\n(Files I changed while answering: ${changed.join(', ')}.)` : untold;
+		// The same reason the changed files are noted: a follow-up ("why did they fail?", "run them
+		// again") is answered by a model that otherwise knows nothing about a run it did not make.
+		const proved = verdict ? `\n\n(${describeTests(verdict).text}.)` : '';
+		const noted = changed.length ? `${untold}\n\n(Files I changed while answering: ${changed.join(', ')}.)${proved}` : `${untold}${proved}`;
 		if (noted.length > 0) {
 			this.history.push({ role: 'assistant', content: noted });
 		}
@@ -3305,6 +3527,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			answer.stats = stats;
 			answer.error = failure;
 			answer.stopped = cancelled;
+			answer.tests = verdict;
 		}
 		// Only ever alongside the refusal that set it, and cleared with it: a button offering to open
 		// Claude Code under an answer that came back fine is a button about nothing.
@@ -3326,6 +3549,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			type: 'done',
 			text: reply,
 			usage: answer ? this.usageLine(answer) : undefined,
+			// Worded here, as the usage line is: the panel draws what it is given and decides nothing
+			// about what "unverified" is called.
+			tests: verdict ? describeTests(verdict) : undefined,
 			error: failure,
 			cancelled,
 			handoff: failure ? this.handoff?.title : undefined,

@@ -17,12 +17,12 @@ import { WORKTREE_TOOL_NAMES, WorktreeCommandRunner, WorktreeTools } from '../ta
 /** A runner that remembers what it was asked to run and answers from a script. */
 class FakeRunner implements WorktreeCommandRunner {
 
-	readonly ran: { command: string; timeoutMs: number; mostChars: number }[] = [];
+	readonly ran: { command: string; timeoutMs: number; mostChars: number; inside?: string }[] = [];
 
 	constructor(private readonly answer: Partial<CommandOutcome> = {}) { }
 
-	async run(command: string, _signal: AbortSignal, timeoutMs: number, mostChars: number): Promise<CommandOutcome> {
-		this.ran.push({ command, timeoutMs, mostChars });
+	async run(command: string, _signal: AbortSignal, timeoutMs: number, mostChars: number, inside?: string): Promise<CommandOutcome> {
+		this.ran.push({ command, timeoutMs, mostChars, ...(inside ? { inside } : {}) });
 		return { code: 0, output: '', ms: 12, timedOut: false, cancelled: false, ...this.answer };
 	}
 }
@@ -325,7 +325,7 @@ suite('Nexus AI - the agent\'s tools in a worktree', () => {
 			allowed: { ok: true, body: '.env changed: 1 line replaced with 1.', label: 'Changed .env', detail: '-1 +1', wrote: '.env' },
 			changed: 'A=2\n',
 			declinedWrite: { ok: false, declined: true, body: 'The person said no to writing .env.', label: 'Did not write .env', detail: 'this file usually holds secrets' },
-			created: { ok: true, body: 'deploy/.env.local created — 1 line.', label: 'Created deploy/.env.local', wrote: 'deploy/.env.local' },
+			created: { ok: true, body: 'deploy/.env.local created — 1 line.', label: 'Created deploy/.env.local', wrote: 'deploy/.env.local', created: true },
 			// A change to a file is asked without "always" on offer; a command is (below).
 			asked: [
 				{ what: 'change .env', because: 'this file usually holds secrets', offerAlways: false },
@@ -367,11 +367,11 @@ suite('Nexus AI - the agent\'s tools in a worktree', () => {
 		const folder = await tools.run(call('write_file', { path: 'src/new', content: 'x' }), NEVER);
 
 		assert.deepStrictEqual({ created, onDiskAfter, same, replaced, emptied, folder: folder.label, asked: approver.asked, touched: [...tools.touched] }, {
-			created: { ok: true, body: 'src/new/deep/x.ts created — 2 lines.', label: 'Created src/new/deep/x.ts', wrote: 'src/new/deep/x.ts' },
+			created: { ok: true, body: 'src/new/deep/x.ts created — 2 lines.', label: 'Created src/new/deep/x.ts', wrote: 'src/new/deep/x.ts', created: true },
 			onDiskAfter: 'hi\nthere',
 			same: { ok: false, body: 'src/new/deep/x.ts was not written: the file already says exactly that', label: 'Could not write src/new/deep/x.ts', detail: 'the file already says exactly that' },
 			replaced: { ok: true, body: 'src/new/deep/x.ts replaced — 1 line.', label: 'Rewrote src/new/deep/x.ts', wrote: 'src/new/deep/x.ts' },
-			emptied: { ok: true, body: 'src/new/empty.ts created — 0 lines.', label: 'Created src/new/empty.ts', wrote: 'src/new/empty.ts' },
+			emptied: { ok: true, body: 'src/new/empty.ts created — 0 lines.', label: 'Created src/new/empty.ts', wrote: 'src/new/empty.ts', created: true },
 			folder: 'Could not write src/new',
 			// A new file in the workspace is what the task was set to make: no question.
 			asked: [],
@@ -441,8 +441,10 @@ suite('Nexus AI - the agent\'s tools in a worktree', () => {
 			ran: passing.runner.ran,
 			asked: passing.approver.asked,
 		}, {
-			passing: { ok: true, body: '`npm test` exited 0.\n\n4 passing', label: 'Ran `npm test` — exited 0', detail: '4 passing', ms: 12 },
-			failing: { ok: false, body: '`npm test` exited 1.\n\n1 failing', label: 'Ran `npm test` — exited 1', detail: '1 failing', ms: 12 },
+			// `ran` is present only where a process really ran, which is what tells a red test suite
+			// apart from a command that was refused or never started.
+			passing: { ok: true, body: '`npm test` exited 0.\n\n4 passing', label: 'Ran `npm test` — exited 0', detail: '4 passing', ms: 12, ran: { code: 0, timedOut: false, cancelled: false } },
+			failing: { ok: false, body: '`npm test` exited 1.\n\n1 failing', label: 'Ran `npm test` — exited 1', detail: '1 failing', ms: 12, ran: { code: 1, timedOut: false, cancelled: false } },
 			timedOut: 'Ran `npm test` — timed out after 250ms and was killed',
 			stopped: 'Ran `npm test` — was stopped',
 			unstartable: { ok: false, body: '`npm test` could not be started: there is no folder open to run it in', label: 'Could not run `npm test`', detail: 'there is no folder open to run it in' },
@@ -452,10 +454,24 @@ suite('Nexus AI - the agent\'s tools in a worktree', () => {
 		});
 	});
 
+	// `cwd` is not a parameter any tool declares - the parser reads declared parameters only - so it
+	// can only come from the loop's own test run. It is checked anyway, because what it carries came
+	// out of a file in the repository.
+	test('a folder to run in is passed through, and one that climbs out of the worktree is not', async () => {
+		const { tools, runner } = bench({});
+		await tools.run({ ...call('run_command', { command: 'npm test' }), args: { command: 'npm test', cwd: 'packages/api' } }, NEVER);
+		await tools.run({ ...call('run_command', { command: 'npm test' }), args: { command: 'npm test', cwd: '../elsewhere' } }, NEVER);
+		await tools.run({ ...call('run_command', { command: 'npm test' }), args: { command: 'npm test', cwd: '/etc' } }, NEVER);
+		await tools.run({ ...call('run_command', { command: 'npm test' }), args: { command: 'npm test' } }, NEVER);
+
+		assert.deepStrictEqual(runner.ran.map(one => one.inside), ['packages/api', undefined, undefined, undefined]);
+	});
+
 	test('a command that printed nothing is said to have printed nothing', async () => {
 		const { tools } = bench({}, { runner: { output: '   \n' } });
 		assert.deepStrictEqual(await tools.run(call('run_command', { command: 'tsc' }), NEVER), {
 			ok: true, body: '`tsc` exited 0.\n\n(it printed nothing)', label: 'Ran `tsc` — exited 0', detail: '(it printed nothing)', ms: 12,
+			ran: { code: 0, timedOut: false, cancelled: false },
 		});
 	});
 
