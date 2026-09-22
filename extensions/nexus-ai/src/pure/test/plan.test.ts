@@ -90,6 +90,17 @@ suite('Nexus AI - action parsing', () => {
 		);
 	});
 
+	// A list with no end is one a small model can keep writing; this one ends at twice what is kept,
+	// because empty and glob terms are dropped before they are counted.
+	test('the schema ends the list of terms, with room for the ones that are dropped', () => {
+		const include = Array.from({ length: 20 }, (_, index) => `term${index}`);
+		const planned = parseAction(JSON.stringify({ op: 'filterGraph', include, label: 'x' }));
+
+		assert.deepStrictEqual(
+			{ allowed: PLAN_SCHEMA.properties.include.maxItems, kept: planned.ok && planned.action.op === 'filterGraph' ? planned.action.include.length : 0 },
+			{ allowed: 16, kept: 8 });
+	});
+
 	test('the schema stays small enough for a small model to follow', () => {
 		// A schema that grows without anyone noticing is how a 1.5B model starts ignoring it.
 		assert.ok(JSON.stringify(PLAN_SCHEMA).length < 400, `schema is ${JSON.stringify(PLAN_SCHEMA).length} chars`);

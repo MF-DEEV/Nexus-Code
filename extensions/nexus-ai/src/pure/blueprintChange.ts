@@ -27,6 +27,12 @@ export const CHANGE_SCHEMA = {
 	properties: {
 		changes: {
 			type: 'array',
+			// No more than are read. Unbounded, a model asked to comment on each step of a hundred-line
+			// function writes one per line - or the same one again and again - and measured against
+			// `qwen2.5-coder:7b` it was still going after 45 s; bounded, it closes the list itself at
+			// 12, in 15 s. A limit in tokens instead would cut the list mid-entry, and a cut list does
+			// not parse, so the twelve worth having would be lost with the rest.
+			maxItems: MAX_CHANGES,
 			items: {
 				type: 'object',
 				required: ['op', 'line'],

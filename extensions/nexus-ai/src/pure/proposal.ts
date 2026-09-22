@@ -27,6 +27,11 @@ export const PROPOSAL_SCHEMA = {
 	properties: {
 		nodes: {
 			type: 'array',
+			// A list that has to end, so a model that starts repeating itself closes it rather than
+			// running on - see CHANGE_SCHEMA. Twice what is kept rather than exactly that, because
+			// parts outside the file, too short or overlapping are dropped *before* the count. Measured
+			// against `qwen2.5-coder:7b` on three files here: 4 to 11 parts, in 137 to 354 tokens.
+			maxItems: MAX_PROPOSALS * 2,
 			items: {
 				type: 'object',
 				required: ['startLine', 'endLine', 'name'],
