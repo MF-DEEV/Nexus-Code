@@ -92,11 +92,10 @@ suite('Nexus AI - the trail the extension sends is the trail the panel draws', (
 		// pill drawn but never sent searches nothing, and a flag sent but not replayed makes a retry
 		// quietly answer without the one source the reader went out of their way to add.
 		assert.deepStrictEqual({
-			// There are two of these now - the workspace and the terminal - and they are one table
-			// and one code path, so what is pinned is the table and the path rather than a literal
-			// per scope. A third scope added to the table needs no change anywhere else, which is
-			// the point of it.
-			offered: /const SCOPES = \{[\s\S]*?\bcodebase: \{[\s\S]*?\bterminal: \{/.test(panel)
+			// There are several of these now - the workspace, the terminal, the problems - and they
+			// are one table and one code path, so what is pinned is the table and the path rather
+			// than a literal per scope. The table is held against the extension's own list below.
+			offered: /const SCOPES = \{[\s\S]*?\bcodebase: \{[\s\S]*?\bterminal: \{[\s\S]*?\bproblems: \{/.test(panel)
 				&& panel.includes('.map(scope => ({ scope, name: scope, path: SCOPES[scope].detail }))'),
 			drawn: panel.includes('pill.dataset.scope = scope;'),
 			chosen: panel.includes('one.scope ? scopeElement(one.scope) : one.folder ? folderElement(one) : mentionElement(one)'),
@@ -104,11 +103,12 @@ suite('Nexus AI - the trail the extension sends is the trail the panel draws', (
 			survivesTheDraft: panel.includes('prompt.append(scopeElement(one.scope))'),
 			// It carries no path, so nothing on the file-icon path is ever asked about it.
 			noPath: !panel.includes(`scope: 'codebase', path: one`),
-			sent: panel.includes('codebase: searching'),
-			taken: provider.includes('message.codebase ?? false'),
-			replayedOnRetry: provider.includes('question.codebase ?? false'),
-			keptOnTheTurn: provider.includes('codebase?: boolean;'),
-			gathered: provider.includes('codebase ? this.index : undefined'),
+			// One flag per key of the table, spread flat onto the message.
+			sent: panel.includes('for (const scope of Object.keys(SCOPES)) {') && panel.includes('...scopes });'),
+			taken: provider.includes('scopesOf(message)'),
+			replayedOnRetry: provider.includes('scopesOf(question)'),
+			keptOnTheTurn: provider.includes('codebase?: boolean;') && provider.includes('...scopes, id: newId(),'),
+			gathered: provider.includes('scopes.codebase ? this.index : undefined'),
 			// The panel holds the index still while an answer streams, or the embedder evicts the
 			// chat model from memory and every later answer pays a cold load.
 			heldWhileStreaming: provider.includes('const hold = this.index?.hold();') && provider.includes('hold?.dispose();'),
@@ -118,6 +118,24 @@ suite('Nexus AI - the trail the extension sends is the trail the panel draws', (
 			noPath: true, sent: true, taken: true, replayedOnRetry: true, keptOnTheTurn: true,
 			gathered: true, heldWhileStreaming: true, styled: true,
 		});
+	});
+
+	// The composer sends a flag per key of its table and the extension reads the flags it has a name
+	// for. A scope in one list and not the other is a pill that is drawn and never read, or a flag
+	// the extension waits for and never gets.
+	test('the scopes the composer offers are the scopes the extension reads', () => {
+		const panel = read(PANEL);
+		const table = panel.slice(panel.indexOf('const SCOPES = {'), panel.indexOf('\n\t};', panel.indexOf('const SCOPES = {')));
+		const offered = [...table.matchAll(/^\t\t(\w+): \{/gm)].map(one => one[1]);
+		const known = /export const SCOPE_IDS = \[(?<ids>[^\]]*)\]/.exec(read('extensions/nexus-ai/src/pure/scopes.ts'))?.groups?.ids;
+		assert.deepStrictEqual(offered, [...(known ?? '').matchAll(/'(\w+)'/g)].map(one => one[1]));
+	});
+
+	// A draft is saved as parts and outlives the build that wrote it. `scopeElement` draws any id it
+	// does not know as `@codebase`, so a scope from a newer build would come back as a search of the
+	// whole workspace nobody asked for - unless it is stepped over, as every other unknown kind is.
+	test('a scope this build does not know is stepped over on restore, not drawn as another', () => {
+		assert.ok(read(PANEL).includes(`} else if (one.kind === 'scope' && SCOPES[one.scope]) {`));
 	});
 
 	test('a file is drawn with the icon the file tree draws it with, and letters only where it cannot be', () => {

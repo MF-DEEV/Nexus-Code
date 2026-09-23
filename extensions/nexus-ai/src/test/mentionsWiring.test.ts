@@ -38,4 +38,29 @@ suite('Nexus AI - what the @ list offers besides files', () => {
 			chosen: panel.includes('one.folder ? folderElement(one) : mentionElement(one)'),
 		}, { offered: true, carriesItsResource: true, sameExclusions: true, drawn: true, chosen: true });
 	});
+
+	// `@problems` is read when Enter is pressed, fitted to its share, and placed beside the terminal
+	// as the subject of the question. Each of these is one line nothing type-checks.
+	test('the problems are read when the question is asked, fitted, and placed as its subject', () => {
+		const provider = read(PROVIDER);
+		const gatherer = read(GATHERER);
+		const block = provider.slice(provider.indexOf('private async problemsBlock('), provider.indexOf('\n\t}', provider.indexOf('private async problemsBlock(')));
+		const parts = gatherer.slice(gatherer.indexOf('const parts: ContextPart[] = [...named];'));
+		assert.deepStrictEqual({
+			readOnAsk: provider.includes('const fromProblems = scopes.problems ? await this.problemsBlock(budget) : undefined;'),
+			// Quoting the lines around every problem in the workspace would open every file that has
+			// one; only the ones that will be sent are quoted.
+			quotesOnlyWhatIsSent: block.includes('this.problems.withContext(serious.slice(0, MOST_PROBLEMS))'),
+			// Every problem still counted, so the report does not claim twenty were all there were.
+			countsTheRest: block.includes('[...quoted, ...serious.slice(MOST_PROBLEMS)]'),
+			fitted: block.includes('describeProblemsWithin(') && block.includes('PROBLEMS_SHARE'),
+			titled: gatherer.includes(`{ title: 'problems', body: more.problems }`),
+			besideTheTerminal: parts.indexOf('parts.push(terminalPart);') < parts.indexOf('parts.push(problemsPart);')
+				&& parts.indexOf('parts.push(problemsPart);') < parts.indexOf('parts.push(found.part);'),
+			withNothingOpen: gatherer.includes('...(problemsPart ? [problemsPart] : [])'),
+		}, {
+			readOnAsk: true, quotesOnlyWhatIsSent: true, countsTheRest: true, fitted: true, titled: true,
+			besideTheTerminal: true, withNothingOpen: true,
+		});
+	});
 });

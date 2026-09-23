@@ -359,10 +359,10 @@
 	}
 
 	/**
-	 * The two things that stand in a sentence exactly as a file does but are not files.
+	 * The things that stand in a sentence exactly as a file does but are not files.
 	 *
-	 * Neither has a path, so nothing on the file-icon path is asked about them and `promptFiles`
-	 * steps over both; what each carries is a single flag on the message. `reads` is what the model
+	 * None has a path, so nothing on the file-icon path is asked about them and `promptFiles` steps
+	 * over them; what each carries is a single flag on the message, named as its key here. `reads` is what the model
 	 * sees in place of the pill - a phrase and not a name, because "where is X handled in the
 	 * codebase" has to read as a sentence and "codebase" on its own does not.
 	 */
@@ -378,6 +378,12 @@
 			title: 'Read what has run in the terminal, and what it printed',
 			detail: 'read what has run in the terminal',
 			reads: 'the terminal',
+		},
+		problems: {
+			icon: 'warn',
+			title: 'Read the errors and warnings the editor is showing',
+			detail: 'read the errors and warnings the editor is showing',
+			reads: 'the problems',
 		},
 	};
 
@@ -588,6 +594,19 @@
 		return promptParts().some(one => one.kind === 'scope' && one.scope === scope);
 	}
 
+	/**
+	 * One flag per scope, each saying whether the reader put its pill in the message - flat on the
+	 * message, as `codebase` and `terminal` always were, and built from the table so a scope added
+	 * to it is sent without anybody remembering to send it.
+	 */
+	function scopeFlags() {
+		const flags = {};
+		for (const scope of Object.keys(SCOPES)) {
+			flags[scope] = promptHasScope(scope);
+		}
+		return flags;
+	}
+
 	/** Whether they put any of them in, which is all `refreshEmpty` needs to know. */
 	function promptHasAnyScope() {
 		return promptParts().some(one => one.kind === 'scope');
@@ -713,7 +732,9 @@
 				prompt.append(folderElement(one));
 			} else if (one.kind === 'file') {
 				prompt.append(mentionElement(one));
-			} else if (one.kind === 'scope') {
+			} else if (one.kind === 'scope' && SCOPES[one.scope]) {
+				// Only a scope this build knows. `scopeElement` would draw any other as `@codebase`,
+				// and a draft saved by a newer build would then search the whole workspace unasked.
 				prompt.append(scopeElement(one.scope));
 			} else if (one.kind === 'text') {
 				prompt.append(document.createTextNode(one.text));
@@ -1536,7 +1557,7 @@
 	 * Sends the question. The exchange itself is not drawn here: the extension owns the transcript
 	 * and answers with `begin`, so there is only ever one account of what was asked.
 	 */
-	function ask(text, attachedOverride, filesOverride, codebaseOverride, terminalOverride) {
+	function ask(text, attachedOverride, filesOverride) {
 		const trimmed = text.trim();
 		// A screenshot with no words is a real question - "look at this" is the whole of what a
 		// reader means by pasting one - so the pictures count as something to send. The model is
@@ -1553,8 +1574,7 @@
 		// Read before `clearPrompt`, like the files beside them, or the box is empty by the time they
 		// would have been asked for.
 		const pointedAt = promptPinned();
-		const searching = codebaseOverride !== undefined ? codebaseOverride : promptHasScope('codebase');
-		const reading = terminalOverride !== undefined ? terminalOverride : promptHasScope('terminal');
+		const scopes = scopeFlags();
 		clearPrompt();
 		setWorking(true);
 		say('', false);
@@ -1563,7 +1583,7 @@
 		atBottom = true;
 		document.body.classList.remove('is-adrift');
 		save();
-		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files, pinned: pointedAt, codebase: searching, terminal: reading });
+		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files, pinned: pointedAt, ...scopes });
 	}
 
 	/**

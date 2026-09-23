@@ -289,8 +289,11 @@ export class ProblemWatch {
 		});
 	}
 
-	/** The code each problem is about. Only for problems somebody is going to read. */
-	private async withContext(problems: readonly Problem[]): Promise<Problem[]> {
+	/**
+	 * The code each problem is about. Only for problems somebody is going to read - `@problems` in
+	 * the composer calls this on the few it will send, never on everything the workspace is showing.
+	 */
+	async withContext(problems: readonly Problem[]): Promise<Problem[]> {
 		const documents = new Map<string, vscode.TextDocument | undefined>();
 		const out: Problem[] = [];
 		for (const problem of problems) {

@@ -188,6 +188,10 @@ export function gatherStep(gathered: Gathered, ms: number): Step | undefined {
 		// of one terminal, and "2 terminals" would be describing commands, not panes.
 		said.push('the terminal');
 	}
+	if (counted.problems) {
+		// Named for the terminal's reason: what went over is one report, not a number of files.
+		said.push('the problems');
+	}
 	if (gathered.hits?.length) {
 		// Counted apart from the files: eight passages out of two files is a different thing from
 		// eight files, and a row that said "8 files" would be describing something that did not
@@ -204,7 +208,7 @@ export function gatherStep(gathered: Gathered, ms: number): Step | undefined {
 		// The passages first and by name, because `src/x.ts:118-166` is the row somebody clicks
 		// through in their head; the word "codebase" on its own says nothing about what was read.
 		...(gathered.hits ?? []),
-		...gathered.included.filter(one => one !== 'codebase' && one !== 'terminal'),
+		...gathered.included.filter(one => one !== 'codebase' && one !== 'terminal' && one !== 'problems'),
 		...gathered.dropped.map(one => `${one} did not fit`),
 	];
 	// The rung goes in the label rather than in a detail, because a step with a detail shows the
@@ -213,8 +217,8 @@ export function gatherStep(gathered: Gathered, ms: number): Step | undefined {
 	return { kind: 'context', label: `Read ${said.join(', ')}${rung}`, items, ms, state: 'done' };
 }
 
-function countParts(included: readonly string[]): { files: number; outlines: number; selections: number; maps: number; terminals: number } {
-	const counted = { files: 0, outlines: 0, selections: 0, maps: 0, terminals: 0 };
+function countParts(included: readonly string[]): { files: number; outlines: number; selections: number; maps: number; terminals: number; problems: number } {
+	const counted = { files: 0, outlines: 0, selections: 0, maps: 0, terminals: 0, problems: 0 };
 	for (const title of included) {
 		if (title === 'selection') {
 			counted.selections++;
@@ -222,6 +226,8 @@ function countParts(included: readonly string[]): { files: number; outlines: num
 			counted.maps++;
 		} else if (title === 'terminal') {
 			counted.terminals++;
+		} else if (title === 'problems') {
+			counted.problems++;
 		} else if (title === 'codebase') {
 			// Counted as passages instead, from the hits themselves.
 			continue;

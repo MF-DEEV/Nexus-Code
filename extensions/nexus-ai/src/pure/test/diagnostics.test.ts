@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
-import { codeOf, contextRange, couldNotLook, countOf, describeProblems, MOST_LINE_CHARS, MOST_PROBLEM_ROUNDS, MOST_PROBLEMS, newProblems, nothingFound, oneLine, onlyErrors, Problem, problemNote, severityOf, sortProblems, tidyLine } from '../diagnostics';
+import { codeOf, contextRange, couldNotLook, countOf, describeProblems, describeProblemsWithin, MOST_LINE_CHARS, MOST_PROBLEM_ROUNDS, MOST_PROBLEMS, newProblems, NO_PROBLEMS_SHOWN, nothingFound, oneLine, onlyErrors, Problem, problemNote, severityOf, sortProblems, tidyLine, worthRaising } from '../diagnostics';
 
 function problem(over: Partial<Problem> & Pick<Problem, 'path' | 'line' | 'message'>): Problem {
 	return { severity: 'error', ...over };
@@ -292,6 +292,51 @@ suite('Nexus AI - reading what a language server said', () => {
 		assert.ok(named.includes('does not mean the tests pass'), named);
 		assert.ok(whole.includes('only looks at files that have been opened'), whole);
 		assert.ok(!couldNotLook('src/a.ts').includes('no problems'), couldNotLook('src/a.ts'));
+	});
+
+	// `@problems` in the composer. What it sends is one part of the message, and a part that
+	// overruns its share is dropped whole - so the report has to fit, and the count has to survive
+	// the fitting, or the model is told about three problems out of three hundred as if that were all.
+	test('asked for the problems, the errors and warnings are handed over within the room there is', () => {
+		const many = Array.from({ length: 30 }, (_, at) => problem({
+			path: `src/f${String(at).padStart(2, '0')}.ts`, line: 10, message: `Cannot find name 'x${at}'.`,
+			context: { from: 9, lines: ['const a = 1;', `use(x${at});`, 'const b = 2;'] },
+		}));
+		const noise = [problem({ path: 'src/a.ts', line: 1, severity: 'hint', message: 'Unused.' }), problem({ path: 'src/a.ts', line: 2, severity: 'info', message: 'Spelling.' })];
+		const roomy = describeProblemsWithin([...noise, ...many], 100000);
+		const tight = describeProblemsWithin(many, 700);
+		const tiny = describeProblemsWithin(many, 30);
+		assert.deepStrictEqual({
+			serious: worthRaising([...noise, ...many]).length,
+			roomy: roomy === describeProblems(many),
+			roomyIgnoresNoise: !roomy.includes('Spelling'),
+			tightFits: tight.length <= 700,
+			tightKeepsTheCount: tight.startsWith('30 errors:'),
+			tightSaysWhatItLeftOut: /… and \d+ more not listed here\./.test(tight),
+			tinyFits: tiny.length <= 30,
+			nothing: describeProblemsWithin(noise, 1000),
+			nothingCut: describeProblemsWithin([], 20).length,
+		}, {
+			serious: 30,
+			roomy: true,
+			roomyIgnoresNoise: true,
+			tightFits: true,
+			tightKeepsTheCount: true,
+			tightSaysWhatItLeftOut: true,
+			tinyFits: true,
+			nothing: NO_PROBLEMS_SHOWN,
+			nothingCut: 20,
+		});
+	});
+
+	test('the quoted lines go before the problems do', () => {
+		const two = [1, 2].map(at => problem({
+			path: 'src/a.ts', line: at * 10, message: `Problem ${at}.`,
+			context: { from: at * 10, lines: ['x'.repeat(150)] },
+		}));
+		const bare = describeProblems(two.map(({ context: _context, ...rest }) => rest));
+		// Room for both problems without their lines, not for both with them.
+		assert.strictEqual(describeProblemsWithin(two, bare.length), bare);
 	});
 });
 /**

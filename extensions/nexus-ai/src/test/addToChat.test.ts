@@ -208,7 +208,7 @@ suite('Nexus AI - pointing at something and saying this', () => {
 		assert.deepStrictEqual({
 			taken: provider.includes('message.pinned ?? []'),
 			keptOnTheTurn: provider.includes('...(pinned.length ? { pinned } : {}),'),
-			gathered: provider.includes('fromTerminal, invoked?.args, pinned);'),
+			gathered: provider.includes('fromTerminal, invoked?.args, pinned, { problems: fromProblems });'),
 			replayedOnRetry: provider.includes('question.images, question, question.pinned ?? []);'),
 			declaredOnTheTurn: read('extensions/nexus-ai/src/turn.ts').includes('pinned?: readonly Pinned[];'),
 		}, { taken: true, keptOnTheTurn: true, gathered: true, replayedOnRetry: true, declaredOnTheTurn: true });

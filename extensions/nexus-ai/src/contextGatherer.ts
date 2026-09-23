@@ -90,6 +90,15 @@ export interface CodebaseSearch {
 	search(query: string, limit: number): Promise<{ hits: readonly Hit[]; rung: Rung; literal: boolean }>;
 }
 
+/**
+ * What the caller read for the scopes that are not a search and not a file, each already fitted to
+ * its share. A record rather than one more position, because this function has eight of those.
+ */
+export interface MoreContext {
+	/** `@problems`: the report of what the editor is showing as wrong. */
+	readonly problems?: string;
+}
+
 /** One thing the editor is offering to hand over, named before it is handed over. */
 export interface OfferedPart {
 	/** Steady across cursor moves, so a part the reader dropped stays dropped. */
@@ -479,7 +488,7 @@ async function functionName(editor: vscode.TextEditor): Promise<string | undefin
  * `wanted` is the set of parts the reader left attached. A part they dropped is not gathered at
  * all, rather than gathered and discarded, so dropping the file is also what makes the message fast.
  */
-export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[], search?: CodebaseSearch, terminal?: string, searchFor?: string, pinned?: readonly Pinned[]): Promise<GatheredContext | undefined> {
+export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[], search?: CodebaseSearch, terminal?: string, searchFor?: string, pinned?: readonly Pinned[], more?: MoreContext): Promise<GatheredContext | undefined> {
 	const editor = vscode.window.activeTextEditor;
 	const asked = (id: string) => !wanted || wanted.includes(id);
 
@@ -494,6 +503,10 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// or one of the two commands that ask about a command that failed. Built by the caller and
 	// merely placed here, so this module goes on knowing nothing about shell integration.
 	const terminalPart: ContextPart | undefined = terminal ? { title: 'terminal', body: terminal } : undefined;
+	// What the editor is showing as wrong, where the reader put `@problems` in the message. Built by
+	// the caller for the terminal's reason, and placed beside it for the same one: it is what the
+	// question is about.
+	const problemsPart: ContextPart | undefined = more?.problems ? { title: 'problems', body: more.problems } : undefined;
 
 	// Only where the reader put @codebase in the message. Nothing here searches the workspace on its
 	// own: reading the file somebody has open is one thing, and reading every file they have is
@@ -509,7 +522,7 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// Nothing open, nothing named and nothing found: there is no context, which is different from
 	// an empty one.
 	if (!editor) {
-		const alone = [...named, ...(terminalPart ? [terminalPart] : []), ...(found?.part ? [found.part] : [])];
+		const alone = [...named, ...(terminalPart ? [terminalPart] : []), ...(problemsPart ? [problemsPart] : []), ...(found?.part ? [found.part] : [])];
 		if (alone.length === 0) {
 			// Nothing read - but something pointed at that could not be read is still worth saying,
 			// and with no editor open there is nothing else in this message to say it beside.
@@ -553,6 +566,9 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// and a stack trace pushed out by the file that happens to be open answers nothing.
 	if (terminalPart) {
 		parts.push(terminalPart);
+	}
+	if (problemsPart) {
+		parts.push(problemsPart);
 	}
 	// After the files the question named and before everything the editor offered: a passage the
 	// reader went looking for outranks the file that happens to be open behind the panel.
