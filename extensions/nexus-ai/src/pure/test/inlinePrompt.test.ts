@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { Ask, codeFrom, isProse, isUsable, nearest, promptFor, reindent, Region } from '../inlinePrompt';
+import { Ask, codeFrom, cutOff, isProse, isUsable, nearest, promptFor, reindent, Region } from '../inlinePrompt';
 
 const REGION: Region = {
 	path: 'src/checkout.ts',
@@ -229,6 +229,20 @@ suite('inline prompt', () => {
 		// as a string and every comparison against it is false.
 		test('a budget that is not a number leaves the text as it is', () => {
 			assert.strictEqual(nearest('abcdefgh', Number.NaN, 'end'), 'abcdefgh');
+		});
+	});
+
+	// A reply that stopped at its limit stopped wherever it was: a 120-line function with one error
+	// in it came back 2048 tokens long and 26 lines short, looking exactly like a finished change.
+	suite('a reply cut off at its limit', () => {
+		test('is one exactly as long as it was allowed to be, and a backend that does not say is believed', () => {
+			assert.deepStrictEqual({
+				atTheLimit: cutOff({ replyTokens: 2048 }, 2048),
+				under: cutOff({ replyTokens: 2047 }, 2048),
+				unsaid: cutOff({}, 2048),
+				noStats: cutOff(undefined, 2048),
+				noLimit: cutOff({ replyTokens: 2048 }, Number.NaN),
+			}, { atTheLimit: true, under: false, unsaid: false, noStats: false, noLimit: false });
 		});
 	});
 });

@@ -367,6 +367,22 @@ export function spawnable(word: string): boolean {
  * perfectly well; Agent is the one mode it cannot be the model for.
  */
 export function isAgentItself(name: string): boolean {
+	return answeredByCli(name);
+}
+
+/**
+ * Whether a reply from this model stops at the `maxTokens` it was asked for.
+ *
+ * Everything this product talks to over HTTP is sent the limit - Ollama as `num_predict`, the two
+ * APIs as `max_tokens` - and a reply that reaches it stopped there. A command-line subscription is
+ * sent nothing of the kind, because the command takes no such flag, and still reports how many tokens
+ * it wrote: read as the limit, a complete answer that happened to be long is taken for one that was cut.
+ */
+export function stopsAtMaxTokens(name: string): boolean {
+	return !answeredByCli(name);
+}
+
+function answeredByCli(name: string): boolean {
 	const split = splitModel(name);
 	return split ? serviceOf(split.service)?.kind === 'cli' : false;
 }

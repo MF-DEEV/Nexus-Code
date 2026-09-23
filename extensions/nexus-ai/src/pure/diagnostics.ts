@@ -33,6 +33,11 @@ export type Severity = 'error' | 'warning' | 'info' | 'hint';
 
 const RANK: Record<Severity, number> = { error: 0, warning: 1, info: 2, hint: 3 };
 
+/** Where a severity sorts: errors first, hints last. */
+export function severityRank(severity: Severity): number {
+	return RANK[severity];
+}
+
 /** The lines around a problem, so the model reads the code rather than only the complaint. */
 export interface ProblemContext {
 	/** The line the first of `lines` is, counting from 1. */
@@ -244,6 +249,11 @@ const NAMED: Record<Severity, readonly [string, string]> = {
 	info: ['note', 'notes'],
 	hint: ['hint', 'hints'],
 };
+
+/** What one problem of this severity is called: `error`, `warning`, `note`, `hint`. */
+export function severityWord(severity: Severity): string {
+	return NAMED[severity][0];
+}
 
 export function countOf(problems: readonly Problem[]): string {
 	const counts = (['error', 'warning', 'info', 'hint'] as const)

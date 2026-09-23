@@ -7,6 +7,7 @@ import { toAction } from '../../../../base/common/actions.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { IEditorContribution } from '../../../../editor/common/editorCommon.js';
+import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../editor/common/model.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -15,7 +16,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { localize } from '../../../../nls.js';
 import { NexusInlineEditController } from './inlineEditController.js';
 import { NexusInlinePromptWidget } from './inlinePromptWidget.js';
-import { above, below, codeIn, indentAt, MOST_LINES, regionFor, tooMuch } from '../common/promptRegion.js';
+import { above, below, codeIn, indentAt, linesFor, MOST_LINES, regionFor, tooMuch } from '../common/promptRegion.js';
 
 // NEXUS PATCH: the gesture from a selection to a change.
 //
@@ -55,6 +56,18 @@ export interface INexusPromptModel {
 	readonly model: string;
 	readonly ready: boolean;
 	readonly because?: string;
+}
+
+/**
+ * Lines and a sentence handed in rather than selected and typed: a quick fix on a problem the editor
+ * already knows about, asking the bar to fix it. The lines are 1-based and inclusive, and are grown
+ * to whole lines here whatever they say.
+ */
+export interface INexusPromptAsk {
+	readonly resource: string;
+	readonly startLine: number;
+	readonly endLine: number;
+	readonly instruction: string;
 }
 
 const HISTORY_KEY = 'nexus.inlinePrompt.history';
@@ -177,12 +190,81 @@ export class NexusInlinePromptController extends Disposable implements IEditorCo
 			return;
 		}
 
-		const code = codeIn(model, range);
+		const widget = this.open(model, range, '');
+		// A caret in every one of them, and only one region: said rather than left to be discovered
+		// by watching two of the three places you meant go unchanged.
+		if ((this.editor.getSelections()?.length ?? 1) > 1) {
+			widget.setStatus(localize(
+				'nexus.inlinePrompt.oneCursor',
+				"Only the selection the caret is in is changed."));
+		}
+	}
 
+	/**
+	 * Opens the bar over lines somebody else chose, with a sentence somebody else wrote, and sends it.
+	 *
+	 * The way in for a quick fix on a problem: the lines are the function the problem sits in and the
+	 * sentence is the problem itself, so there is nothing left for the reader to type and pressing
+	 * Enter on a box that already says what they want would be a step for its own sake. Everything
+	 * after the sentence is the same road Ctrl+K takes - the answer written into the file, Accept and
+	 * Reject on the bar, a follow-up in the same box - because it is the same bar.
+	 *
+	 * Refused, and said, where it cannot happen: a file nobody may write to, and a file that is
+	 * already carrying a change - this bar's, or one from the panel waiting on its floating pair.
+	 * Asking over that change would throw it away without anybody having answered it, which is the
+	 * one thing nothing here does on its own; and the lines chosen for this one were counted with it
+	 * in the file, so once it was put back they would be the wrong lines.
+	 */
+	ask(startLine: number, endLine: number, instruction: string): boolean {
+		const model = this.editor.getModel();
+		const sentence = instruction.trim();
+		if (!model || sentence.length === 0) {
+			return false;
+		}
+		if (this.editor.getOption(EditorOption.readOnly)) {
+			this.notificationService.notify({
+				severity: Severity.Info,
+				message: localize('nexus.inlinePrompt.readOnly', "This file is read-only here, so Nexus AI cannot fix it in place."),
+			});
+			return false;
+		}
+		const range = linesFor(model, startLine, endLine);
+		if (this.session) {
+			if (this.session.run || this.session.opened) {
+				this.widget?.focus();
+				this.widget?.setStatus(localize(
+					'nexus.inlinePrompt.answerThisFirst',
+					"Answer this change first."));
+				return false;
+			}
+			// Open and idle, with at most a half-typed sentence in it - which `close` keeps for the
+			// up arrow. The reader has just asked for something else.
+			this.close();
+		}
+		// Somebody else's proposal - the panel's, or one of this bar's that was left to the floating
+		// pair. The bar's own is the session's, answered on the bar above.
+		if (NexusInlineEditController.get(this.editor)?.hasPending) {
+			this.notificationService.notify({
+				severity: Severity.Info,
+				message: localize('nexus.inlinePrompt.pendingFirst', "Accept or reject the change already proposed in this file first."),
+			});
+			return false;
+		}
+		if (tooMuch(model, range)) {
+			this.tooBig();
+			return false;
+		}
+		this.open(model, range, sentence);
+		void this.submit(sentence);
+		return true;
+	}
+
+	/** The bar over `range`, with `instruction` in its box and nothing sent yet. */
+	private open(model: ITextModel, range: Range, instruction: string): NexusInlinePromptWidget {
 		this.session = {
 			model,
 			range,
-			code,
+			code: codeIn(model, range),
 			indent: indentAt(model, range.startLineNumber),
 			before: above(model, range.startLineNumber),
 			after: below(model, range.endLineNumber),
@@ -190,7 +272,7 @@ export class NexusInlinePromptController extends Disposable implements IEditorCo
 			opened: false,
 		};
 
-		this.widget = new NexusInlinePromptWidget(this.editor, {
+		const widget = this.widget = new NexusInlinePromptWidget(this.editor, {
 			onSubmit: instruction => this.submit(instruction),
 			onCancel: () => this.cancel(),
 			onAccept: () => this.accept(),
@@ -198,16 +280,10 @@ export class NexusInlinePromptController extends Disposable implements IEditorCo
 			onClose: () => this.close(),
 			onGetModel: () => this.getModel(),
 		}, this.history);
-		this.widget.open(range.startLineNumber, '');
+		widget.open(range.startLineNumber, instruction);
 		this.watch();
 		this.describe();
-		// A caret in every one of them, and only one region: said rather than left to be discovered
-		// by watching two of the three places you meant go unchanged.
-		if ((this.editor.getSelections()?.length ?? 1) > 1) {
-			this.widget.setStatus(localize(
-				'nexus.inlinePrompt.oneCursor',
-				"Only the selection the caret is in is changed."));
-		}
+		return widget;
 	}
 
 	/**

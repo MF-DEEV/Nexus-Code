@@ -321,7 +321,7 @@ suite('Nexus AI - pointing at something and saying this', () => {
 	test('only what can be read back later is staged, and the rest says why', () => {
 		const source = read('extensions/nexus-ai/src/addToChat.ts');
 		assert.deepStrictEqual({
-			guarded: source.includes(`const READABLE = new Set(['file', 'vscode-remote', 'untitled', 'vscode-userdata', 'vscode-notebook-cell']);`),
+			guarded: source.includes(`export const READABLE: ReadonlySet<string> = new Set(['file', 'vscode-remote', 'untitled', 'vscode-userdata', 'vscode-notebook-cell']);`),
 			saidOutLoud: source.includes('Nexus AI cannot read this editor back later'),
 			// Fifty pills is not a message, and fifty files is several times the budget.
 			capped: source.includes('const MOST_AT_ONCE = 10;') && source.includes('wanted.length > taking.length'),

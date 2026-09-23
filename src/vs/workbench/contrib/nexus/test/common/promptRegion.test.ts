@@ -9,7 +9,7 @@ import { Range } from '../../../../../editor/common/core/range.js';
 import { Selection } from '../../../../../editor/common/core/selection.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
-import { above, below, codeIn, CONTEXT_CHARS, indentAt, MOST_CHARS, MOST_LINES, regionFor, tooMuch } from '../../common/promptRegion.js';
+import { above, below, codeIn, CONTEXT_CHARS, indentAt, linesFor, MOST_CHARS, MOST_LINES, regionFor, tooMuch } from '../../common/promptRegion.js';
 
 const SOURCE = [
 	'export function checkout(items) {',
@@ -60,6 +60,37 @@ suite('Nexus - which lines the prompt bar is about', () => {
 	test('an empty line is a region with nothing in it, which is what asks for new code', () => {
 		const text = model();
 		assert.strictEqual(text.getValueInRange(regionFor(text, new Selection(5, 1, 5, 1))), '');
+	});
+});
+
+suite('Nexus - lines handed to the prompt bar by number', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function model(): ITextModel {
+		return store.add(createTextModel(SOURCE));
+	}
+
+	// The numbers were worked out on the far side of a command, against a document that may have
+	// changed since - so whatever arrives has to land on lines that exist rather than throw.
+	test('lines named by number are taken whole, and kept inside the file whatever arrives', () => {
+		const text = model();
+		const region = (start: number, end: number) => linesFor(text, start, end);
+		assert.deepStrictEqual({
+			function: text.getValueInRange(region(1, 4)),
+			one: text.getValueInRange(region(3, 3)),
+			backwards: region(3, 2).toString(),
+			pastTheEnd: region(5, 400).toString(),
+			beforeTheStart: region(-3, 0).toString(),
+			notNumbers: region(Number.NaN, 2.5).toString(),
+		}, {
+			function: SOURCE.split('\n').slice(0, 4).join('\n'),
+			one: '\treturn total;',
+			backwards: '[2,1 -> 3,15]',
+			pastTheEnd: '[5,1 -> 6,2]',
+			beforeTheStart: '[1,1 -> 1,34]',
+			notNumbers: '[1,1 -> 1,34]',
+		});
 	});
 });
 

@@ -6,8 +6,9 @@
 import * as vscode from 'vscode';
 import { saveIfWanted } from './editService';
 import { ProjectRules } from './projectRules';
-import { ModelProvider } from './providers/modelProvider';
-import { codeFrom, isProse, isUsable, nearest, promptFor, reindent } from './pure/inlinePrompt';
+import { CompletionStats, ModelProvider } from './providers/modelProvider';
+import { codeFrom, cutOff, isProse, isUsable, nearest, promptFor, reindent } from './pure/inlinePrompt';
+import { stopsAtMaxTokens } from './pure/cloud';
 import { defaultModel, facesOf } from './pure/models';
 import { splitReasoning } from './pure/reasoning';
 
@@ -50,6 +51,17 @@ export interface PromptModel {
 }
 
 /**
+ * Lines and a sentence for the bar to open over and send, rather than a selection and a box to type
+ * in. The other side of this is `INexusPromptAsk` in contrib/nexus.
+ */
+export interface PromptAsk {
+	readonly resource: string;
+	readonly startLine: number;
+	readonly endLine: number;
+	readonly instruction: string;
+}
+
+/**
  * How often what has arrived so far is put in the file.
  *
  * Every one of these is an edit on the document and a render of the editor, and a local model
@@ -61,11 +73,33 @@ const DRAW_EVERY_MS = 60;
 /** How many finished runs are remembered, so accepting one can still save the file it was in. */
 const REMEMBERED = 20;
 
+/**
+ * How long "what is installed" is taken as still true when the lightbulb asks.
+ *
+ * The lightbulb asks whether anything can answer every time the caret lands on a problem, and where
+ * no model has been chosen the answer is a round trip to the backend. Ten seconds is long enough that
+ * moving through a file full of squiggles asks once, and short enough that a model installed or a
+ * backend started is offered by the time anybody goes looking for it.
+ */
+const INSTALLED_FOR_MS = 10_000;
+
+/**
+ * How long the lightbulb waits to hear what is installed before leaving these rows out this time.
+ *
+ * The editor shows no rows at all until every provider has answered, the language server's own
+ * fixes included, and a backend host that does not answer holds a list request for five seconds. So
+ * the question is still asked and its answer kept for the next caret move; this one just does not
+ * wait for it.
+ */
+const READY_PATIENCE_MS = 300;
+
 export class InlinePromptService {
 
 	private readonly running = new Map<string, AbortController>();
 	/** Which file each run wrote in, kept until somebody accepts or rejects it. */
 	private readonly wrote = new Map<string, vscode.Uri>();
+	/** The last answer to what is installed, shared by every lightbulb that asks while it is fresh. */
+	private installed: { readonly model: Promise<string>; readonly at: number } | undefined;
 
 	constructor(
 		private readonly provider: ModelProvider,
@@ -100,6 +134,34 @@ export class InlinePromptService {
 			// Whatever went wrong asking, the sentence above is still true and is the useful one.
 		}
 		return { model: '', ready: false, because };
+	}
+
+	/**
+	 * Whether anything would answer, for somewhere that asks far more often than the bar opens: the
+	 * same test `describe` makes, with what is installed remembered for a few seconds.
+	 */
+	async ready(): Promise<boolean> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<string>(resolve => { timer = setTimeout(() => resolve(''), READY_PATIENCE_MS); });
+		try {
+			return (await Promise.race([this.model(true), late])).length > 0;
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	/**
+	 * Opens the bar over lines chosen here, with a sentence written here, and sends it - a quick fix
+	 * on a problem. Whether it opened; where it did not, the editor has already said why.
+	 */
+	async ask(ask: PromptAsk): Promise<boolean> {
+		try {
+			return await vscode.commands.executeCommand<boolean>('nexus.inlinePrompt.ask', ask) === true;
+		} catch {
+			// A window whose workbench predates the command: said, rather than a click that does nothing.
+			void vscode.window.showInformationMessage(vscode.l10n.t('Nexus AI cannot open the prompt bar in this window.'));
+			return false;
+		}
 	}
 
 	/**
@@ -140,6 +202,8 @@ export class InlinePromptService {
 		let raw = '';
 		let drawn = '';
 		let last = 0;
+		const maxTokens = settings.get<number>('inlinePrompt.maxTokens', 2048);
+		let stats: CompletionStats | undefined;
 		const draw = (final: boolean) => {
 			const code = reindent(codeFrom(splitReasoning(raw, final).answer, final), request.indent);
 			if (code === drawn) {
@@ -150,7 +214,7 @@ export class InlinePromptService {
 		};
 
 		try {
-			await this.provider.chat(
+			stats = await this.provider.chat(
 				model,
 				[{ role: 'system', content: prompt.system }, { role: 'user', content: prompt.user }],
 				token => {
@@ -167,7 +231,7 @@ export class InlinePromptService {
 					// panel: the region, the code around it and the project's own file are easily
 					// more than a default window, and what is dropped is dropped without a word.
 					contextWindow: await this.windowFor(model, settings),
-					maxTokens: settings.get<number>('inlinePrompt.maxTokens', 2048),
+					maxTokens,
 					timeoutMs: settings.get<number>('inlinePrompt.timeoutMs', 90000),
 					temperature: settings.get<number>('inlinePrompt.temperature', 0.1),
 				});
@@ -180,6 +244,15 @@ export class InlinePromptService {
 			this.running.delete(request.id);
 		}
 
+		// Refused rather than proposed, for the same reason as prose: a reply that stopped at its limit
+		// stopped wherever it was, and the region it replaces is offered back without its end - the
+		// last lines of a function gone, a bracket never closed - looking exactly like a finished
+		// change. Measured: a 120-line function with one error in it came back 2048 tokens long and 26
+		// lines short. Only where the backend was sent the limit at all: a command-line subscription is
+		// not, and reports its reply's length all the same.
+		if (stopsAtMaxTokens(model) && cutOff(stats, maxTokens)) {
+			return { ok: false, error: vscode.l10n.t('The answer reached its limit of {0} tokens before it was finished, so it was not put in the file. Ask about fewer lines, or raise nexusAi.inlinePrompt.maxTokens.', maxTokens) };
+		}
 		const answer = reindent(codeFrom(splitReasoning(raw, true).answer, true), request.indent);
 		if (!isUsable(answer)) {
 			return { ok: false, error: vscode.l10n.t('The model replied with nothing to put in the file.') };
@@ -227,8 +300,11 @@ export class InlinePromptService {
 		this.running.clear();
 	}
 
-	/** The model that answers: the one set for the bar, else the panel's, else whatever is installed. */
-	private async model(): Promise<string> {
+	/**
+	 * The model that answers: the one set for the bar, else the panel's, else whatever is installed.
+	 * `recent` takes what was installed a few seconds ago as still installed.
+	 */
+	private async model(recent = false): Promise<string> {
 		const configured = vscode.workspace.getConfiguration('nexusAi').get<string>('inlinePrompt.model', '').trim();
 		if (configured) {
 			return configured;
@@ -242,6 +318,13 @@ export class InlinePromptService {
 		// `embeddinggemma:latest`, which cannot answer a question at all. `defaultModel` is the same
 		// answer the panel's own chooser gives, so a reader who has never picked one gets the same
 		// model in both places rather than two different ones.
+		if (!recent || !this.installed || Date.now() - this.installed.at >= INSTALLED_FOR_MS) {
+			this.installed = { model: this.installedModel(), at: Date.now() };
+		}
+		return this.installed.model;
+	}
+
+	private async installedModel(): Promise<string> {
 		try {
 			return defaultModel(facesOf(await this.provider.listModels()), undefined) ?? '';
 		} catch {
