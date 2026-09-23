@@ -14,6 +14,8 @@
 	"include": [
 		"src/**/*",
 		"../../src/vscode-dts/vscode.d.ts",
+		"../../src/vscode-dts/vscode.proposed.contribSourceControlHistoryItemMenu.d.ts",
+		"../../src/vscode-dts/vscode.proposed.contribSourceControlInputBoxMenu.d.ts",
 		"../../src/vscode-dts/vscode.proposed.inlineCompletionsAdditions.d.ts",
 		"../../src/vscode-dts/vscode.proposed.tabInputMultiDiff.d.ts",
 		"../../src/vscode-dts/vscode.proposed.terminalSelection.d.ts"

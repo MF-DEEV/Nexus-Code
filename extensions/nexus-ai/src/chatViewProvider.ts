@@ -74,6 +74,7 @@ import { explainQuestion, Pinned, pinnedLabel, samePinned } from './pure/picked'
 import { Scopes, scopesOf } from './pure/scopes';
 import { describeProblemsWithin, MOST_PROBLEMS, worthRaising } from './pure/diagnostics';
 import { ProblemWatch } from './agent/problemWatch';
+import type { GitContext } from './gitContext';
 import { BrowserServer, browserSettingsOf } from './browserServer';
 import { BrowserTools } from './agent/browserTools';
 import { Detected, DevServers } from './devServers';
@@ -122,6 +123,16 @@ const TERMINAL_SHARE = 0.35;
  * with the lines it is about, and the file those lines are in is usually named in the question too.
  */
 const PROBLEMS_SHARE = 0.3;
+
+/**
+ * The share of a message the reader's changes may take - `@git`, and a review.
+ *
+ * The largest of the scopes, because a diff is the subject of the question whenever it is asked for
+ * at all: a review of half a change reviews half a change. Not half, because the files a question
+ * names take up to half (`MENTION_SHARE`) and are placed ahead of it, and the assembler drops a part
+ * whole - at an even split the diff was the part that did not fit, by a few separators.
+ */
+const GIT_SHARE = 0.45;
 
 /**
  * What a question looks like in the transcript afterwards.
@@ -182,7 +193,7 @@ type FromPanel =
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
 	| { type: 'browse' }
-	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; pinned?: readonly Pinned[]; codebase?: boolean; terminal?: boolean; problems?: boolean; docs?: boolean }
+	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; pinned?: readonly Pinned[]; codebase?: boolean; terminal?: boolean; problems?: boolean; docs?: boolean; git?: boolean }
 	| { type: 'attachImage'; name: string; url: string }
 	| { type: 'dropImage'; id: string }
 	| { type: 'openImage'; id: string }
@@ -467,6 +478,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		 * workspace's while an answer streams, since the two share the embedder.
 		 */
 		private readonly docs?: DocsSearch & { why(): Promise<string | undefined> },
+		/**
+		 * The reader's repositories, for `@git` and for a review of their changes. Optional like the
+		 * rest: with no git, `@git` says why and contributes nothing.
+		 */
+		private readonly git?: GitContext,
 	) {
 		this.conversationStore = new ConversationStore(context.workspaceState);
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
@@ -3026,20 +3042,60 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
+	 * What the reader has changed since the last commit, as the model will read it - `@git` in the
+	 * composer, or a review asked for from Source Control. Read when the question is sent, for the
+	 * terminal's reason, so a retry after committing half of it asks about the half that is left.
+	 * Where there is no repository to read, why - which is the reader's to fix.
+	 */
+	private async gitBlock(budget: number): Promise<{ text?: string; why?: string }> {
+		if (!this.git) {
+			return { why: vscode.l10n.t('No git repository is open in this window.') };
+		}
+		const read = await this.git.describeChanges(Math.floor(budget * GIT_SHARE));
+		return read.ok ? { text: read.found } : { why: read.why };
+	}
+
+	/**
+	 * A review of everything changed since the last commit, asked from Source Control.
+	 *
+	 * Through the project's `/review` - the built-in, or the project's own where it has one - with the
+	 * changes attached as `@git` attaches them, and always in Chat: a review is somebody reading, and a
+	 * model in Agent mode asked to review goes and changes what it was shown. Nothing is asked where
+	 * nothing has changed, since the answer to that is one sentence the reader can have now.
+	 */
+	async reviewChanges(): Promise<void> {
+		const changed = await this.git?.anythingChanged();
+		if (!changed?.ok) {
+			void vscode.window.showInformationMessage(changed?.why ?? vscode.l10n.t('No git repository is open in this window.'));
+			return;
+		}
+		if (!changed.found) {
+			void vscode.window.showInformationMessage(vscode.l10n.t('Nothing has changed since the last commit, so there is nothing to review.'));
+			return;
+		}
+		await this.ask('/review the changes since the last commit', { scopes: { git: true }, mode: 'chat' });
+	}
+
+	/**
 	 * A question put to the panel from somewhere else in the editor.
 	 *
-	 * The terminal commands, Explain This, a task handed to the panel and the lightbulb's Explain with
-	 * Nexus AI all come through here rather than through a second path of their own, so that everything the panel does with a
-	 * question goes on holding: it is drawn in the transcript, it gets a checkpoint, it can be
-	 * retried, and the trail names what was read. `attachments` is left undefined on purpose - there
-	 * is no composer state to carry, so what the editor is offering is what it offers.
+	 * The terminal commands, Explain This, a task handed to the panel, the lightbulb's Explain with
+	 * Nexus AI and Review My Changes all come through here rather than through a second path of their
+	 * own, so that everything the panel does with a question goes on holding: it is drawn in the
+	 * transcript, it gets a checkpoint, it can be retried, and the trail names what was read.
+	 * `attachments` is left undefined on purpose - there is no composer state to carry, so what the
+	 * editor is offering is what it offers.
+	 *
+	 * `scopes` is what a pill would have asked to have read - the terminal for the terminal commands,
+	 * the changes for a review - as the one record `chat()` takes, so a question from here reads them
+	 * through the same path a typed `@terminal` or `@git` does, and a retry reads them again.
 	 *
 	 * `mode` is for a question that has to be answered in one mode whatever the panel is in: an
 	 * explanation asked from the lightbulb is a question about a problem, and in Agent mode a model
 	 * asked about a problem goes and fixes it. It is kept on the question, so asking again asks in it
 	 * again.
 	 */
-	async ask(question: string, options: { terminal?: boolean; pinned?: readonly Pinned[]; mode?: ModeId } = {}): Promise<void> {
+	async ask(question: string, options: { scopes?: Scopes; pinned?: readonly Pinned[]; mode?: ModeId } = {}): Promise<void> {
 		// Revealing the panel is a courtesy and asking the question is the job, so a failure to
 		// reveal must not take the question with it. `<viewId>.focus` is minted by the workbench
 		// rather than registered here, and a question that vanished because a *view* would not come
@@ -3078,7 +3134,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// from the palette: a screenshot staged for the half-written question would be swallowed by
 		// a question about the terminal and cleared out of the composer on the way. Handing in an
 		// empty list takes none and leaves the draft alone.
-		await this.chat(this.model, question, undefined, [], options.terminal === true ? { terminal: true } : {}, [], undefined, options.pinned ?? [], options.mode);
+		await this.chat(this.model, question, undefined, [], scopesOf(options.scopes), [], undefined, options.pinned ?? [], options.mode);
 	}
 
 	/**
@@ -3163,7 +3219,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// Only the sentence is taken from here. The transcript travels the ordinary way, through
 		// the same `terminal` flag `@terminal` sets, so there is one path into the prompt and not
 		// two - and the trail says "the terminal" either way.
-		await this.ask(questionAbout(one, intent), { terminal: true });
+		await this.ask(questionAbout(one, intent), { scopes: { terminal: true } });
 	}
 
 	/**
@@ -3260,10 +3316,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// Read now, not when the pill was typed, for the terminal's reason: the problems somebody means
 		// are the ones on screen when they press Enter, and a retry asks about the ones there then.
 		const fromProblems = scopes.problems ? await this.problemsBlock(budget) : undefined;
+		// Read now for the same reason, and where there is nothing to read from - no repository, git
+		// turned off, a workspace not trusted - said, and named on the message as not read, the rule
+		// every pill follows. "Nothing has changed" is not that: it is sent, since it is an answer.
+		const fromGit = scopes.git ? await this.gitBlock(budget) : undefined;
+		if (fromGit?.why) {
+			void vscode.window.showInformationMessage(fromGit.why);
+		}
 		if (run !== this.run || !this.stream) {
 			return;
 		}
-		const context = await gatherContext(budget, attachments, invoked?.request ?? text, named, scopes.codebase ? this.index : undefined, fromTerminal, invoked?.args, pinned, { problems: fromProblems, docs: scopes.docs ? this.docs : undefined });
+		const context = await gatherContext(budget, attachments, invoked?.request ?? text, named, scopes.codebase ? this.index : undefined, fromTerminal, invoked?.args, pinned, { problems: fromProblems, docs: scopes.docs ? this.docs : undefined, git: fromGit?.text });
 		// In that moment the reader may have asked something else or started a new chat, and this
 		// question is no longer the question.
 		if (run !== this.run || !this.stream) {
@@ -3276,7 +3339,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// A pill the reader placed on purpose that contributed nothing has to say so, and "did not
 		// fit" is the wrong sentence for a file that is not there any more. Same rule the terminal
 		// pill already follows a few lines up; this is the surface that was still missing it.
-		question.unread = context?.unread ?? [];
+		question.unread = [...(context?.unread ?? []), ...(fromGit?.why ? ['the changes'] : [])];
 		// `@docs` that found nothing says why where the reason is the reader's to fix - nothing
 		// installed, no package.json - as `@terminal` does. A question that simply matched none of
 		// the documentation is already said on the message, as "nothing was read from the docs".

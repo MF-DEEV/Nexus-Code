@@ -72,6 +72,12 @@ export interface Turn {
 	 */
 	docs?: boolean;
 	/**
+	 * Whether the reader put `@git` in the message, or asked for a review of their changes. Kept on
+	 * the turn for the terminal's reason: a retry reads what has changed since the last commit *then*,
+	 * so asking again after committing half of it asks about the half that is left.
+	 */
+	git?: boolean;
+	/**
 	 * What did not fit in the budget. A file left out of an edit request is the whole difference
 	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
 	 */

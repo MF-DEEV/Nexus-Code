@@ -209,7 +209,7 @@ suite('Nexus AI - pointing at something and saying this', () => {
 		assert.deepStrictEqual({
 			taken: provider.includes('message.pinned ?? []'),
 			keptOnTheTurn: provider.includes('...(pinned.length ? { pinned } : {}),'),
-			gathered: provider.includes('fromTerminal, invoked?.args, pinned, { problems: fromProblems, docs: scopes.docs ? this.docs : undefined });'),
+			gathered: provider.includes('fromTerminal, invoked?.args, pinned, { problems: fromProblems, docs: scopes.docs ? this.docs : undefined, git: fromGit?.text });'),
 			replayedOnRetry: provider.includes('question.images, question, question.pinned ?? []);'),
 			declaredOnTheTurn: read('extensions/nexus-ai/src/turn.ts').includes('pinned?: readonly Pinned[];'),
 		}, { taken: true, keptOnTheTurn: true, gathered: true, replayedOnRetry: true, declaredOnTheTurn: true });
@@ -240,7 +240,7 @@ suite('Nexus AI - pointing at something and saying this', () => {
 		const provider = read(PROVIDER);
 		assert.deepStrictEqual({
 			gathererReports: read('extensions/nexus-ai/src/contextGatherer.ts').includes('unread.push(pinnedLabel(one));'),
-			keptOnTheTurn: provider.includes('question.unread = context?.unread ?? [];'),
+			keptOnTheTurn: provider.includes(`question.unread = [...(context?.unread ?? []), ...(fromGit?.why ? ['the changes'] : [])];`),
 			sent: provider.includes('unread: question.unread });'),
 			drawn: read(PANEL).includes('nothing was read from'),
 			// Named and not spread: a field left out of the restore list is one that vanishes every

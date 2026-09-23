@@ -107,6 +107,9 @@
 		folder: 'M2 3.4h3.4l1.2 1.4h5.4v6.4H2z',
 		// An open book: two pages meeting at the spine. The documentation `@docs` reads.
 		docs: 'M7 3.6C5.8 2.7 4.1 2.4 1.9 2.6v7.9c2.2-.2 3.9.1 5.1 1 1.2-.9 2.9-1.2 5.1-1V2.6c-2.2-.2-3.9.1-5.1 1zM7 3.6v7.9',
+		// A branch: two commits on one line and a third that left it. What `@git` reads is what has
+		// happened since the last commit, and this is the shape every git tool draws that with.
+		git: 'M4 1.9a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6zM4 9.5a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6zM10 3.3a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6zM4 4.5v5M10 5.9c0 2.3-6 1.3-6 3.6',
 		slash: 'M9.2 2.2L4.8 11.8',
 		plus: 'M7 2.6v8.8M2.6 7h8.8',
 		// A picture: a frame with a horizon and a sun in it. Told apart from `file` next to it at
@@ -427,6 +430,14 @@
 			title: 'Search the documentation of the packages this project has installed',
 			detail: 'search the installed packages\' documentation',
 			reads: 'the docs',
+		},
+		git: {
+			icon: 'git',
+			title: 'Read what has changed since the last commit: staged, unstaged and new files',
+			detail: 'read what has changed since the last commit',
+			reads: 'the changes since the last commit',
+			// Other words somebody reaches for with the same thing in mind. The pill is still `@git`.
+			also: ['diff', 'changes'],
 		},
 	};
 
@@ -2257,7 +2268,7 @@
 	function withScopes(files, query) {
 		const asked = (query || '').toLowerCase();
 		const rows = Object.keys(SCOPES)
-			.filter(scope => !asked || scope.startsWith(asked))
+			.filter(scope => !asked || scope.startsWith(asked) || (SCOPES[scope].also || []).some(word => word.startsWith(asked)))
 			.map(scope => ({ scope, name: scope, path: SCOPES[scope].detail }));
 		return [...rows, ...files];
 	}

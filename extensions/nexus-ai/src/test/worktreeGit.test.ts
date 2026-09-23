@@ -3,12 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// The one test in this extension that runs real git, on a real repository made under the
-// temporary folder and removed after every case. The reader's own git configuration is kept
-// out of it - `GIT_CONFIG_GLOBAL` names an empty file, `GIT_CONFIG_NOSYSTEM` is set and `HOME`
-// is the temporary folder - because an `autocrlf`, a `gpgsign` or a `hooksPath` in somebody's
-// dotfiles would otherwise decide what these cases see. Where there is no git at all the suite
-// says so and skips, rather than failing a machine for a tool it does not have.
+// One of the two tests in this extension that run real git (the other is `gitText.test.ts`), on a
+// real repository made under the temporary folder and removed after every case. The reader's own
+// git configuration is kept out of it - `GIT_CONFIG_GLOBAL` names an empty file,
+// `GIT_CONFIG_NOSYSTEM` is set and `HOME` is the temporary folder - because an `autocrlf`, a
+// `gpgsign` or a `hooksPath` in somebody's dotfiles would otherwise decide what these cases see.
+// Where there is no git at all the suite says so and skips, rather than failing a machine for a
+// tool it does not have.
 
 import * as assert from 'assert';
 import { spawn as nodeSpawn } from 'child_process';

@@ -182,6 +182,21 @@ suite('Nexus AI - the model thinking out loud', () => {
 		});
 	});
 
+	// `@git`: one diff, named like the problems. Counted as a file it read "Read 2 files" for a question
+	// about one file and the changes, and a diff of twelve files is not twelve files read.
+	test('the changes are named in the label, and a diff that did not fit says so', () => {
+		assert.deepStrictEqual([
+			gatherStep({ included: ['src/a.ts', 'problems', 'git'], dropped: [], searched: 0 }, 5),
+			gatherStep({ included: ['src/a.ts'], dropped: ['git'], searched: 0 }, 5)?.items,
+		], [{
+			kind: 'context',
+			label: 'Read 1 file, the problems, the changes',
+			items: ['src/a.ts'],
+			ms: 5,
+			state: 'done',
+		}, ['src/a.ts', 'git did not fit']]);
+	});
+
 	// `@docs`: a library's README is not the project's code, so its passages are counted apart and
 	// listed after the workspace's.
 	test('passages from the docs are counted apart from the workspace\'s and listed after them', () => {

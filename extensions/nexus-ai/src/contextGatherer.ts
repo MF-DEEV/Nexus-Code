@@ -117,6 +117,8 @@ export interface MoreContext {
 	readonly problems?: string;
 	/** `@docs`: the documentation of the installed dependencies, searched with the question. */
 	readonly docs?: DocsSearch;
+	/** `@git`: what has changed since the last commit, as a diff fitted to its share. */
+	readonly git?: string;
 }
 
 /** One thing the editor is offering to hand over, named before it is handed over. */
@@ -674,6 +676,10 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// the caller for the terminal's reason, and placed beside it for the same one: it is what the
 	// question is about.
 	const problemsPart: ContextPart | undefined = more?.problems ? { title: 'problems', body: more.problems } : undefined;
+	// What the reader has changed since the last commit, where they put `@git` in the message or
+	// asked for a review. Built by the caller, which is where git is, and first of the three: a
+	// question about somebody's changes is about the changes before it is about anything on screen.
+	const gitPart: ContextPart | undefined = more?.git ? { title: 'git', body: more.git } : undefined;
 
 	// Only where the reader put @codebase in the message. Nothing here searches the workspace on its
 	// own: reading the file somebody has open is one thing, and reading every file they have is
@@ -696,7 +702,7 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// Nothing open, nothing named and nothing found: there is no context, which is different from
 	// an empty one.
 	if (!editor) {
-		const alone = [...named, ...(terminalPart ? [terminalPart] : []), ...(problemsPart ? [problemsPart] : []), ...(found?.part ? [found.part] : []), ...(docs?.part ? [docs.part] : [])];
+		const alone = [...named, ...(gitPart ? [gitPart] : []), ...(terminalPart ? [terminalPart] : []), ...(problemsPart ? [problemsPart] : []), ...(found?.part ? [found.part] : []), ...(docs?.part ? [docs.part] : [])];
 		if (alone.length === 0) {
 			// Nothing read - but something pointed at that could not be read is still worth saying,
 			// and with no editor open there is nothing else in this message to say it beside.
@@ -736,6 +742,9 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	const shortName = fileName.length > 40 ? fileName.split(/[\\/]/).pop() ?? fileName : fileName;
 
 	const parts: ContextPart[] = [...named];
+	if (gitPart) {
+		parts.push(gitPart);
+	}
 	// Above the search and above everything the editor offered. Somebody who asked for the terminal
 	// is asking *about* the terminal - it is the subject of the question, not background for it -
 	// and a stack trace pushed out by the file that happens to be open answers nothing.
