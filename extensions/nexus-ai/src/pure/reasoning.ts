@@ -52,6 +52,8 @@ export interface Gathered {
 	readonly hits?: readonly string[];
 	/** Which search answered, in the words the reader is shown. */
 	readonly rung?: string;
+	/** Where the documentation search landed, as `package/path:line`. Absent where none was asked for. */
+	readonly docHits?: readonly string[];
 }
 
 export interface EditOutcome {
@@ -198,6 +200,11 @@ export function gatherStep(gathered: Gathered, ms: number): Step | undefined {
 		// happen.
 		said.push(plural(gathered.hits.length, 'passage'));
 	}
+	if (gathered.docHits?.length) {
+		// Apart from the workspace's passages: a library's README is not the project's code, and a
+		// row that counted the two together would say the reader's code was searched for both.
+		said.push(`${plural(gathered.docHits.length, 'passage')} from the docs`);
+	}
 	if (gathered.searched) {
 		said.push(plural(gathered.searched, 'search', 'searches'));
 	}
@@ -208,7 +215,8 @@ export function gatherStep(gathered: Gathered, ms: number): Step | undefined {
 		// The passages first and by name, because `src/x.ts:118-166` is the row somebody clicks
 		// through in their head; the word "codebase" on its own says nothing about what was read.
 		...(gathered.hits ?? []),
-		...gathered.included.filter(one => one !== 'codebase' && one !== 'terminal' && one !== 'problems'),
+		...(gathered.docHits ?? []),
+		...gathered.included.filter(one => one !== 'codebase' && one !== 'docs' && one !== 'terminal' && one !== 'problems'),
 		...gathered.dropped.map(one => `${one} did not fit`),
 	];
 	// The rung goes in the label rather than in a detail, because a step with a detail shows the
@@ -228,7 +236,7 @@ function countParts(included: readonly string[]): { files: number; outlines: num
 			counted.terminals++;
 		} else if (title === 'problems') {
 			counted.problems++;
-		} else if (title === 'codebase') {
+		} else if (title === 'codebase' || title === 'docs') {
 			// Counted as passages instead, from the hits themselves.
 			continue;
 		} else if (/\(\)$/.test(title)) {

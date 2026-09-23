@@ -105,6 +105,8 @@
 		file: 'M3.4 1.9h4.3l3 3v7.2H3.4zM7.6 1.9v3.1h3',
 		// A folder, drawn as the tree draws one: a tab on the left and a body under it.
 		folder: 'M2 3.4h3.4l1.2 1.4h5.4v6.4H2z',
+		// An open book: two pages meeting at the spine. The documentation `@docs` reads.
+		docs: 'M7 3.6C5.8 2.7 4.1 2.4 1.9 2.6v7.9c2.2-.2 3.9.1 5.1 1 1.2-.9 2.9-1.2 5.1-1V2.6c-2.2-.2-3.9.1-5.1 1zM7 3.6v7.9',
 		slash: 'M9.2 2.2L4.8 11.8',
 		plus: 'M7 2.6v8.8M2.6 7h8.8',
 		// A picture: a frame with a horizon and a sun in it. Told apart from `file` next to it at
@@ -419,6 +421,12 @@
 			title: 'Read the errors and warnings the editor is showing',
 			detail: 'read the errors and warnings the editor is showing',
 			reads: 'the problems',
+		},
+		docs: {
+			icon: 'docs',
+			title: 'Search the documentation of the packages this project has installed',
+			detail: 'search the installed packages\' documentation',
+			reads: 'the docs',
 		},
 	};
 

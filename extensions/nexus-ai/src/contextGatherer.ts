@@ -72,6 +72,8 @@ export interface GatheredContext {
 	readonly hits?: readonly string[];
 	/** Which search answered: by meaning as well as words, by words alone, or not at all. */
 	readonly rung?: Rung;
+	/** Where the documentation search landed, as `package/path:line`, apart from the workspace's. */
+	readonly docHits?: readonly string[];
 	/**
 	 * What the reader pointed at and could not be read at all - gone since the pill was made, or
 	 * binary, or a range that no longer exists. Apart from `dropped` because "did not fit" is a
@@ -92,12 +94,22 @@ export interface CodebaseSearch {
 }
 
 /**
+ * The documentation search, as this module needs it: a search whose hits are not in the workspace,
+ * so each is found again through the index it came from rather than by a workspace search.
+ */
+export interface DocsSearch extends CodebaseSearch {
+	resolve(path: string): Promise<vscode.Uri | undefined>;
+}
+
+/**
  * What the caller read for the scopes that are not a search and not a file, each already fitted to
  * its share. A record rather than one more position, because this function has eight of those.
  */
 export interface MoreContext {
 	/** `@problems`: the report of what the editor is showing as wrong. */
 	readonly problems?: string;
+	/** `@docs`: the documentation of the installed dependencies, searched with the question. */
+	readonly docs?: DocsSearch;
 }
 
 /** One thing the editor is offering to hand over, named before it is handed over. */
@@ -384,7 +396,7 @@ async function folderPart(one: Pinned, budget: number): Promise<ContextPart | un
  * when it will not fit, so one oversized block would vanish and the only trace would be the word
  * "codebase" in the list of what did not fit.
  */
-async function searchPart(question: string, budget: number, search: CodebaseSearch): Promise<{ part?: ContextPart; hits: string[]; rung: Rung }> {
+async function searchPart(question: string, budget: number, search: CodebaseSearch, from: PassageSource = WORKSPACE_PASSAGES): Promise<{ part?: ContextPart; hits: string[]; rung: Rung }> {
 	const most = vscode.workspace.getConfiguration('nexusAi').get<number>('index.hits', 8);
 	const found = await search.search(question, most);
 	if (found.hits.length === 0) {
@@ -393,7 +405,7 @@ async function searchPart(question: string, budget: number, search: CodebaseSear
 
 	const passages: Passage[] = [];
 	for (const hit of found.hits) {
-		const uri = await resolveHit(hit.path);
+		const uri = await from.resolve(hit.path);
 		if (!uri) {
 			continue;
 		}
@@ -407,13 +419,28 @@ async function searchPart(question: string, budget: number, search: CodebaseSear
 		}
 	}
 
-	const body = describePassages(passages, budget, found.literal);
+	const body = describePassages(passages, budget, found.literal, from.heading);
 	return {
-		part: body ? { title: 'codebase', body } : undefined,
+		part: body ? { title: from.title, body } : undefined,
 		hits: passages.map(one => citationOf(one.hit)),
 		rung: found.rung,
 	};
 }
+
+/** Where a search's passages are found again, what the part is titled, and what it says it is. */
+interface PassageSource {
+	readonly title: string;
+	readonly resolve: (path: string) => Promise<vscode.Uri | undefined>;
+	readonly heading?: string;
+}
+
+const WORKSPACE_PASSAGES: PassageSource = { title: 'codebase', resolve: resolveHit };
+
+/**
+ * What the documentation passages say they are. Told apart from the workspace's, because a model
+ * handed both has to know which is the project's code and which is a library's promise about itself.
+ */
+const DOCS_HEADING = 'Passages from the documentation of the packages this project has installed - their READMEs and type declarations, as the installed versions have them - most relevant first. Cite anything you use as package/path:line.';
 
 async function resolveHit(path: string): Promise<vscode.Uri | undefined> {
 	const found = await withinTime(Promise.resolve(vscode.workspace.findFiles(path, undefined, 1)), GRAPH_PATIENCE_MS);
@@ -636,22 +663,29 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	const found = search && query
 		? await searchPart(query, Math.floor(budget * SEARCH_SHARE), search)
 		: undefined;
+	// `@docs`: the same search over the documentation of the installed packages, with a share of its
+	// own, since a question naming both wants both.
+	const docs = more?.docs && query
+		? await searchPart(query, Math.floor(budget * SEARCH_SHARE), more.docs, { title: 'docs', resolve: path => more.docs!.resolve(path), heading: DOCS_HEADING })
+		: undefined;
+	// A pill somebody placed that contributed nothing says so, the rule every pinned thing follows.
+	const unread = more?.docs && !docs?.part ? [...mentioned.unread, 'the docs'] : mentioned.unread;
 
 	// Nothing open, nothing named and nothing found: there is no context, which is different from
 	// an empty one.
 	if (!editor) {
-		const alone = [...named, ...(terminalPart ? [terminalPart] : []), ...(problemsPart ? [problemsPart] : []), ...(found?.part ? [found.part] : [])];
+		const alone = [...named, ...(terminalPart ? [terminalPart] : []), ...(problemsPart ? [problemsPart] : []), ...(found?.part ? [found.part] : []), ...(docs?.part ? [docs.part] : [])];
 		if (alone.length === 0) {
 			// Nothing read - but something pointed at that could not be read is still worth saying,
 			// and with no editor open there is nothing else in this message to say it beside.
-			return mentioned.unread.length === 0 ? undefined : {
-				text: '', included: [], dropped: [], searched: mentioned.searched, unread: mentioned.unread,
+			return unread.length === 0 ? undefined : {
+				text: '', included: [], dropped: [], searched: mentioned.searched, unread,
 			};
 		}
 		const only = assembleContext(alone, budget);
 		return only.text === '' ? undefined : {
 			text: `Context:\n${only.text}`, included: only.included, dropped: only.dropped,
-			searched: mentioned.searched, hits: found?.hits, rung: found?.rung, unread: mentioned.unread,
+			searched: mentioned.searched, hits: found?.hits, rung: found?.rung, docHits: docs?.hits, unread,
 		};
 	}
 
@@ -694,6 +728,9 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	if (found?.part) {
 		parts.push(found.part);
 	}
+	if (docs?.part) {
+		parts.push(docs.part);
+	}
 	// A selection is a deliberate act: the reader is pointing at something, so it goes first and
 	// the structure around it only fills whatever room is left.
 	if (usingSelection) {
@@ -721,12 +758,12 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	}
 
 	const assembled = assembleContext(parts, budget);
-	if (assembled.text === '' && mentioned.unread.length === 0) {
+	if (assembled.text === '' && unread.length === 0) {
 		return undefined;
 	}
 	return {
 		text: assembled.text === '' ? '' : `Context:\n${assembled.text}`,
 		included: assembled.included, dropped: assembled.dropped,
-		searched: mentioned.searched, hits: found?.hits, rung: found?.rung, unread: mentioned.unread,
+		searched: mentioned.searched, hits: found?.hits, rung: found?.rung, docHits: docs?.hits, unread,
 	};
 }

@@ -93,12 +93,14 @@ export function languageOf(path: string): string {
  * when it does not fit, so one oversized block would vanish entirely and the reader would be told
  * only that the search "did not fit". Better to arrive with fewer passages than not to arrive.
  */
-export function describePassages(passages: readonly Passage[], budget: number, literal = true): string {
+export function describePassages(passages: readonly Passage[], budget: number, literal = true, about?: string): string {
 	if (passages.length === 0) {
 		return '';
 	}
+	// `about` is what the passages are, where they are not this workspace's - `@docs` hands them over
+	// from installed packages, and a model has to know a library's promise from the project's code.
 	const heading = literal
-		? 'Passages found by searching this workspace, most relevant first. Cite anything you use as path:line.'
+		? about ?? 'Passages found by searching this workspace, most relevant first. Cite anything you use as path:line.'
 		: 'No passage matched the words of the question literally; these are the nearest by meaning. Say so if none of them answers it.';
 
 	const blocks: string[] = [heading];

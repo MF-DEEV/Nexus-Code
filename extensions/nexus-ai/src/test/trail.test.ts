@@ -95,7 +95,7 @@ suite('Nexus AI - the trail the extension sends is the trail the panel draws', (
 			// There are several of these now - the workspace, the terminal, the problems - and they
 			// are one table and one code path, so what is pinned is the table and the path rather
 			// than a literal per scope. The table is held against the extension's own list below.
-			offered: /const SCOPES = \{[\s\S]*?\bcodebase: \{[\s\S]*?\bterminal: \{[\s\S]*?\bproblems: \{/.test(panel)
+			offered: /const SCOPES = \{[\s\S]*?\bcodebase: \{[\s\S]*?\bterminal: \{[\s\S]*?\bproblems: \{[\s\S]*?\bdocs: \{/.test(panel)
 				&& panel.includes('.map(scope => ({ scope, name: scope, path: SCOPES[scope].detail }))'),
 			drawn: panel.includes('pill.dataset.scope = scope;'),
 			chosen: panel.includes('one.scope ? scopeElement(one.scope) : one.folder ? folderElement(one) : one.symbol ? symbolElement(one) : mentionElement(one)'),

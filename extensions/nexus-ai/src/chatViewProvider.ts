@@ -16,7 +16,7 @@
 // last one.
 
 import * as vscode from 'vscode';
-import { CodebaseSearch, findFolders, findMentionable, findSymbols, gatherContext, previewContext } from './contextGatherer';
+import { CodebaseSearch, DocsSearch, findFolders, findMentionable, findSymbols, gatherContext, previewContext } from './contextGatherer';
 import { FileIcons } from './fileIcons';
 import { titleOf } from './pure/history';
 import { ConversationStore } from './conversationStore';
@@ -132,7 +132,7 @@ const PROBLEMS_SHARE = 0.3;
  * description of the workspace as it was when the first question was asked.
  */
 function remembered(text: string, attached: readonly string[], hits: readonly string[]): string {
-	const read = [...hits, ...attached.filter(one => one !== 'codebase')];
+	const read = [...hits, ...attached.filter(one => one !== 'codebase' && one !== 'docs')];
 	return read.length === 0 ? text : `${text}
 
 (read: ${read.join(', ')})`;
@@ -182,7 +182,7 @@ type FromPanel =
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
 	| { type: 'browse' }
-	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; pinned?: readonly Pinned[]; codebase?: boolean; terminal?: boolean; problems?: boolean }
+	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; pinned?: readonly Pinned[]; codebase?: boolean; terminal?: boolean; problems?: boolean; docs?: boolean }
 	| { type: 'attachImage'; name: string; url: string }
 	| { type: 'dropImage'; id: string }
 	| { type: 'openImage'; id: string }
@@ -461,6 +461,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		 * editing, and told about reviews so it stays quiet while a change of ours is on screen.
 		 */
 		nextEdit?: NextEditWatch,
+		/**
+		 * The documentation of the installed dependencies, for `@docs`. An index of its own, idle
+		 * until the first question that asks it anything, and held still by the same hold as the
+		 * workspace's while an answer streams, since the two share the embedder.
+		 */
+		private readonly docs?: DocsSearch & { why(): Promise<string | undefined> },
 	) {
 		this.conversationStore = new ConversationStore(context.workspaceState);
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
@@ -3246,7 +3252,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		if (run !== this.run || !this.stream) {
 			return;
 		}
-		const context = await gatherContext(budget, attachments, invoked?.request ?? text, named, scopes.codebase ? this.index : undefined, fromTerminal, invoked?.args, pinned, { problems: fromProblems });
+		const context = await gatherContext(budget, attachments, invoked?.request ?? text, named, scopes.codebase ? this.index : undefined, fromTerminal, invoked?.args, pinned, { problems: fromProblems, docs: scopes.docs ? this.docs : undefined });
 		// In that moment the reader may have asked something else or started a new chat, and this
 		// question is no longer the question.
 		if (run !== this.run || !this.stream) {
@@ -3260,6 +3266,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// fit" is the wrong sentence for a file that is not there any more. Same rule the terminal
 		// pill already follows a few lines up; this is the surface that was still missing it.
 		question.unread = context?.unread ?? [];
+		// `@docs` that found nothing says why where the reason is the reader's to fix - nothing
+		// installed, no package.json - as `@terminal` does. A question that simply matched none of
+		// the documentation is already said on the message, as "nothing was read from the docs".
+		if (scopes.docs && !context?.docHits?.length) {
+			void this.docs?.why().then(why => why && vscode.window.showInformationMessage(why));
+		}
 		this.post({ type: 'attached', included: question.attached, dropped: question.left, unread: question.unread });
 		// Read here rather than where the system prompt is built, so a file that is being followed is
 		// named on the trail beside everything else that was read for this question.
@@ -3274,6 +3286,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			dropped: question.left,
 			searched: context?.searched ?? 0,
 			hits: context?.hits,
+			docHits: context?.docHits,
 			rung: context?.rung ? describeRung(context.rung, 0, 0) : undefined,
 		}, Date.now() - askedAt);
 		this.sendSteps(answerIndex, this.stepsFor(splitReasoning(this.stream.raw)));
@@ -3402,7 +3415,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			role: 'user',
 			// What the model was sent, so a follow-up to `/test` is asked of a model that still knows
 			// what the command said.
-			content: preface ? `${preface}\n\n${remembered(expanded, question.attached ?? [], context?.hits ?? [])}` : remembered(expanded, question.attached ?? [], context?.hits ?? []),
+			content: preface ? `${preface}\n\n${remembered(expanded, question.attached ?? [], [...context?.hits ?? [], ...context?.docHits ?? []])}` : remembered(expanded, question.attached ?? [], [...context?.hits ?? [], ...context?.docHits ?? []]),
 			// Not where the model cannot see them. A refused question that put its pictures in the
 			// history anyway poisons every later turn with the same model: the next plain question
 			// carries them and comes back a 400, about an image nobody attached to it.

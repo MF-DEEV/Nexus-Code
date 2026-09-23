@@ -93,4 +93,29 @@ suite('Nexus AI - what the @ list offers besides files', () => {
 			readByName: true, notTheWholeFile: true,
 		});
 	});
+
+	// `@docs` is a second index over what `node_modules` holds. Each of these is a way it would
+	// quietly be worse than none: sharing the workspace index's folder drops one whenever the other
+	// is written, a hold of its own lets its embedder evict the model mid-answer, and a pill that
+	// reads nothing and says nothing is the failure every other pill already guards against.
+	test('the documentation is an index of its own, held with the workspace\'s, and says when it read nothing', () => {
+		const extension = read('extensions/nexus-ai/src/extension.ts');
+		const provider = read(PROVIDER);
+		const gatherer = read(GATHERER);
+		assert.deepStrictEqual({
+			ownFolder: extension.includes(`new RepoIndex(context.storageUri && vscode.Uri.joinPath(context.storageUri, 'docs'), provider, docsCorpus, indexGate)`),
+			sameGate: extension.includes('new RepoIndex(context.storageUri, provider, new WorkspaceCorpus(), indexGate)'),
+			disposed: /context\.subscriptions\.push\(\s*index,\s*docsIndex,/.test(extension),
+			onlyWhenAsked: provider.includes('docs: scopes.docs ? this.docs : undefined'),
+			saysWhy: provider.includes('void this.docs?.why().then('),
+			foundAgainThroughItsIndex: gatherer.includes(`{ title: 'docs', resolve: path => more.docs!.resolve(path), heading: DOCS_HEADING }`),
+			unreadWhenNothing: gatherer.includes(`more?.docs && !docs?.part ? [...mentioned.unread, 'the docs'] : mentioned.unread`),
+			// Kept apart from the workspace's passages all the way to the trail and the history.
+			trail: provider.includes('docHits: context?.docHits,'),
+			history: provider.includes('[...context?.hits ?? [], ...context?.docHits ?? []]'),
+		}, {
+			ownFolder: true, sameGate: true, disposed: true, onlyWhenAsked: true, saysWhy: true,
+			foundAgainThroughItsIndex: true, unreadWhenNothing: true, trail: true, history: true,
+		});
+	});
 });

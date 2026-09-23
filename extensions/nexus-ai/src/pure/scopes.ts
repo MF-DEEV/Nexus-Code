@@ -13,7 +13,7 @@
 // written to disk carry `codebase` and `terminal` and have to go on loading.
 
 /** Every scope this build knows, in the order the `@` list offers them. */
-export const SCOPE_IDS = ['codebase', 'terminal', 'problems'] as const;
+export const SCOPE_IDS = ['codebase', 'terminal', 'problems', 'docs'] as const;
 
 export type ScopeId = typeof SCOPE_IDS[number];
 
