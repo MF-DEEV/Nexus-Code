@@ -59,7 +59,9 @@ export function rankSymbols(query: string, found: readonly FoundSymbol[], most =
 		return [];
 	}
 	const how = (name: string) => {
-		const lower = name.toLowerCase();
+		// TypeScript labels every function and method `name()`, so compared as written an exact
+		// `total()` ranked below a variable called `total`.
+		const lower = bareName(name).toLowerCase();
 		return lower === asked ? 0 : lower.startsWith(asked) ? 1 : lower.includes(asked) ? 2 : 3;
 	};
 	const depth = (path: string) => (path.match(/\//g) ?? []).length;
@@ -81,6 +83,16 @@ export function rankSymbols(query: string, found: readonly FoundSymbol[], most =
 			|| a.path.localeCompare(b.path)
 			|| a.line - b.line)
 		.slice(0, Math.max(0, most));
+}
+
+/**
+ * A declaration's name without the signature some servers write into it - `total()`, `total(int)`,
+ * `Map<K, V>` - so the same declaration named two ways is one name. Only a name with something in
+ * front of its bracket: `(anonymous)` and `<unknown>` are whole names, and stripped to nothing they
+ * would all be the same one.
+ */
+export function bareName(written: string): string {
+	return written.replace(/^(?<name>.+?)\s*[(<].*$/, '$<name>').trim();
 }
 
 /** One declaration in one file, as the file's own outline reports it, lines counting from 1. */
@@ -105,8 +117,7 @@ export interface Declared {
  * to its first bracket.
  */
 export function nearestSymbol(declared: readonly Declared[], name: string, container: string | undefined, line: number): Declared | undefined {
-	const bare = (written: string) => written.replace(/\s*[(<].*$/, '').trim();
-	const named = declared.filter(one => bare(one.name) === bare(name));
+	const named = declared.filter(one => bareName(one.name) === bareName(name));
 	const inside = container ? named.filter(one => one.container === container) : [];
 	const candidates = inside.length ? inside : named;
 	let best: Declared | undefined;

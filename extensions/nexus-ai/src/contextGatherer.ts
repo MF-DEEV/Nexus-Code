@@ -55,6 +55,13 @@ const NEVER = '{**/node_modules/**,**/.git/**,**/out/**,**/dist/**,**/.build/**}
  */
 const MOST_FOLDER_FILES = 12;
 
+/**
+ * How long a file's outline may take before a declaration somebody chose is reported unread. Longer
+ * than the graph's patience: the reader pointed at this one thing, and a language server that has
+ * only just started - a retry after a reload - takes seconds to answer its first outline.
+ */
+const SYMBOL_PATIENCE_MS = 5000;
+
 /** Bigger than this and a folder's file is named rather than read. A bundle is not source. */
 const MOST_FOLDER_FILE_BYTES = 65536;
 
@@ -300,7 +307,7 @@ async function symbolPart(one: Pinned, symbol: string, budget: number): Promise<
 	}
 	const outline = await withinTime(
 		Promise.resolve(vscode.commands.executeCommand<readonly OutlineRow[] | undefined>('vscode.executeDocumentSymbolProvider', document.uri)),
-		GRAPH_PATIENCE_MS);
+		SYMBOL_PATIENCE_MS);
 	const found = nearestSymbol(declaredIn(outline ?? []), symbol, one.container, one.line ?? 1);
 	if (!found) {
 		return undefined;
@@ -541,11 +548,16 @@ export async function findSymbols(query: string, most = 5): Promise<MentionableS
 	const found: FoundSymbol[] = [];
 	for (const one of answered) {
 		const uri = one.location?.uri;
-		// Only what is in the workspace: a server also knows its own library's declarations.
-		if (!uri || !vscode.workspace.getWorkspaceFolder(uri)) {
+		// Only what is in the workspace: a server also knows its own library's declarations. And only
+		// with a range: a provider may hand back locations without one and fill them in on
+		// `resolveWorkspaceSymbol`, which this command never calls - one such row threw and took
+		// every symbol with it.
+		if (!uri || !one.location.range || !vscode.workspace.getWorkspaceFolder(uri)) {
 			continue;
 		}
-		const path = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+		// Named with its folder where there are several, so the same `src/cart.ts` in two roots is
+		// two rows rather than one that opens whichever was seen last.
+		const path = vscode.workspace.asRelativePath(uri, (vscode.workspace.workspaceFolders?.length ?? 0) > 1).replace(/\\/g, '/');
 		const line = one.location.range.start.line + 1;
 		// Keyed by more than the path: two roots of one workspace can hold the same relative path.
 		where.set(`${path}\0${line}\0${one.name}`, uri);
@@ -685,7 +697,7 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 		const only = assembleContext(alone, budget);
 		return only.text === '' ? undefined : {
 			text: `Context:\n${only.text}`, included: only.included, dropped: only.dropped,
-			searched: mentioned.searched, hits: found?.hits, rung: found?.rung, docHits: docs?.hits, unread,
+			searched: mentioned.searched, ...sent(only.included, found, docs), unread,
 		};
 	}
 
@@ -764,6 +776,19 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	return {
 		text: assembled.text === '' ? '' : `Context:\n${assembled.text}`,
 		included: assembled.included, dropped: assembled.dropped,
-		searched: mentioned.searched, hits: found?.hits, rung: found?.rung, docHits: docs?.hits, unread,
+		searched: mentioned.searched, ...sent(assembled.included, found, docs), unread,
+	};
+}
+
+/**
+ * The passages to name on the trail and in the history - only where the part holding them was
+ * actually sent. The assembler drops a part whole when it will not fit, and naming its passages
+ * anyway had the trail say "8 passages from the docs" and "docs did not fit" in the same breath,
+ * and the history remember passages the model was never shown.
+ */
+function sent(included: readonly string[], found: { hits: string[]; rung: Rung } | undefined, docs: { hits: string[] } | undefined): { hits?: string[]; rung?: Rung; docHits?: string[] } {
+	return {
+		...(found && included.includes('codebase') ? { hits: found.hits, rung: found.rung } : found ? { rung: found.rung } : {}),
+		...(docs && included.includes('docs') ? { docHits: docs.hits } : {}),
 	};
 }

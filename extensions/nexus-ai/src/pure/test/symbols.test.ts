@@ -41,6 +41,16 @@ suite('Nexus AI - a function or a class named by its name', () => {
 		]);
 	});
 
+	// TypeScript's own labels: every function and method is `name()`. Compared as written, the method
+	// the reader typed exactly ranked below a variable of the same name.
+	test('a signature in the label does not stop an exact name from being exact', () => {
+		assert.deepStrictEqual(rankSymbols('total', [
+			found('totalize()', FUNCTION, 'src/a.ts'),
+			found('total', VARIABLE, 'src/b.ts'),
+			found('total()', METHOD, 'src/cart.ts', 20, 'Cart'),
+		]).map(one => one.name), ['total()', 'total', 'totalize()']);
+	});
+
 	test('nothing typed is nothing offered, the same declaration twice is one, and the list stops', () => {
 		const twice = [found('checkout', FUNCTION, 'src/a.ts', 3), found('checkout', FUNCTION, 'src/a.ts', 3), found('checkoutAll', FUNCTION, 'src/a.ts', 9)];
 		assert.deepStrictEqual({
@@ -69,6 +79,8 @@ suite('Nexus AI - a function or a class named by its name', () => {
 			containerGone: nearestSymbol(outline, 'total', 'Basket', 6)?.start,
 			signature: nearestSymbol([{ name: 'total(int)', start: 3, end: 4 }], 'total', undefined, 1)?.start,
 			gone: nearestSymbol(outline, 'pay', undefined, 40),
+			// A name that is all bracket is a whole name, not an empty one every other matches.
+			anonymous: nearestSymbol([{ name: '<unknown>', start: 1, end: 2 }], '(anonymous)', undefined, 1),
 		}, {
 			moved: { name: 'checkout', start: 40, end: 70 },
 			byContainer: 80,
@@ -76,6 +88,7 @@ suite('Nexus AI - a function or a class named by its name', () => {
 			containerGone: 5,
 			signature: 3,
 			gone: undefined,
+			anonymous: undefined,
 		});
 	});
 });

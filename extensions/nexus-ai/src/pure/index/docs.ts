@@ -25,6 +25,7 @@ export interface PackageManifest {
 	readonly version?: unknown;
 	readonly types?: unknown;
 	readonly typings?: unknown;
+	readonly main?: unknown;
 	readonly exports?: unknown;
 	readonly dependencies?: unknown;
 	readonly devDependencies?: unknown;
@@ -38,7 +39,7 @@ export interface PackageManifest {
 export function dependencyNames(manifest: PackageManifest | undefined): string[] {
 	const names: string[] = [];
 	for (const field of [manifest?.dependencies, manifest?.devDependencies]) {
-		if (!field || typeof field !== 'object') {
+		if (!field || typeof field !== 'object' || Array.isArray(field)) {
 			continue;
 		}
 		for (const name of Object.keys(field).sort()) {
@@ -59,12 +60,23 @@ export function packageIdentity(name: string, manifest: PackageManifest | undefi
  * Where a package's types start, relative to the package.
  *
  * `types`, then `typings`, then the `types` condition of its `.` export (however deeply it is
- * nested under `import`/`require`), then an `index.d.ts` beside the manifest if there is one.
+ * nested under `import`/`require`), then the declaration beside its `main`, then an `index.d.ts`
+ * beside the manifest if there is one.
  */
 export function typesEntry(manifest: PackageManifest | undefined, has: (path: string) => boolean): string | undefined {
-	for (const written of [manifest?.types, manifest?.typings, exportedTypes(manifest?.exports)]) {
-		if (typeof written === 'string' && written.trim()) {
-			return clean(written);
+	// `main` last: a package that declares no types at all but ships `out/index.d.ts` beside its
+	// `out/index.js` is read by the compiler through exactly that.
+	for (const written of [manifest?.types, manifest?.typings, exportedTypes(manifest?.exports), manifest?.main]) {
+		if (typeof written !== 'string' || !written.trim()) {
+			continue;
+		}
+		// Written as the compiler reads it, extension or none: `"types": "index"` and
+		// `"typings": "./lib/umd/index"` both mean a declaration beside that name. One that names
+		// nothing the package has gives way to the next, rather than ending the search.
+		const path = clean(written);
+		const found = has(path) ? path : resolveDeclaration('', `./${path}`, has);
+		if (found) {
+			return found;
 		}
 	}
 	return has('index.d.ts') ? 'index.d.ts' : undefined;
@@ -108,16 +120,24 @@ export function isDocsPage(path: string): boolean {
 
 /**
  * The relative modules a declaration file hands on: `export * from './x'`, `export { a } from '../y'`,
- * `import * as z from './z'`. Only relative ones - another package's declarations are that
+ * `import * as z from './z'`, `import('./w')` and a triple-slash reference path. Only relative ones - another package's declarations are that
  * package's documentation, and it is in the list in its own right if the project depends on it.
  */
 export function relativeImportsOf(text: string): string[] {
 	const found: string[] = [];
-	for (const match of text.matchAll(/\bfrom\s+(?<quote>["'])(?<spec>\.{1,2}\/[^"']+)\k<quote>/g)) {
-		const spec = match.groups?.spec;
+	const add = (spec: string | undefined) => {
 		if (spec && !found.includes(spec)) {
 			found.push(spec);
 		}
+	};
+	for (const match of text.matchAll(/\b(?:from\s+|import\s*\(\s*)(?<quote>["'])(?<spec>\.{1,2}\/[^"']+)\k<quote>/g)) {
+		add(match.groups?.spec);
+	}
+	// `/// <reference path="assert.d.ts" />` is how `@types/node` is put together - its index is
+	// nothing but these - and the path is relative whether or not it says so.
+	for (const match of text.matchAll(/^\/\/\/\s*<reference\s+path\s*=\s*(?<quote>["'])(?<path>[^"']+)\k<quote>/gm)) {
+		const path = match.groups?.path;
+		add(path && (path.startsWith('.') ? path : `./${path}`));
 	}
 	return found;
 }
@@ -157,8 +177,11 @@ export async function packageDocs(listing: readonly string[], manifest: PackageM
 		}
 	};
 	listing.filter(isReadme).sort((a, b) => a.length - b.length).slice(0, 1).forEach(add);
+	// At most half the files: a package with a big `docs/` folder would otherwise spend its whole
+	// share on prose and never reach the declarations, which are the API.
 	listing.filter(isDocsPage)
 		.sort((a, b) => depth(a) - depth(b) || a.length - b.length || a.localeCompare(b))
+		.slice(0, Math.floor(most / 2))
 		.forEach(add);
 	const entry = typesEntry(manifest, path => has.has(path));
 	const queue = entry && has.has(entry) ? [entry] : [];
@@ -192,18 +215,21 @@ export function packageOf(path: string, names: readonly string[]): string | unde
 	return best;
 }
 
-/** Why `@docs` had nothing to read, in the one sentence that is true of each way it happens. */
-export function nothingToRead(state: { readonly manifests: number; readonly dependencies: number; readonly installed: number }): string {
+/** Why `@docs` had nothing to read. Only some of the four are the reader's to fix. */
+export type NothingToRead = 'no-manifest' | 'no-dependencies' | 'not-installed' | 'nothing-documented';
+
+/**
+ * Which of the four it was. A reason rather than a sentence, because the sentence is shown to the
+ * reader and is written - and translated - where the editor is.
+ */
+export function nothingToRead(state: { readonly manifests: number; readonly dependencies: number; readonly installed: number }): NothingToRead {
 	if (state.manifests === 0) {
-		return 'There is no package.json in this workspace, so there are no installed dependencies whose documentation @docs could read.';
+		return 'no-manifest';
 	}
 	if (state.dependencies === 0) {
-		return 'The package.json in this workspace names no dependencies, so @docs has no documentation to read.';
+		return 'no-dependencies';
 	}
-	if (state.installed === 0) {
-		return `None of the ${state.dependencies} dependencies in package.json is installed in node_modules. Install them and ask again.`;
-	}
-	return 'The installed dependencies carry no README, docs folder or type declarations that @docs could read.';
+	return state.installed === 0 ? 'not-installed' : 'nothing-documented';
 }
 
 function clean(path: string): string {

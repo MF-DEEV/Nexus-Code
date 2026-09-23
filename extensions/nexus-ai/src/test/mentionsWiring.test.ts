@@ -52,7 +52,9 @@ suite('Nexus AI - what the @ list offers besides files', () => {
 			readOnAsk: provider.includes('const fromProblems = scopes.problems ? await this.problemsBlock(budget) : undefined;'),
 			// Quoting the lines around every problem in the workspace would open every file that has
 			// one; only the ones that will be sent are quoted.
-			quotesOnlyWhatIsSent: block.includes('this.problems.withContext(serious.slice(0, MOST_PROBLEMS))'),
+			quotesOnlyWhatIsSent: block.includes('this.problems.withContext(serious.slice(0, MOST_PROBLEMS), shown.where)'),
+			// What is on screen in every folder, not the agent's first-folder view.
+			everyFolder: block.includes('this.problems.everywhere()') && !block.includes('this.problems.all()'),
 			// Every problem still counted, so the report does not claim twenty were all there were.
 			countsTheRest: block.includes('[...quoted, ...serious.slice(MOST_PROBLEMS)]'),
 			fitted: block.includes('describeProblemsWithin(') && block.includes('PROBLEMS_SHARE'),
@@ -61,7 +63,7 @@ suite('Nexus AI - what the @ list offers besides files', () => {
 				&& parts.indexOf('parts.push(problemsPart);') < parts.indexOf('parts.push(found.part);'),
 			withNothingOpen: gatherer.includes('...(problemsPart ? [problemsPart] : [])'),
 		}, {
-			readOnAsk: true, quotesOnlyWhatIsSent: true, countsTheRest: true, fitted: true, titled: true,
+			readOnAsk: true, quotesOnlyWhatIsSent: true, everyFolder: true, countsTheRest: true, fitted: true, titled: true,
 			besideTheTerminal: true, withNothingOpen: true,
 		});
 	});
@@ -86,11 +88,14 @@ suite('Nexus AI - what the @ list offers besides files', () => {
 			chosen: panel.includes('one.symbol ? symbolElement(one) : mentionElement(one)'),
 			restored: panel.includes(`} else if (one.kind === 'symbol') {\n\t\t\t\tprompt.append(symbolElement(one));`),
 			readByName: gatherer.includes('one.symbol ? await symbolPart(one, one.symbol, share)'),
+			// A provider may return locations with no range and resolve them later; one such row threw
+			// and took every symbol with it.
+			rangeless: gatherer.includes('if (!uri || !one.location.range || !vscode.workspace.getWorkspaceFolder(uri)) {'),
 			// A declaration has no `start` and is still not the whole of its file.
 			notTheWholeFile: gatherer.includes('!one.folder && !one.symbol && one.start === undefined && one.uri === here'),
 		}, {
 			filesFirst: true, staleDropped: true, noPath: true, sentByName: true, chosen: true, restored: true,
-			readByName: true, notTheWholeFile: true,
+			readByName: true, rangeless: true, notTheWholeFile: true,
 		});
 	});
 
@@ -108,14 +113,19 @@ suite('Nexus AI - what the @ list offers besides files', () => {
 			disposed: /context\.subscriptions\.push\(\s*index,\s*docsIndex,/.test(extension),
 			onlyWhenAsked: provider.includes('docs: scopes.docs ? this.docs : undefined'),
 			saysWhy: provider.includes('void this.docs?.why().then('),
+			// Switched off, the index answers nothing, and that - not the corpus - is the reason to give.
+			saysWhenOff: extension.includes('why: async () => docsIndex.searchable()'),
 			foundAgainThroughItsIndex: gatherer.includes(`{ title: 'docs', resolve: path => more.docs!.resolve(path), heading: DOCS_HEADING }`),
 			unreadWhenNothing: gatherer.includes(`more?.docs && !docs?.part ? [...mentioned.unread, 'the docs'] : mentioned.unread`),
 			// Kept apart from the workspace's passages all the way to the trail and the history.
 			trail: provider.includes('docHits: context?.docHits,'),
+			// Named only where the part holding them was actually sent, not dropped for not fitting.
+			onlyWhatWasSent: gatherer.includes(`...(docs && included.includes('docs') ? { docHits: docs.hits } : {}),`)
+				&& gatherer.includes(`found && included.includes('codebase') ? { hits: found.hits, rung: found.rung }`),
 			history: provider.includes('[...context?.hits ?? [], ...context?.docHits ?? []]'),
 		}, {
-			ownFolder: true, sameGate: true, disposed: true, onlyWhenAsked: true, saysWhy: true,
-			foundAgainThroughItsIndex: true, unreadWhenNothing: true, trail: true, history: true,
+			ownFolder: true, sameGate: true, disposed: true, onlyWhenAsked: true, saysWhy: true, saysWhenOff: true,
+			foundAgainThroughItsIndex: true, unreadWhenNothing: true, trail: true, onlyWhatWasSent: true, history: true,
 		});
 	});
 });

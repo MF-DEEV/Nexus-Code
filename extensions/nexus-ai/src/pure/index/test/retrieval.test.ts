@@ -77,6 +77,19 @@ suite('index/retrieval', () => {
 			'No passage matched the words of the question literally; these are the nearest by meaning. Say so if none of them answers it.');
 	});
 
+	// `@docs` hands passages over from installed packages under a heading of its own, and a guess at
+	// meaning must still say it is a guess - that is the case where a model most needs telling.
+	test('passages that are not the workspace\'s say what they are, and still say when they are only near', () => {
+		const one = [{ hit: hit('zod/README.md', 1, 2), text: 'x' }];
+		assert.deepStrictEqual([
+			describePassages(one, 1000, true, 'From the docs.').split('\n')[0],
+			describePassages(one, 1000, false, 'From the docs.').split('\n')[0],
+		], [
+			'From the docs.',
+			'From the docs. No passage matched the words of the question literally; these are the nearest by meaning. Say so if none of them answers it.',
+		]);
+	});
+
 	test('the reader is told which search they got', () => {
 		assert.deepStrictEqual({
 			full: describeRung('hybrid', 400, 400),

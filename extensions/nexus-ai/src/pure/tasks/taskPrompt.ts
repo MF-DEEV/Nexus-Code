@@ -86,7 +86,9 @@ function keyToNames(named: readonly string[]): string {
 		said.push('a name ending in `/` is a folder');
 	}
 	// `checkout in src/cart.ts`, which is how a declaration chosen with `@` is labelled.
-	if (named.some(one => /^\S+ in \S/.test(one))) {
+	// A name - `checkout`, or `total()` as TypeScript labels a method - then ` in `, then a file: a
+	// folder called `Work in progress/` is not one.
+	if (named.some(one => /^\S+ in \S*[^\s/]$/.test(one))) {
 		said.push('`name in path` is that declaration in that file');
 	}
 	return said.length === 0 ? '' : ` Here ${said.join(', and ')}.`;

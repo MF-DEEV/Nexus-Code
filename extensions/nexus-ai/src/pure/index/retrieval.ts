@@ -99,9 +99,12 @@ export function describePassages(passages: readonly Passage[], budget: number, l
 	}
 	// `about` is what the passages are, where they are not this workspace's - `@docs` hands them over
 	// from installed packages, and a model has to know a library's promise from the project's code.
+	const nearest = 'No passage matched the words of the question literally; these are the nearest by meaning. Say so if none of them answers it.';
+	// Where the passages are not this workspace's they still say so when they are only near guesses,
+	// or the one case a model most needs to be careful with is the one that loses the warning.
 	const heading = literal
 		? about ?? 'Passages found by searching this workspace, most relevant first. Cite anything you use as path:line.'
-		: 'No passage matched the words of the question literally; these are the nearest by meaning. Say so if none of them answers it.';
+		: about ? `${about} ${nearest}` : nearest;
 
 	const blocks: string[] = [heading];
 	let used = heading.length;

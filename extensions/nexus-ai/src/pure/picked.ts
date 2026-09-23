@@ -188,8 +188,9 @@ export function foldersMatching(paths: readonly string[], query: string, most: n
 		const segments = path.replace(/\\/g, '/').split('/');
 		// The last segment is the file itself.
 		for (let at = 0; at < segments.length - 1; at++) {
-			if (segments[at].toLowerCase().includes(asked)) {
-				found.add(segments.slice(0, at + 1).join('/'));
+			const folder = segments.slice(0, at + 1).join('/');
+			if (matchesFolder(folder, segments[at], asked)) {
+				found.add(folder);
 			}
 		}
 	}
@@ -197,6 +198,20 @@ export function foldersMatching(paths: readonly string[], query: string, most: n
 	return [...found]
 		.sort((a, b) => first(a) - first(b) || depth(a) - depth(b) || a.length - b.length || a.localeCompare(b))
 		.slice(0, Math.max(0, most));
+}
+
+/**
+ * Whether a folder is one somebody typing this meant. Its own name holds it - or, where what was
+ * typed has a slash in it (`src/cart`, to tell two `cart/` folders apart), its path holds it and the
+ * match reaches into its own name, so `src/cart` offers `src/cart/` and not everything under it.
+ */
+function matchesFolder(folder: string, name: string, asked: string): boolean {
+	if (!asked.includes('/')) {
+		return name.toLowerCase().includes(asked);
+	}
+	const path = folder.toLowerCase();
+	const at = path.lastIndexOf(asked);
+	return at >= 0 && at + asked.length > path.length - name.length;
 }
 
 /** Whether this is a file whose text is worth handing to a model at all. */

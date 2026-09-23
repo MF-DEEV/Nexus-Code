@@ -100,7 +100,10 @@ export function activate(context: vscode.ExtensionContext): void {
 	const docs = {
 		search: (query: string, limit: number) => docsIndex.search(query, limit),
 		resolve: (path: string) => docsCorpus.resolve(path),
-		why: () => docsCorpus.why(),
+		// Switched off, the index answers every search with nothing, and that is the reason to give.
+		why: async () => docsIndex.searchable()
+			? docsCorpus.why()
+			: vscode.l10n.t('Indexing is turned off (nexusAi.index.enabled), so @docs has nothing to search. Turn it on and ask again.'),
 	};
 
 	// What the reader's own terminals have been doing. Built unconditionally and costs nothing

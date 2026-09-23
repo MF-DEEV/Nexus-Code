@@ -13,7 +13,7 @@ suite('Nexus AI - the documentation of what a project depends on', () => {
 			dependencies: { zod: '^3', '@tanstack/query-core': '5', '../evil': '1' },
 			devDependencies: { typescript: '5', zod: '^3', 'eslint': '9' },
 		}), ['@tanstack/query-core', 'zod', 'eslint', 'typescript']);
-		assert.deepStrictEqual([dependencyNames(undefined), dependencyNames({ dependencies: 'x' })], [[], []]);
+		assert.deepStrictEqual([dependencyNames(undefined), dependencyNames({ dependencies: 'x' }), dependencyNames({ devDependencies: ['zod'] })], [[], [], []]);
 	});
 
 	// An `npm install` that moves a version has to rebuild, and the manifest's identity is what says so.
@@ -22,18 +22,45 @@ suite('Nexus AI - the documentation of what a project depends on', () => {
 	});
 
 	test('where the types start: types, typings, the export map, then an index beside the manifest', () => {
-		const none = () => false;
+		const files = new Set(['index.d.cts', 'other.d.ts', 'lib/typescript.d.ts', 'dist/index.d.mts', 'main.d.ts', 'index.d.ts', 'lib/umd/index.d.ts']);
+		const has = (path: string) => files.has(path);
 		assert.deepStrictEqual({
-			types: typesEntry({ types: './index.d.cts', typings: 'other.d.ts' }, none),
-			typings: typesEntry({ typings: 'lib/typescript.d.ts' }, none),
-			exported: typesEntry({ exports: { '.': { import: { types: './dist/index.d.mts' }, require: { types: './dist/index.d.cts' } } } }, none),
+			types: typesEntry({ types: './index.d.cts', typings: 'other.d.ts' }, has),
+			typings: typesEntry({ typings: 'lib/typescript.d.ts' }, has),
+			exported: typesEntry({ exports: { '.': { import: { types: './dist/index.d.mts' }, require: { types: './dist/index.d.cts' } } } }, has),
 			// An export map with no `.` is the conditions of the root itself.
-			flatExports: typesEntry({ exports: { types: './main.d.ts', default: './main.js' } }, none),
+			flatExports: typesEntry({ exports: { types: './main.d.ts', default: './main.js' } }, has),
 			beside: typesEntry({}, path => path === 'index.d.ts'),
-			nothing: typesEntry({}, none),
+			nothing: typesEntry({}, () => false),
+			// Written without an extension, as `@types/cookie` and `vscode-uri` write them: the compiler
+			// adds `.d.ts` itself, and so does this.
+			bareName: typesEntry({ types: 'index' }, has),
+			barePath: typesEntry({ typings: './lib/umd/index' }, has),
+			// One that names nothing the package has gives way to the next rather than ending the search.
+			fallsThrough: typesEntry({ types: './gone.d.ts', exports: { types: './main.d.ts' } }, has),
+			// No types declared, and a declaration beside `main` - which the compiler reads.
+			besideMain: typesEntry({ main: './lib/umd/index.js' }, has),
 		}, {
 			types: 'index.d.cts', typings: 'lib/typescript.d.ts', exported: 'dist/index.d.mts', flatExports: 'main.d.ts',
-			beside: 'index.d.ts', nothing: undefined,
+			beside: 'index.d.ts', nothing: undefined, bareName: 'index.d.ts', barePath: 'lib/umd/index.d.ts', fallsThrough: 'main.d.ts', besideMain: 'lib/umd/index.d.ts',
+		});
+	});
+
+	// `@types/node`'s index is nothing but triple-slash references - sixty-five of them - and without
+	// following those the whole Node API was two files: the README and an index with no declarations.
+	test('a triple-slash reference and an import() are followed as a re-export is', async () => {
+		const files: { [path: string]: string } = {
+			'index.d.ts': '/// <reference path="assert.d.ts" />\n/// <reference path=\'./fs.d.ts\' />\n',
+			'assert.d.ts': 'declare module "assert" { type T = import("./ts5.6/util").U; }',
+			'fs.d.ts': '/** Reads a file. */ declare function readFile(): void;',
+			'ts5.6/util.d.ts': 'export type U = 1;',
+		};
+		assert.deepStrictEqual({
+			found: relativeImportsOf(files['index.d.ts'] + files['assert.d.ts']),
+			followed: await packageDocs(Object.keys(files), { types: 'index.d.ts' }, async path => files[path]),
+		}, {
+			found: ['./ts5.6/util', './assert.d.ts', './fs.d.ts'],
+			followed: ['index.d.ts', 'assert.d.ts', 'fs.d.ts', 'ts5.6/util.d.ts'],
 		});
 	});
 
@@ -81,6 +108,13 @@ suite('Nexus AI - the documentation of what a project depends on', () => {
 		});
 	});
 
+	// A package with a large `docs/` folder spent its whole share on prose and never reached its API.
+	test('the prose takes at most half a package\'s share, and the declarations the rest', async () => {
+		const pages = Array.from({ length: 30 }, (_, at) => `docs/page${String(at).padStart(2, '0')}.md`);
+		const chosen = await packageDocs([...pages, 'index.d.ts'], { types: 'index.d.ts' }, async () => '', 10);
+		assert.deepStrictEqual({ pages: chosen.filter(one => one.startsWith('docs/')).length, types: chosen.includes('index.d.ts') }, { pages: 5, types: true });
+	});
+
 	test('a path in the index belongs to the longest package name it starts with', () => {
 		const names = ['react', 'react-dom', '@types/react'];
 		assert.deepStrictEqual(
@@ -91,10 +125,10 @@ suite('Nexus AI - the documentation of what a project depends on', () => {
 	// Four ways @docs can have nothing to read, and only some of them are the reader's to fix.
 	test('nothing to read says which of the four it was', () => {
 		assert.deepStrictEqual([
-			nothingToRead({ manifests: 0, dependencies: 0, installed: 0 }).includes('no package.json'),
-			nothingToRead({ manifests: 1, dependencies: 0, installed: 0 }).includes('names no dependencies'),
-			nothingToRead({ manifests: 1, dependencies: 3, installed: 0 }).includes('None of the 3 dependencies'),
-			nothingToRead({ manifests: 1, dependencies: 3, installed: 2 }).includes('carry no README'),
-		], [true, true, true, true]);
+			nothingToRead({ manifests: 0, dependencies: 0, installed: 0 }),
+			nothingToRead({ manifests: 1, dependencies: 0, installed: 0 }),
+			nothingToRead({ manifests: 1, dependencies: 3, installed: 0 }),
+			nothingToRead({ manifests: 1, dependencies: 3, installed: 2 }),
+		], ['no-manifest', 'no-dependencies', 'not-installed', 'nothing-documented']);
 	});
 });

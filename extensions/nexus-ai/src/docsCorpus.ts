@@ -13,6 +13,7 @@
 
 import * as vscode from 'vscode';
 import { CorpusFile, IndexCorpus } from './index/corpus';
+import { MAX_FILE_BYTES } from './pure/index/ignore';
 import { dependencyNames, isDeclaration, MOST_PACKAGE_BYTES, MOST_PACKAGES, nothingToRead, PackageManifest, packageDocs, packageIdentity, packageOf } from './pure/index/docs';
 
 /** How far into a package the walk looks, and how much of it, before giving up on the rest. */
@@ -44,6 +45,9 @@ export class DocsCorpus implements IndexCorpus {
 	}
 
 	async list(token: vscode.CancellationToken): Promise<CorpusFile[]> {
+		// The index drops a file over this after reading it, so one over it must not be counted
+		// against its package's share first - it would use the room up and contribute nothing.
+		const maxBytes = vscode.workspace.getConfiguration('nexusAi').get<number>('index.maxFileBytes', MAX_FILE_BYTES);
 		const files: CorpusFile[] = [];
 		for (const one of await this.installed()) {
 			if (token.isCancellationRequested) {
@@ -58,7 +62,7 @@ export class DocsCorpus implements IndexCorpus {
 				const uri = vscode.Uri.joinPath(one.root, path);
 				try {
 					const size = (await vscode.workspace.fs.stat(uri)).size;
-					if (used + size > MOST_PACKAGE_BYTES) {
+					if (size > maxBytes || used + size > MOST_PACKAGE_BYTES) {
 						continue;
 					}
 					used += size;
@@ -91,7 +95,19 @@ export class DocsCorpus implements IndexCorpus {
 	 */
 	async why(): Promise<string | undefined> {
 		const installed = await this.installed();
-		return installed.length === 0 || this.listed === 0 ? nothingToRead(this.counted) : undefined;
+		if (installed.length > 0 && this.listed !== 0) {
+			return undefined;
+		}
+		switch (nothingToRead(this.counted)) {
+			case 'no-manifest':
+				return vscode.l10n.t('There is no package.json in this workspace, so there are no installed dependencies whose documentation @docs could read.');
+			case 'no-dependencies':
+				return vscode.l10n.t('The package.json in this workspace names no dependencies, so @docs has no documentation to read.');
+			case 'not-installed':
+				return vscode.l10n.t('None of the {0} dependencies in package.json is installed in node_modules. Install them and ask again.', this.counted.dependencies);
+			case 'nothing-documented':
+				return vscode.l10n.t('The installed dependencies carry no README, docs folder or type declarations that @docs could read.');
+		}
 	}
 
 	/** The packages each workspace root depends on that are actually installed, runtime ones first. */
@@ -111,13 +127,12 @@ export class DocsCorpus implements IndexCorpus {
 				if (roots.has(name) || found.length >= MOST_PACKAGES) {
 					continue;
 				}
-				const root = vscode.Uri.joinPath(folder.uri, 'node_modules', ...name.split('/'));
-				const own = await readManifest(vscode.Uri.joinPath(root, 'package.json'));
-				if (!own) {
+				const at = await installedAt(folder.uri, name);
+				if (!at) {
 					continue;
 				}
-				roots.set(name, root);
-				found.push({ name, root, manifest: own });
+				roots.set(name, at.root);
+				found.push({ name, root: at.root, manifest: at.manifest });
 			}
 		}
 		counted.installed = found.length;
@@ -125,6 +140,32 @@ export class DocsCorpus implements IndexCorpus {
 		this.counted = counted;
 		return found;
 	}
+}
+
+/** How many folders above a workspace root a package may have been hoisted to. */
+const MOST_HOISTED = 4;
+
+/**
+ * Where a dependency is installed, looked for the way Node looks: `node_modules` beside the
+ * manifest, then in each folder above it. A package in a monorepo opened on its own has its
+ * dependencies hoisted to the repository's root, and "none of them is installed" said about a
+ * project that runs is the one sentence this must never say.
+ */
+async function installedAt(folder: vscode.Uri, name: string): Promise<{ root: vscode.Uri; manifest: PackageManifest } | undefined> {
+	let here = folder;
+	for (let up = 0; up <= MOST_HOISTED; up++) {
+		const root = vscode.Uri.joinPath(here, 'node_modules', ...name.split('/'));
+		const manifest = await readManifest(vscode.Uri.joinPath(root, 'package.json'));
+		if (manifest) {
+			return { root, manifest };
+		}
+		const parent = vscode.Uri.joinPath(here, '..');
+		if (parent.path === here.path) {
+			break;
+		}
+		here = parent;
+	}
+	return undefined;
 }
 
 async function readText(uri: vscode.Uri): Promise<string | undefined> {

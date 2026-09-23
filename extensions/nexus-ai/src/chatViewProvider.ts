@@ -3018,8 +3018,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * about problems it imagined.
 	 */
 	private async problemsBlock(budget: number): Promise<string> {
-		const serious = worthRaising(this.problems.all());
-		const quoted = await this.problems.withContext(serious.slice(0, MOST_PROBLEMS));
+		// Every folder of the workspace, not only the one the agent writes to: this is what is on screen.
+		const shown = this.problems.everywhere();
+		const serious = worthRaising(shown.problems);
+		const quoted = await this.problems.withContext(serious.slice(0, MOST_PROBLEMS), shown.where);
 		return describeProblemsWithin([...quoted, ...serious.slice(MOST_PROBLEMS)], Math.floor(budget * PROBLEMS_SHARE));
 	}
 

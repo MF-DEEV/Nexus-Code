@@ -953,7 +953,7 @@
         "nexusAi.index.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Whether @codebase can search the whole workspace. The index is built the first time you ask for it and never on startup; turning this off stops it being built at all and leaves the panel with the file you have open, the files a question names, and the import graph."
+          "description": "Whether @codebase can search the whole workspace and @docs the documentation of the installed dependencies. Each index is built the first time you ask it something and never on startup; turning this off stops both being built at all and leaves the panel with the file you have open, the files a question names, and the import graph."
         },
         "nexusAi.index.model": {
           "type": "string",

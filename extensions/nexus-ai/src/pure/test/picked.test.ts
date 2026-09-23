@@ -149,12 +149,18 @@ suite('Nexus AI - the things the reader pointed at', () => {
 			fileOnly: foldersMatching(['src/cart.ts'], 'cart', 10),
 			nothingTyped: foldersMatching(found, '', 10),
 			slashTyped: foldersMatching(found, 'cart/', 10).length,
+			// A path typed to tell two folders of the same name apart, and never what is under it.
+			pathTyped: foldersMatching([...found, 'src/cart/api/pay.ts'], 'src/cart', 10),
+			pathPartlyTyped: foldersMatching(found, 'fixtures/ca', 10),
 		}, {
 			offered: ['src/cart', 'src/Cartography', 'test/fixtures/cart', 'src/shopping-cart'],
 			capped: ['src/cart', 'src/Cartography'],
 			fileOnly: [],
 			nothingTyped: [],
 			slashTyped: 4,
+			// `src/Cartography` too, since the typed path reaches into its name; `src/cart/api` never.
+			pathTyped: ['src/cart', 'src/Cartography'],
+			pathPartlyTyped: ['test/fixtures/cart'],
 		});
 	});
 });
