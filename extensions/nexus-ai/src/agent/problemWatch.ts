@@ -129,6 +129,30 @@ export class ProblemWatch {
 	}
 
 	/**
+	 * Every problem the editor is showing in any folder of the workspace, and where each file is.
+	 *
+	 * `all()` is the agent's view - the first folder, the one it may write to - and that is wrong for
+	 * `@problems`, which asks what is on screen: an error in the second folder of two would be
+	 * dropped and the model told the editor shows nothing. So this counts every folder, names a path
+	 * with its folder where there is more than one (two roots can hold the same `src/x.ts`), and
+	 * hands back where each path lives so the lines quoted come out of the right file.
+	 */
+	everywhere(): { readonly problems: Problem[]; readonly where: ReadonlyMap<string, vscode.Uri> } {
+		const several = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+		const problems: Problem[] = [];
+		const where = new Map<string, vscode.Uri>();
+		for (const [uri, diagnostics] of vscode.languages.getDiagnostics()) {
+			if (uri.scheme !== 'file' || !vscode.workspace.getWorkspaceFolder(uri)) {
+				continue;
+			}
+			const path = vscode.workspace.asRelativePath(uri, several).replace(/\\/g, '/');
+			where.set(path, uri);
+			problems.push(...at(path, diagnostics));
+		}
+		return { problems, where };
+	}
+
+	/**
 	 * Start watching. Everything after this that a language server says is a candidate for having
 	 * been caused by whatever happens next.
 	 */
@@ -289,13 +313,16 @@ export class ProblemWatch {
 		});
 	}
 
-	/** The code each problem is about. Only for problems somebody is going to read. */
-	private async withContext(problems: readonly Problem[]): Promise<Problem[]> {
+	/**
+	 * The code each problem is about. Only for problems somebody is going to read - `@problems` in
+	 * the composer calls this on the few it will send, never on everything the workspace is showing.
+	 */
+	async withContext(problems: readonly Problem[], where?: ReadonlyMap<string, vscode.Uri>): Promise<Problem[]> {
 		const documents = new Map<string, vscode.TextDocument | undefined>();
 		const out: Problem[] = [];
 		for (const problem of problems) {
 			if (!documents.has(problem.path)) {
-				documents.set(problem.path, await this.documentOf(problem.path));
+				documents.set(problem.path, await this.documentOf(problem.path, where));
 			}
 			const document = documents.get(problem.path);
 			if (!document) {
@@ -316,8 +343,8 @@ export class ProblemWatch {
 		return out;
 	}
 
-	private async documentOf(path: string): Promise<vscode.TextDocument | undefined> {
-		const uri = this.uriOf(path);
+	private async documentOf(path: string, where?: ReadonlyMap<string, vscode.Uri>): Promise<vscode.TextDocument | undefined> {
+		const uri = where?.get(path) ?? this.uriOf(path);
 		if (!uri) {
 			return undefined;
 		}

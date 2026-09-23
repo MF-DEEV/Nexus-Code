@@ -20,16 +20,27 @@
 
 import { SOURCE } from './mentions';
 
-/** One thing the reader pointed at: a file, a range of lines in one, or a folder. */
+/** One thing the reader pointed at: a file, a range of lines in one, a folder, or a declaration. */
 export interface Pinned {
 	/** The resource itself. A string, so this file needs nothing from `vscode`. */
 	readonly uri: string;
 	/** What it is called where the reader can see it - workspace-relative where there is one. */
 	readonly path: string;
-	/** 1-based and inclusive, both or neither. Absent on a whole file and on a folder. */
+	/** 1-based and inclusive, both or neither. Absent on a whole file, a folder and a declaration. */
 	readonly start?: number;
 	readonly end?: number;
 	readonly folder?: true;
+	/**
+	 * A function, a class, a method - named by `@` - and what it is declared inside, if anything.
+	 * Found again by its name in the file as it is when the message is sent, never by its lines.
+	 */
+	readonly symbol?: string;
+	readonly container?: string;
+	/**
+	 * Where the declaration was when it was chosen. Only a tie-break between two of the same name,
+	 * and deliberately not `start`: everything that reads `start` reads it as lines to send.
+	 */
+	readonly line?: number;
 }
 
 /**
@@ -42,6 +53,9 @@ export function pinnedLabel(one: Pinned): string {
 	if (one.folder) {
 		return `${trimEnd(one.path)}/`;
 	}
+	if (one.symbol) {
+		return `${one.symbol} in ${one.path}`;
+	}
 	return one.start === undefined ? one.path : `${one.path}:${range(one)}`;
 }
 
@@ -53,6 +67,9 @@ export function pinnedLabel(one: Pinned): string {
  * is travels beside the message.
  */
 export function pinnedName(one: Pinned): string {
+	if (one.symbol) {
+		return one.symbol;
+	}
 	const name = baseName(one.path);
 	if (one.folder) {
 		return `${name}/`;
@@ -97,7 +114,8 @@ export function linesOfSelection(startLine: number, endLine: number, endCharacte
  * decides it rather than the path: two roots of a workspace can hold the same relative path.
  */
 export function samePinned(a: Pinned, b: Pinned): boolean {
-	return a.uri === b.uri && a.start === b.start && a.end === b.end && !!a.folder === !!b.folder;
+	return a.uri === b.uri && a.start === b.start && a.end === b.end && !!a.folder === !!b.folder
+		&& a.symbol === b.symbol && a.container === b.container;
 }
 
 /**
@@ -111,7 +129,8 @@ export function samePinned(a: Pinned, b: Pinned): boolean {
 export function coversName(pinned: readonly Pinned[], name: string): boolean {
 	const written = name.replace(/\\/g, '/');
 	return pinned.some(one => {
-		if (one.folder) {
+		// A declaration is part of a file and never the whole of it, as a folder is more than one.
+		if (one.folder || one.symbol) {
 			return false;
 		}
 		const path = one.path.replace(/\\/g, '/');
@@ -123,6 +142,9 @@ export function coversName(pinned: readonly Pinned[], name: string): boolean {
 export function explainQuestion(one: Pinned): string {
 	if (one.folder) {
 		return `Explain what is in \`${pinnedLabel(one)}\` and how it fits together.`;
+	}
+	if (one.symbol) {
+		return `Explain what \`${one.symbol}\` in \`${one.path}\` does.`;
 	}
 	if (one.start === undefined) {
 		return `Explain what \`${one.path}\` does.`;
@@ -145,6 +167,51 @@ export function chooseFolderFiles(paths: readonly string[], most: number): strin
 		.filter(isSourcePath)
 		.sort((a, b) => depth(a) - depth(b) || a.length - b.length || a.localeCompare(b))
 		.slice(0, Math.max(0, most));
+}
+
+/**
+ * The folders worth offering for what was typed after `@`, worked out from the files under them.
+ *
+ * A workspace search answers with files and never with folders, so a folder is found as the parent
+ * of a file: every folder on a file's path whose own name holds what was typed. Its own name, not
+ * its path - `@cart` means `src/cart/` and not every folder under it. One whose name starts with
+ * the query first, then the one nearest the root, which is the one people mean when a name repeats
+ * (`src/cart/` before `test/fixtures/cart/`).
+ */
+export function foldersMatching(paths: readonly string[], query: string, most: number): string[] {
+	const asked = trimEnd(query.trim()).toLowerCase();
+	if (!asked) {
+		return [];
+	}
+	const found = new Set<string>();
+	for (const path of paths) {
+		const segments = path.replace(/\\/g, '/').split('/');
+		// The last segment is the file itself.
+		for (let at = 0; at < segments.length - 1; at++) {
+			const folder = segments.slice(0, at + 1).join('/');
+			if (matchesFolder(folder, segments[at], asked)) {
+				found.add(folder);
+			}
+		}
+	}
+	const first = (folder: string) => baseName(folder).toLowerCase().startsWith(asked) ? 0 : 1;
+	return [...found]
+		.sort((a, b) => first(a) - first(b) || depth(a) - depth(b) || a.length - b.length || a.localeCompare(b))
+		.slice(0, Math.max(0, most));
+}
+
+/**
+ * Whether a folder is one somebody typing this meant. Its own name holds it - or, where what was
+ * typed has a slash in it (`src/cart`, to tell two `cart/` folders apart), its path holds it and the
+ * match reaches into its own name, so `src/cart` offers `src/cart/` and not everything under it.
+ */
+function matchesFolder(folder: string, name: string, asked: string): boolean {
+	if (!asked.includes('/')) {
+		return name.toLowerCase().includes(asked);
+	}
+	const path = folder.toLowerCase();
+	const at = path.lastIndexOf(asked);
+	return at >= 0 && at + asked.length > path.length - name.length;
 }
 
 /** Whether this is a file whose text is worth handing to a model at all. */

@@ -16,7 +16,7 @@
 // last one.
 
 import * as vscode from 'vscode';
-import { CodebaseSearch, findMentionable, gatherContext, previewContext } from './contextGatherer';
+import { CodebaseSearch, DocsSearch, findFolders, findMentionable, findSymbols, gatherContext, previewContext } from './contextGatherer';
 import { FileIcons } from './fileIcons';
 import { titleOf } from './pure/history';
 import { ConversationStore } from './conversationStore';
@@ -71,6 +71,9 @@ import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
 import { CliHandoff, cliHandoff, isAgentItself, serviceOf, splitModel } from './pure/cloud';
 import { describeTerminal, lastFailure, lastFinished, questionAbout, RanCommand } from './pure/terminal';
 import { explainQuestion, Pinned, pinnedLabel, samePinned } from './pure/picked';
+import { Scopes, scopesOf } from './pure/scopes';
+import { describeProblemsWithin, MOST_PROBLEMS, worthRaising } from './pure/diagnostics';
+import { ProblemWatch } from './agent/problemWatch';
 import { BrowserServer, browserSettingsOf } from './browserServer';
 import { BrowserTools } from './agent/browserTools';
 import { Detected, DevServers } from './devServers';
@@ -115,6 +118,12 @@ const STREAM_INTERVAL_MS = 60;
 const TERMINAL_SHARE = 0.35;
 
 /**
+ * The share of a message the problems may take. A little less than a terminal's: each problem comes
+ * with the lines it is about, and the file those lines are in is usually named in the question too.
+ */
+const PROBLEMS_SHARE = 0.3;
+
+/**
  * What a question looks like in the transcript afterwards.
  *
  * The model reads the whole context block on the turn it was gathered for, and a note of what was
@@ -123,7 +132,7 @@ const TERMINAL_SHARE = 0.35;
  * description of the workspace as it was when the first question was asked.
  */
 function remembered(text: string, attached: readonly string[], hits: readonly string[]): string {
-	const read = [...hits, ...attached.filter(one => one !== 'codebase')];
+	const read = [...hits, ...attached.filter(one => one !== 'codebase' && one !== 'docs')];
 	return read.length === 0 ? text : `${text}
 
 (read: ${read.join(', ')})`;
@@ -173,7 +182,7 @@ type FromPanel =
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
 	| { type: 'browse' }
-	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; pinned?: readonly Pinned[]; codebase?: boolean; terminal?: boolean }
+	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; pinned?: readonly Pinned[]; codebase?: boolean; terminal?: boolean; problems?: boolean; docs?: boolean }
 	| { type: 'attachImage'; name: string; url: string }
 	| { type: 'dropImage'; id: string }
 	| { type: 'openImage'; id: string }
@@ -374,6 +383,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	/** What this project says about how it is built, tested and written. Read again for every question. */
 	private readonly rules = new ProjectRules();
 	private readonly projectCommands = new ProjectCommands();
+	/** What the editor is showing as wrong, read for `@problems`. Holds nothing between questions. */
+	private readonly problems = new ProblemWatch();
 	/** Where the app is running, worked out before each agent question. */
 	private readonly devServers: DevServers;
 	/** The agent's browser tools, where the window has a browser server to drive. */
@@ -450,6 +461,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		 * editing, and told about reviews so it stays quiet while a change of ours is on screen.
 		 */
 		nextEdit?: NextEditWatch,
+		/**
+		 * The documentation of the installed dependencies, for `@docs`. An index of its own, idle
+		 * until the first question that asks it anything, and held still by the same hold as the
+		 * workspace's while an answer streams, since the two share the embedder.
+		 */
+		private readonly docs?: DocsSearch & { why(): Promise<string | undefined> },
 	) {
 		this.conversationStore = new ConversationStore(context.workspaceState);
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
@@ -1246,7 +1263,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					await this.continueHere(task.id, message.text, ChatViewProvider.namedForTask(message.named ?? [], message.pinned));
 					return;
 				}
-				await this.chat(message.model, message.text, message.attachments, message.named ?? [], message.codebase ?? false, message.terminal ?? false, undefined, undefined, message.pinned ?? []);
+				await this.chat(message.model, message.text, message.attachments, message.named ?? [], scopesOf(message), undefined, undefined, message.pinned ?? []);
 				return;
 			}
 			case 'background': {
@@ -1263,7 +1280,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					if (outcome.offerPanel) {
 						const pressed = await vscode.window.showInformationMessage(outcome.refused, RUN_IN_PANEL);
 						if (pressed === RUN_IN_PANEL) {
-							await this.chat(this.model, message.text, undefined, message.named ?? [], false, false, undefined, undefined, message.pinned ?? []);
+							await this.chat(this.model, message.text, undefined, message.named ?? [], {}, undefined, undefined, message.pinned ?? []);
 						}
 					}
 					return;
@@ -1321,8 +1338,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				await this.retry(message.index);
 				return;
 			case 'findFiles': {
-				const found = await findMentionable(message.query);
-				this.post({ type: 'files', query: message.query, files: found.map(one => ({ ...one, icon: this.icons.of(one.path) })) });
+				// Folders ahead of files: a few rows against a dozen, and each one stands for many of them.
+				const [folders, found] = await Promise.all([findFolders(message.query), findMentionable(message.query)]);
+				this.post({ type: 'files', query: message.query, files: [...folders, ...found.map(one => ({ ...one, icon: this.icons.of(one.path) }))] });
+				// Second, and on their own: a language server's first answer after a window opens can
+				// take a second or more, and the file rows are not made to wait for it. The query goes
+				// back with them, so an answer for a prefix somebody has since typed past is dropped.
+				const symbols = await findSymbols(message.query);
+				if (symbols.length) {
+					this.post({ type: 'symbols', query: message.query, symbols });
+				}
 				return;
 			}
 			case 'findCommands': {
@@ -2984,6 +3009,23 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
+	 * What the editor is showing as wrong, as the model will read it - `@problems` in the composer.
+	 *
+	 * Errors and warnings, fitted to their share, with the lines around the ones that will actually
+	 * be sent: quoting the code around every problem in the workspace would open every file that has
+	 * one, to throw nearly all of it away. With nothing to show it still says so, because "there are
+	 * no problems" is the answer to the question somebody asked, and a model handed nothing answers
+	 * about problems it imagined.
+	 */
+	private async problemsBlock(budget: number): Promise<string> {
+		// Every folder of the workspace, not only the one the agent writes to: this is what is on screen.
+		const shown = this.problems.everywhere();
+		const serious = worthRaising(shown.problems);
+		const quoted = await this.problems.withContext(serious.slice(0, MOST_PROBLEMS), shown.where);
+		return describeProblemsWithin([...quoted, ...serious.slice(MOST_PROBLEMS)], Math.floor(budget * PROBLEMS_SHARE));
+	}
+
+	/**
 	 * A question put to the panel from somewhere else in the editor.
 	 *
 	 * The two terminal commands are the only callers, and they go through here rather than through
@@ -3031,7 +3073,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// from the palette: a screenshot staged for the half-written question would be swallowed by
 		// a question about the terminal and cleared out of the composer on the way. Handing in an
 		// empty list takes none and leaves the draft alone.
-		await this.chat(this.model, question, undefined, [], false, options.terminal === true, [], undefined, options.pinned ?? []);
+		await this.chat(this.model, question, undefined, [], options.terminal === true ? { terminal: true } : {}, [], undefined, options.pinned ?? []);
 	}
 
 	/**
@@ -3122,12 +3164,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	/**
 	 * The one place a question becomes a turn.
 	 *
-	 * Two optional tails, added by two features that never meet: `terminal` says the reader asked
-	 * for the terminal to be read, and `replaying` hands back the pictures a retry is repeating.
-	 * Both are last and both default, so neither can be handed the other's value by a caller that
-	 * counts arguments. The third, `pinned`, is one record and not two lists for the same reason.
+	 * `scopes` is what the reader asked to have read that is not a file - the codebase, the terminal,
+	 * the problems - as one record rather than a boolean each, so a caller that counts arguments
+	 * cannot hand one the value meant for another. `replaying` hands back the pictures a retry is
+	 * repeating, and `pinned` is one record and not two lists for the same reason.
 	 */
-	private async chat(model: string, text: string, attachments: readonly string[] | undefined, named: readonly string[] = [], codebase = false, terminal = false, replaying?: readonly AttachedImage[], again?: Turn, pinned: readonly Pinned[] = []): Promise<void> {
+	private async chat(model: string, text: string, attachments: readonly string[] | undefined, named: readonly string[] = [], scopes: Scopes = {}, replaying?: readonly AttachedImage[], again?: Turn, pinned: readonly Pinned[] = []): Promise<void> {
 		this.chatAbort?.abort();
 		this.settleAwaiting();
 		this.stopStream();
@@ -3172,7 +3214,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			void this.sendDraftImages();
 		}
 		const question: Turn = {
-			role: 'user', text, asked: attachments, named, codebase, terminal, id: newId(),
+			role: 'user', text, asked: attachments, named, ...scopes, id: newId(),
 			...(pinned.length ? { pinned } : {}),
 			...(pictures.length ? { images: pictures } : {}),
 			...(ran ? { command: { name: ran.name, from: ran.from, ...(notes.length ? { note: notes.join(' ') } : {}) }, said: expanded } : {}),
@@ -3194,19 +3236,25 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// Always asked, even with every chip dropped and nothing open: the question itself may name
 		// the file it is about, and that is not something the editor offered - it is something the
 		// reader wrote.
-		const fromTerminal = terminal ? this.terminalBlock(budget) : undefined;
+		const fromTerminal = scopes.terminal ? this.terminalBlock(budget) : undefined;
 		// A pill the reader placed on purpose that contributes nothing has to say so. Without this
 		// the message went out with no terminal content, nothing in the trail, and a model
 		// answering from memory about a terminal it was never shown - which is the exact failure
 		// `why()` exists to prevent, and it was being asked by only one of the three surfaces.
-		if (terminal && !fromTerminal) {
+		if (scopes.terminal && !fromTerminal) {
 			void vscode.window.showInformationMessage(
 				this.terminals?.why() ?? vscode.l10n.t('There is nothing in the terminal to read yet.'));
 		}
 		// The command's own prompt is read for file names - a command that says "follow the helpers in
 		// src/test/fixtures.ts" gets that file - but not its frame, which names the command's own file,
 		// and a workspace search is for what was typed after it.
-		const context = await gatherContext(budget, attachments, invoked?.request ?? text, named, codebase ? this.index : undefined, fromTerminal, invoked?.args, pinned);
+		// Read now, not when the pill was typed, for the terminal's reason: the problems somebody means
+		// are the ones on screen when they press Enter, and a retry asks about the ones there then.
+		const fromProblems = scopes.problems ? await this.problemsBlock(budget) : undefined;
+		if (run !== this.run || !this.stream) {
+			return;
+		}
+		const context = await gatherContext(budget, attachments, invoked?.request ?? text, named, scopes.codebase ? this.index : undefined, fromTerminal, invoked?.args, pinned, { problems: fromProblems, docs: scopes.docs ? this.docs : undefined });
 		// In that moment the reader may have asked something else or started a new chat, and this
 		// question is no longer the question.
 		if (run !== this.run || !this.stream) {
@@ -3220,6 +3268,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// fit" is the wrong sentence for a file that is not there any more. Same rule the terminal
 		// pill already follows a few lines up; this is the surface that was still missing it.
 		question.unread = context?.unread ?? [];
+		// `@docs` that found nothing says why where the reason is the reader's to fix - nothing
+		// installed, no package.json - as `@terminal` does. A question that simply matched none of
+		// the documentation is already said on the message, as "nothing was read from the docs".
+		if (scopes.docs && !context?.docHits?.length) {
+			void this.docs?.why().then(why => why && vscode.window.showInformationMessage(why));
+		}
 		this.post({ type: 'attached', included: question.attached, dropped: question.left, unread: question.unread });
 		// Read here rather than where the system prompt is built, so a file that is being followed is
 		// named on the trail beside everything else that was read for this question.
@@ -3234,6 +3288,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			dropped: question.left,
 			searched: context?.searched ?? 0,
 			hits: context?.hits,
+			docHits: context?.docHits,
 			rung: context?.rung ? describeRung(context.rung, 0, 0) : undefined,
 		}, Date.now() - askedAt);
 		this.sendSteps(answerIndex, this.stepsFor(splitReasoning(this.stream.raw)));
@@ -3362,7 +3417,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			role: 'user',
 			// What the model was sent, so a follow-up to `/test` is asked of a model that still knows
 			// what the command said.
-			content: preface ? `${preface}\n\n${remembered(expanded, question.attached ?? [], context?.hits ?? [])}` : remembered(expanded, question.attached ?? [], context?.hits ?? []),
+			content: preface ? `${preface}\n\n${remembered(expanded, question.attached ?? [], [...context?.hits ?? [], ...context?.docHits ?? []])}` : remembered(expanded, question.attached ?? [], [...context?.hits ?? [], ...context?.docHits ?? []]),
 			// Not where the model cannot see them. A refused question that put its pictures in the
 			// history anyway poisons every later turn with the same model: the next plain question
 			// carries them and comes back a 400, about an image nobody attached to it.
@@ -4146,7 +4201,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// it", so the `??` silently stripped the open file, the selection, the enclosing function
 		// and the workspace map from every retry of a question asked through `ask()` - which is
 		// every question the two terminal commands put in the transcript.
-		await this.chat(answer.error ? this.model : (answer.model ?? this.model), question.text, question.asked, question.named ?? [], question.codebase ?? false, question.terminal ?? false, question.images, question, question.pinned ?? []);
+		await this.chat(answer.error ? this.model : (answer.model ?? this.model), question.text, question.asked, question.named ?? [], scopesOf(question), question.images, question, question.pinned ?? []);
 	}
 
 	/**

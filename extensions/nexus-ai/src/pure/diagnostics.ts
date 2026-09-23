@@ -172,6 +172,45 @@ export function describeProblems(problems: readonly Problem[], most: number = MO
 	return lines.join('\n');
 }
 
+/**
+ * The problems worth handing over when somebody asks about the problems: errors and warnings, the
+ * thing to fix first at the top. Notes and hints are what a spelling checker and a style server
+ * scatter over every file, and a report led by forty of them buries the one error it was asked for.
+ */
+export function worthRaising(problems: readonly Problem[]): Problem[] {
+	return sortProblems(problems.filter(one => one.severity === 'error' || one.severity === 'warning'));
+}
+
+/** What `@problems` hands over when the editor is showing nothing - which is not "nothing is wrong". */
+export const NO_PROBLEMS_SHOWN = 'The editor shows no errors or warnings in any file it has looked at. It only looks at files that have been opened, so a file nobody has opened may still have some.';
+
+/**
+ * The report, fitted to a number of characters rather than a number of problems.
+ *
+ * What `@problems` sends travels as one part of the message's context, and the assembler drops a
+ * part **whole** when it will not fit - so a report that overran its share by a line would reach
+ * the model as nothing at all, and the trail would say "did not fit" about the one thing the reader
+ * asked for. Fewer problems first, the quoted lines next, and the count always stays, because it is
+ * the count that tells the model there was more than it was shown.
+ */
+export function describeProblemsWithin(problems: readonly Problem[], budget: number): string {
+	const serious = worthRaising(problems);
+	if (serious.length === 0) {
+		return NO_PROBLEMS_SHOWN.length <= budget ? NO_PROBLEMS_SHOWN : NO_PROBLEMS_SHOWN.slice(0, Math.max(0, budget));
+	}
+	const bare = serious.map(({ context: _context, ...rest }) => rest);
+	for (const list of [serious, bare]) {
+		for (let most = Math.min(MOST_PROBLEMS, list.length); most >= 1; most--) {
+			const text = describeProblems(list, most);
+			if (text.length <= budget) {
+				return text;
+			}
+		}
+	}
+	const count = `${countOf(serious)}, none of which fit here.`;
+	return count.slice(0, Math.max(0, budget));
+}
+
 function where(problem: Problem): string {
 	const named = [problem.source, problem.code].filter(one => one).join(' ');
 	return named ? `(${named}) at ` : 'at ';

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { chooseFolderFiles, coversName, explainQuestion, isSourcePath, linesOfSelection, Pinned, pinnedLabel, pinnedName, samePinned } from '../picked';
+import { chooseFolderFiles, coversName, explainQuestion, foldersMatching, isSourcePath, linesOfSelection, Pinned, pinnedLabel, pinnedName, samePinned } from '../picked';
 
 const lines: Pinned = { uri: 'file:///w/src/cart.ts', path: 'src/cart.ts', start: 12, end: 48 };
 const oneLine: Pinned = { uri: 'file:///w/src/cart.ts', path: 'src/cart.ts', start: 12, end: 12 };
@@ -22,6 +22,33 @@ suite('Nexus AI - the things the reader pointed at', () => {
 		}, {
 			label: ['src/cart.ts:12-48', 'src/cart.ts:12', 'src/cart.ts', 'src/cart/'],
 			name: ['cart.ts:12-48', 'cart.ts:12', 'cart.ts', 'cart/'],
+		});
+	});
+
+	// `@checkout` in the composer. Named by what it is and where, because a declaration has no lines
+	// of its own until the message is sent and the file is read again.
+	test('a declaration, named for the trail and in the sentence, and never the same as its file', () => {
+		const symbol: Pinned = { uri: whole.uri, path: 'src/cart.ts', symbol: 'total', container: 'Cart', line: 80 };
+		assert.deepStrictEqual({
+			label: pinnedLabel(symbol),
+			name: pinnedName(symbol),
+			again: samePinned(symbol, { ...symbol }),
+			// Where it was when chosen is a tie-break, not an identity: the same method chosen twice
+			// after an edit moved it is one pill.
+			moved: samePinned(symbol, { ...symbol, line: 95 }),
+			otherContainer: samePinned(symbol, { ...symbol, container: 'Order' }),
+			versusItsFile: samePinned(symbol, whole),
+			coversNoName: coversName([symbol], 'cart.ts'),
+			explained: explainQuestion(symbol),
+		}, {
+			label: 'total in src/cart.ts',
+			name: 'total',
+			again: true,
+			moved: true,
+			otherContainer: false,
+			versusItsFile: false,
+			coversNoName: false,
+			explained: 'Explain what `total` in `src/cart.ts` does.',
 		});
 	});
 
@@ -102,5 +129,38 @@ suite('Nexus AI - the things the reader pointed at', () => {
 			source: ['a.ts', 'src/b.py', 'c.tsx', 'd.md'].map(isSourcePath),
 			not: ['a.png', 'b.wasm', 'LICENSE', 'a.', '.gitignore'].map(isSourcePath),
 		}, { source: [true, true, true, true], not: [false, false, false, false, false] });
+	});
+
+	// `@cart` in the composer. The search answers with files, so the folders are the parents of what
+	// it found - and only a folder whose own name matches, or every folder under `src/cart/` would be
+	// offered for it too.
+	test('the folders offered for what was typed are the ones named for it, nearest the root first', () => {
+		const found = [
+			'test/fixtures/cart/big.json',
+			'src/cart/index.ts',
+			'src/cart/api/pay.ts',
+			'src/shopping-cart/view.ts',
+			'src\\Cartography\\map.ts',
+		];
+		assert.deepStrictEqual({
+			offered: foldersMatching(found, 'cart', 10),
+			capped: foldersMatching(found, 'cart', 2),
+			// A file named for it is not a folder named for it.
+			fileOnly: foldersMatching(['src/cart.ts'], 'cart', 10),
+			nothingTyped: foldersMatching(found, '', 10),
+			slashTyped: foldersMatching(found, 'cart/', 10).length,
+			// A path typed to tell two folders of the same name apart, and never what is under it.
+			pathTyped: foldersMatching([...found, 'src/cart/api/pay.ts'], 'src/cart', 10),
+			pathPartlyTyped: foldersMatching(found, 'fixtures/ca', 10),
+		}, {
+			offered: ['src/cart', 'src/Cartography', 'test/fixtures/cart', 'src/shopping-cart'],
+			capped: ['src/cart', 'src/Cartography'],
+			fileOnly: [],
+			nothingTyped: [],
+			slashTyped: 4,
+			// `src/Cartography` too, since the typed path reaches into its name; `src/cart/api` never.
+			pathTyped: ['src/cart', 'src/Cartography'],
+			pathPartlyTyped: ['test/fixtures/cart'],
+		});
 	});
 });

@@ -37,6 +37,8 @@ import { ModelInstaller } from './modelInstaller';
 import { ModelLibrary } from './modelLibrary';
 import { IndexStatus } from './indexStatus';
 import { RepoIndex } from './repoIndex';
+import { IndexGate, WorkspaceCorpus } from './index/corpus';
+import { DocsCorpus } from './docsCorpus';
 import { searchCodebase } from './searchCommand';
 import { ModelRouter } from './providers/modelRouter';
 import { OllamaProvider } from './providers/ollamaProvider';
@@ -88,7 +90,21 @@ export function activate(context: vscode.ExtensionContext): void {
 	// The whole-workspace search. Constructed idle: nothing is read, nothing is embedded and nothing
 	// is written until somebody puts @codebase in a message, the agent calls for it, or it is asked
 	// for from the palette.
-	const index = new RepoIndex(context, provider);
+	// One hold shared by both indexes, since both load the same embedder into the same Ollama.
+	const indexGate = new IndexGate();
+	const index = new RepoIndex(context.storageUri, provider, new WorkspaceCorpus(), indexGate);
+	// The documentation of the installed dependencies, for `@docs`: the same machinery over what
+	// `node_modules` holds, in a folder of its own and as idle as the workspace's until asked.
+	const docsCorpus = new DocsCorpus();
+	const docsIndex = new RepoIndex(context.storageUri && vscode.Uri.joinPath(context.storageUri, 'docs'), provider, docsCorpus, indexGate);
+	const docs = {
+		search: (query: string, limit: number) => docsIndex.search(query, limit),
+		resolve: (path: string) => docsCorpus.resolve(path),
+		// Switched off, the index answers every search with nothing, and that is the reason to give.
+		why: async () => docsIndex.searchable()
+			? docsCorpus.why()
+			: vscode.l10n.t('Indexing is turned off (nexusAi.index.enabled), so @docs has nothing to search. Turn it on and ask again.'),
+	};
 
 	// What the reader's own terminals have been doing. Built unconditionally and costs nothing
 	// until a command runs: it holds two event handlers and an empty array, and with no shell
@@ -110,7 +126,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const chatView = new ChatViewProvider(
 		context,
 		new GatedProvider(provider, gate, { id: 'panel', title: 'the panel', first: true }),
-		installer, () => catalog.popular(4), checkpoints, tools, index, terminals, browser, nextEdit);
+		installer, () => catalog.popular(4), checkpoints, tools, index, terminals, browser, nextEdit, docs);
 
 	// Tasks in the background, each in a git worktree of its own. Built here and idle: nothing is
 	// spawned, no folder is made and git is not even looked for until somebody starts one.
@@ -202,6 +218,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
 	context.subscriptions.push(
 		index,
+		docsIndex,
 		...indexStatus.register(),
 		vscode.commands.registerCommand('nexusAi.searchCodebase', () => searchCodebase(index)),
 		vscode.commands.registerCommand('nexusAi.index.rebuild', () => index.rebuild()),

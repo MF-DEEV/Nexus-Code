@@ -105,6 +105,8 @@
 		file: 'M3.4 1.9h4.3l3 3v7.2H3.4zM7.6 1.9v3.1h3',
 		// A folder, drawn as the tree draws one: a tab on the left and a body under it.
 		folder: 'M2 3.4h3.4l1.2 1.4h5.4v6.4H2z',
+		// An open book: two pages meeting at the spine. The documentation `@docs` reads.
+		docs: 'M7 3.6C5.8 2.7 4.1 2.4 1.9 2.6v7.9c2.2-.2 3.9.1 5.1 1 1.2-.9 2.9-1.2 5.1-1V2.6c-2.2-.2-3.9.1-5.1 1zM7 3.6v7.9',
 		slash: 'M9.2 2.2L4.8 11.8',
 		plus: 'M7 2.6v8.8M2.6 7h8.8',
 		// A picture: a frame with a horizon and a sun in it. Told apart from `file` next to it at
@@ -267,7 +269,7 @@
 	function refreshIcons() {
 		// The pinned ones as well, or a pill put there by Add to Chat is the only one in the box
 		// wearing the letters of its extension while the ones beside it wear the real icon.
-		const paths = [...promptFiles(), ...promptPinned().filter(one => !one.folder).map(one => one.path)];
+		const paths = [...promptFiles(), ...promptPinned().filter(one => !one.folder && !one.symbol).map(one => one.path)];
 		if (paths.length) {
 			vscode.postMessage({ type: 'icons', paths: [...new Set(paths)] });
 		}
@@ -340,6 +342,41 @@
 		return pill;
 	}
 
+	/**
+	 * A function, a class or a method, chosen by its name from the `@` list.
+	 *
+	 * What is held is the name, what it is declared inside and the file, never its lines: it is
+	 * found again by name when the message is sent, so an edit that moves it does not leave the pill
+	 * pointing at whatever took its place. Deliberately no `data-path` - the `icons` message replaces
+	 * the first child of every pill carrying one with a file icon - and no `data-start`, which every
+	 * reader of a pill takes for lines to send.
+	 */
+	function symbolElement(one) {
+		const pill = document.createElement('span');
+		pill.className = 'mention mention-symbol';
+		pill.contentEditable = 'false';
+		pill.dataset.symbol = one.symbol;
+		pill.dataset.uri = one.uri;
+		pill.dataset.file = one.path;
+		pill.dataset.what = one.what || '';
+		if (one.container) {
+			pill.dataset.container = one.container;
+		}
+		if (Number.isInteger(one.line)) {
+			pill.dataset.line = String(one.line);
+		}
+		pill.title = symbolLabel(one);
+		pill.append(glyph('code', 'mention-mark'));
+		pill.append(text('mention-name', one.symbol));
+		return pill;
+	}
+
+	/** `method Cart.total in src/cart.ts` - what it is, what it is in, and where. */
+	function symbolLabel(one) {
+		const named = one.container ? `${one.container}.${one.symbol}` : one.symbol;
+		return `${one.what ? `${one.what} ` : ''}${named} in ${one.path}`;
+	}
+
 	/** `12-48`, or `12` where it is one line - the same shape the extension writes on the trail. */
 	function lineRange(start, end) {
 		return !end || end === start ? String(start) : `${start}-${end}`;
@@ -359,10 +396,10 @@
 	}
 
 	/**
-	 * The two things that stand in a sentence exactly as a file does but are not files.
+	 * The things that stand in a sentence exactly as a file does but are not files.
 	 *
-	 * Neither has a path, so nothing on the file-icon path is asked about them and `promptFiles`
-	 * steps over both; what each carries is a single flag on the message. `reads` is what the model
+	 * None has a path, so nothing on the file-icon path is asked about them and `promptFiles` steps
+	 * over them; what each carries is a single flag on the message, named as its key here. `reads` is what the model
 	 * sees in place of the pill - a phrase and not a name, because "where is X handled in the
 	 * codebase" has to read as a sentence and "codebase" on its own does not.
 	 */
@@ -378,6 +415,18 @@
 			title: 'Read what has run in the terminal, and what it printed',
 			detail: 'read what has run in the terminal',
 			reads: 'the terminal',
+		},
+		problems: {
+			icon: 'warn',
+			title: 'Read the errors and warnings the editor is showing',
+			detail: 'read the errors and warnings the editor is showing',
+			reads: 'the problems',
+		},
+		docs: {
+			icon: 'docs',
+			title: 'Search the documentation of the packages this project has installed',
+			detail: 'search the installed packages\' documentation',
+			reads: 'the docs',
 		},
 	};
 
@@ -531,6 +580,12 @@
 					parts.push({ kind: 'lines', uri: data.uri, path: data.path, name: data.name, start: from, end: Number.isInteger(to) ? to : from, icon: data.icon ? JSON.parse(data.icon) : undefined });
 				} else if (child instanceof HTMLElement && child.dataset.folder) {
 					parts.push({ kind: 'folder', uri: child.dataset.uri, path: child.dataset.folder });
+				} else if (child instanceof HTMLElement && child.dataset.symbol) {
+					// Above the file branch too: read as a file it has no path, and the sentence would
+					// say "undefined" where the reader chose a function.
+					const data = child.dataset;
+					const line = Number(data.line);
+					parts.push({ kind: 'symbol', symbol: data.symbol, uri: data.uri, path: data.file, what: data.what, container: data.container, line: Number.isInteger(line) ? line : undefined });
 				} else if (child instanceof HTMLElement && child.classList.contains('mention')) {
 					parts.push({ kind: 'file', path: child.dataset.path, name: child.dataset.name, uri: child.dataset.uri, icon: child.dataset.icon ? JSON.parse(child.dataset.icon) : undefined });
 				} else if (child instanceof HTMLElement) {
@@ -574,6 +629,11 @@
 			if (one.kind === 'folder') {
 				return `${fileName(one.path)}/`;
 			}
+			// The name alone: "what does checkout do" reads as a sentence, and which `checkout` it is
+			// travels beside the message.
+			if (one.kind === 'symbol') {
+				return one.symbol;
+			}
 			if (one.kind === 'scope') {
 				return (SCOPES[one.scope] || SCOPES.codebase).reads;
 			}
@@ -586,6 +646,19 @@
 	/** Whether the reader put a given pill in the message. */
 	function promptHasScope(scope) {
 		return promptParts().some(one => one.kind === 'scope' && one.scope === scope);
+	}
+
+	/**
+	 * One flag per scope, each saying whether the reader put its pill in the message - flat on the
+	 * message, as `codebase` and `terminal` always were, and built from the table so a scope added
+	 * to it is sent without anybody remembering to send it.
+	 */
+	function scopeFlags() {
+		const flags = {};
+		for (const scope of Object.keys(SCOPES)) {
+			flags[scope] = promptHasScope(scope);
+		}
+		return flags;
 	}
 
 	/** Whether they put any of them in, which is all `refreshEmpty` needs to know. */
@@ -608,7 +681,8 @@
 
 	/** Whether these are the same thing pointed at twice - the resource decides, never the path. */
 	function samePointed(a, b) {
-		return a.uri === b.uri && a.start === b.start && a.end === b.end && !!a.folder === !!b.folder;
+		return a.uri === b.uri && a.start === b.start && a.end === b.end && !!a.folder === !!b.folder
+			&& a.symbol === b.symbol && a.container === b.container;
 	}
 
 	/** What was added, said once, for somebody who cannot see the box fill. */
@@ -695,6 +769,8 @@
 				pinned.push({ uri: one.uri, path: one.path, start: one.start, end: one.end });
 			} else if (one.kind === 'folder') {
 				pinned.push({ uri: one.uri, path: one.path, folder: true });
+			} else if (one.kind === 'symbol') {
+				pinned.push({ uri: one.uri, path: one.path, symbol: one.symbol, ...(one.container ? { container: one.container } : {}), ...(one.line ? { line: one.line } : {}) });
 			} else if (one.kind === 'file') {
 				pinned.push({ uri: one.uri, path: one.path });
 			}
@@ -711,9 +787,13 @@
 				prompt.append(linesElement(one));
 			} else if (one.kind === 'folder') {
 				prompt.append(folderElement(one));
+			} else if (one.kind === 'symbol') {
+				prompt.append(symbolElement(one));
 			} else if (one.kind === 'file') {
 				prompt.append(mentionElement(one));
-			} else if (one.kind === 'scope') {
+			} else if (one.kind === 'scope' && SCOPES[one.scope]) {
+				// Only a scope this build knows. `scopeElement` would draw any other as `@codebase`,
+				// and a draft saved by a newer build would then search the whole workspace unasked.
 				prompt.append(scopeElement(one.scope));
 			} else if (one.kind === 'text') {
 				prompt.append(document.createTextNode(one.text));
@@ -1536,7 +1616,7 @@
 	 * Sends the question. The exchange itself is not drawn here: the extension owns the transcript
 	 * and answers with `begin`, so there is only ever one account of what was asked.
 	 */
-	function ask(text, attachedOverride, filesOverride, codebaseOverride, terminalOverride) {
+	function ask(text, attachedOverride, filesOverride) {
 		const trimmed = text.trim();
 		// A screenshot with no words is a real question - "look at this" is the whole of what a
 		// reader means by pasting one - so the pictures count as something to send. The model is
@@ -1553,8 +1633,7 @@
 		// Read before `clearPrompt`, like the files beside them, or the box is empty by the time they
 		// would have been asked for.
 		const pointedAt = promptPinned();
-		const searching = codebaseOverride !== undefined ? codebaseOverride : promptHasScope('codebase');
-		const reading = terminalOverride !== undefined ? terminalOverride : promptHasScope('terminal');
+		const scopes = scopeFlags();
 		clearPrompt();
 		setWorking(true);
 		say('', false);
@@ -1563,7 +1642,7 @@
 		atBottom = true;
 		document.body.classList.remove('is-adrift');
 		save();
-		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files, pinned: pointedAt, codebase: searching, terminal: reading });
+		vscode.postMessage({ type: 'chat', model: current, text: trimmed, attachments: attached, named: files, pinned: pointedAt, ...scopes });
 	}
 
 	/**
@@ -1989,7 +2068,7 @@
 	// run stops at a space because a path has none, and at another @ so two mentions stay separate.
 	let fileQuery = null;
 	let fileChoice = 0;
-	/** @type {{ path: string, name: string }[]} */
+	/** @type {{ path: string, name?: string, folder?: boolean, symbol?: string, uri?: string }[]} */
 	let fileMatches = [];
 	let fileAsk = 0;
 
@@ -2172,15 +2251,26 @@
 		fileAsk = setTimeout(() => vscode.postMessage({ type: 'findFiles', query: here.query }), 90);
 	}
 
-	// The two that are not files, offered in the same list as the files, because that is where
-	// somebody typing `@` is already looking. First, since they are two rows against a hundred and
-	// are the only ones that are not files.
+	// The ones that are not files, offered in the same list as the files, because that is where
+	// somebody typing `@` is already looking. First, since they are a few rows against a hundred and
+	// are the only ones that are not in the workspace. Folders arrive ahead of the files in `files`.
 	function withScopes(files, query) {
 		const asked = (query || '').toLowerCase();
 		const rows = Object.keys(SCOPES)
 			.filter(scope => !asked || scope.startsWith(asked))
 			.map(scope => ({ scope, name: scope, path: SCOPES[scope].detail }));
 		return [...rows, ...files];
+	}
+
+	function withSymbols(symbols) {
+		const chosen = fileMatches[fileChoice];
+		const rows = fileMatches.filter(one => !one.symbol);
+		// After the scopes and folders, which are few and are not in any file; before the files.
+		const at = rows.findIndex(one => !one.scope && !one.folder);
+		rows.splice(at < 0 ? rows.length : at, 0, ...symbols);
+		fileMatches = rows;
+		fileChoice = Math.max(0, chosen ? fileMatches.indexOf(chosen) : 0);
+		drawFiles();
 	}
 
 	function drawFiles() {
@@ -2202,6 +2292,18 @@
 				button.append(...commandCells(one));
 				button.setAttribute('aria-label', commandLabel(one));
 				button.title = commandLabel(one);
+			} else if (one.symbol) {
+				// What it is and where, on the quiet side of the row: `Cart.total` is only worth
+				// choosing once somebody can see it is the method and not the field.
+				const where = `${one.what ? `${one.what} · ` : ''}${one.container ? `${one.container} · ` : ''}${one.path}`;
+				button.append(glyph('code', 'file-mark'), text('file-name', one.symbol), text('file-path', where));
+				button.title = symbolLabel(one);
+			} else if (one.folder) {
+				// Named with its slash, as its pill is, so a folder and a file of the same name are
+				// two rows somebody can tell apart before choosing. The path cell is laid out right
+				// to left so a long path loses its start rather than its end, and a trailing slash is
+				// a neutral that would move to the front there: the left-to-right mark keeps it last.
+				button.append(glyph('folder', 'file-mark'), text('file-name', `${one.name}/`), text('file-path', `${trimSlash(one.path)}/\u200e`));
 			} else {
 				button.append(
 					one.scope ? glyph((SCOPES[one.scope] || SCOPES.codebase).icon, 'file-mark') : kindMark(one.name, one.icon),
@@ -2236,7 +2338,9 @@
 		eatBeforeCaret(fileQuery.length);
 		// A pill is drawn, not written: `insertAtCaret` puts *text* in, so handing it an element
 		// stringifies it and the sentence ends up saying `[object HTMLSpanElement]`.
-		insertDrawnAtCaret(arriving(one.command ? commandElement(one) : one.scope ? scopeElement(one.scope) : mentionElement(one)));
+		// A folder is the pill Add to Chat puts there, resource and all, so it is read by the same code
+		// and the only new thing about it is where it was chosen.
+		insertDrawnAtCaret(arriving(one.command ? commandElement(one) : one.scope ? scopeElement(one.scope) : one.folder ? folderElement(one) : one.symbol ? symbolElement(one) : mentionElement(one)));
 		// Put the caret after the pill by hand. Inserted into an empty message - which is where every
 		// command goes - Chromium leaves the caret in front of a node that cannot be edited, so the
 		// space and everything typed next landed before the pill: `/test src/cart.js` was sent as
@@ -3431,9 +3535,18 @@
 			case 'files':
 				// The query is carried back so a slow answer for an older prefix cannot draw itself
 				// over a newer one, and so a list that arrived after the @ was deleted is dropped.
-				if (fileQuery && message.query === fileQuery.query) {
+				if (fileQuery && !fileQuery.commands && message.query === fileQuery.query) {
 					fileMatches = withScopes(message.files || [], message.query);
 					drawFiles();
+				}
+				break;
+
+			case 'symbols':
+				// The language servers' answer, after the files: merged in if it is still an answer to
+				// what is typed, ahead of the files, and without moving the row somebody has already
+				// arrowed down to.
+				if (fileQuery && !fileQuery.commands && message.query === fileQuery.query && Array.isArray(message.symbols)) {
+					withSymbols(message.symbols);
 				}
 				break;
 

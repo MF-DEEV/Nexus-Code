@@ -170,6 +170,30 @@ suite('Nexus AI - the model thinking out loud', () => {
 			'Read the terminal');
 	});
 
+	// `@problems`: one report, named like the terminal. Counted as a file it read "Read 2 files" for a
+	// question about one file and the problems, which describes something that did not happen.
+	test('the problems are named in the label, not counted as a file and not listed as one', () => {
+		assert.deepStrictEqual(gatherStep({ included: ['src/a.ts', 'terminal', 'problems'], dropped: [], searched: 0 }, 7), {
+			kind: 'context',
+			label: 'Read 1 file, the terminal, the problems',
+			items: ['src/a.ts'],
+			ms: 7,
+			state: 'done',
+		});
+	});
+
+	// `@docs`: a library's README is not the project's code, so its passages are counted apart and
+	// listed after the workspace's.
+	test('passages from the docs are counted apart from the workspace\'s and listed after them', () => {
+		assert.deepStrictEqual(gatherStep({ included: ['codebase', 'docs'], dropped: [], searched: 0, hits: ['src/a.ts:1-9'], docHits: ['zod/README.md:4-30', 'zod/v3/types.d.cts:88-120'] }, 3), {
+			kind: 'context',
+			label: 'Read 1 passage, 2 passages from the docs',
+			items: ['src/a.ts:1-9', 'zod/README.md:4-30', 'zod/v3/types.d.cts:88-120'],
+			ms: 3,
+			state: 'done',
+		});
+	});
+
 	test('nothing read is no row, rather than a row saying nothing', () => {
 		assert.strictEqual(gatherStep({ included: [], dropped: [], searched: 0 }, 4), undefined);
 		assert.deepStrictEqual(readingStep(), { kind: 'context', label: 'Reading the editor', state: 'running' });

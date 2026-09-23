@@ -61,6 +61,17 @@ export interface Turn {
 	 */
 	terminal?: boolean;
 	/**
+	 * Whether the reader put `@problems` in the message. Kept on the turn for the terminal's reason:
+	 * a retry reads the problems the editor is showing *then*, so asking again after a fix asks about
+	 * what is still wrong rather than replaying a list that has since gone out of date.
+	 */
+	problems?: boolean;
+	/**
+	 * Whether the reader put `@docs` in the message. Kept on the turn so a retry searches the
+	 * documentation again - as installed then, which after an upgrade is the version that matters.
+	 */
+	docs?: boolean;
+	/**
 	 * What did not fit in the budget. A file left out of an edit request is the whole difference
 	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
 	 */

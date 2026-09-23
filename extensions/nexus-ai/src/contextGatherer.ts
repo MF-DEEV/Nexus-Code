@@ -16,7 +16,8 @@ import { getGraphApi } from './graphBridge';
 import { assembleContext, ContextPart, describeCode, describeFolder, describeFunction, describeNeighbourhood, ReadFile } from './pure/context';
 import { citationOf, describePassages, Hit, Passage, Rung } from './pure/index/retrieval';
 import { namesToRead, normalName } from './pure/mentions';
-import { chooseFolderFiles, coversName, linesOfSelection, Pinned, pinnedLabel } from './pure/picked';
+import { baseName, chooseFolderFiles, coversName, foldersMatching, linesOfSelection, Pinned, pinnedLabel } from './pure/picked';
+import { Declared, FoundSymbol, nearestSymbol, rankSymbols, WORTH_PINNING } from './pure/symbols';
 
 /** How the structure is divided up when there is room for all of it. */
 const FUNCTION_SHARE = 0.35;
@@ -54,6 +55,13 @@ const NEVER = '{**/node_modules/**,**/.git/**,**/out/**,**/dist/**,**/.build/**}
  */
 const MOST_FOLDER_FILES = 12;
 
+/**
+ * How long a file's outline may take before a declaration somebody chose is reported unread. Longer
+ * than the graph's patience: the reader pointed at this one thing, and a language server that has
+ * only just started - a retry after a reload - takes seconds to answer its first outline.
+ */
+const SYMBOL_PATIENCE_MS = 5000;
+
 /** Bigger than this and a folder's file is named rather than read. A bundle is not source. */
 const MOST_FOLDER_FILE_BYTES = 65536;
 
@@ -71,6 +79,8 @@ export interface GatheredContext {
 	readonly hits?: readonly string[];
 	/** Which search answered: by meaning as well as words, by words alone, or not at all. */
 	readonly rung?: Rung;
+	/** Where the documentation search landed, as `package/path:line`, apart from the workspace's. */
+	readonly docHits?: readonly string[];
 	/**
 	 * What the reader pointed at and could not be read at all - gone since the pill was made, or
 	 * binary, or a range that no longer exists. Apart from `dropped` because "did not fit" is a
@@ -88,6 +98,25 @@ export interface GatheredContext {
  */
 export interface CodebaseSearch {
 	search(query: string, limit: number): Promise<{ hits: readonly Hit[]; rung: Rung; literal: boolean }>;
+}
+
+/**
+ * The documentation search, as this module needs it: a search whose hits are not in the workspace,
+ * so each is found again through the index it came from rather than by a workspace search.
+ */
+export interface DocsSearch extends CodebaseSearch {
+	resolve(path: string): Promise<vscode.Uri | undefined>;
+}
+
+/**
+ * What the caller read for the scopes that are not a search and not a file, each already fitted to
+ * its share. A record rather than one more position, because this function has eight of those.
+ */
+export interface MoreContext {
+	/** `@problems`: the report of what the editor is showing as wrong. */
+	readonly problems?: string;
+	/** `@docs`: the documentation of the installed dependencies, searched with the question. */
+	readonly docs?: DocsSearch;
 }
 
 /** One thing the editor is offering to hand over, named before it is handed over. */
@@ -179,7 +208,7 @@ async function mentionedParts(question: string, picked: readonly string[], pinne
 
 	// First, because they are the most deliberate thing in the message: somebody pointed at these.
 	for (const one of pinned) {
-		const part = one.folder ? await folderPart(one, share) : await pinnedPart(one, share);
+		const part = one.folder ? await folderPart(one, share) : one.symbol ? await symbolPart(one, one.symbol, share) : await pinnedPart(one, share);
 		if (part) {
 			parts.push(part);
 		} else {
@@ -259,6 +288,65 @@ async function pinnedPart(one: Pinned, budget: number): Promise<ContextPart | un
 	return { title: label, body: describeCode(label, document.languageId, text, budget) };
 }
 
+/**
+ * A declaration named with `@`, read from the file as it is now.
+ *
+ * Found again by its name in the file's own outline rather than by the lines it had when it was
+ * chosen: the file may have changed since, and a question about `checkout` answered from whatever
+ * moved into its old lines is worse than no answer. The outline's range is the whole declaration -
+ * body, decorators and all - where a workspace search's location may be the name alone. A name that
+ * is no longer in the file is `undefined`, which the caller says out loud; nothing is read in its
+ * place.
+ */
+async function symbolPart(one: Pinned, symbol: string, budget: number): Promise<ContextPart | undefined> {
+	let document: vscode.TextDocument;
+	try {
+		document = await vscode.workspace.openTextDocument(vscode.Uri.parse(one.uri));
+	} catch {
+		return undefined;
+	}
+	const outline = await withinTime(
+		Promise.resolve(vscode.commands.executeCommand<readonly OutlineRow[] | undefined>('vscode.executeDocumentSymbolProvider', document.uri)),
+		SYMBOL_PATIENCE_MS);
+	const found = nearestSymbol(declaredIn(outline ?? []), symbol, one.container, one.line ?? 1);
+	if (!found) {
+		return undefined;
+	}
+	const start = Math.min(Math.max(1, found.start), document.lineCount);
+	const end = Math.min(Math.max(start, found.end), document.lineCount);
+	const text = document.getText(new vscode.Range(start - 1, 0, end - 1, document.lineAt(end - 1).text.length));
+	if (text.trim() === '') {
+		return undefined;
+	}
+	// Titled with where it was actually read, so the model can cite it as it cites any other lines.
+	const label = `${pinnedLabel(one)}:${start === end ? start : `${start}-${end}`}`;
+	return { title: label, body: describeCode(label, document.languageId, text, budget) };
+}
+
+/**
+ * One row of a file's outline as the command hands it back: a server answers with a tree of
+ * `DocumentSymbol`s or, older ones, a flat list of `SymbolInformation`s, and the command passes on
+ * whichever it got - so every field either one has is optional here and both are read.
+ */
+type OutlineRow = { readonly name: string; readonly range?: vscode.Range; readonly location?: vscode.Location; readonly containerName?: string; readonly children?: readonly OutlineRow[] };
+
+/** Every declaration in a file's outline, flattened, with what each is declared inside. */
+function declaredIn(outline: readonly OutlineRow[], container?: string): Declared[] {
+	const declared: Declared[] = [];
+	for (const one of outline) {
+		const range = one.range ?? one.location?.range;
+		if (!range) {
+			continue;
+		}
+		const inside = one.containerName || container;
+		declared.push({ name: one.name, ...(inside ? { container: inside } : {}), start: range.start.line + 1, end: range.end.line + 1 });
+		if (one.children?.length) {
+			declared.push(...declaredIn(one.children, one.name));
+		}
+	}
+	return declared;
+}
+
 /** A folder, as one part: what is in it, and as many of those files as the share pays for. */
 async function folderPart(one: Pinned, budget: number): Promise<ContextPart | undefined> {
 	const base = vscode.Uri.parse(one.uri);
@@ -315,7 +403,7 @@ async function folderPart(one: Pinned, budget: number): Promise<ContextPart | un
  * when it will not fit, so one oversized block would vanish and the only trace would be the word
  * "codebase" in the list of what did not fit.
  */
-async function searchPart(question: string, budget: number, search: CodebaseSearch): Promise<{ part?: ContextPart; hits: string[]; rung: Rung }> {
+async function searchPart(question: string, budget: number, search: CodebaseSearch, from: PassageSource = WORKSPACE_PASSAGES): Promise<{ part?: ContextPart; hits: string[]; rung: Rung }> {
 	const most = vscode.workspace.getConfiguration('nexusAi').get<number>('index.hits', 8);
 	const found = await search.search(question, most);
 	if (found.hits.length === 0) {
@@ -324,7 +412,7 @@ async function searchPart(question: string, budget: number, search: CodebaseSear
 
 	const passages: Passage[] = [];
 	for (const hit of found.hits) {
-		const uri = await resolveHit(hit.path);
+		const uri = await from.resolve(hit.path);
 		if (!uri) {
 			continue;
 		}
@@ -338,13 +426,28 @@ async function searchPart(question: string, budget: number, search: CodebaseSear
 		}
 	}
 
-	const body = describePassages(passages, budget, found.literal);
+	const body = describePassages(passages, budget, found.literal, from.heading);
 	return {
-		part: body ? { title: 'codebase', body } : undefined,
+		part: body ? { title: from.title, body } : undefined,
 		hits: passages.map(one => citationOf(one.hit)),
 		rung: found.rung,
 	};
 }
+
+/** Where a search's passages are found again, what the part is titled, and what it says it is. */
+interface PassageSource {
+	readonly title: string;
+	readonly resolve: (path: string) => Promise<vscode.Uri | undefined>;
+	readonly heading?: string;
+}
+
+const WORKSPACE_PASSAGES: PassageSource = { title: 'codebase', resolve: resolveHit };
+
+/**
+ * What the documentation passages say they are. Told apart from the workspace's, because a model
+ * handed both has to know which is the project's code and which is a library's promise about itself.
+ */
+const DOCS_HEADING = 'Passages from the documentation of the packages this project has installed - their READMEs and type declarations, as the installed versions have them - most relevant first. Cite anything you use as package/path:line.';
 
 async function resolveHit(path: string): Promise<vscode.Uri | undefined> {
 	const found = await withinTime(Promise.resolve(vscode.workspace.findFiles(path, undefined, 1)), GRAPH_PATIENCE_MS);
@@ -356,7 +459,7 @@ export async function findMentionable(query: string, most = 12): Promise<{ path:
 		return [];
 	}
 	const cleaned = query.trim().replace(/^@/, '');
-	const glob = cleaned ? `**/*${cleaned}*` : '**/*.*';
+	const glob = cleaned ? `**/*${caseless(cleaned)}*` : '**/*.*';
 	const found = await withinTime(
 		Promise.resolve(vscode.workspace.findFiles(glob, NEVER, most * 4)),
 		GRAPH_PATIENCE_MS) ?? [];
@@ -366,6 +469,116 @@ export async function findMentionable(query: string, most = 12): Promise<{ path:
 		.map(path => ({ path, name: path.split('/').pop() ?? path }))
 		.sort((a, b) => startsFirst(a.name, b.name, cleaned) || a.path.length - b.path.length || a.path.localeCompare(b.path))
 		.slice(0, most);
+}
+
+/** A folder offered while somebody is typing `@`, with the resource it is read from if chosen. */
+export interface MentionableFolder {
+	readonly folder: true;
+	readonly path: string;
+	readonly name: string;
+	readonly uri: string;
+}
+
+/**
+ * Folders to offer while somebody is typing `@`, so a folder can be named the way a file is.
+ *
+ * Found as the parents of files, because that is all a workspace search answers with. Each carries
+ * its resource, so choosing one puts exactly the pill Add to Chat puts there and it is read by the
+ * same code: resolved by opening rather than by searching, which a name shared by two roots of the
+ * workspace would defeat. None for an empty query - with nothing typed, every folder matches.
+ */
+export async function findFolders(query: string, most = 3): Promise<MentionableFolder[]> {
+	const cleaned = query.trim().replace(/^@/, '').replace(/[\\/]+$/, '');
+	if (!cleaned || !vscode.workspace.workspaceFolders?.length) {
+		return [];
+	}
+	const found = await withinTime(
+		Promise.resolve(vscode.workspace.findFiles(`**/*${caseless(cleaned)}*/**`, NEVER, MOST_FOLDER_FILES * 16)),
+		GRAPH_PATIENCE_MS) ?? [];
+	// Where each relative path lives, so a folder found under one root is opened under that root.
+	const roots = new Map<string, vscode.Uri>();
+	const paths: string[] = [];
+	for (const uri of found) {
+		const root = vscode.workspace.getWorkspaceFolder(uri);
+		if (!root) {
+			continue;
+		}
+		const path = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+		paths.push(path);
+		roots.set(path, root.uri);
+	}
+	const folders: MentionableFolder[] = [];
+	for (const folder of foldersMatching(paths, cleaned, most)) {
+		const under = paths.find(path => path.startsWith(`${folder}/`));
+		const root = under ? roots.get(under) : undefined;
+		if (root) {
+			folders.push({ folder: true, path: folder, name: baseName(folder), uri: vscode.Uri.joinPath(root, folder).toString() });
+		}
+	}
+	return folders;
+}
+
+/** A declaration offered while somebody is typing `@`, with the resource it is read from if chosen. */
+export interface MentionableSymbol {
+	readonly symbol: string;
+	/** What it is, in a word: `class`, `function`, `method`. Not `kind`, which a draft part already is. */
+	readonly what: string;
+	readonly container?: string;
+	readonly path: string;
+	readonly uri: string;
+	/** Where it is declared now, counting from 1. A tie-break later, never lines to read. */
+	readonly line: number;
+}
+
+/**
+ * Functions, classes and methods to offer while somebody is typing `@`, from the language servers
+ * that already know every declaration in the workspace - the same answer "Go to Symbol in
+ * Workspace" draws. Not asked below two characters: every server answers a single letter with
+ * everything it has, and the file rows are waiting on nothing but the search that is already done.
+ */
+export async function findSymbols(query: string, most = 5): Promise<MentionableSymbol[]> {
+	const cleaned = query.trim().replace(/^@/, '');
+	if (cleaned.length < 2 || !vscode.workspace.workspaceFolders?.length) {
+		return [];
+	}
+	const answered = await withinTime(
+		Promise.resolve(vscode.commands.executeCommand<readonly vscode.SymbolInformation[] | undefined>('vscode.executeWorkspaceSymbolProvider', cleaned)),
+		GRAPH_PATIENCE_MS) ?? [];
+	const where = new Map<string, vscode.Uri>();
+	const found: FoundSymbol[] = [];
+	for (const one of answered) {
+		const uri = one.location?.uri;
+		// Only what is in the workspace: a server also knows its own library's declarations. And only
+		// with a range: a provider may hand back locations without one and fill them in on
+		// `resolveWorkspaceSymbol`, which this command never calls - one such row threw and took
+		// every symbol with it.
+		if (!uri || !one.location.range || !vscode.workspace.getWorkspaceFolder(uri)) {
+			continue;
+		}
+		// Named with its folder where there are several, so the same `src/cart.ts` in two roots is
+		// two rows rather than one that opens whichever was seen last.
+		const path = vscode.workspace.asRelativePath(uri, (vscode.workspace.workspaceFolders?.length ?? 0) > 1).replace(/\\/g, '/');
+		const line = one.location.range.start.line + 1;
+		// Keyed by more than the path: two roots of one workspace can hold the same relative path.
+		where.set(`${path}\0${line}\0${one.name}`, uri);
+		found.push({ name: one.name, kind: one.kind, path, line, ...(one.containerName ? { container: one.containerName } : {}) });
+	}
+	return rankSymbols(cleaned, found, most).map(one => ({
+		symbol: one.name,
+		what: WORTH_PINNING[one.kind],
+		...(one.container ? { container: one.container } : {}),
+		path: one.path,
+		uri: where.get(`${one.path}\0${one.line}\0${one.name}`)!.toString(),
+		line: one.line,
+	}));
+}
+
+/**
+ * What was typed, as a glob that matches it in any case. `findFiles` matches case for case, so
+ * `@Car` found neither `cart.ts` nor `src/cart/` - and somebody typing a class name capitalises it.
+ */
+function caseless(query: string): string {
+	return query.replace(/[a-z]/gi, letter => `[${letter.toLowerCase()}${letter.toUpperCase()}]`);
 }
 
 /** A name that begins with what was typed is what was meant, ahead of one that merely contains it. */
@@ -432,7 +645,7 @@ async function functionName(editor: vscode.TextEditor): Promise<string | undefin
  * `wanted` is the set of parts the reader left attached. A part they dropped is not gathered at
  * all, rather than gathered and discarded, so dropping the file is also what makes the message fast.
  */
-export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[], search?: CodebaseSearch, terminal?: string, searchFor?: string, pinned?: readonly Pinned[]): Promise<GatheredContext | undefined> {
+export async function gatherContext(budget: number, wanted?: readonly string[], question?: string, picked?: readonly string[], search?: CodebaseSearch, terminal?: string, searchFor?: string, pinned?: readonly Pinned[], more?: MoreContext): Promise<GatheredContext | undefined> {
 	const editor = vscode.window.activeTextEditor;
 	const asked = (id: string) => !wanted || wanted.includes(id);
 
@@ -447,6 +660,10 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// or one of the two commands that ask about a command that failed. Built by the caller and
 	// merely placed here, so this module goes on knowing nothing about shell integration.
 	const terminalPart: ContextPart | undefined = terminal ? { title: 'terminal', body: terminal } : undefined;
+	// What the editor is showing as wrong, where the reader put `@problems` in the message. Built by
+	// the caller for the terminal's reason, and placed beside it for the same one: it is what the
+	// question is about.
+	const problemsPart: ContextPart | undefined = more?.problems ? { title: 'problems', body: more.problems } : undefined;
 
 	// Only where the reader put @codebase in the message. Nothing here searches the workspace on its
 	// own: reading the file somebody has open is one thing, and reading every file they have is
@@ -458,22 +675,29 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	const found = search && query
 		? await searchPart(query, Math.floor(budget * SEARCH_SHARE), search)
 		: undefined;
+	// `@docs`: the same search over the documentation of the installed packages, with a share of its
+	// own, since a question naming both wants both.
+	const docs = more?.docs && query
+		? await searchPart(query, Math.floor(budget * SEARCH_SHARE), more.docs, { title: 'docs', resolve: path => more.docs!.resolve(path), heading: DOCS_HEADING })
+		: undefined;
+	// A pill somebody placed that contributed nothing says so, the rule every pinned thing follows.
+	const unread = more?.docs && !docs?.part ? [...mentioned.unread, 'the docs'] : mentioned.unread;
 
 	// Nothing open, nothing named and nothing found: there is no context, which is different from
 	// an empty one.
 	if (!editor) {
-		const alone = [...named, ...(terminalPart ? [terminalPart] : []), ...(found?.part ? [found.part] : [])];
+		const alone = [...named, ...(terminalPart ? [terminalPart] : []), ...(problemsPart ? [problemsPart] : []), ...(found?.part ? [found.part] : []), ...(docs?.part ? [docs.part] : [])];
 		if (alone.length === 0) {
 			// Nothing read - but something pointed at that could not be read is still worth saying,
 			// and with no editor open there is nothing else in this message to say it beside.
-			return mentioned.unread.length === 0 ? undefined : {
-				text: '', included: [], dropped: [], searched: mentioned.searched, unread: mentioned.unread,
+			return unread.length === 0 ? undefined : {
+				text: '', included: [], dropped: [], searched: mentioned.searched, unread,
 			};
 		}
 		const only = assembleContext(alone, budget);
 		return only.text === '' ? undefined : {
 			text: `Context:\n${only.text}`, included: only.included, dropped: only.dropped,
-			searched: mentioned.searched, hits: found?.hits, rung: found?.rung, unread: mentioned.unread,
+			searched: mentioned.searched, ...sent(only.included, found, docs), unread,
 		};
 	}
 
@@ -487,7 +711,8 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// reader sees which of the two actually went.
 	const here = editor.document.uri.toString();
 	const lines = linesOfSelection(selection.start.line, selection.end.line, selection.end.character);
-	const pinnedWhole = pinned?.some(one => !one.folder && one.start === undefined && one.uri === here) ?? false;
+	// A declaration has no `start` either, and is still not the whole file.
+	const pinnedWhole = pinned?.some(one => !one.folder && !one.symbol && one.start === undefined && one.uri === here) ?? false;
 	const pinnedTheseLines = pinned?.some(one =>
 		!one.folder && one.uri === here && one.start === lines.start && one.end === lines.end) ?? false;
 	// Two flags and not one: a selection means "do not send the whole file", and that goes on holding
@@ -507,10 +732,16 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	if (terminalPart) {
 		parts.push(terminalPart);
 	}
+	if (problemsPart) {
+		parts.push(problemsPart);
+	}
 	// After the files the question named and before everything the editor offered: a passage the
 	// reader went looking for outranks the file that happens to be open behind the panel.
 	if (found?.part) {
 		parts.push(found.part);
+	}
+	if (docs?.part) {
+		parts.push(docs.part);
 	}
 	// A selection is a deliberate act: the reader is pointing at something, so it goes first and
 	// the structure around it only fills whatever room is left.
@@ -539,12 +770,25 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	}
 
 	const assembled = assembleContext(parts, budget);
-	if (assembled.text === '' && mentioned.unread.length === 0) {
+	if (assembled.text === '' && unread.length === 0) {
 		return undefined;
 	}
 	return {
 		text: assembled.text === '' ? '' : `Context:\n${assembled.text}`,
 		included: assembled.included, dropped: assembled.dropped,
-		searched: mentioned.searched, hits: found?.hits, rung: found?.rung, unread: mentioned.unread,
+		searched: mentioned.searched, ...sent(assembled.included, found, docs), unread,
+	};
+}
+
+/**
+ * The passages to name on the trail and in the history - only where the part holding them was
+ * actually sent. The assembler drops a part whole when it will not fit, and naming its passages
+ * anyway had the trail say "8 passages from the docs" and "docs did not fit" in the same breath,
+ * and the history remember passages the model was never shown.
+ */
+function sent(included: readonly string[], found: { hits: string[]; rung: Rung } | undefined, docs: { hits: string[] } | undefined): { hits?: string[]; rung?: Rung; docHits?: string[] } {
+	return {
+		...(found && included.includes('codebase') ? { hits: found.hits, rung: found.rung } : found ? { rung: found.rung } : {}),
+		...(docs && included.includes('docs') ? { docHits: docs.hits } : {}),
 	};
 }

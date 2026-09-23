@@ -32,7 +32,8 @@ import { Bm25Doc, buildBm25, emptyBm25, Bm25Index, searchBm25 } from './pure/ind
 import { CHUNKER_VERSION, chunkFile } from './pure/index/chunk';
 import { queryText, documentText, storedDims, profileFor } from './pure/index/embedProfiles';
 import { idsOf, rrf } from './pure/index/fuse';
-import { MAX_FILE_BYTES, normalisePath, parseGitignore, shouldIndex } from './pure/index/ignore';
+import { MAX_FILE_BYTES } from './pure/index/ignore';
+import { IndexCorpus, IndexGate } from './index/corpus';
 import { StoredChunk } from './pure/index/manifest';
 import { Hit, Rung, mergeHits } from './pure/index/retrieval';
 import { TextStore } from './pure/index/textStore';
@@ -115,16 +116,23 @@ export class RepoIndex implements vscode.Disposable {
 	 * wait for.
 	 */
 	private wordsReady: Promise<void> = Promise.resolve();
-	private holds = 0;
+	/** What the index was built from, as the corpus named it when it was read. */
+	private identity: string[] = [];
 	private pending = new Set<string>();
 	private settle: NodeJS.Timeout | undefined;
 	private stale = false;
 
+	/**
+	 * `storage` is where the five files live - each index needs its own, since the folder inside it
+	 * is fixed - and `gate` is the hold every index in the window shares.
+	 */
 	constructor(
-		context: vscode.ExtensionContext,
+		storage: vscode.Uri | undefined,
 		private readonly provider: ModelRouter,
+		private readonly corpus: IndexCorpus,
+		private readonly gate: IndexGate,
 	) {
-		this.store = new IndexStore(context.storageUri);
+		this.store = new IndexStore(storage);
 		this.chooser = new EmbedModelChooser(provider);
 
 		this.disposables.push(vscode.workspace.onDidChangeConfiguration(event => {
@@ -164,7 +172,7 @@ export class RepoIndex implements vscode.Disposable {
 
 	state(): IndexState {
 		return {
-			available: this.store.available && (vscode.workspace.workspaceFolders?.length ?? 0) > 0,
+			available: this.store.available && this.corpus.available(),
 			building: this.building !== undefined,
 			files: this.files.size,
 			chunks: this.chunks.length,
@@ -183,16 +191,7 @@ export class RepoIndex implements vscode.Disposable {
 	 * go stops indexing for the session, which is why the panel takes it in a `finally`.
 	 */
 	hold(): vscode.Disposable {
-		this.holds++;
-		let released = false;
-		return {
-			dispose: () => {
-				if (!released) {
-					released = true;
-					this.holds--;
-				}
-			},
-		};
+		return this.gate.hold();
 	}
 
 	/**
@@ -212,6 +211,16 @@ export class RepoIndex implements vscode.Disposable {
 		}
 		this.loading ??= this.load();
 		await this.loading;
+		// A corpus nothing watches is asked again whether it is still what was indexed: an `npm
+		// install` that moved a version leaves an index describing a package that is no longer there.
+		if (this.corpus.recheck && this.chunks.length > 0 && !this.building) {
+			const now = await this.corpus.identity();
+			if (now.join('\n') !== this.identity.join('\n')) {
+				await this.discard();
+				this.loading ??= this.load();
+				await this.loading;
+			}
+		}
 		if (this.chunks.length === 0 && !this.building) {
 			void this.build();
 		}
@@ -284,17 +293,14 @@ export class RepoIndex implements vscode.Disposable {
 	private enabled(): boolean {
 		return vscode.workspace.getConfiguration('nexusAi').get<boolean>('index.enabled', true)
 			&& this.store.available
-			&& (vscode.workspace.workspaceFolders?.length ?? 0) > 0;
-	}
-
-	private folders(): string[] {
-		return (vscode.workspace.workspaceFolders ?? []).map(one => one.uri.toString()).sort();
+			&& this.corpus.available();
 	}
 
 	private async load(): Promise<void> {
 		const chosen = await this.chooser.chosen();
 		this.setModel(chosen);
-		const loaded = await this.store.load(this.model, this.folders());
+		this.identity = await this.corpus.identity();
+		const loaded = await this.store.load(this.model, this.identity);
 		if (!loaded) {
 			return;
 		}
@@ -392,22 +398,11 @@ export class RepoIndex implements vscode.Disposable {
 		}
 	}
 
-	/** Reads and cuts the whole workspace. No model is involved, and search works once it is done. */
+	/** Reads and cuts the whole corpus. No model is involved, and search works once it is done. */
 	private async collect(token: vscode.CancellationToken): Promise<void> {
-		const configuration = vscode.workspace.getConfiguration('nexusAi');
-		const maxFiles = configuration.get<number>('index.maxFiles', 5000);
-		const maxBytes = configuration.get<number>('index.maxFileBytes', MAX_FILE_BYTES);
-		const exclude = configuration.get<string>('index.exclude', '');
-		const ignored = await this.gitignores();
-
-		const found = await vscode.workspace.findFiles('**/*', exclude || null, maxFiles * 4);
-		const wanted = found
-			.map(uri => ({ uri, path: normalisePath(vscode.workspace.asRelativePath(uri, false)) }))
-			// The size is not known yet, so the name is what filters here; the byte length is
-			// checked after the read, which costs one round trip instead of two.
-			.filter(one => shouldIndex(one.path, 1, ignored, maxBytes))
-			.sort((left, right) => left.path.localeCompare(right.path))
-			.slice(0, maxFiles);
+		const maxBytes = vscode.workspace.getConfiguration('nexusAi').get<number>('index.maxFileBytes', MAX_FILE_BYTES);
+		this.identity = await this.corpus.identity();
+		const wanted = await this.corpus.list(token);
 
 		const order: string[] = [];
 		const files = new Map<string, FileRange>();
@@ -546,9 +541,7 @@ export class RepoIndex implements vscode.Disposable {
 
 	/** Waits while the panel has a model loaded, so the embedder does not evict it mid-answer. */
 	private async whenFree(token: vscode.CancellationToken): Promise<void> {
-		while (this.holds > 0 && !token.isCancellationRequested) {
-			await new Promise(resolve => setTimeout(resolve, 250));
-		}
+		await this.gate.whenFree(token);
 	}
 
 	private async persist(seal = false): Promise<void> {
@@ -560,23 +553,10 @@ export class RepoIndex implements vscode.Disposable {
 			chunkCount: this.chunks.length,
 			embedded: this.embedded,
 			vectorsSha256: seal ? sha256(new Uint8Array(this.vectors.buffer, this.vectors.byteOffset, this.vectors.byteLength)) : '',
-			folders: this.folders(),
+			folders: this.identity,
 			files: Object.fromEntries(this.files),
 		}, this.chunks, this.vectors, this.lexical, this.texts);
 		this.sealed = seal;
-	}
-
-	private async gitignores(): Promise<RegExp[]> {
-		const patterns: RegExp[] = [];
-		for (const folder of vscode.workspace.workspaceFolders ?? []) {
-			try {
-				const bytes = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(folder.uri, '.gitignore'));
-				patterns.push(...parseGitignore(new TextDecoder().decode(bytes)));
-			} catch {
-				// A project without one is the ordinary case.
-			}
-		}
-		return patterns;
 	}
 
 	// --- Keeping up -----------------------------------------------------------------------------
@@ -584,24 +564,17 @@ export class RepoIndex implements vscode.Disposable {
 	private watching = false;
 
 	/**
-	 * Follows the workspace after the first build.
+	 * Follows the corpus after the first build, where there is anything to follow.
 	 *
-	 * The eligibility test runs before the debounce rather than after it, because a build writing
-	 * into `out/` fires thousands of events and a queue that filters them later has already paid for
-	 * them. Past `MOST_PENDING` the index says it is stale instead of pretending to keep up: a
-	 * branch switch is not something to fold in one file at a time.
+	 * Past `MOST_PENDING` the index says it is stale instead of pretending to keep up: a branch
+	 * switch is not something to fold in one file at a time.
 	 */
 	private watch(): void {
-		if (this.watching) {
+		if (this.watching || !this.corpus.watch) {
 			return;
 		}
 		this.watching = true;
-		const watcher = vscode.workspace.createFileSystemWatcher('**/*');
-		const note = (uri: vscode.Uri) => {
-			const path = normalisePath(vscode.workspace.asRelativePath(uri, false));
-			if (!this.files.has(path) && !shouldIndex(path, 1)) {
-				return;
-			}
+		const note = (path: string) => {
 			this.pending.add(path);
 			if (this.pending.size > MOST_PENDING) {
 				this.pending.clear();
@@ -614,8 +587,7 @@ export class RepoIndex implements vscode.Disposable {
 			}
 			this.settle = setTimeout(() => void this.foldIn(), SETTLE_MS);
 		};
-		this.disposables.push(watcher,
-			watcher.onDidCreate(note), watcher.onDidChange(note), watcher.onDidDelete(note));
+		this.disposables.push(this.corpus.watch(path => this.files.has(path), note));
 	}
 
 	/** Re-cuts what changed, rebuilds the word index around it, and re-embeds only the new pieces. */
@@ -697,13 +669,13 @@ export class RepoIndex implements vscode.Disposable {
 	}
 
 	private async recut(path: string, maxBytes: number): Promise<{ sha: string; chunks: StoredChunk[]; texts: string[] } | undefined> {
-		const found = await vscode.workspace.findFiles(path, undefined, 1);
-		if (found.length === 0) {
+		const uri = await this.corpus.resolve(path);
+		if (!uri) {
 			return undefined;
 		}
 		try {
-			const bytes = await vscode.workspace.fs.readFile(found[0]);
-			if (!shouldIndex(path, bytes.byteLength, [], maxBytes)) {
+			const bytes = await vscode.workspace.fs.readFile(uri);
+			if (!this.corpus.accepts(path, bytes.byteLength, maxBytes)) {
 				return undefined;
 			}
 			const cut = chunkFile(path, new TextDecoder().decode(bytes));

@@ -209,7 +209,7 @@ suite('Nexus AI - asking the panel about a terminal', () => {
 		const at = panel.indexOf('async ask(question: string');
 		assert.ok(at >= 0, 'ask() moved and this test is no longer reading it');
 		const body = panel.slice(at, panel.indexOf('\n\t}', at));
-		assert.ok(/options\.terminal === true, \[\]/.test(body),
+		assert.ok(/options\.terminal === true \? \{ terminal: true \} : \{\}, \[\]/.test(body),
 			'ask() hands in no pictures, so it takes and clears the composer\'s draft');
 	});
 
@@ -224,7 +224,8 @@ suite('Nexus AI - asking the panel about a terminal', () => {
 		assert.ok(at >= 0, 'the retry moved and this test is no longer reading it');
 		const call = panel.slice(at, at + 260);
 		assert.deepStrictEqual({
-			terminal: call.includes('question.terminal ?? false'),
+			// Every scope the turn kept, the terminal among them, through the one reader of them.
+			terminal: call.includes('scopesOf(question)'),
 			// `question.asked` and never `question.asked ?? []`: the gatherer reads `undefined` as
 			// "everything the editor offers" and `[]` as "none of it", so the `??` silently strips
 			// every editor part from a retry of anything asked through `ask()`.
@@ -235,8 +236,8 @@ suite('Nexus AI - asking the panel about a terminal', () => {
 	// Three places have to agree or the pill is drawn and means nothing: the composer reads it out
 	// of the message, the panel passes it to the gatherer, and the gatherer makes a part of it.
 	test('the pill the composer draws reaches the gatherer', () => {
-		assert.ok(read(WEBVIEW).includes('terminal: reading'), 'the composer never sends it');
-		assert.ok(read(PANEL).includes('terminal ? this.terminalBlock(budget) : undefined'), 'the panel never reads it');
+		assert.ok(/\bterminal: \{/.test(read(WEBVIEW)) && read(WEBVIEW).includes('...scopes });'), 'the composer never sends it');
+		assert.ok(read(PANEL).includes('scopes.terminal ? this.terminalBlock(budget) : undefined'), 'the panel never reads it');
 		assert.ok(read('extensions/nexus-ai/src/contextGatherer.ts').includes(`title: 'terminal'`), 'nothing becomes a context part');
 	});
 
@@ -262,8 +263,8 @@ suite('Nexus AI - asking the panel about a terminal', () => {
 	// on purpose that silently contributes nothing is the failure this exists to prevent.
 	test('every surface that reads a terminal says why it could not', () => {
 		const panel = read(PANEL);
-		assert.ok(panel.includes('if (terminal && !fromTerminal)'), '@terminal fails silently');
-		const at = panel.indexOf('if (terminal && !fromTerminal)');
+		assert.ok(panel.includes('if (scopes.terminal && !fromTerminal)'), '@terminal fails silently');
+		const at = panel.indexOf('if (scopes.terminal && !fromTerminal)');
 		assert.ok(panel.slice(at, at + 300).includes('this.terminals?.why()'),
 			'@terminal invents its own sentence instead of asking the watcher');
 		assert.ok(panel.includes('async askAboutTerminal'), 'the commands moved');
