@@ -1989,7 +1989,7 @@
 	// run stops at a space because a path has none, and at another @ so two mentions stay separate.
 	let fileQuery = null;
 	let fileChoice = 0;
-	/** @type {{ path: string, name: string }[]} */
+	/** @type {{ path: string, name: string, folder?: boolean, uri?: string }[]} */
 	let fileMatches = [];
 	let fileAsk = 0;
 
@@ -2172,9 +2172,9 @@
 		fileAsk = setTimeout(() => vscode.postMessage({ type: 'findFiles', query: here.query }), 90);
 	}
 
-	// The two that are not files, offered in the same list as the files, because that is where
-	// somebody typing `@` is already looking. First, since they are two rows against a hundred and
-	// are the only ones that are not files.
+	// The ones that are not files, offered in the same list as the files, because that is where
+	// somebody typing `@` is already looking. First, since they are a few rows against a hundred and
+	// are the only ones that are not in the workspace. Folders arrive ahead of the files in `files`.
 	function withScopes(files, query) {
 		const asked = (query || '').toLowerCase();
 		const rows = Object.keys(SCOPES)
@@ -2202,6 +2202,10 @@
 				button.append(...commandCells(one));
 				button.setAttribute('aria-label', commandLabel(one));
 				button.title = commandLabel(one);
+			} else if (one.folder) {
+				// Named with its slash, as its pill is, so a folder and a file of the same name are
+				// two rows somebody can tell apart before choosing.
+				button.append(glyph('folder', 'file-mark'), text('file-name', `${one.name}/`), text('file-path', `${trimSlash(one.path)}/`));
 			} else {
 				button.append(
 					one.scope ? glyph((SCOPES[one.scope] || SCOPES.codebase).icon, 'file-mark') : kindMark(one.name, one.icon),
@@ -2236,7 +2240,9 @@
 		eatBeforeCaret(fileQuery.length);
 		// A pill is drawn, not written: `insertAtCaret` puts *text* in, so handing it an element
 		// stringifies it and the sentence ends up saying `[object HTMLSpanElement]`.
-		insertDrawnAtCaret(arriving(one.command ? commandElement(one) : one.scope ? scopeElement(one.scope) : mentionElement(one)));
+		// A folder is the pill Add to Chat puts there, resource and all, so it is read by the same code
+		// and the only new thing about it is where it was chosen.
+		insertDrawnAtCaret(arriving(one.command ? commandElement(one) : one.scope ? scopeElement(one.scope) : one.folder ? folderElement(one) : mentionElement(one)));
 		// Put the caret after the pill by hand. Inserted into an empty message - which is where every
 		// command goes - Chromium leaves the caret in front of a node that cannot be edited, so the
 		// space and everything typed next landed before the pill: `/test src/cart.js` was sent as

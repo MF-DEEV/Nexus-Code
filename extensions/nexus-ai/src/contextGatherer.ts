@@ -16,7 +16,7 @@ import { getGraphApi } from './graphBridge';
 import { assembleContext, ContextPart, describeCode, describeFolder, describeFunction, describeNeighbourhood, ReadFile } from './pure/context';
 import { citationOf, describePassages, Hit, Passage, Rung } from './pure/index/retrieval';
 import { namesToRead, normalName } from './pure/mentions';
-import { chooseFolderFiles, coversName, linesOfSelection, Pinned, pinnedLabel } from './pure/picked';
+import { baseName, chooseFolderFiles, coversName, foldersMatching, linesOfSelection, Pinned, pinnedLabel } from './pure/picked';
 
 /** How the structure is divided up when there is room for all of it. */
 const FUNCTION_SHARE = 0.35;
@@ -366,6 +366,53 @@ export async function findMentionable(query: string, most = 12): Promise<{ path:
 		.map(path => ({ path, name: path.split('/').pop() ?? path }))
 		.sort((a, b) => startsFirst(a.name, b.name, cleaned) || a.path.length - b.path.length || a.path.localeCompare(b.path))
 		.slice(0, most);
+}
+
+/** A folder offered while somebody is typing `@`, with the resource it is read from if chosen. */
+export interface MentionableFolder {
+	readonly folder: true;
+	readonly path: string;
+	readonly name: string;
+	readonly uri: string;
+}
+
+/**
+ * Folders to offer while somebody is typing `@`, so a folder can be named the way a file is.
+ *
+ * Found as the parents of files, because that is all a workspace search answers with. Each carries
+ * its resource, so choosing one puts exactly the pill Add to Chat puts there and it is read by the
+ * same code: resolved by opening rather than by searching, which a name shared by two roots of the
+ * workspace would defeat. None for an empty query - with nothing typed, every folder matches.
+ */
+export async function findFolders(query: string, most = 3): Promise<MentionableFolder[]> {
+	const cleaned = query.trim().replace(/^@/, '').replace(/[\\/]+$/, '');
+	if (!cleaned || !vscode.workspace.workspaceFolders?.length) {
+		return [];
+	}
+	const found = await withinTime(
+		Promise.resolve(vscode.workspace.findFiles(`**/*${cleaned}*/**`, NEVER, MOST_FOLDER_FILES * 16)),
+		GRAPH_PATIENCE_MS) ?? [];
+	// Where each relative path lives, so a folder found under one root is opened under that root.
+	const roots = new Map<string, vscode.Uri>();
+	const paths: string[] = [];
+	for (const uri of found) {
+		const root = vscode.workspace.getWorkspaceFolder(uri);
+		if (!root) {
+			continue;
+		}
+		const path = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+		paths.push(path);
+		roots.set(path, root.uri);
+	}
+	const folders: MentionableFolder[] = [];
+	for (const folder of foldersMatching(paths, cleaned, most)) {
+		const under = paths.find(path => path.startsWith(`${folder}/`));
+		const root = under ? roots.get(under) : undefined;
+		if (root) {
+			folders.push({ folder: true, path: folder, name: baseName(folder), uri: vscode.Uri.joinPath(root, folder).toString() });
+		}
+	}
+	return folders;
 }
 
 /** A name that begins with what was typed is what was meant, ahead of one that merely contains it. */

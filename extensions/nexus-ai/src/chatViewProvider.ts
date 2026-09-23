@@ -16,7 +16,7 @@
 // last one.
 
 import * as vscode from 'vscode';
-import { CodebaseSearch, findMentionable, gatherContext, previewContext } from './contextGatherer';
+import { CodebaseSearch, findFolders, findMentionable, gatherContext, previewContext } from './contextGatherer';
 import { FileIcons } from './fileIcons';
 import { titleOf } from './pure/history';
 import { ConversationStore } from './conversationStore';
@@ -1321,8 +1321,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				await this.retry(message.index);
 				return;
 			case 'findFiles': {
-				const found = await findMentionable(message.query);
-				this.post({ type: 'files', query: message.query, files: found.map(one => ({ ...one, icon: this.icons.of(one.path) })) });
+				// Folders ahead of files: a few rows against a dozen, and each one stands for many of them.
+				const [folders, found] = await Promise.all([findFolders(message.query), findMentionable(message.query)]);
+				this.post({ type: 'files', query: message.query, files: [...folders, ...found.map(one => ({ ...one, icon: this.icons.of(one.path) }))] });
 				return;
 			}
 			case 'findCommands': {

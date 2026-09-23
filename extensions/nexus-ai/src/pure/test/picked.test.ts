@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { chooseFolderFiles, coversName, explainQuestion, isSourcePath, linesOfSelection, Pinned, pinnedLabel, pinnedName, samePinned } from '../picked';
+import { chooseFolderFiles, coversName, explainQuestion, foldersMatching, isSourcePath, linesOfSelection, Pinned, pinnedLabel, pinnedName, samePinned } from '../picked';
 
 const lines: Pinned = { uri: 'file:///w/src/cart.ts', path: 'src/cart.ts', start: 12, end: 48 };
 const oneLine: Pinned = { uri: 'file:///w/src/cart.ts', path: 'src/cart.ts', start: 12, end: 12 };
@@ -102,5 +102,32 @@ suite('Nexus AI - the things the reader pointed at', () => {
 			source: ['a.ts', 'src/b.py', 'c.tsx', 'd.md'].map(isSourcePath),
 			not: ['a.png', 'b.wasm', 'LICENSE', 'a.', '.gitignore'].map(isSourcePath),
 		}, { source: [true, true, true, true], not: [false, false, false, false, false] });
+	});
+
+	// `@cart` in the composer. The search answers with files, so the folders are the parents of what
+	// it found - and only a folder whose own name matches, or every folder under `src/cart/` would be
+	// offered for it too.
+	test('the folders offered for what was typed are the ones named for it, nearest the root first', () => {
+		const found = [
+			'test/fixtures/cart/big.json',
+			'src/cart/index.ts',
+			'src/cart/api/pay.ts',
+			'src/shopping-cart/view.ts',
+			'src\\Cartography\\map.ts',
+		];
+		assert.deepStrictEqual({
+			offered: foldersMatching(found, 'cart', 10),
+			capped: foldersMatching(found, 'cart', 2),
+			// A file named for it is not a folder named for it.
+			fileOnly: foldersMatching(['src/cart.ts'], 'cart', 10),
+			nothingTyped: foldersMatching(found, '', 10),
+			slashTyped: foldersMatching(found, 'cart/', 10).length,
+		}, {
+			offered: ['src/cart', 'src/Cartography', 'test/fixtures/cart', 'src/shopping-cart'],
+			capped: ['src/cart', 'src/Cartography'],
+			fileOnly: [],
+			nothingTyped: [],
+			slashTyped: 4,
+		});
 	});
 });

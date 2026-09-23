@@ -147,6 +147,36 @@ export function chooseFolderFiles(paths: readonly string[], most: number): strin
 		.slice(0, Math.max(0, most));
 }
 
+/**
+ * The folders worth offering for what was typed after `@`, worked out from the files under them.
+ *
+ * A workspace search answers with files and never with folders, so a folder is found as the parent
+ * of a file: every folder on a file's path whose own name holds what was typed. Its own name, not
+ * its path - `@cart` means `src/cart/` and not every folder under it. One whose name starts with
+ * the query first, then the one nearest the root, which is the one people mean when a name repeats
+ * (`src/cart/` before `test/fixtures/cart/`).
+ */
+export function foldersMatching(paths: readonly string[], query: string, most: number): string[] {
+	const asked = trimEnd(query.trim()).toLowerCase();
+	if (!asked) {
+		return [];
+	}
+	const found = new Set<string>();
+	for (const path of paths) {
+		const segments = path.replace(/\\/g, '/').split('/');
+		// The last segment is the file itself.
+		for (let at = 0; at < segments.length - 1; at++) {
+			if (segments[at].toLowerCase().includes(asked)) {
+				found.add(segments.slice(0, at + 1).join('/'));
+			}
+		}
+	}
+	const first = (folder: string) => baseName(folder).toLowerCase().startsWith(asked) ? 0 : 1;
+	return [...found]
+		.sort((a, b) => first(a) - first(b) || depth(a) - depth(b) || a.length - b.length || a.localeCompare(b))
+		.slice(0, Math.max(0, most));
+}
+
 /** Whether this is a file whose text is worth handing to a model at all. */
 export function isSourcePath(path: string): boolean {
 	const name = baseName(path);
