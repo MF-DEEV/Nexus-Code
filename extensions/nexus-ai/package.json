@@ -18,6 +18,8 @@
     "ui"
   ],
   "enabledApiProposals": [
+    "contribSourceControlHistoryItemMenu",
+    "contribSourceControlInputBoxMenu",
     "inlineCompletionsAdditions",
     "tabInputMultiDiff",
     "terminalSelection"
@@ -255,6 +257,28 @@
         "command": "nexusAi.tasks.showMenu",
         "title": "Background Tasks Status",
         "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.generateCommitMessage",
+        "title": "Generate Commit Message",
+        "category": "Nexus AI",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "nexusAi.reviewChanges",
+        "title": "Review My Changes",
+        "category": "Nexus AI",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "nexusAi.describeBranch",
+        "title": "Write a Pull Request Description",
+        "category": "Nexus AI"
+      },
+      {
+        "command": "nexusAi.describeSinceCommit",
+        "title": "Describe the Commits After This One",
+        "category": "Nexus AI"
       }
     ],
     "mcpServerDefinitionProviders": [
@@ -292,6 +316,31 @@
       }
     ],
     "menus": {
+      "scm/inputBox": [
+        {
+          "command": "nexusAi.generateCommitMessage",
+          "when": "scmProvider == git"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "nexusAi.reviewChanges",
+          "when": "scmProvider == git",
+          "group": "navigation"
+        },
+        {
+          "command": "nexusAi.describeBranch",
+          "when": "scmProvider == git",
+          "group": "9_nexusAi@1"
+        }
+      ],
+      "scm/historyItem/context": [
+        {
+          "command": "nexusAi.describeSinceCommit",
+          "when": "scmProvider == git",
+          "group": "9_nexusAi@1"
+        }
+      ],
       "editor/context": [
         {
           "command": "nexusAi.addSelectionToChat",
@@ -334,6 +383,22 @@
       "commandPalette": [
         {
           "command": "nexusAi.showHistory",
+          "when": "false"
+        },
+        {
+          "command": "nexusAi.generateCommitMessage",
+          "when": "config.git.enabled && !git.missing && gitOpenRepositoryCount != 0"
+        },
+        {
+          "command": "nexusAi.reviewChanges",
+          "when": "config.git.enabled && !git.missing && gitOpenRepositoryCount != 0"
+        },
+        {
+          "command": "nexusAi.describeBranch",
+          "when": "config.git.enabled && !git.missing && gitOpenRepositoryCount != 0"
+        },
+        {
+          "command": "nexusAi.describeSinceCommit",
           "when": "false"
         },
         {
@@ -954,6 +1019,36 @@
           "minimum": 0,
           "maximum": 2,
           "description": "How much the model is allowed to improvise when writing a shell command. Near zero: what is wanted is the command that does the thing, not an interesting one."
+        },
+        "nexusAi.git.model": {
+          "type": "string",
+          "default": "",
+          "description": "The model that writes a commit message and the description of a pull request. Empty means the one the Nexus AI panel is set to. Neither is ever committed or sent anywhere by Nexus: the message goes in the Source Control box and the description opens as a document."
+        },
+        "nexusAi.git.commitMessage.maxTokens": {
+          "type": "number",
+          "default": 400,
+          "minimum": 32,
+          "description": "How long a commit message may be. A message that reaches this limit is not put in the box, since half a message looks like a finished one."
+        },
+        "nexusAi.git.description.maxTokens": {
+          "type": "number",
+          "default": 1500,
+          "minimum": 64,
+          "description": "How long the description of a pull request may be."
+        },
+        "nexusAi.git.timeoutMs": {
+          "type": "number",
+          "default": 120000,
+          "minimum": 1000,
+          "description": "How long to wait for a commit message or a description before giving up. A local model reads the diff before it writes anything, and a large diff takes it a while."
+        },
+        "nexusAi.git.temperature": {
+          "type": "number",
+          "default": 0.2,
+          "minimum": 0,
+          "maximum": 2,
+          "description": "How much the model is allowed to improvise when describing a change. Low: what is wanted is what the change does, in the words this repository already uses."
         },
         "nexusAi.index.enabled": {
           "type": "boolean",

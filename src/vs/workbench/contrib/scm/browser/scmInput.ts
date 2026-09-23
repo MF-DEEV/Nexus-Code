@@ -844,7 +844,11 @@ registerAction2(class extends Action2 {
 			title: localize('scmInputGenerateCommitMessage', "Generate Commit Message"),
 			icon: Codicon.sparkle,
 			f1: false,
-			menu: {
+			// NEXUS PATCH: without a default chat agent this action runs chat setup and returns, and
+			// `chatSetupHidden` does not keep it out of the box: the account policy gate sets that key
+			// back to false on every start (`setForceHidden(false)`). It then took the box's primary
+			// slot from the Nexus AI sparkle, under the same title and icon, and did nothing.
+			menu: product.defaultChatAgent ? {
 				id: MenuId.SCMInputBox,
 				when: ContextKeyExpr.and(
 					ChatContextKeys.Setup.hidden.negate(),
@@ -852,7 +856,7 @@ registerAction2(class extends Action2 {
 					ChatContextKeys.Setup.completed.negate(),
 					ContextKeyExpr.equals('scmProvider', 'git')
 				)
-			}
+			} : undefined
 		});
 	}
 

@@ -52,6 +52,9 @@ import { GatedProvider } from './tasks/gatedProvider';
 import { TaskManager } from './tasks/taskManager';
 import { TaskBaseProvider, TaskReview, TASK_BASE_SCHEME } from './tasks/taskReview';
 import { WorktreeGit } from './tasks/worktreeGit';
+import { GitContext } from './gitContext';
+import { GitText } from './gitText';
+import { GitWriter } from './gitWriter';
 
 export function activate(context: vscode.ExtensionContext): void {
 	// The local backend, and the only one that exists until somebody connects another by hand.
@@ -124,16 +127,22 @@ export function activate(context: vscode.ExtensionContext): void {
 	// storm of jumps.
 	const nextEdit = new NextEditWatch();
 
-	const chatView = new ChatViewProvider(
-		context,
-		new GatedProvider(provider, gate, { id: 'panel', title: 'the panel', first: true }),
-		installer, () => catalog.popular(4), checkpoints, tools, index, terminals, browser, nextEdit, docs);
-
-	// Tasks in the background, each in a git worktree of its own. Built here and idle: nothing is
-	// spawned, no folder is made and git is not even looked for until somebody starts one.
+	// Git, spawned: for the background tasks' worktrees, and for reading the reader's own changes.
+	// Built here and idle - nothing is spawned until somebody starts a task or asks about their
+	// changes; only the empty hooks folder every call points git at is made now. Before the panel,
+	// which reads the changes for `@git`.
 	const hooksDir = path.join(context.globalStorageUri.fsPath, 'git-hooks');
 	void fs.promises.mkdir(hooksDir, { recursive: true }).catch(() => { /* the first task will say so */ });
 	const git = new WorktreeGit({ gitPath: gitBinary(), hooksDir });
+	// Which repositories the git extension has open, and what has changed in them.
+	const repositories = new GitContext(new GitText(git));
+
+	const chatView = new ChatViewProvider(
+		context,
+		new GatedProvider(provider, gate, { id: 'panel', title: 'the panel', first: true }),
+		installer, () => catalog.popular(4), checkpoints, tools, index, terminals, browser, nextEdit, docs, repositories);
+
+	// Tasks in the background, each in a git worktree of its own.
 	// The two know about each other: the review reads the worktrees the manager owns, and the
 	// manager opens the review. Annotated so the cycle is a cycle in the types as well as in the code.
 	const taskReview: TaskReview = new TaskReview(git, chatView.review, () => tasks.records().map((one: { worktreePath: string }) => one.worktreePath));
@@ -188,6 +197,11 @@ export function activate(context: vscode.ExtensionContext): void {
 	// model. Its own `ProjectRules` for the same reason the bar in a file has its own - a keystroke
 	// in a terminal should not queue behind whatever the panel is doing.
 	const terminalPrompt = new TerminalPromptService(provider, () => chatView.chosenModel, new ProjectRules(), terminals);
+
+	// The commit message in the Source Control box and the description of a branch: one question and
+	// one answer each, whose place is the box or a document rather than the transcript. The raw
+	// provider, like the two prompt bars - the reader is waiting on it, not on the panel.
+	const gitWriter = new GitWriter(provider, () => chatView.chosenModel, new ProjectRules(), repositories);
 
 	// Tab completions. A separate model from the panel's, chosen for being able to fill a hole at
 	// all - see `inlineModel.ts` - and asked on every keystroke, which is why nothing below reaches
@@ -265,6 +279,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		// The lightbulb on a problem: fixed through the prompt bar, over the function it is in, or
 		// explained in the panel - one click from a squiggle, with nothing to type.
 		...registerProblemActions(inlinePrompt, chatView),
+		// The reader's own changes: a message written into the commit box, a branch described for its
+		// pull request, and a review asked in the panel with the changes attached as `@git` would.
+		...gitWriter.register(),
+		vscode.commands.registerCommand('nexusAi.reviewChanges', () => chatView.reviewChanges()),
 		// The two things the reader may do about the app by hand: fetch a browser for the agent
 		// where the machine has none, and open the app beside the code in a view of their own.
 		vscode.commands.registerCommand('nexusAi.browser.installChromium', () => browser.installChromium()),
