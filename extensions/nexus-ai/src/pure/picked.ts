@@ -20,16 +20,27 @@
 
 import { SOURCE } from './mentions';
 
-/** One thing the reader pointed at: a file, a range of lines in one, or a folder. */
+/** One thing the reader pointed at: a file, a range of lines in one, a folder, or a declaration. */
 export interface Pinned {
 	/** The resource itself. A string, so this file needs nothing from `vscode`. */
 	readonly uri: string;
 	/** What it is called where the reader can see it - workspace-relative where there is one. */
 	readonly path: string;
-	/** 1-based and inclusive, both or neither. Absent on a whole file and on a folder. */
+	/** 1-based and inclusive, both or neither. Absent on a whole file, a folder and a declaration. */
 	readonly start?: number;
 	readonly end?: number;
 	readonly folder?: true;
+	/**
+	 * A function, a class, a method - named by `@` - and what it is declared inside, if anything.
+	 * Found again by its name in the file as it is when the message is sent, never by its lines.
+	 */
+	readonly symbol?: string;
+	readonly container?: string;
+	/**
+	 * Where the declaration was when it was chosen. Only a tie-break between two of the same name,
+	 * and deliberately not `start`: everything that reads `start` reads it as lines to send.
+	 */
+	readonly line?: number;
 }
 
 /**
@@ -42,6 +53,9 @@ export function pinnedLabel(one: Pinned): string {
 	if (one.folder) {
 		return `${trimEnd(one.path)}/`;
 	}
+	if (one.symbol) {
+		return `${one.symbol} in ${one.path}`;
+	}
 	return one.start === undefined ? one.path : `${one.path}:${range(one)}`;
 }
 
@@ -53,6 +67,9 @@ export function pinnedLabel(one: Pinned): string {
  * is travels beside the message.
  */
 export function pinnedName(one: Pinned): string {
+	if (one.symbol) {
+		return one.symbol;
+	}
 	const name = baseName(one.path);
 	if (one.folder) {
 		return `${name}/`;
@@ -97,7 +114,8 @@ export function linesOfSelection(startLine: number, endLine: number, endCharacte
  * decides it rather than the path: two roots of a workspace can hold the same relative path.
  */
 export function samePinned(a: Pinned, b: Pinned): boolean {
-	return a.uri === b.uri && a.start === b.start && a.end === b.end && !!a.folder === !!b.folder;
+	return a.uri === b.uri && a.start === b.start && a.end === b.end && !!a.folder === !!b.folder
+		&& a.symbol === b.symbol && a.container === b.container;
 }
 
 /**
@@ -111,7 +129,8 @@ export function samePinned(a: Pinned, b: Pinned): boolean {
 export function coversName(pinned: readonly Pinned[], name: string): boolean {
 	const written = name.replace(/\\/g, '/');
 	return pinned.some(one => {
-		if (one.folder) {
+		// A declaration is part of a file and never the whole of it, as a folder is more than one.
+		if (one.folder || one.symbol) {
 			return false;
 		}
 		const path = one.path.replace(/\\/g, '/');
@@ -123,6 +142,9 @@ export function coversName(pinned: readonly Pinned[], name: string): boolean {
 export function explainQuestion(one: Pinned): string {
 	if (one.folder) {
 		return `Explain what is in \`${pinnedLabel(one)}\` and how it fits together.`;
+	}
+	if (one.symbol) {
+		return `Explain what \`${one.symbol}\` in \`${one.path}\` does.`;
 	}
 	if (one.start === undefined) {
 		return `Explain what \`${one.path}\` does.`;

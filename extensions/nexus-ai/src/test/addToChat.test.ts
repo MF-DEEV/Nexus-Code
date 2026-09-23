@@ -133,11 +133,12 @@ suite('Nexus AI - pointing at something and saying this', () => {
 	 * `promptParts` walks the box in order and the first branch that matches wins, so a pill whose
 	 * branch sits below the generic `.mention` one is read as a file: the range is thrown away, the
 	 * model is handed the whole file, and the pill on screen goes on claiming otherwise. The command
-	 * pill already learned this; these two are the third and fourth kind to.
+	 * pill already learned this; the range and the folder were the third and fourth kind to, and a
+	 * declaration chosen with `@` the fifth.
 	 */
 	test('a pinned pill is read before the file branch, and an unknown kind is stepped over', () => {
 		const panel = read(PANEL);
-		const order = ['child.dataset.command', 'SCOPES[child.dataset.scope]', 'child.dataset.start', 'child.dataset.folder', `child.classList.contains('mention')`]
+		const order = ['child.dataset.command', 'SCOPES[child.dataset.scope]', 'child.dataset.start', 'child.dataset.folder', 'child.dataset.symbol', `child.classList.contains('mention')`]
 			.map(one => panel.indexOf(one, panel.indexOf('function promptParts()')));
 		assert.deepStrictEqual({
 			allFound: order.every(at => at > 0),
@@ -305,7 +306,7 @@ suite('Nexus AI - pointing at something and saying this', () => {
 	test('what the editor offers is not sent twice where somebody pointed at it', () => {
 		const gatherer = read('extensions/nexus-ai/src/contextGatherer.ts');
 		assert.deepStrictEqual({
-			sameFile: gatherer.includes(`pinned?.some(one => !one.folder && one.start === undefined && one.uri === here)`),
+			sameFile: gatherer.includes(`pinned?.some(one => !one.folder && !one.symbol && one.start === undefined && one.uri === here)`),
 			sameLines: gatherer.includes('one.start === lines.start && one.end === lines.end'),
 			selectionStillBlocksTheWholeFile: gatherer.includes(`if (!hasSelection && asked('file') && !pinnedWhole) {`),
 			// One answer to what a selection covers, shared with the command that pins it, or the two

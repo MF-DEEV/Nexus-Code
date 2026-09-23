@@ -25,6 +25,33 @@ suite('Nexus AI - the things the reader pointed at', () => {
 		});
 	});
 
+	// `@checkout` in the composer. Named by what it is and where, because a declaration has no lines
+	// of its own until the message is sent and the file is read again.
+	test('a declaration, named for the trail and in the sentence, and never the same as its file', () => {
+		const symbol: Pinned = { uri: whole.uri, path: 'src/cart.ts', symbol: 'total', container: 'Cart', line: 80 };
+		assert.deepStrictEqual({
+			label: pinnedLabel(symbol),
+			name: pinnedName(symbol),
+			again: samePinned(symbol, { ...symbol }),
+			// Where it was when chosen is a tie-break, not an identity: the same method chosen twice
+			// after an edit moved it is one pill.
+			moved: samePinned(symbol, { ...symbol, line: 95 }),
+			otherContainer: samePinned(symbol, { ...symbol, container: 'Order' }),
+			versusItsFile: samePinned(symbol, whole),
+			coversNoName: coversName([symbol], 'cart.ts'),
+			explained: explainQuestion(symbol),
+		}, {
+			label: 'total in src/cart.ts',
+			name: 'total',
+			again: true,
+			moved: true,
+			otherContainer: false,
+			versusItsFile: false,
+			coversNoName: false,
+			explained: 'Explain what `total` in `src/cart.ts` does.',
+		});
+	});
+
 	test('a folder written with a trailing separator is not named twice over', () => {
 		assert.strictEqual(pinnedLabel({ uri: 'file:///w/src', path: 'src/', folder: true }), 'src/');
 	});

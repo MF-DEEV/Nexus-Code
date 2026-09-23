@@ -58,11 +58,13 @@ suite('Nexus AI - what a background task is told about where it is', () => {
 			namedFilesNote(['src/cart.ts:12']),
 			namedFilesNote(['src/cart/']),
 			namedFilesNote(['src/cart.ts:12-48', 'src/cart/']),
+			namedFilesNote(['checkout in src/cart.ts']),
 		], [
 			'\n\nThe reader named this file: src/cart.ts:12-48. Here `path:from-to` is those lines of that file. Read it with read_file before you change anything.',
 			'\n\nThe reader named this file: src/cart.ts:12. Here `path:from-to` is those lines of that file. Read it with read_file before you change anything.',
 			'\n\nThe reader named this file: src/cart/. Here a name ending in `/` is a folder. Read it with read_file before you change anything.',
 			'\n\nThe reader named these files: src/cart.ts:12-48, src/cart/. Here `path:from-to` is those lines of that file, and a name ending in `/` is a folder. Read them with read_file before you change anything.',
+			'\n\nThe reader named this file: checkout in src/cart.ts. Here `name in path` is that declaration in that file. Read it with read_file before you change anything.',
 		]);
 	});
 

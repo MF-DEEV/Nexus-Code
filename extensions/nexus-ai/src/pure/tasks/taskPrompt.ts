@@ -72,10 +72,10 @@ export function namedFilesNote(named: readonly string[]): string {
 /**
  * What a name means where it is not simply a path.
  *
- * A reader who points at a range or a folder rather than typing a name gets `src/cart.ts:12-48` or
- * `src/cart/` in this list, and a model handed that without being told is a model looking for a
- * file with a colon in it. Said only where one is actually there, so the ordinary case is the
- * sentence it always was.
+ * A reader who points at a range, a folder or a declaration rather than typing a name gets
+ * `src/cart.ts:12-48`, `src/cart/` or `checkout in src/cart.ts` in this list, and a model handed
+ * that without being told is a model looking for a file with a colon in it. Said only where one is
+ * actually there, so the ordinary case is the sentence it always was.
  */
 function keyToNames(named: readonly string[]): string {
 	const said: string[] = [];
@@ -84,6 +84,10 @@ function keyToNames(named: readonly string[]): string {
 	}
 	if (named.some(one => one.endsWith('/'))) {
 		said.push('a name ending in `/` is a folder');
+	}
+	// `checkout in src/cart.ts`, which is how a declaration chosen with `@` is labelled.
+	if (named.some(one => /^\S+ in \S/.test(one))) {
+		said.push('`name in path` is that declaration in that file');
 	}
 	return said.length === 0 ? '' : ` Here ${said.join(', and ')}.`;
 }

@@ -17,6 +17,7 @@ import { assembleContext, ContextPart, describeCode, describeFolder, describeFun
 import { citationOf, describePassages, Hit, Passage, Rung } from './pure/index/retrieval';
 import { namesToRead, normalName } from './pure/mentions';
 import { baseName, chooseFolderFiles, coversName, foldersMatching, linesOfSelection, Pinned, pinnedLabel } from './pure/picked';
+import { Declared, FoundSymbol, nearestSymbol, rankSymbols, WORTH_PINNING } from './pure/symbols';
 
 /** How the structure is divided up when there is room for all of it. */
 const FUNCTION_SHARE = 0.35;
@@ -188,7 +189,7 @@ async function mentionedParts(question: string, picked: readonly string[], pinne
 
 	// First, because they are the most deliberate thing in the message: somebody pointed at these.
 	for (const one of pinned) {
-		const part = one.folder ? await folderPart(one, share) : await pinnedPart(one, share);
+		const part = one.folder ? await folderPart(one, share) : one.symbol ? await symbolPart(one, one.symbol, share) : await pinnedPart(one, share);
 		if (part) {
 			parts.push(part);
 		} else {
@@ -266,6 +267,65 @@ async function pinnedPart(one: Pinned, budget: number): Promise<ContextPart | un
 	}
 	const label = pinnedLabel({ ...one, start, end });
 	return { title: label, body: describeCode(label, document.languageId, text, budget) };
+}
+
+/**
+ * A declaration named with `@`, read from the file as it is now.
+ *
+ * Found again by its name in the file's own outline rather than by the lines it had when it was
+ * chosen: the file may have changed since, and a question about `checkout` answered from whatever
+ * moved into its old lines is worse than no answer. The outline's range is the whole declaration -
+ * body, decorators and all - where a workspace search's location may be the name alone. A name that
+ * is no longer in the file is `undefined`, which the caller says out loud; nothing is read in its
+ * place.
+ */
+async function symbolPart(one: Pinned, symbol: string, budget: number): Promise<ContextPart | undefined> {
+	let document: vscode.TextDocument;
+	try {
+		document = await vscode.workspace.openTextDocument(vscode.Uri.parse(one.uri));
+	} catch {
+		return undefined;
+	}
+	const outline = await withinTime(
+		Promise.resolve(vscode.commands.executeCommand<readonly OutlineRow[] | undefined>('vscode.executeDocumentSymbolProvider', document.uri)),
+		GRAPH_PATIENCE_MS);
+	const found = nearestSymbol(declaredIn(outline ?? []), symbol, one.container, one.line ?? 1);
+	if (!found) {
+		return undefined;
+	}
+	const start = Math.min(Math.max(1, found.start), document.lineCount);
+	const end = Math.min(Math.max(start, found.end), document.lineCount);
+	const text = document.getText(new vscode.Range(start - 1, 0, end - 1, document.lineAt(end - 1).text.length));
+	if (text.trim() === '') {
+		return undefined;
+	}
+	// Titled with where it was actually read, so the model can cite it as it cites any other lines.
+	const label = `${pinnedLabel(one)}:${start === end ? start : `${start}-${end}`}`;
+	return { title: label, body: describeCode(label, document.languageId, text, budget) };
+}
+
+/**
+ * One row of a file's outline as the command hands it back: a server answers with a tree of
+ * `DocumentSymbol`s or, older ones, a flat list of `SymbolInformation`s, and the command passes on
+ * whichever it got - so every field either one has is optional here and both are read.
+ */
+type OutlineRow = { readonly name: string; readonly range?: vscode.Range; readonly location?: vscode.Location; readonly containerName?: string; readonly children?: readonly OutlineRow[] };
+
+/** Every declaration in a file's outline, flattened, with what each is declared inside. */
+function declaredIn(outline: readonly OutlineRow[], container?: string): Declared[] {
+	const declared: Declared[] = [];
+	for (const one of outline) {
+		const range = one.range ?? one.location?.range;
+		if (!range) {
+			continue;
+		}
+		const inside = one.containerName || container;
+		declared.push({ name: one.name, ...(inside ? { container: inside } : {}), start: range.start.line + 1, end: range.end.line + 1 });
+		if (one.children?.length) {
+			declared.push(...declaredIn(one.children, one.name));
+		}
+	}
+	return declared;
 }
 
 /** A folder, as one part: what is in it, and as many of those files as the share pays for. */
@@ -424,6 +484,56 @@ export async function findFolders(query: string, most = 3): Promise<MentionableF
 	return folders;
 }
 
+/** A declaration offered while somebody is typing `@`, with the resource it is read from if chosen. */
+export interface MentionableSymbol {
+	readonly symbol: string;
+	/** What it is, in a word: `class`, `function`, `method`. Not `kind`, which a draft part already is. */
+	readonly what: string;
+	readonly container?: string;
+	readonly path: string;
+	readonly uri: string;
+	/** Where it is declared now, counting from 1. A tie-break later, never lines to read. */
+	readonly line: number;
+}
+
+/**
+ * Functions, classes and methods to offer while somebody is typing `@`, from the language servers
+ * that already know every declaration in the workspace - the same answer "Go to Symbol in
+ * Workspace" draws. Not asked below two characters: every server answers a single letter with
+ * everything it has, and the file rows are waiting on nothing but the search that is already done.
+ */
+export async function findSymbols(query: string, most = 5): Promise<MentionableSymbol[]> {
+	const cleaned = query.trim().replace(/^@/, '');
+	if (cleaned.length < 2 || !vscode.workspace.workspaceFolders?.length) {
+		return [];
+	}
+	const answered = await withinTime(
+		Promise.resolve(vscode.commands.executeCommand<readonly vscode.SymbolInformation[] | undefined>('vscode.executeWorkspaceSymbolProvider', cleaned)),
+		GRAPH_PATIENCE_MS) ?? [];
+	const where = new Map<string, vscode.Uri>();
+	const found: FoundSymbol[] = [];
+	for (const one of answered) {
+		const uri = one.location?.uri;
+		// Only what is in the workspace: a server also knows its own library's declarations.
+		if (!uri || !vscode.workspace.getWorkspaceFolder(uri)) {
+			continue;
+		}
+		const path = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+		const line = one.location.range.start.line + 1;
+		// Keyed by more than the path: two roots of one workspace can hold the same relative path.
+		where.set(`${path}\0${line}\0${one.name}`, uri);
+		found.push({ name: one.name, kind: one.kind, path, line, ...(one.containerName ? { container: one.containerName } : {}) });
+	}
+	return rankSymbols(cleaned, found, most).map(one => ({
+		symbol: one.name,
+		what: WORTH_PINNING[one.kind],
+		...(one.container ? { container: one.container } : {}),
+		path: one.path,
+		uri: where.get(`${one.path}\0${one.line}\0${one.name}`)!.toString(),
+		line: one.line,
+	}));
+}
+
 /** A name that begins with what was typed is what was meant, ahead of one that merely contains it. */
 function startsFirst(left: string, right: string, query: string): number {
 	if (!query) {
@@ -547,7 +657,8 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// reader sees which of the two actually went.
 	const here = editor.document.uri.toString();
 	const lines = linesOfSelection(selection.start.line, selection.end.line, selection.end.character);
-	const pinnedWhole = pinned?.some(one => !one.folder && one.start === undefined && one.uri === here) ?? false;
+	// A declaration has no `start` either, and is still not the whole file.
+	const pinnedWhole = pinned?.some(one => !one.folder && !one.symbol && one.start === undefined && one.uri === here) ?? false;
 	const pinnedTheseLines = pinned?.some(one =>
 		!one.folder && one.uri === here && one.start === lines.start && one.end === lines.end) ?? false;
 	// Two flags and not one: a selection means "do not send the whole file", and that goes on holding

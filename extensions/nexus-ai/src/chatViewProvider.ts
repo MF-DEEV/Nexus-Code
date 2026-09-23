@@ -16,7 +16,7 @@
 // last one.
 
 import * as vscode from 'vscode';
-import { CodebaseSearch, findFolders, findMentionable, gatherContext, previewContext } from './contextGatherer';
+import { CodebaseSearch, findFolders, findMentionable, findSymbols, gatherContext, previewContext } from './contextGatherer';
 import { FileIcons } from './fileIcons';
 import { titleOf } from './pure/history';
 import { ConversationStore } from './conversationStore';
@@ -1335,6 +1335,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// Folders ahead of files: a few rows against a dozen, and each one stands for many of them.
 				const [folders, found] = await Promise.all([findFolders(message.query), findMentionable(message.query)]);
 				this.post({ type: 'files', query: message.query, files: [...folders, ...found.map(one => ({ ...one, icon: this.icons.of(one.path) }))] });
+				// Second, and on their own: a language server's first answer after a window opens can
+				// take a second or more, and the file rows are not made to wait for it. The query goes
+				// back with them, so an answer for a prefix somebody has since typed past is dropped.
+				const symbols = await findSymbols(message.query);
+				if (symbols.length) {
+					this.post({ type: 'symbols', query: message.query, symbols });
+				}
 				return;
 			}
 			case 'findCommands': {

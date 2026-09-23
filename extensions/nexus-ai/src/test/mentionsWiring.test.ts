@@ -35,7 +35,7 @@ suite('Nexus AI - what the @ list offers besides files', () => {
 			// A search answers with files, and anything under node_modules or out is never read.
 			sameExclusions: gatherer.includes('findFiles(`**/*${cleaned}*/**`, NEVER,'),
 			drawn: panel.includes(`glyph('folder', 'file-mark'), text('file-name', \`\${one.name}/\`)`),
-			chosen: panel.includes('one.folder ? folderElement(one) : mentionElement(one)'),
+			chosen: panel.includes('one.folder ? folderElement(one) : one.symbol ? symbolElement(one)'),
 		}, { offered: true, carriesItsResource: true, sameExclusions: true, drawn: true, chosen: true });
 	});
 
@@ -61,6 +61,34 @@ suite('Nexus AI - what the @ list offers besides files', () => {
 		}, {
 			readOnAsk: true, quotesOnlyWhatIsSent: true, countsTheRest: true, fitted: true, titled: true,
 			besideTheTerminal: true, withNothingOpen: true,
+		});
+	});
+
+	// A declaration arrives after the files, from a language server that can take a second, and is
+	// read at send time by its name. Each line below is one of the ways that silently goes wrong.
+	test('a declaration is offered after the files, kept by name, and read again when sent', () => {
+		const panel = read(PANEL);
+		const provider = read(PROVIDER);
+		const gatherer = read(GATHERER);
+		const pill = panel.slice(panel.indexOf('function symbolElement(one) {'), panel.indexOf('\n\t}', panel.indexOf('function symbolElement(one) {')));
+		const handler = panel.slice(panel.indexOf(`case 'symbols':`), panel.indexOf('break;', panel.indexOf(`case 'symbols':`)));
+		assert.deepStrictEqual({
+			// The file rows first, the language servers' answer on its own behind them.
+			filesFirst: provider.indexOf(`this.post({ type: 'files'`) < provider.indexOf('const symbols = await findSymbols(message.query);'),
+			// An answer for a prefix somebody has typed past is dropped, as the files' is.
+			staleDropped: handler.includes('message.query === fileQuery.query'),
+			// The `icons` message replaces the first child of any pill with a path, and every reader
+			// of a pill takes `start` for lines to send.
+			noPath: !pill.includes('dataset.path') && !pill.includes('dataset.start'),
+			sentByName: panel.includes(`pinned.push({ uri: one.uri, path: one.path, symbol: one.symbol,`),
+			chosen: panel.includes('one.symbol ? symbolElement(one) : mentionElement(one)'),
+			restored: panel.includes(`} else if (one.kind === 'symbol') {\n\t\t\t\tprompt.append(symbolElement(one));`),
+			readByName: gatherer.includes('one.symbol ? await symbolPart(one, one.symbol, share)'),
+			// A declaration has no `start` and is still not the whole of its file.
+			notTheWholeFile: gatherer.includes('!one.folder && !one.symbol && one.start === undefined && one.uri === here'),
+		}, {
+			filesFirst: true, staleDropped: true, noPath: true, sentByName: true, chosen: true, restored: true,
+			readByName: true, notTheWholeFile: true,
 		});
 	});
 });
