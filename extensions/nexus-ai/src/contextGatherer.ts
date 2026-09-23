@@ -305,10 +305,8 @@ async function symbolPart(one: Pinned, symbol: string, budget: number): Promise<
 	} catch {
 		return undefined;
 	}
-	const outline = await withinTime(
-		Promise.resolve(vscode.commands.executeCommand<readonly OutlineRow[] | undefined>('vscode.executeDocumentSymbolProvider', document.uri)),
-		SYMBOL_PATIENCE_MS);
-	const found = nearestSymbol(declaredIn(outline ?? []), symbol, one.container, one.line ?? 1);
+	const outline = await outlineOf(document.uri, SYMBOL_PATIENCE_MS);
+	const found = nearestSymbol(declaredIn(outline), symbol, one.container, one.line ?? 1);
 	if (!found) {
 		return undefined;
 	}
@@ -328,7 +326,19 @@ async function symbolPart(one: Pinned, symbol: string, budget: number): Promise<
  * `DocumentSymbol`s or, older ones, a flat list of `SymbolInformation`s, and the command passes on
  * whichever it got - so every field either one has is optional here and both are read.
  */
-type OutlineRow = { readonly name: string; readonly range?: vscode.Range; readonly location?: vscode.Location; readonly containerName?: string; readonly children?: readonly OutlineRow[] };
+export type OutlineRow = { readonly name: string; readonly kind?: vscode.SymbolKind; readonly range?: vscode.Range; readonly location?: vscode.Location; readonly containerName?: string; readonly children?: readonly OutlineRow[] };
+
+/**
+ * A file's outline from its language server, or nothing where the server has not answered in time.
+ * Nothing is not an error to anybody who asks: a file with no server, and a server still starting,
+ * both leave the caller with the code it would have had anyway.
+ */
+export async function outlineOf(uri: vscode.Uri, patienceMs: number): Promise<readonly OutlineRow[]> {
+	const outline = await withinTime(
+		Promise.resolve(vscode.commands.executeCommand<readonly OutlineRow[] | undefined>('vscode.executeDocumentSymbolProvider', uri)),
+		patienceMs);
+	return outline ?? [];
+}
 
 /** Every declaration in a file's outline, flattened, with what each is declared inside. */
 function declaredIn(outline: readonly OutlineRow[], container?: string): Declared[] {

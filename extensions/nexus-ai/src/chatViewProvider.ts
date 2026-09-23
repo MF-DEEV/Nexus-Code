@@ -3028,13 +3028,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	/**
 	 * A question put to the panel from somewhere else in the editor.
 	 *
-	 * The two terminal commands are the only callers, and they go through here rather than through
-	 * a second path of their own so that everything the panel does with a question goes on holding:
-	 * it is drawn in the transcript, it gets a checkpoint, it can be retried, and the trail names
-	 * what was read. `attachments` is left undefined on purpose - there is no composer state to
-	 * carry, so what the editor is offering is what it offers.
+	 * The terminal commands, Explain This, a task handed to the panel and the lightbulb's Explain with
+	 * Nexus AI all come through here rather than through a second path of their own, so that everything the panel does with a
+	 * question goes on holding: it is drawn in the transcript, it gets a checkpoint, it can be
+	 * retried, and the trail names what was read. `attachments` is left undefined on purpose - there
+	 * is no composer state to carry, so what the editor is offering is what it offers.
+	 *
+	 * `mode` is for a question that has to be answered in one mode whatever the panel is in: an
+	 * explanation asked from the lightbulb is a question about a problem, and in Agent mode a model
+	 * asked about a problem goes and fixes it. It is kept on the question, so asking again asks in it
+	 * again.
 	 */
-	async ask(question: string, options: { terminal?: boolean; pinned?: readonly Pinned[] } = {}): Promise<void> {
+	async ask(question: string, options: { terminal?: boolean; pinned?: readonly Pinned[]; mode?: ModeId } = {}): Promise<void> {
 		// Revealing the panel is a courtesy and asking the question is the job, so a failure to
 		// reveal must not take the question with it. `<viewId>.focus` is minted by the workbench
 		// rather than registered here, and a question that vanished because a *view* would not come
@@ -3073,7 +3078,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// from the palette: a screenshot staged for the half-written question would be swallowed by
 		// a question about the terminal and cleared out of the composer on the way. Handing in an
 		// empty list takes none and leaves the draft alone.
-		await this.chat(this.model, question, undefined, [], options.terminal === true ? { terminal: true } : {}, [], undefined, options.pinned ?? []);
+		await this.chat(this.model, question, undefined, [], options.terminal === true ? { terminal: true } : {}, [], undefined, options.pinned ?? [], options.mode);
 	}
 
 	/**
@@ -3167,9 +3172,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * `scopes` is what the reader asked to have read that is not a file - the codebase, the terminal,
 	 * the problems - as one record rather than a boolean each, so a caller that counts arguments
 	 * cannot hand one the value meant for another. `replaying` hands back the pictures a retry is
-	 * repeating, and `pinned` is one record and not two lists for the same reason.
+	 * repeating, and `pinned` is one record and not two lists for the same reason. `askedIn` is the
+	 * mode a question from elsewhere has to be answered in whatever the panel is in; a retry finds it
+	 * on the question it is repeating.
 	 */
-	private async chat(model: string, text: string, attachments: readonly string[] | undefined, named: readonly string[] = [], scopes: Scopes = {}, replaying?: readonly AttachedImage[], again?: Turn, pinned: readonly Pinned[] = []): Promise<void> {
+	private async chat(model: string, text: string, attachments: readonly string[] | undefined, named: readonly string[] = [], scopes: Scopes = {}, replaying?: readonly AttachedImage[], again?: Turn, pinned: readonly Pinned[] = [], askedIn?: ModeId): Promise<void> {
 		this.chatAbort?.abort();
 		this.settleAwaiting();
 		this.stopStream();
@@ -3187,7 +3194,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// A retry of a command whose file has since gone: asked again with what it said last time,
 		// and said so, rather than as a bare `/name` that now means nothing to the model.
 		const gone = !invoked && again?.command && again.said ? { ...again.command, said: again.said } : undefined;
-		const mode = invoked?.mode ?? this.mode;
+		const answerIn = askedIn ?? again?.askedIn;
+		const mode = invoked?.mode ?? answerIn ?? this.mode;
 		const expanded = invoked?.said ?? gone?.said ?? text;
 		model = invoked?.model ?? model;
 		// And a retry whose command now answers from somewhere else - the project's file deleted and
@@ -3216,6 +3224,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const question: Turn = {
 			role: 'user', text, asked: attachments, named, ...scopes, id: newId(),
 			...(pinned.length ? { pinned } : {}),
+			...(answerIn ? { askedIn: answerIn } : {}),
 			...(pictures.length ? { images: pictures } : {}),
 			...(ran ? { command: { name: ran.name, from: ran.from, ...(notes.length ? { note: notes.join(' ') } : {}) }, said: expanded } : {}),
 		};

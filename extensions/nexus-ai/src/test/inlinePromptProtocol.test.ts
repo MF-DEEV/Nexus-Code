@@ -59,6 +59,14 @@ suite('Nexus AI - the prompt bar and the model agree about what is sent', () => 
 			fieldsOf(read(CORE_PROMPT), 'INexusPromptModel'));
 	});
 
+	// A quick fix hands the bar its lines and its sentence by number and by name, and a field renamed
+	// on one side opens the bar over line `undefined`.
+	test('what a quick fix hands the bar has the same fields on both sides', () => {
+		assert.deepStrictEqual(
+			fieldsOf(read(SERVICE), 'PromptAsk'),
+			fieldsOf(read(CORE_PROMPT), 'INexusPromptAsk'));
+	});
+
 	test('every command the bar calls is one the extension registers', () => {
 		const called = found(read(CORE_PROMPT), /executeCommand<?[^>]*>?\(\s*'(nexusAi\.[\w.]+)'/g);
 		const registered = found(read(SERVICE), /registerCommand\('(nexusAi\.[\w.]+)'/g)
@@ -71,7 +79,8 @@ suite('Nexus AI - the prompt bar and the model agree about what is sent', () => 
 	});
 
 	test('every command the extension calls back on is one the workbench registers', () => {
-		const called = found(read(SERVICE), /executeCommand\(\s*'(nexus\.[\w.]+)'/g);
+		const called = found(read(SERVICE), /executeCommand<?[^>(]*>?\(\s*'(nexus\.[\w.]+)'/g);
+		assert.ok(called.includes('nexus.inlinePrompt.ask'), 'the quick fix no longer opens the bar through the service');
 		const registered = found(read(CORE_CONTRIBUTION), /registerCommand\('(nexus\.[\w.]+)'/g);
 		assert.deepStrictEqual(called.filter(one => !registered.includes(one)), []);
 	});

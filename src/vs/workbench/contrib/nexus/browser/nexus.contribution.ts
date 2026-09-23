@@ -11,14 +11,14 @@ import './media/sessionChanges.css';
 import './media/tasksWindow.css';
 import './media/terminalPrompt.css';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
+import { getCodeEditor, ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { EditorAction, EditorContributionInstantiation, registerEditorAction, registerEditorContribution, ServicesAccessor } from '../../../../editor/browser/editorExtensions.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { NodeCodeController } from './nodeCodeController.js';
 import { NexusInlineEditController, NEXUS_INLINE_EDIT_VISIBLE } from './inlineEditController.js';
-import { deliver, NexusInlinePromptController } from './inlinePrompt.js';
+import { deliver, INexusPromptAsk, NexusInlinePromptController } from './inlinePrompt.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -32,6 +32,8 @@ import { INexusMcpWindowState, NexusMcpWindow } from './mcpWindow.js';
 import { INexusSessionState, NexusSessionChanges } from './sessionChanges.js';
 import { INexusTasksState, NexusTasks } from './tasksWindow.js';
 import { registerTerminalContribution } from '../../terminal/browser/terminalExtensions.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { NexusTerminalPromptController } from './terminalPrompt.js';
 import './nodeCodeCommands.js';
 import './mcpBridge.js';
@@ -150,6 +152,41 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
  */
 CommandsRegistry.registerCommand('nexus.inlinePrompt.progress', (_accessor, id: string, code: string) => {
 	deliver(id, code);
+});
+
+/**
+ * The bar opened over lines the extension chose, with a sentence it wrote, and sent: how a quick fix
+ * on a problem reaches it. The file is opened - or brought forward where it already is - through
+ * the editor service rather than looked for among the editors on screen, because a quick fix run
+ * from the Problems panel is about a file that may be in a background tab or in none at all.
+ * Answers whether the bar opened; where it did not, the bar or a notification has already said why.
+ */
+CommandsRegistry.registerCommand('nexus.inlinePrompt.ask', async (accessor, ask: INexusPromptAsk | undefined) => {
+	if (!ask || typeof ask.resource !== 'string' || typeof ask.instruction !== 'string'
+		|| typeof ask.startLine !== 'number' || typeof ask.endLine !== 'number') {
+		return false;
+	}
+	// Taken before the await: an accessor is only good while the command is being invoked.
+	const editorService = accessor.get(IEditorService);
+	const notificationService = accessor.get(INotificationService);
+	let resource: URI;
+	try {
+		resource = URI.parse(ask.resource, true);
+	} catch {
+		return false;
+	}
+	const pane = await editorService.openEditor({ resource, options: { revealIfOpened: true } });
+	const editor = getCodeEditor(pane?.getControl());
+	if (!editor || editor.getModel()?.uri.toString() !== resource.toString()) {
+		// Gone, binary, or opened as something that is not a text editor: said rather than a click
+		// that does nothing.
+		notificationService.notify({
+			severity: Severity.Info,
+			message: localize('nexus.inlinePrompt.cannotOpen', "Nexus AI could not open {0} in a text editor to fix it.", resource.path.split('/').pop() ?? resource.toString()),
+		});
+		return false;
+	}
+	return NexusInlinePromptController.get(editor)?.ask(ask.startLine, ask.endLine, ask.instruction) ?? false;
 });
 
 /**

@@ -11,6 +11,7 @@ import * as vscode from 'vscode';
 import { SNAPSHOT_SCHEME } from './changesReview';
 import { CheckpointStore } from './checkpointStore';
 import { registerAddToChat } from './addToChat';
+import { registerProblemActions } from './problemActions';
 import { ChatViewProvider } from './chatViewProvider';
 import { McpBridge } from './mcpBridge';
 import { showMcpServers } from './mcpServers';
@@ -261,6 +262,9 @@ export function activate(context: vscode.ExtensionContext): void {
 		// Pointing at something and saying "this": the selection, the file, the folder. All but
 		// "Explain This" end in the composer with nothing sent, so the reader writes the question.
 		...registerAddToChat(chatView),
+		// The lightbulb on a problem: fixed through the prompt bar, over the function it is in, or
+		// explained in the panel - one click from a squiggle, with nothing to type.
+		...registerProblemActions(inlinePrompt, chatView),
 		// The two things the reader may do about the app by hand: fetch a browser for the agent
 		// where the machine has none, and open the app beside the code in a view of their own.
 		vscode.commands.registerCommand('nexusAi.browser.installChromium', () => browser.installChromium()),

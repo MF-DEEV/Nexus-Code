@@ -121,6 +121,12 @@ export interface Turn {
 	 * message in another - and what becomes of its edits is decided by the mode it was written for.
 	 */
 	mode?: ModeId;
+	/**
+	 * For a question asked from elsewhere in the editor that has to be answered in one mode whatever
+	 * the panel is in - Explain with Nexus AI asks in Chat. Kept so asking it again asks in it again.
+	 * Not `mode`, which is an answer's and is read as one.
+	 */
+	askedIn?: ModeId;
 	/** For an answer: which model gave it, and what it cost. */
 	model?: string;
 	stats?: CompletionStats;

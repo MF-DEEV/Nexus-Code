@@ -911,7 +911,7 @@
           "type": "number",
           "default": 2048,
           "minimum": 64,
-          "description": "The longest reply the prompt bar accepts. A small model that starts repeating itself does so until something stops it, and this is where that stops."
+          "description": "The longest reply the prompt bar accepts. A small model that starts repeating itself does so until something stops it, and this is where that stops. A reply that reaches this limit was cut off wherever it was, so it is not put in the file; ask about fewer lines or raise this. Fix with Nexus AI only hands the bar a function whose rewrite fits well inside it."
         },
         "nexusAi.inlinePrompt.timeoutMs": {
           "type": "number",
@@ -925,6 +925,11 @@
           "minimum": 0,
           "maximum": 2,
           "description": "How much the model is allowed to improvise when rewriting a selection. Near zero: what is wanted is the change that was asked for, not an interesting one."
+        },
+        "nexusAi.problemActions.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer Fix with Nexus AI and Explain with Nexus AI in the lightbulb on a problem. Fix opens the prompt bar over the function the problem is in and asks for it to be fixed; Explain asks about it in the Nexus AI panel, in Chat, so nothing in your files changes. Neither is offered while no model can answer."
         },
         "nexusAi.terminalPrompt.model": {
           "type": "string",

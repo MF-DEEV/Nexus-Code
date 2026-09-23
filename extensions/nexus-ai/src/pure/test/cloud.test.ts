@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { baseUrlFor, checkCredential, cliHandoff, CLOUD_SERVICES, isAgentItself, mergeModels, qualify, serviceOf, spawnable, splitModel } from '../cloud';
+import { baseUrlFor, checkCredential, cliHandoff, CLOUD_SERVICES, isAgentItself, mergeModels, qualify, serviceOf, spawnable, splitModel, stopsAtMaxTokens } from '../cloud';
 import { faceOf, MAKERS } from '../models';
 
 function service(id: string) {
@@ -227,6 +227,20 @@ suite('Nexus AI - the services a question can be sent to', () => {
 			isAgentItself('qwen2.5-coder:7b'),
 			isAgentItself('hf.co/user/repo:tag'),
 		], [true, true, true, false, false, false, false]);
+	});
+
+	// The prompt bar refuses a reply that reached its token limit, and a command-line subscription is
+	// never sent one - read as the limit, its long but complete answers would be refused as cut off.
+	test('a reply stops at its token limit everywhere the limit is sent, which is everywhere but a command line', () => {
+		assert.deepStrictEqual([
+			stopsAtMaxTokens('claude-cli/sonnet'),
+			stopsAtMaxTokens('codex-cli/gpt-5.4'),
+			stopsAtMaxTokens('gemini-cli/pro'),
+			stopsAtMaxTokens('anthropic/claude-opus-5'),
+			stopsAtMaxTokens('openai/gpt-5.4'),
+			stopsAtMaxTokens('qwen2.5-coder:7b'),
+			stopsAtMaxTokens('hf.co/user/repo:tag'),
+		], [false, false, false, true, true, true, true]);
 	});
 });
 

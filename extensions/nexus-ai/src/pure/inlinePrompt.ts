@@ -285,6 +285,19 @@ const PROSE_LANGUAGES = new Set([
 ]);
 
 /**
+ * Whether a reply stopped because it reached its limit rather than because it was finished.
+ *
+ * Read from how many tokens it came to, because that is what nearly every backend reports and the
+ * backends differ on everything else: a reply exactly as long as it was allowed to be was stopped,
+ * not finished. A backend that does not say how long its reply was is taken at its word - there is
+ * nothing to judge it by, and refusing every answer from it would be worse than the case this exists
+ * for.
+ */
+export function cutOff(stats: { readonly replyTokens?: number } | undefined, maxTokens: number): boolean {
+	return stats?.replyTokens !== undefined && Number.isFinite(maxTokens) && maxTokens > 0 && stats.replyTokens >= maxTokens;
+}
+
+/**
  * Keeps the part of the surrounding code nearest the change: the end of what is above it, and the
  * start of what is below. Cutting from the other end throws away the lines that matter and keeps a
  * file header.

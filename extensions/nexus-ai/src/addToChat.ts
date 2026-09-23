@@ -27,7 +27,7 @@ import { linesOfSelection, Pinned } from './pure/picked';
  * pill that would quietly read the wrong thing, those say so. The list is upstream's own, plus the
  * notebook cell, which `openTextDocument` handles.
  */
-const READABLE = new Set(['file', 'vscode-remote', 'untitled', 'vscode-userdata', 'vscode-notebook-cell']);
+export const READABLE: ReadonlySet<string> = new Set(['file', 'vscode-remote', 'untitled', 'vscode-userdata', 'vscode-notebook-cell']);
 
 /**
  * How many resources one gesture may stage.

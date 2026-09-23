@@ -38,6 +38,25 @@ export function regionFor(model: ITextModel, selection: Selection | null): Range
 }
 
 /**
+ * Lines named by number rather than selected: the function a problem sits in, handed over by the
+ * quick fix that asks about it.
+ *
+ * Whole lines, as a selection becomes, and kept inside the file whatever arrives. The numbers were
+ * worked out against the document a moment ago on the other side of a command, and a file that got
+ * shorter in between - or a caller that passed something that is not a number at all - must still
+ * land on lines that exist rather than throw out of `getLineMaxColumn`.
+ */
+export function linesFor(model: ITextModel, startLine: number, endLine: number): Range {
+	const last = model.getLineCount();
+	const clamp = (line: number) => Number.isInteger(line) ? Math.min(Math.max(1, line), last) : 1;
+	const first = clamp(startLine);
+	const end = Number.isInteger(endLine) ? clamp(endLine) : first;
+	const start = Math.min(first, end);
+	const stop = Math.max(first, end);
+	return new Range(start, 1, stop, model.getLineMaxColumn(stop));
+}
+
+/**
  * The indentation the reply has to land at.
  *
  * Taken from the region's own first line, and where that line is blank - which is the whole of the
