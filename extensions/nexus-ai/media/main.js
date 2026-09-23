@@ -2292,8 +2292,10 @@
 				button.title = symbolLabel(one);
 			} else if (one.folder) {
 				// Named with its slash, as its pill is, so a folder and a file of the same name are
-				// two rows somebody can tell apart before choosing.
-				button.append(glyph('folder', 'file-mark'), text('file-name', `${one.name}/`), text('file-path', `${trimSlash(one.path)}/`));
+				// two rows somebody can tell apart before choosing. The path cell is laid out right
+				// to left so a long path loses its start rather than its end, and a trailing slash is
+				// a neutral that would move to the front there: the left-to-right mark keeps it last.
+				button.append(glyph('folder', 'file-mark'), text('file-name', `${one.name}/`), text('file-path', `${trimSlash(one.path)}/\u200e`));
 			} else {
 				button.append(
 					one.scope ? glyph((SCOPES[one.scope] || SCOPES.codebase).icon, 'file-mark') : kindMark(one.name, one.icon),

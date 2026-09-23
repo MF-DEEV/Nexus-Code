@@ -425,7 +425,7 @@ export async function findMentionable(query: string, most = 12): Promise<{ path:
 		return [];
 	}
 	const cleaned = query.trim().replace(/^@/, '');
-	const glob = cleaned ? `**/*${cleaned}*` : '**/*.*';
+	const glob = cleaned ? `**/*${caseless(cleaned)}*` : '**/*.*';
 	const found = await withinTime(
 		Promise.resolve(vscode.workspace.findFiles(glob, NEVER, most * 4)),
 		GRAPH_PATIENCE_MS) ?? [];
@@ -459,7 +459,7 @@ export async function findFolders(query: string, most = 3): Promise<MentionableF
 		return [];
 	}
 	const found = await withinTime(
-		Promise.resolve(vscode.workspace.findFiles(`**/*${cleaned}*/**`, NEVER, MOST_FOLDER_FILES * 16)),
+		Promise.resolve(vscode.workspace.findFiles(`**/*${caseless(cleaned)}*/**`, NEVER, MOST_FOLDER_FILES * 16)),
 		GRAPH_PATIENCE_MS) ?? [];
 	// Where each relative path lives, so a folder found under one root is opened under that root.
 	const roots = new Map<string, vscode.Uri>();
@@ -532,6 +532,14 @@ export async function findSymbols(query: string, most = 5): Promise<MentionableS
 		uri: where.get(`${one.path}\0${one.line}\0${one.name}`)!.toString(),
 		line: one.line,
 	}));
+}
+
+/**
+ * What was typed, as a glob that matches it in any case. `findFiles` matches case for case, so
+ * `@Car` found neither `cart.ts` nor `src/cart/` - and somebody typing a class name capitalises it.
+ */
+function caseless(query: string): string {
+	return query.replace(/[a-z]/gi, letter => `[${letter.toLowerCase()}${letter.toUpperCase()}]`);
 }
 
 /** A name that begins with what was typed is what was meant, ahead of one that merely contains it. */

@@ -33,10 +33,12 @@ suite('Nexus AI - what the @ list offers besides files', () => {
 			offered: provider.includes('Promise.all([findFolders(message.query), findMentionable(message.query)])'),
 			carriesItsResource: /folders\.push\(\{ folder: true, path: folder, name: baseName\(folder\), uri: vscode\.Uri\.joinPath\(root, folder\)\.toString\(\) \}\)/.test(gatherer),
 			// A search answers with files, and anything under node_modules or out is never read.
-			sameExclusions: gatherer.includes('findFiles(`**/*${cleaned}*/**`, NEVER,'),
+			sameExclusions: gatherer.includes('findFiles(`**/*${caseless(cleaned)}*/**`, NEVER,'),
+			// `findFiles` matches case for case, and `@Car` is how somebody types a class name.
+			anyCase: gatherer.includes('const glob = cleaned ? `**/*${caseless(cleaned)}*`'),
 			drawn: panel.includes(`glyph('folder', 'file-mark'), text('file-name', \`\${one.name}/\`)`),
 			chosen: panel.includes('one.folder ? folderElement(one) : one.symbol ? symbolElement(one)'),
-		}, { offered: true, carriesItsResource: true, sameExclusions: true, drawn: true, chosen: true });
+		}, { offered: true, carriesItsResource: true, sameExclusions: true, anyCase: true, drawn: true, chosen: true });
 	});
 
 	// `@problems` is read when Enter is pressed, fitted to its share, and placed beside the terminal
