@@ -18,7 +18,7 @@ suite('Nexus AI - browser chip', () => {
 
 	test('names the port, where it came from, and that the click is the reader\'s own view', () => {
 		const chip = browserChipOf({ ...base, servers: [{ url: 'http://localhost:5173/', source: 'terminal', command: 'npm run dev', terminal: 'zsh' }] });
-		assert.deepStrictEqual({ text: chip.text, short: chip.short, dot: chip.dot, mute: chip.mute, action: chip.action, suggest: chip.suggest }, { text: ':5173', short: ':5173', dot: 'hollow', mute: false, action: 'open', suggest: 'Ask the agent why the page is blank' });
+		assert.deepStrictEqual({ text: chip.text, dot: chip.dot, mute: chip.mute, action: chip.action, suggest: chip.suggest }, { text: ':5173', dot: 'hollow', mute: false, action: 'open', suggest: 'Ask the agent why the page is blank' });
 		assert.strictEqual(chip.title, 'Dev server at http://localhost:5173/ (from `npm run dev` in the terminal "zsh"). qwen2.5-coder:7b reads the page as text; a model with vision would also see the pictures. Click to open the app beside the code - your own view of it, not the agent\'s.');
 	});
 
@@ -30,7 +30,7 @@ suite('Nexus AI - browser chip', () => {
 
 	test('with no server it says so and what would start one, dimmed', () => {
 		const chip = browserChipOf({ ...base, startable: { command: 'pnpm run dev', from: 'package.json (the "dev" script)' } });
-		assert.deepStrictEqual({ text: chip.text, short: chip.short, dot: chip.dot, mute: chip.mute, action: chip.action }, { text: 'no server', short: '', dot: 'none', mute: true, action: 'none' });
+		assert.deepStrictEqual({ text: chip.text, dot: chip.dot, mute: chip.mute, action: chip.action }, { text: 'no server', dot: 'none', mute: true, action: 'none' });
 		assert.ok(chip.title.startsWith('No dev server is running. This project starts one with `pnpm run dev`; the agent can do that itself'));
 	});
 

@@ -271,7 +271,8 @@ suite('Nexus AI - what the panel says about changes, and what it is told', () =>
 		// The picture ids are on this list for a sharper reason than the rest: `main.js` resolves
 		// them at module scope and calls `attachButton.append(...)` at top level, so a missing one
 		// is a TypeError as the script loads - not a panel that draws most of itself, but a blank one.
-		for (const id of ['pending', 'pending-files', 'pending-row', 'pending-mark', 'pending-said', 'pending-reject', 'pending-accept', 'pending-more', 'undo-ask', 'undo-card', 'undo-title', 'undo-said', 'undo-files', 'undo-cancel', 'undo-confirm', 'images', 'images-blind', 'attach', 'attach-input']) {
+		// So are the plus and the send caret's menu, for the same reason: they are wired at top level.
+		for (const id of ['pending', 'pending-files', 'pending-row', 'pending-mark', 'pending-said', 'pending-reject', 'pending-accept', 'pending-more', 'undo-ask', 'undo-card', 'undo-title', 'undo-said', 'undo-files', 'undo-cancel', 'undo-confirm', 'images', 'images-blind', 'attach', 'attach-input', 'add', 'add-menu', 'add-mention', 'add-scopes', 'add-tools-sep', 'send-menu', 'send-now', 'send-background']) {
 			assert.ok(markup.includes(`id="${id}"`), `the panel reaches for #${id}, which is not in the markup`);
 			assert.ok(read(PANEL).includes(`'${id}'`), `#${id} is in the markup and nothing reads it`);
 		}

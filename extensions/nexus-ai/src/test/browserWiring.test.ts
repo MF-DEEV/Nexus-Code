@@ -113,8 +113,9 @@ suite('Nexus AI - the browser is wired where it is said to be', () => {
 			assert.ok(provider.includes(`case '${posted}':`), `${posted} is handled`);
 		}
 		assert.ok(panel.includes('function figureOf(image)') && panel.includes('function consoleRow(one)'));
-		assert.ok(read('media/panel.html').includes('<button id="browser" class="chooser" hidden></button>'));
-		assert.ok(!read('media/panel.html').includes('id="browser" class="chooser" hidden aria-haspopup'), 'the chip opens no list and says so by having no popup');
+		const row = /<button id="browser"[^>]*>/.exec(read('media/panel.html'))?.[0] ?? '';
+		assert.ok(row.includes('role="menuitem"') && row.includes('hidden'), 'the app is a row under the plus, hidden until there is one');
+		assert.ok(!row.includes('aria-haspopup'), 'the row opens no list and says so by having no popup');
 	});
 
 	test('the pictures on the trail are held against the sweep, and read back with the turns', () => {

@@ -11,7 +11,7 @@ This extension is the AI panel and everything in the product that talks to a mod
 | `terminalContext.ts`, `terminalPrompt.ts`, `pure/terminal.ts` | [`notes/terminal.md`](notes/terminal.md) |
 | `browserServer.ts`, `devServers.ts`, `agent/browserTools.ts`, `pure/{browserTools,browserWords,browserConsole,browserLaunch,browserChip,devServer}.ts` | [`notes/browser.md`](notes/browser.md) |
 | `inlineReview.ts`, `editService.ts`, `checkpointStore.ts`, `restoreService.ts`, `changesReview.ts`, `sessionWindow.ts`, `pure/{checkpoints,changes}.ts`, the pending-changes bar and the undo dialog in `media/main.js` | [`notes/changes.md`](notes/changes.md) |
-| `tasksWindow.ts`, `tasksIndicator.ts`, `tasksNotifier.ts`, `tasks/*`, `pure/tasks/*` | [`notes/background-tasks.md`](notes/background-tasks.md) |
+| `tasksWindow.ts`, `tasksIndicator.ts`, `tasksNotifier.ts`, `tasks/*`, `pure/tasks/*`, the Send caret (`#background`, `#send-menu`, `drawSendGroup`, `runInBackground`) in `media/main.js` | [`notes/background-tasks.md`](notes/background-tasks.md) |
 | `agent/{agentSession,toolRunner,commandRunner,problemWatch}.ts`, `pure/{tools,agentLoop,commandSafety,diagnostics}.ts`, `cliHandoff` in `pure/cloud.ts` | [`notes/agent.md`](notes/agent.md) |
 | `pure/testLoop.ts`, the end point and `runTests` in `agent/agentSession.ts`, `testsHook`/`askTestCommand` in `chatViewProvider.ts`, `testsFor` in `tasks/taskManager.ts`, `Read.tests`, `tests` on `Turn`, the line under the answer in `media/main.js` | [`notes/tests.md`](notes/tests.md) |
 | `pure/{modes,edits,safety,retry}.ts` | [`notes/modes-and-edits.md`](notes/modes-and-edits.md) |

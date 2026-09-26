@@ -121,42 +121,43 @@
 			</button>
 		</div>
 		<div id="composer">
-			<div id="attachments" hidden></div>
-			<!-- Pictures the reader pasted, dropped or chose, directly above the words they belong
-			to. Drawn from the extension like everything else here: the bytes live under their own
-			hash beside the conversation, so a view destroyed by the sidebar hiding it gets them
-			back rather than losing what was about to be asked. -->
-			<div id="images" hidden role="list" aria-label="Images attached to this message"></div>
+			<!-- Everything that goes with this message, in one row of one kind of chip: what the
+			editor offers (the file, the function, the workspace - dashed, and a press leaves it out)
+			and the pictures the reader pasted, dropped or chose. One row and not three, because three
+			shapes for "this is attached" read as three different things. The pictures are drawn from
+			the extension like everything else here: the bytes live under their own hash beside the
+			conversation, so a view destroyed by the sidebar hiding it gets them back. -->
+			<div id="chips" role="group" aria-label="Sent with this message">
+				<div id="attachments" hidden></div>
+				<div id="images" hidden></div>
+			</div>
 			<div id="images-blind" hidden class="quiet"></div>
 			<div id="prompt" contenteditable="true" role="textbox" aria-multiline="true"
 				aria-label="Ask your local model" data-placeholder="Ask about this file" spellcheck="false"></div>
+			<!-- Four things and no more: add, mode, model, send. It is the row every editor with an
+			assistant has converged on, so nobody has to learn this one. Whatever else a message can
+			carry, and the tools and the app beside it, is behind the plus. -->
 			<div id="composer-row">
+				<button id="add" class="ghost" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="add-menu" title="Add images, files and more" aria-label="Add to this message"></button>
 				<button id="mode" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="What Nexus AI may do with an answer (Shift+Tab)"></button>
 				<button id="model" class="chooser" aria-haspopup="listbox" aria-expanded="false" title="Choose the model that answers"></button>
-				<button id="tools" class="chooser" hidden title="The tools your MCP servers offer"></button>
-				<!-- The running app: which dev server is up, worked out without asking. About the app
-				and not about the agent's browser - what the agent is looking at is on the trail, on
-				the row it happened on, with a picture. Everything written on it arrives composed. -->
-				<button id="browser" class="chooser" hidden></button>
-				<!-- Paste and drop both work and neither is discoverable, which is the whole reason
-				this button is here. The file input behind it is the browser's own: a webview opens
-				the real dialog for it, and asking the extension to open one instead would be a
-				second answer to the same question. -->
-				<button id="attach" class="ghost" title="Attach an image" aria-label="Attach an image"></button>
-				<!-- `accept` is set from the limits the extension sends, not written here: the list of
-				types a model can read is decided in `pure/images.ts`, and a copy of it in this file
-				is a second answer that goes stale the day a fifth type is added. -->
-				<input id="attach-input" type="file" multiple hidden aria-hidden="true" tabindex="-1">
 				<span id="composer-spacer"></span>
-				<!-- The one affordance here that works while an answer is streaming, because it does
-				not touch the answer: it hands the sentence to a task in a copy of the folder and
-				leaves this conversation where it was. Agent mode only - a task is an agent run - and
-				the chord is handled in the composer's own keydown rather than contributed, since
-				Ctrl+Shift+Enter is spoken for three times over in the workbench. -->
-				<button id="background" class="ghost" hidden></button>
 				<button id="stop" class="ghost" hidden title="Stop generating (Escape)" aria-label="Stop generating"></button>
-				<button id="send" class="filled" title="Send (Enter)" aria-label="Send"></button>
+				<span id="send-group">
+					<button id="send" class="filled" title="Send (Enter)" aria-label="Send"></button>
+					<!-- The other way to send, in Agent mode only - a task is an agent run. It hands the
+					sentence to a task in a copy of the folder and leaves this conversation where it
+					was, which is why it still works while an answer streams; then Send is gone and
+					this stands alone and does it in one press. The chord is handled in the composer's
+					own keydown, since Ctrl+Shift+Enter is spoken for three times over in the workbench. -->
+					<button id="background" class="filled" hidden type="button"></button>
+				</span>
 			</div>
+			<!-- `accept` is set from the limits the extension sends, not written here: the list of
+			types a model can read is decided in `pure/images.ts`, and a copy of it in this file is a
+			second answer that goes stale the day a fifth type is added. The dialog is the browser's
+			own: a webview opens the real one for it. -->
+			<input id="attach-input" type="file" multiple hidden aria-hidden="true" tabindex="-1">
 		</div>
 		<div id="status" role="status"></div>
 		<!-- Always present, never empty for long: a live region that is display:none when it has
@@ -195,6 +196,31 @@
 				<span class="hint"><kbd>Shift</kbd><kbd>Tab</kbd> to switch</span>
 			</div>
 			<ul id="modes-list" role="listbox" aria-label="Modes"></ul>
+		</div>
+
+		<!-- What the plus holds: what a message can carry, then what the model can reach. Every row
+		does what the same thing does elsewhere in the composer - the picture opens the file dialog,
+		the file row types the @ the list opens on, a scope puts the same pill the @ list puts - so
+		there is one way each of them works, reached from two places. The tools and the app are
+		drawn from what the extension sends, exactly as the chips they used to be. -->
+		<div id="add-menu" hidden role="menu" aria-label="Add to this message">
+			<button id="attach" class="add-row" type="button" role="menuitem"></button>
+			<button id="add-mention" class="add-row" type="button" role="menuitem"></button>
+			<div class="add-sep" role="separator"></div>
+			<div class="add-head" aria-hidden="true">Also read</div>
+			<div id="add-scopes" role="group" aria-label="Also read"></div>
+			<div id="add-tools-sep" class="add-sep" role="separator" hidden></div>
+			<button id="tools" class="add-row" type="button" role="menuitem" hidden></button>
+			<!-- The running app: which dev server is up, worked out without asking. About the app and
+			not about the agent's browser - what the agent is looking at is on the trail, on the row
+			it happened on, with a picture. Everything written on it arrives composed. -->
+			<button id="browser" class="add-row" type="button" role="menuitem" hidden></button>
+		</div>
+
+		<!-- The two ways to send, opened from the caret beside Send in Agent mode. -->
+		<div id="send-menu" hidden role="menu" aria-label="Send">
+			<button id="send-now" class="add-row" type="button" role="menuitem"></button>
+			<button id="send-background" class="add-row" type="button" role="menuitem"></button>
 		</div>
 
 		<!-- Everything about choosing and installing a model, in the place where you notice you need

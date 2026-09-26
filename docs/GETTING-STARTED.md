@@ -104,9 +104,10 @@ npm run gulp compile-extension:nexus-ai   # szybka rekompilacja samego rozszerze
 winget install Ollama.Ollama    # instalator zwykle sam startuje serwer (localhost:11434)
 ```
 
-W edytorze: prawy pasek → **Nexus AI** → jeśli „Ollama is not running" → uruchom Ollamę
-i kliknij **Retry**. Model instaluje się z panelu (przycisk **+**; na start polecany
-`qwen2.5-coder:1.5b`, ~1 GB) albo z CLI: `ollama pull qwen2.5-coder:1.5b`.
+W edytorze: prawy pasek → **Nexus AI** → jeśli „Nothing is listening on localhost" → uruchom
+Ollamę i kliknij **Look again**. Model instaluje się z panelu (wybór modelu pod polem pytania →
+pole **Install** albo **More models…**; na start polecany `qwen2.5-coder:1.5b`, ~1 GB) albo z CLI:
+`ollama pull qwen2.5-coder:1.5b`.
 
 ## 6. Praca z gitem (źródła edytora)
 
