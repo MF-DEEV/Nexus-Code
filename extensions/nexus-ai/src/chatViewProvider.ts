@@ -3983,7 +3983,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
-	 * What the chip beside the composer says about the app. Composed here, drawn there.
+	 * What the app's row under the composer's plus says. Composed here, drawn there.
 	 *
 	 * From what detection last found rather than from a fresh probe: a probe before every redraw
 	 * would be a request to whatever answers on a dozen ports every time the sidebar shows.

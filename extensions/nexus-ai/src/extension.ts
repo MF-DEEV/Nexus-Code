@@ -239,7 +239,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nexusAi.index.rebuild', () => index.rebuild()),
 		mcp,
 		mcpWindow,
-		// The chip in the composer says how many tools there are, so it follows the servers.
+		// The tools row under the composer's plus says how many there are, so it follows the servers.
 		mcp.onDidChange(() => chatView.refreshTools()),
 		installer,
 		connections,

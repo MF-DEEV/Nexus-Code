@@ -514,7 +514,7 @@
         "nexusAi.images.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Let a picture be attached to a question — pasted, dropped, or chosen. Turned off, the composer takes none and the button is not drawn. This is the switch for a workspace where a screenshot must not leave the machine: with a service connected in the Cloud tab, an attached image is uploaded to it like any other part of the question."
+          "description": "Let a picture be attached to a question — pasted, dropped, or chosen. Turned off, the composer takes none and the Image row under the plus is not drawn. This is the switch for a workspace where a screenshot must not leave the machine: with a service connected in the Cloud tab, an attached image is uploaded to it like any other part of the question."
         },
         "nexusAi.reasoning.show": {
           "type": "boolean",

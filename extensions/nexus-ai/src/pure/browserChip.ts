@@ -3,26 +3,24 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// What the chip beside the composer says about the app.
+// What the app's row under the composer's plus says about it.
 //
-// The chip is about the app, not about the agent's browser. It says whether a dev server is up
+// The row is about the app, not about the agent's browser. It says whether a dev server is up
 // and which, because that is the one fact a reader can act on - open it, or start it - and it is
 // the fact detection worked out without asking. What the agent's browser is looking at is on the
 // trail, on the row it happened on, with a picture; a chip claiming to show "the agent's page" and
 // opening a different browser on click was the design this replaced.
 //
 // Nothing here moves. The trail's running row already pulses while the agent works, and a second
-// pulse on the chip is a second place saying the same thing. The dot is drawn by shape alone:
+// pulse on this row is a second place saying the same thing. The dot is drawn by shape alone:
 // hollow when a server is known, filled when the agent holds a page open on it.
 
 import { DevServer, StartCommand } from './devServer';
 
 export interface BrowserChip {
 	readonly hidden: boolean;
-	/** The word or two on the chip: `:5173`, `no server`, `needs a browser`. */
+	/** The word or two on the row: `:5173`, `no server`, `needs a browser`. */
 	readonly text: string;
-	/** At the narrow widths, where the model's name is what survives: the port or nothing. */
-	readonly short: string;
 	/** The hover, and what a screen reader hears. Whole sentences. */
 	readonly title: string;
 	readonly dot: 'none' | 'hollow' | 'filled';
@@ -48,7 +46,7 @@ export interface ChipInput {
 	readonly model?: { readonly name: string; readonly vision: boolean };
 }
 
-const HIDDEN: BrowserChip = { hidden: true, text: '', short: '', title: '', dot: 'none', mute: true, action: 'none' };
+const HIDDEN: BrowserChip = { hidden: true, text: '', title: '', dot: 'none', mute: true, action: 'none' };
 
 export function browserChipOf(input: ChipInput): BrowserChip {
 	if (!input.enabled) {
@@ -68,7 +66,6 @@ export function browserChipOf(input: ChipInput): BrowserChip {
 		return {
 			hidden: false,
 			text: input.installing ? 'downloading…' : 'needs a browser',
-			short: '',
 			title: input.installing
 				? 'Playwright\'s Chromium is being downloaded in a terminal. The agent can look at the app once it is there.'
 				: `${input.why ?? 'Nexus found no browser to drive.'} "Nexus AI: Download a Browser for the Agent…" in the palette fetches one.`,
@@ -81,7 +78,6 @@ export function browserChipOf(input: ChipInput): BrowserChip {
 		return {
 			hidden: false,
 			text: 'no server',
-			short: '',
 			title: `No dev server is running. This project starts one with \`${input.startable!.command}\`; the agent can do that itself when a question needs the page.${seeing}`,
 			dot: 'none',
 			mute: true,
@@ -99,7 +95,6 @@ export function browserChipOf(input: ChipInput): BrowserChip {
 	return {
 		hidden: false,
 		text: port,
-		short: port,
 		title: `Dev server at ${first.url} (${from}).${more}${holding}${seeing} Click to open the app beside the code - your own view of it, not the agent's.`,
 		dot: input.pageUrl ? 'filled' : 'hollow',
 		mute: false,

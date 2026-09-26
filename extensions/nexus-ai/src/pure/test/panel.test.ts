@@ -159,6 +159,109 @@ suite('Nexus AI - the panel\'s own chrome', () => {
 
 		assert.deepStrictEqual(used, [...new Set(used)]);
 	});
+
+	// A pill goes in through insertHTML, which re-parses it from markup, and the panel's CSP refuses
+	// a style attribute there (a style-src-attr violation, seen in the running window) - so the icon
+	// colour set on the element never arrived, and every @ file wore its icon in the text colour. It
+	// is set again, as a property, on every input.
+	test('a pill that went in through markup gets its icon colour back as a property', () => {
+		const drawn = read('media', 'main.js');
+		const listens = drawn.indexOf(`prompt.addEventListener('input', () => {`);
+		const paint = drawn.slice(drawn.indexOf('function paintPills('), listens);
+		const onInput = drawn.slice(listens, drawn.indexOf('});', listens));
+
+		assert.deepStrictEqual({
+			fromTheData: paint.includes('JSON.parse(pill.dataset.icon)'),
+			asAProperty: paint.includes('mark.style.color = icon.color'),
+			onEveryInput: onInput.includes('paintPills();'),
+		}, { fromTheData: true, asAProperty: true, onEveryInput: true });
+	});
+
+	// The row under the composer is the one every editor with an assistant has converged on: add,
+	// mode, model, send. It once grew a chip per feature - the tools, the app, a picture button -
+	// until it held eight things and cut the model's name to a letter at the width people use. What
+	// a message can carry, and what the model can reach, live under the plus; a ninth thing in the
+	// row has to be argued for here. Every scope names its row there, or the row says "undefined".
+	test('the row under the composer is add, mode, model and send, and the rest is under the plus', () => {
+		const markup = read('media', 'panel.html').replace(/<!--[\s\S]*?-->/g, '');
+		const between = (from: string, to: string) => markup.slice(markup.indexOf(from), markup.indexOf(to, markup.indexOf(from)));
+		const ids = (html: string) => [...html.matchAll(/\sid="([\w-]+)"/g)].map(one => one[1]);
+		const drawn = read('media', 'main.js');
+		const scopes = drawn.slice(drawn.indexOf('const SCOPES = {'), drawn.indexOf('\n\t};', drawn.indexOf('const SCOPES = {')));
+
+		assert.deepStrictEqual({
+			row: ids(between('<div id="composer-row">', '<input id="attach-input"')),
+			plus: ids(between('<div id="add-menu"', '<div id="send-menu"')),
+			labelled: (scopes.match(/^\t\t\tlabel: '[^']+',$/gm) ?? []).length === (scopes.match(/^\t\t\w+: \{$/gm) ?? []).length,
+		}, {
+			row: ['composer-row', 'add', 'mode', 'model', 'composer-spacer', 'stop', 'send-group', 'send', 'background'],
+			plus: ['add-menu', 'attach', 'add-mention', 'add-scopes', 'add-tools-sep', 'tools', 'browser'],
+			labelled: true,
+		});
+	});
+
+	// The plus and the send caret's menu rise from the same composer as the modes and the models, so
+	// opening any one of them closes the others, or two are drawn one over the other. The two ways to
+	// start a task - the caret while an answer streams, and the row under it - are one switch: both
+	// are disabled while a start is under way and both come back, or the one left enabled starts a
+	// second task.
+	test('the composer\'s menus close each other, and the two ways to start a task are one switch', () => {
+		const drawn = read('media', 'main.js');
+		const body = (name: string) => {
+			const from = drawn.indexOf(`function ${name}(`);
+			return drawn.slice(from, drawn.indexOf('\n\t}\n', from));
+		};
+		const closes = (name: string) => [...body(name).matchAll(/\b(close(?:AddMenu|SendMenu|Modes|Picker))\(\);/g)].map(one => one[1]).sort();
+		const started = drawn.slice(drawn.indexOf(`case 'backgroundStarted': {`), drawn.indexOf('\n\t\t\t}\n', drawn.indexOf(`case 'backgroundStarted': {`)));
+		const both = (source: string, value: boolean) => ['backgroundButton', 'sendBackground'].every(one => source.includes(`${one}.disabled = ${value};`));
+
+		assert.deepStrictEqual({
+			openAddMenu: closes('openAddMenu'),
+			openSendMenu: closes('openSendMenu'),
+			openModes: closes('openModes'),
+			openPicker: closes('openPicker'),
+			disabledTogether: both(body('runInBackground'), true),
+			backTogether: both(started, false),
+		}, {
+			openAddMenu: ['closeModes', 'closePicker', 'closeSendMenu'],
+			openSendMenu: ['closeAddMenu', 'closeModes', 'closePicker'],
+			openModes: ['closeAddMenu', 'closePicker', 'closeSendMenu'],
+			openPicker: ['closeAddMenu', 'closeSendMenu'],
+			disabledTogether: true,
+			backTogether: true,
+		});
+	});
+
+	// Four things found by driving the real markup under the real CSP, each of which a reader would
+	// hit: Tab out of a menu went from a row about to disappear (Shift+Tab reached the Send caret,
+	// Tab left the panel); a selection was overwritten by what the plus added; a menu taller than
+	// the room above the composer put its first rows above the window, which never scrolls; and the
+	// offered file's icon was thrown away if the reader moved on before it arrived, and kept the old
+	// theme's colour after a switch.
+	test('the menus hand the focus on, keep a selection, fit the panel, and the offered icon keeps up', () => {
+		const drawn = read('media', 'main.js');
+		const body = (name: string) => {
+			const from = drawn.indexOf(`function ${name}(`);
+			return drawn.slice(from, drawn.indexOf('\n\t}\n', from));
+		};
+		const tab = body('menuKeys').slice(body('menuKeys').indexOf(`event.key === 'Tab'`));
+		const font = drawn.slice(drawn.indexOf(`case 'iconFont':`), drawn.indexOf('break;', drawn.indexOf(`case 'iconFont':`)));
+		const icons = drawn.slice(drawn.indexOf(`case 'icons': {`), drawn.indexOf('\n\t\t\t}\n', drawn.indexOf(`case 'icons': {`)));
+
+		assert.deepStrictEqual({
+			tabGoesOnFromTheOpener: /close\(\);\s*opener\.focus\(\);/.test(tab),
+			selectionKept: body('openAddMenu').includes('caretBeforeMenu?.collapse(false);'),
+			fitted: ['openAddMenu', 'openSendMenu'].every(one => body(one).includes('fitMenu(')),
+			iconsKeptWhateverIsOffered: icons.includes('for (const [path, icon] of Object.entries(message.icons || {}))'),
+			askedAgainOnATheme: font.includes('offeredIcons.clear();') && font.includes('drawAttachments();'),
+		}, {
+			tabGoesOnFromTheOpener: true,
+			selectionKept: true,
+			fitted: true,
+			iconsKeptWhateverIsOffered: true,
+			askedAgainOnATheme: true,
+		});
+	});
 });
 
 suite('Nexus AI - pasting a picture into the composer', () => {

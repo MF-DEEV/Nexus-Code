@@ -132,9 +132,9 @@ export class ToolRuntime {
 	/**
 	 * Everything connected, whatever the mode would do with it.
 	 *
-	 * Apart from `offer` because the chip has to tell those two cases apart: no server connected at
-	 * all, and servers connected that this mode does not call. Counting the offer for both says
-	 * "connect a server" to somebody looking at a server they have already connected and started.
+	 * Apart from `offer` because the tools row under the plus has to tell those two cases apart: no
+	 * server connected at all, and servers connected that this mode does not call. Counting the offer
+	 * for both told somebody looking at a server they had connected and started to connect one.
 	 */
 	connectedTools(): readonly ToolDefinition[] {
 		return toolsOf(

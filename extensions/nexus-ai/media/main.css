@@ -1184,16 +1184,18 @@ this file" instead of at the start of an empty field. Out of flow there is nothi
 
 /* A file in the middle of a sentence. It behaves like one character - the caret steps over it and
 Backspace takes the whole thing - which is what contenteditable="false" buys, and it carries its
-path on itself so nobody has to read a path in their own question. */
+path on itself so nobody has to read a path in their own question. A tint and no edge: it is a
+word in the sentence, and a bordered box in the middle of one read as a button nobody could press.
+The edge is kept, transparent, so a pill is the same size with or without one. */
 .mention {
 	display: inline-flex;
 	align-items: baseline;
 	gap: 3px;
 	margin: 0 1px;
-	padding: 0 4px;
-	background: var(--raised-hover);
-	border: 1px solid var(--hairline);
-	border-radius: var(--r-small);
+	padding: 0 3px;
+	background: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+	border: 1px solid transparent;
+	border-radius: 3px;
 	color: var(--vscode-foreground);
 	white-space: nowrap;
 	user-select: none;
@@ -1208,8 +1210,8 @@ path on itself so nobody has to read a path in their own question. */
 }
 
 /* The workspace itself, standing in a sentence where a file would. Told apart from a file pill by
-its mark and by a dotted edge - it stands for something with no path, and a solid border alongside
-the file pills would read as one more file. Colour is not the cue: the default themes here are
+its mark and by a dashed edge where a file pill has none - it stands for something with no path, and
+drawn exactly like the file pills beside it it would read as one more file. Colour is not the cue: the default themes here are
 monochrome, so the difference has to survive with no hue at all. */
 /* The range a pinned selection carries, in the editor's font because it is a pair of line numbers
 and not a word, and quieter than the name because the name is what the pill is. */
@@ -1232,6 +1234,7 @@ and not a word, and quieter than the name because the name is what the pill is. 
 }
 
 .mention-scope {
+	border-color: var(--hairline);
 	border-style: dashed;
 }
 
@@ -1303,78 +1306,156 @@ panel, and without this they do not shrink - they overlap each other and the sen
 	flex: 1 1 auto;
 }
 
-/* What the editor will hand over, before it is handed over, and removable one at a time. */
-#attachments {
-	display: flex;
-	flex-wrap: wrap;
-	gap: var(--s-2);
-	margin-bottom: var(--s-2);
+/* The way in to everything a message can carry. Quiet until it is wanted, like the choosers beside
+it, and the same size as Send so the row starts and ends on the same weight. */
+#add {
+	flex: 0 0 auto;
+	width: 24px;
+	min-width: 24px;
+	padding: 0;
+	color: var(--muted);
 }
 
-#attachments[hidden] {
+#add:hover,
+#add[aria-expanded='true'] {
+	color: var(--vscode-foreground);
+	background: var(--vscode-toolbar-hoverBackground, var(--raised-hover));
+}
+
+/* Everything that goes with the message, in one wrapping row: what the editor offers, then the
+pictures. Two sources and one row, so the two lists lay their chips out as if they were one, and
+the row is not there at all while both are empty. */
+#chips {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--s-2);
+	min-width: 0;
+	margin-bottom: var(--s-3);
+}
+
+#chips:not(:has(> :not([hidden]))) {
 	display: none;
 }
 
-.chip {
+#attachments,
+#images {
+	display: contents;
+}
+
+/* One chip for everything attached: its mark, its name, and what can be done about it. A picture
+has its thumbnail where a file has its icon. */
+.chip,
+.image-chip.is-compact {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--s-2);
+	min-width: 0;
 	max-width: 100%;
-	height: 20px;
+	height: 22px;
 	padding: 0 var(--s-1) 0 var(--s-3);
 	background: var(--raised);
 	border: 1px solid var(--hairline);
 	border-radius: var(--r-small);
 	font-size: 0.85em;
-	color: var(--muted);
+	color: var(--vscode-foreground);
 }
 
 .chip-label {
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.chip .ghost {
-	height: 16px;
-	min-width: 16px;
-	padding: 0;
+/* What the editor offers rather than what the reader added: dashed, quiet, and the chip itself is
+the switch - one press leaves it out, one more takes it back. Left out, its mark becomes an eye shut
+and it fades; it is never struck through, which read as deleted rather than as switched off. */
+.chip.is-offered {
+	padding-right: var(--s-3);
+	background: transparent;
+	border-style: dashed;
+	color: var(--muted);
+	transition: border-color var(--quick) var(--ease), color var(--quick) var(--ease), opacity var(--quick) var(--ease);
 }
 
-.chip .glyph {
-	width: 10px;
-	height: 10px;
+.chip.is-offered:hover {
+	color: var(--vscode-foreground);
+	border-color: color-mix(in srgb, var(--vscode-foreground) 35%, transparent);
 }
 
 .chip.is-off {
-	opacity: 0.5;
-	text-decoration: line-through;
+	opacity: 0.55;
+}
+
+.chip > .glyph {
+	width: 12px;
+	height: 12px;
+	color: var(--vscode-icon-foreground, var(--vscode-foreground));
+}
+
+.chip .file-icon {
+	width: auto;
+}
+
+.chip .file-kind {
+	font-size: 0.75em;
+}
+
+.image-chip.is-compact {
+	padding-left: 2px;
+	overflow: visible;
+}
+
+.image-chip.is-compact img {
+	flex: 0 0 auto;
+	width: 18px;
+	height: 18px;
+	max-width: none;
+	object-fit: cover;
+	border-radius: 3px;
+}
+
+.image-chip.is-compact .image-missing {
+	height: auto;
+	padding: 0;
+	font-size: 1em;
+}
+
+.chip-drop {
+	flex: 0 0 auto;
+	height: 16px;
+	min-width: 16px;
+	padding: 0;
+	color: var(--muted);
+}
+
+.chip-drop:hover {
+	color: var(--vscode-foreground);
+}
+
+.chip-drop .glyph {
+	width: 10px;
+	height: 10px;
 }
 
 
 /* --- pictures ------------------------------------------------------------------------------------- */
 
-/* A row that wraps, above the words it belongs to. Thumbnails rather than names: the reader is
-attaching a picture precisely because the picture is the thing they mean, and a chip reading
-"Screenshot 2026-09-06 at 14.22.11.png" identifies nothing when there are three of them. */
-#images,
+/* On a question already asked: a row that wraps, above the words it belongs to, and thumbnails
+rather than names - the picture is the thing the reader meant, and a name reading "Screenshot
+2026-09-06 at 14.22.11.png" identifies nothing when there are three of them. In the composer the
+same picture is a chip among the others, its thumbnail where a file has its icon, because there
+it is one more thing going with the message. */
 .image-row {
 	display: flex;
 	flex-wrap: wrap;
 	gap: var(--s-2);
-	margin-bottom: var(--s-2);
-}
-
-.image-row {
-	margin-bottom: var(--s-2);
 	margin-top: 0;
+	margin-bottom: var(--s-2);
 }
 
-#images[hidden] {
-	display: none;
-}
-
-/* The browser's own file dialog, reached from the button beside it. Never drawn: a bare file input
+/* The browser's own file dialog, reached from the Image row under the plus. Never drawn: a bare file input
 is the one control in this panel that cannot be made to look like the rest of it. */
 #attach-input {
 	display: none;
@@ -1414,26 +1495,6 @@ same reason: what matters in a screenshot of a stack trace is usually at one of 
 
 .image-chip.is-missing {
 	border-style: dashed;
-}
-
-/* Over the corner of the picture rather than beside it: a row of thumbnails each with a button next
-to it is twice as wide and reads as a list of controls. Always present, never hover-only - the
-panel's own rule, and a control that exists only under a pointer cannot be reached from a keyboard. */
-.image-drop {
-	position: absolute;
-	top: 2px;
-	right: 2px;
-	height: 16px;
-	min-width: 16px;
-	padding: 0;
-	background: var(--vscode-editor-background);
-	border: 1px solid var(--hairline);
-	border-radius: var(--r-small);
-}
-
-.image-drop .glyph {
-	width: 8px;
-	height: 8px;
 }
 
 /* Why the chosen model cannot look at what has just been attached, said while there is still time
@@ -2103,6 +2164,143 @@ body.is-writing #mode {
 	color: var(--vscode-foreground);
 }
 
+/* --- the plus, and the other way to send ----------------------------------------------------------- */
+
+/* A menu rather than a list to choose from: every row does something. It rises from the composer
+like the mode list beside it, and matches the column at the 170px floor rather than overflowing it. */
+#add-menu,
+#send-menu {
+	position: absolute;
+	left: 0;
+	bottom: calc(100% + var(--s-2));
+	z-index: 8;
+	display: flex;
+	flex-direction: column;
+	min-width: min(236px, 100%);
+	max-width: 100%;
+	padding: var(--s-2);
+	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-medium);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+	/* Its height is held to the room above the composer when it opens (`fitMenu`), and past that
+	it scrolls: the page itself never does. */
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+#send-menu {
+	left: auto;
+	right: 0;
+}
+
+#add-menu:not([hidden]),
+#send-menu:not([hidden]) {
+	animation: rise var(--quick) var(--ease);
+}
+
+.add-row {
+	display: flex;
+	align-items: center;
+	gap: var(--s-3);
+	width: 100%;
+	min-height: 26px;
+	padding: var(--s-1) var(--s-3);
+	background: transparent;
+	border: none;
+	border-radius: var(--r-small);
+	color: var(--vscode-foreground);
+	text-align: left;
+	transition: background-color var(--quick) var(--ease);
+}
+
+.add-row:hover,
+.add-row:focus-visible {
+	background: var(--vscode-list-hoverBackground, var(--raised-hover));
+}
+
+.add-row > .glyph {
+	color: var(--vscode-icon-foreground, var(--vscode-foreground));
+}
+
+.add-row[disabled] {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.add-label {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* What the row is about right now - how many tools, which port - or the key that does the same
+thing. Quieter than the name, and the part that gives way first: shrinking a hundred times faster,
+it is cut before the name is, and at the narrow widths the hints go altogether. */
+.add-right {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s-2);
+	flex: 0 100 auto;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 0.85em;
+	white-space: nowrap;
+}
+
+.add-right .glyph {
+	width: 10px;
+	height: 10px;
+}
+
+.add-right kbd {
+	padding: 0 4px;
+	background: var(--raised);
+	border: 1px solid var(--hairline);
+	border-radius: 3px;
+	font-family: var(--vscode-font-family);
+	font-size: 0.9em;
+}
+
+/* Dimmed rather than hidden where this model cannot take tools, or this mode calls none: the one
+place the panel says that out loud rather than leaving a reader wondering. */
+.add-row.is-mute .add-right {
+	opacity: 0.75;
+}
+
+/* The app's dot, by shape - hollow while a server is known, filled while the agent holds a page on
+it - and it never moves: the trail's running row already pulses. */
+.browser-dot {
+	flex: 0 0 auto;
+	width: 6px;
+	height: 6px;
+	border: 1px solid currentColor;
+	border-radius: 50%;
+}
+
+.browser-dot.is-filled {
+	background: currentColor;
+}
+
+.browser-dot.is-none {
+	display: none;
+}
+
+.add-sep {
+	height: 1px;
+	margin: var(--s-2) calc(-1 * var(--s-2));
+	background: var(--hairline);
+}
+
+.add-head {
+	padding: var(--s-1) var(--s-3);
+	color: var(--muted);
+	font-size: 0.85em;
+}
+
 /* --- choosing a model --------------------------------------------------------------------------- */
 
 .chooser {
@@ -2133,37 +2331,12 @@ body.is-writing #mode {
 	color: var(--vscode-foreground);
 }
 
-/* The tools chip is a chooser like the other two, and dims when this model cannot take tools -
-the one place the panel says that out loud rather than leaving a reader wondering. */
-/* The chip about the app. Its dot is drawn by shape - hollow while a server is known, filled while
-the agent holds a page on it - and never moves: the trail's running row already pulses, and a
-second pulse would be a second place saying the same thing. */
-#browser .browser-dot {
+/* The mode keeps its word and the model's name is what gives way: which mode a message goes out
+in decides what can happen to your files, and the model is named again on every answer. Stop keeps
+its word too - left to shrink, it ran under the button beside it while an answer streamed. */
+#mode,
+#stop {
 	flex: 0 0 auto;
-	width: 7px;
-	height: 7px;
-	border: 1px solid currentColor;
-	border-radius: 50%;
-}
-
-#browser .browser-dot.is-filled {
-	background: currentColor;
-}
-
-#browser .browser-dot.is-none {
-	display: none;
-}
-
-#browser .browser-short {
-	display: none;
-}
-
-#browser.is-mute {
-	opacity: 0.6;
-}
-
-#tools.is-mute {
-	opacity: 0.6;
 }
 
 .chooser .model-name,
@@ -2769,14 +2942,65 @@ normal flow rather than over the transcript: an overlay at the 170px floor cover
 reader is checking the list against. */
 /* --- a conversation that is a background task -------------------------------------------------- */
 
-/* The one affordance in the composer row that works while an answer is streaming, because it does
-not touch the answer. Agent mode only: a task is an agent run. */
+/* Send, and in Agent mode a caret beside it for the other way to send: one control split in two,
+drawn the way the editor draws its own split buttons. Agent mode only, because a task is an agent
+run. */
+#send-group {
+	display: inline-flex;
+	flex: 0 0 auto;
+}
+
 #background {
 	flex: 0 0 auto;
+	width: 16px;
+	padding: 0;
+	border-left-color: color-mix(in srgb, var(--vscode-button-foreground) 25%, transparent);
+	border-top-left-radius: 0;
+	border-bottom-left-radius: 0;
 }
 
 body:not(.is-agent) #background {
 	display: none;
+}
+
+body.is-agent #send:has(+ #background:not([hidden])) {
+	border-top-right-radius: 0;
+	border-bottom-right-radius: 0;
+}
+
+#background .glyph {
+	width: 10px;
+	height: 10px;
+}
+
+#background .when-alone {
+	display: none;
+}
+
+/* While an answer streams Send is gone and the caret has nothing to split from, but it is the one
+thing in this row that still works then - it does not touch the answer. So it stands alone as the
+button it is, drawn like Stop beside it, and one press hands the sentence to a task. */
+#send[hidden] + #background {
+	width: 22px;
+	min-width: 22px;
+	background: transparent;
+	color: var(--vscode-icon-foreground, var(--vscode-foreground));
+	border: 1px solid transparent;
+	border-radius: var(--r-small);
+}
+
+#send[hidden] + #background:hover {
+	background: var(--vscode-toolbar-hoverBackground, var(--raised-hover));
+}
+
+#send[hidden] + #background .when-split {
+	display: none;
+}
+
+#send[hidden] + #background .when-alone {
+	display: block;
+	width: 14px;
+	height: 14px;
 }
 
 /* Above the pending queue, because a task is about the whole conversation and the queue is about
@@ -3193,6 +3417,9 @@ it by border instead. */
 body.vscode-high-contrast .starter,
 body.vscode-high-contrast .step-detail,
 body.vscode-high-contrast .chip,
+body.vscode-high-contrast .image-chip.is-compact,
+body.vscode-high-contrast #add-menu,
+body.vscode-high-contrast #send-menu,
 body.vscode-high-contrast .block-code,
 body.vscode-high-contrast .message.user .body,
 body.vscode-high-contrast #pending,
@@ -3203,6 +3430,8 @@ body.vscode-high-contrast #to-bottom {
 }
 
 body.vscode-high-contrast .ghost:hover,
+body.vscode-high-contrast .add-row:hover,
+body.vscode-high-contrast .chip.is-offered:hover,
 body.vscode-high-contrast .model-row:hover,
 body.vscode-high-contrast .suggestion:hover {
 	outline: 1px dotted var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
@@ -3223,16 +3452,6 @@ the first thing to go: what it is doing is worth more room than what it is calle
 		padding-right: var(--s-3);
 	}
 
-	/* The port alone: the model's name is what the narrow widths protect, and a word about the
-	server is worth less than the port. */
-	#browser .browser-long {
-		display: none;
-	}
-
-	#browser .browser-short {
-		display: inline;
-	}
-
 	/* The counts go first: what a file is and what can be done about it are worth more room than
 	how many lines it was, and the two buttons must never be the thing that gets cut. */
 	.pending-file .turn-in,
@@ -3243,6 +3462,11 @@ the first thing to go: what it is doing is worth more room than what it is calle
 	#composer-area {
 		padding-left: var(--s-3);
 		padding-right: var(--s-3);
+	}
+
+	/* The hints under the plus go first: they say another way to do what the row does. */
+	.add-right.is-hint {
+		display: none;
 	}
 
 	/* The name gives way, never the tag: see the note below on why this chooser is the only place
@@ -3263,11 +3487,6 @@ the only place the panel says which model is about to answer. The name is cut in
 never is: between two installed variants of one model the tag is the only part that differs. */
 @container panel (max-width: 210px) {
 	#usage-line {
-		display: none;
-	}
-
-	/* The dot and the mark alone, on the same rule as the mode's name. */
-	#browser .browser-short {
 		display: none;
 	}
 
@@ -3308,10 +3527,20 @@ never is: between two installed variants of one model the tag is the only part t
 	.chooser .model-name {
 		max-width: 56px;
 	}
-	/* Below this the row is already two choosers, the image button and Send. The button goes and the
-	chord stays: a reader who knows the shortcut can still hand a sentence to a task. */
+
+	/* And then what the tools and the app are doing: the name of the row is what is left to read,
+	and the rest is on its tooltip. */
+	.add-right {
+		display: none;
+	}
+	/* Below this the row is already the plus, two choosers and Send. The caret goes and the chord
+	stays: a reader who knows the shortcut can still hand a sentence to a task. */
 	#background {
 		display: none;
+	}
+
+	body.is-agent #send:has(+ #background:not([hidden])) {
+		border-radius: var(--r-small);
 	}
 
 }

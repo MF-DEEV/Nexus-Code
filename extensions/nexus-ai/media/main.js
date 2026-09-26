@@ -29,6 +29,14 @@
 	const imagesBlind = $('images-blind');
 	const attachButton = $('attach');
 	const attachInput = /** @type {HTMLInputElement} */ ($('attach-input'));
+	const addButton = $('add');
+	const addMenu = $('add-menu');
+	const addMention = $('add-mention');
+	const addScopes = $('add-scopes');
+	const addToolsSep = $('add-tools-sep');
+	const sendMenu = $('send-menu');
+	const sendNow = $('send-now');
+	const sendBackground = $('send-background');
 	const statusEl = $('status');
 	const sendButton = $('send');
 	const stopButton = $('stop');
@@ -75,6 +83,8 @@
 		insert: 'M7 2v7M4.4 6.4L7 9l2.6-2.6M2.5 12h9',
 		close: 'M3.5 3.5l7 7M10.5 3.5l-7 7',
 		chevron: 'M3.5 5.5L7 9l3.5-3.5',
+		// A row that opens somewhere else: the chevron turned to point where it goes.
+		right: 'M5.5 3.5L9 7l-3.5 3.5',
 		// The whole workspace, searched: a magnifier, which is the one shape nobody mistakes.
 		search: 'M6.2 2.4a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zM9.1 9.1l2.7 2.7',
 		down: 'M7 3v8M3.6 7.6L7 11l3.4-3.4',
@@ -84,6 +94,10 @@
 		code: 'M5 3.5L2 7l3 3.5M9 3.5L12 7l-3 3.5',
 		reasoning: 'M7 1.8a3.4 3.4 0 0 0-3 5v1.6h6V6.8a3.4 3.4 0 0 0-3-5zM5.4 10.6h3.2M6 12.2h2',
 		vision: 'M1.6 7S3.6 3.4 7 3.4 12.4 7 12.4 7 10.4 10.6 7 10.6 1.6 7 1.6 7z M7 5.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8z',
+		// The same eye, struck through: something the editor offered that this message leaves out.
+		eyeOff: 'M1.6 7S3.6 3.4 7 3.4 12.4 7 12.4 7 10.4 10.6 7 10.6 1.6 7 1.6 7zM2.4 11.6l9.2-9.2',
+		// The function the cursor is in: the italic f every maths book writes one with.
+		fn: 'M9.6 2.3c-1.5-.3-2.4.3-2.7 1.8L5.7 9.9c-.3 1.5-1.2 2.1-2.7 1.8M4.3 5.5h4.6',
 		embedding: 'M7 2.2v9.6M2.6 4.6l8.8 4.8M11.4 4.6l-8.8 4.8',
 		general: 'M7 1.9l4.4 2.55v5.1L7 12.1 2.6 9.55v-5.1L7 1.9z',
 		// One per mode. They have to be told apart at 14px in a monochrome theme, so each is a
@@ -404,35 +418,41 @@
 	 * None has a path, so nothing on the file-icon path is asked about them and `promptFiles` steps
 	 * over them; what each carries is a single flag on the message, named as its key here. `reads` is what the model
 	 * sees in place of the pill - a phrase and not a name, because "where is X handled in the
-	 * codebase" has to read as a sentence and "codebase" on its own does not.
+	 * codebase" has to read as a sentence and "codebase" on its own does not. `label` is its row
+	 * under the plus.
 	 */
 	const SCOPES = {
 		codebase: {
 			icon: 'search',
+			label: 'Codebase',
 			title: 'Search the whole workspace for passages about this question',
 			detail: 'search the whole workspace',
 			reads: 'the codebase',
 		},
 		terminal: {
 			icon: 'terminal',
+			label: 'Terminal',
 			title: 'Read what has run in the terminal, and what it printed',
 			detail: 'read what has run in the terminal',
 			reads: 'the terminal',
 		},
 		problems: {
 			icon: 'warn',
+			label: 'Problems',
 			title: 'Read the errors and warnings the editor is showing',
 			detail: 'read the errors and warnings the editor is showing',
 			reads: 'the problems',
 		},
 		docs: {
 			icon: 'docs',
+			label: 'Docs',
 			title: 'Search the documentation of the packages this project has installed',
 			detail: 'search the installed packages\' documentation',
 			reads: 'the docs',
 		},
 		git: {
 			icon: 'git',
+			label: 'Git changes',
 			title: 'Read what has changed since the last commit: staged, unstaged and new files',
 			detail: 'read what has changed since the last commit',
 			reads: 'the changes since the last commit',
@@ -1698,12 +1718,50 @@
 		document.body.classList.toggle('is-working', value);
 		sendButton.hidden = value;
 		stopButton.hidden = !value;
+		drawSendGroup();
 		if (!value && document.activeElement && document.body.contains(document.activeElement)
 			&& document.activeElement !== document.body) {
 			return;
 		}
 		if (!value && ours(document.activeElement)) {
 			prompt.focus();
+		}
+	}
+
+	/**
+	 * The caret beside Send says what a press does: open the two ways to send, or - while an answer
+	 * streams and Send is gone - hand the sentence to a task at once, as the button always did.
+	 */
+	function drawSendGroup() {
+		const alone = sendButton.hidden;
+		backgroundButton.title = alone ? `Run in the background (${BACKGROUND_KEY})` : 'More ways to send';
+		backgroundButton.setAttribute('aria-label', backgroundButton.title);
+		if (alone) {
+			closeSendMenu();
+			backgroundButton.removeAttribute('aria-haspopup');
+			backgroundButton.removeAttribute('aria-controls');
+			backgroundButton.removeAttribute('aria-expanded');
+		} else {
+			backgroundButton.setAttribute('aria-haspopup', 'menu');
+			backgroundButton.setAttribute('aria-controls', 'send-menu');
+			backgroundButton.setAttribute('aria-expanded', String(!sendMenu.hidden));
+		}
+	}
+
+	function openSendMenu() {
+		closeAddMenu();
+		closeModes();
+		closePicker();
+		sendMenu.hidden = false;
+		backgroundButton.setAttribute('aria-expanded', 'true');
+		fitMenu(sendMenu);
+		menuRows(sendMenu)[0]?.focus();
+	}
+
+	function closeSendMenu() {
+		sendMenu.hidden = true;
+		if (backgroundButton.hasAttribute('aria-haspopup')) {
+			backgroundButton.setAttribute('aria-expanded', 'false');
 		}
 	}
 
@@ -1734,31 +1792,62 @@
 
 	// --- attachments -------------------------------------------------------------------------------------
 
+	/**
+	 * The icons the editor has named for the files it offers, by path. Kept because the chips are
+	 * redrawn every time the cursor moves, and a chip that asked again each time would flick from
+	 * the letters of its extension to its icon and back.
+	 */
+	const offeredIcons = new Map();
+
+	/** What an offered part is, drawn as the one mark that says so at 12px in a monochrome theme. */
+	function offeredMark(part) {
+		if (part.id === 'file') {
+			// Not read out: the icon theme's glyph is a private-use character and the letters say
+			// what the name beside them already says.
+			const mark = kindMark(fileName(part.label), offeredIcons.get(part.label));
+			mark.setAttribute('aria-hidden', 'true');
+			return mark;
+		}
+		return glyph(part.id === 'function' ? 'fn' : part.id === 'workspace' ? 'graph' : part.id === 'selection' ? 'code' : 'file');
+	}
+
+	/**
+	 * What the editor will hand over, before it is handed over. Each chip is its own switch: one
+	 * press leaves it out, one more takes it back. A file is named by its name alone - the path is on
+	 * the chip's tooltip - because the row has a picture or two to share with it at 170px.
+	 */
 	function drawAttachments() {
+		// Redrawn whenever the cursor moves, so a chip that had the focus keeps it by what it is.
+		const focused = attachmentsEl.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement).dataset.part : undefined;
 		attachmentsEl.replaceChildren();
 		attachmentsEl.hidden = attachments.length === 0;
+		const unknown = [];
 		for (const part of attachments) {
-			const chip = document.createElement('span');
-			chip.className = `chip${part.off ? ' is-off' : ''}`;
-			chip.title = part.detail || part.label;
-
-			const label = document.createElement('span');
-			label.className = 'chip-label';
-			label.textContent = part.label;
-			chip.append(label);
-
-			const drop = document.createElement('button');
-			drop.className = 'ghost';
-			drop.type = 'button';
-			drop.title = part.off ? `Attach ${part.label} again` : `Do not attach ${part.label}`;
-			drop.setAttribute('aria-label', drop.title);
-			drop.append(glyph(part.off ? 'retry' : 'close'));
-			drop.addEventListener('click', () => {
+			const chip = document.createElement('button');
+			chip.type = 'button';
+			chip.className = `chip is-offered${part.off ? ' is-off' : ''}`;
+			chip.dataset.part = part.id;
+			chip.setAttribute('aria-pressed', String(!part.off));
+			const what = part.detail || part.label;
+			chip.title = part.off ? `Left out: ${what}. Click to add it back` : `Sent with this message: ${what}. Click to leave it out`;
+			chip.append(part.off ? glyph('eyeOff') : offeredMark(part), text('chip-label', part.id === 'file' ? fileName(part.label) : part.label));
+			chip.addEventListener('click', () => {
 				part.off = !part.off;
 				drawAttachments();
 			});
-			chip.append(drop);
 			attachmentsEl.append(chip);
+			if (part.id === focused) {
+				chip.focus();
+			}
+			if (part.id === 'file' && !offeredIcons.has(part.label)) {
+				unknown.push(part.label);
+				// Asked once. A file the theme has nothing for comes back with no entry at all, and
+				// asking again on every redraw would be a message per keystroke about nothing.
+				offeredIcons.set(part.label, null);
+			}
+		}
+		if (unknown.length) {
+			vscode.postMessage({ type: 'icons', paths: unknown });
 		}
 	}
 
@@ -1768,13 +1857,17 @@
 	 * One picture, drawn as a chip.
 	 *
 	 * The same element in the composer and in the transcript, because it is the same thing at two
-	 * moments: what is about to be asked about, and what was. Only the remove button differs, and a
-	 * question already sent has nothing to remove.
+	 * moments: what is about to be asked about, and what was. In the composer it is one more thing
+	 * going with the message, so it is drawn the size of the chips beside it - its thumbnail where a
+	 * file has its icon, its name, and a way to take it off. On a question already sent it is the
+	 * record of what was asked about, the thumbnail alone and large enough to recognise.
 	 */
 	function imageChip(one, removable) {
 		const chip = document.createElement('span');
-		chip.className = 'image-chip';
-		chip.setAttribute('role', 'listitem');
+		chip.className = removable ? 'image-chip is-compact' : 'image-chip';
+		if (!removable) {
+			chip.setAttribute('role', 'listitem');
+		}
 		const detail = one.size ? `${one.name} · ${one.size}` : one.name;
 		chip.title = detail;
 
@@ -1782,8 +1875,9 @@
 			const shown = document.createElement('img');
 			shown.src = one.url;
 			// The name rather than a description of the picture: nothing here has looked at it, and
-			// an alt text that guessed would be a caption this panel invented.
-			shown.alt = one.name;
+			// an alt text that guessed would be a caption this panel invented. In the composer the
+			// name is written beside it, so the picture itself says nothing, or it is heard twice.
+			shown.alt = removable ? '' : one.name;
 			chip.append(shown);
 		} else {
 			// The copy is gone - swept, or the storage folder was cleared. Said rather than drawn as
@@ -1796,13 +1890,20 @@
 		}
 
 		if (removable) {
+			if (one.url) {
+				chip.append(text('chip-label', one.name));
+			}
 			const drop = document.createElement('button');
-			drop.className = 'ghost image-drop';
+			drop.className = 'ghost chip-drop';
 			drop.type = 'button';
 			drop.title = `Remove ${one.name}`;
 			drop.setAttribute('aria-label', drop.title);
 			drop.append(glyph('close'));
-			drop.addEventListener('click', () => vscode.postMessage({ type: 'dropImage', id: one.id }));
+			drop.addEventListener('click', () => {
+				vscode.postMessage({ type: 'dropImage', id: one.id });
+				// The chip is about to go, and the focus with it; the box is where it belongs next.
+				prompt.focus();
+			});
 			chip.append(drop);
 		}
 		return chip;
@@ -1962,8 +2063,179 @@
 		});
 	}
 
-	attachButton.append(glyph('image'));
-	attachButton.addEventListener('click', () => attachInput.click());
+	// --- the plus ---------------------------------------------------------------------------------------
+
+	/**
+	 * Where the caret was when the plus opened. Pressing it takes the focus out of the composer, and
+	 * what it adds belongs where the reader was typing, not wherever the focus lands on the way back.
+	 */
+	let caretBeforeMenu = null;
+
+	function openAddMenu() {
+		closeModes();
+		closePicker();
+		closeFiles();
+		closeSendMenu();
+		const range = caretRange();
+		caretBeforeMenu = range ? range.cloneRange() : null;
+		// After the selection rather than over it: what the plus adds goes beside the words the
+		// reader selected, and a selection it replaced would be a sentence they have to retype.
+		caretBeforeMenu?.collapse(false);
+		addMenu.hidden = false;
+		addButton.setAttribute('aria-expanded', 'true');
+		fitMenu(addMenu);
+		menuRows(addMenu)[0]?.focus();
+	}
+
+	function closeAddMenu() {
+		addMenu.hidden = true;
+		addButton.setAttribute('aria-expanded', 'false');
+	}
+
+	/**
+	 * Held to the room there is above the composer, and scrolled past that. The page does not
+	 * scroll, so a menu taller than the panel above it put its first rows above the top of the
+	 * window where nothing could reach them. Set as a property, which the CSP allows.
+	 */
+	function fitMenu(menu) {
+		const room = menu.parentElement ? menu.parentElement.getBoundingClientRect().top - 12 : 0;
+		menu.style.maxHeight = `${Math.max(120, Math.floor(room))}px`;
+	}
+
+	/** The rows of a menu that can be pressed right now, in the order the arrows walk them. */
+	function menuRows(menu) {
+		return [...menu.querySelectorAll('.add-row')].filter(row => !row.hidden && !(/** @type {HTMLButtonElement} */ (row).disabled));
+	}
+
+	/** Arrows walk the rows, Home and End jump, Escape goes back to what opened it and Tab leaves. */
+	function menuKeys(menu, close, opener) {
+		menu.addEventListener('keydown', event => {
+			const rows = menuRows(menu);
+			const at = rows.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+			let next = -1;
+			if (event.key === 'ArrowDown') {
+				next = at < 0 ? 0 : (at + 1) % rows.length;
+			} else if (event.key === 'ArrowUp') {
+				next = at <= 0 ? rows.length - 1 : at - 1;
+			} else if (event.key === 'Home') {
+				next = 0;
+			} else if (event.key === 'End') {
+				next = rows.length - 1;
+			} else if (event.key === 'Escape') {
+				event.preventDefault();
+				close();
+				opener.focus();
+				return;
+			} else if (event.key === 'Tab') {
+				// On from the control that opened it, not from a row that is about to disappear:
+				// the menu sits after the composer in the markup, so leaving the default alone sent
+				// Shift+Tab to the Send caret and Tab out of the panel.
+				close();
+				opener.focus();
+				return;
+			}
+			if (next >= 0 && rows[next]) {
+				event.preventDefault();
+				rows[next].focus();
+			}
+		});
+	}
+
+	/** Back into the composer, at the caret the plus was opened from, or at the end of what is there. */
+	function resumeCaret() {
+		prompt.focus();
+		const selection = window.getSelection();
+		if (caretBeforeMenu && prompt.contains(caretBeforeMenu.startContainer) && selection) {
+			selection.removeAllRanges();
+			selection.addRange(caretBeforeMenu);
+		} else {
+			caretAtEnd();
+		}
+		caretBeforeMenu = null;
+	}
+
+	/**
+	 * The file row: types the @ the list opens on, where the reader was typing. What comes next is
+	 * the list they would have got by typing it - files, folders, symbols and the scopes - rather
+	 * than a second way of choosing a file that would be a second answer to the same question.
+	 */
+	function startMention() {
+		resumeCaret();
+		const before = textBeforeCaret();
+		insertAtCaret(before && !/\s$/.test(before) ? ' @' : '@');
+	}
+
+	/**
+	 * A scope's row: the same pill the @ list puts in, drawn through the same route, so one Ctrl+Z
+	 * takes it back out and one Backspace takes the whole of it. Twice is once: a scope is a flag on
+	 * the message, and a second pill would say something the message cannot mean.
+	 */
+	function putScope(scope) {
+		resumeCaret();
+		if (promptHasScope(scope)) {
+			// Said out loud, and shown: the pill already there settles in again, where it is.
+			prompt.querySelector(`.mention-scope[data-scope="${scope}"]`)?.classList.add('is-new');
+			announce(`@${scope} is already in the message`);
+			return;
+		}
+		const before = textBeforeCaret();
+		if (before && !/\s$/.test(before)) {
+			insertAtCaret(' ');
+		}
+		const after = textAfterCaret();
+		insertDrawnAtCaret(arriving(scopeElement(scope)));
+		const placed = prompt.querySelector('[data-arriving]');
+		if (placed) {
+			placed.removeAttribute('data-arriving');
+			caretAfter(placed);
+		}
+		// A space after it, unless the words after the caret already start with one.
+		if (!/^\s/.test(after)) {
+			insertAtCaret(' ');
+		}
+		announce(`Added @${scope}`);
+		prompt.dispatchEvent(new Event('input', { bubbles: true }));
+	}
+
+	addButton.append(glyph('plus'));
+	addButton.addEventListener('click', () => addMenu.hidden ? openAddMenu() : closeAddMenu());
+	menuKeys(addMenu, closeAddMenu, addButton);
+	document.addEventListener('pointerdown', event => {
+		const target = /** @type {Node} */ (event.target);
+		if (!addMenu.hidden && !addMenu.contains(target) && !addButton.contains(target)) {
+			closeAddMenu();
+		}
+	}, true);
+
+	// Paste and drop both work and neither is discoverable, which is the whole reason this row is here.
+	attachButton.append(glyph('image'), text('add-label', 'Image…'), addHint('or paste one'));
+	attachButton.title = 'Attach an image. You can also paste or drop one';
+	attachButton.addEventListener('click', () => {
+		closeAddMenu();
+		// Back in the box first, so the focus returns there when the dialog closes rather than to
+		// a row of a menu that is no longer shown.
+		resumeCaret();
+		attachInput.click();
+	});
+	addMention.append(glyph('file'), text('add-label', 'File, folder or symbol…'), addHint(keyCap('@')));
+	addMention.title = 'Mention a file, folder or symbol, the same as typing @';
+	addMention.addEventListener('click', () => {
+		closeAddMenu();
+		startMention();
+	});
+	for (const [scope, one] of Object.entries(SCOPES)) {
+		const row = document.createElement('button');
+		row.type = 'button';
+		row.className = 'add-row';
+		row.setAttribute('role', 'menuitem');
+		row.title = one.title;
+		row.append(glyph(one.icon), text('add-label', one.label), addHint(`@${scope}`));
+		row.addEventListener('click', () => {
+			closeAddMenu();
+			putScope(scope);
+		});
+		addScopes.append(row);
+	}
 	attachInput.addEventListener('change', () => {
 		void takeImages(attachInput.files || []);
 		// Cleared, or choosing the same file twice in a row fires no change event at all and the
@@ -2104,6 +2376,18 @@
 		upto.setStart(prompt, 0);
 		upto.setEnd(range.startContainer, range.startOffset);
 		return upto.toString();
+	}
+
+	/** Everything after the caret, as one string - the twin of `textBeforeCaret`. */
+	function textAfterCaret() {
+		const range = caretRange();
+		if (!range) {
+			return '';
+		}
+		const rest = document.createRange();
+		rest.setStart(range.endContainer, range.endOffset);
+		rest.setEnd(prompt, prompt.childNodes.length);
+		return rest.toString();
 	}
 
 	function mentionUnderCaret() {
@@ -2409,6 +2693,9 @@
 		document.body.classList.toggle('is-writing', !!here.edits);
 		document.body.classList.toggle('is-agent', !!here.tools);
 		backgroundButton.hidden = !here.tools;
+		if (!here.tools) {
+			closeSendMenu();
+		}
 	}
 
 	function drawModes() {
@@ -2449,6 +2736,8 @@
 
 	function openModes() {
 		closePicker();
+		closeAddMenu();
+		closeSendMenu();
 		modesPanel.hidden = false;
 		modeButton.setAttribute('aria-expanded', 'true');
 		drawModes();
@@ -2880,46 +3169,82 @@
 		vscode.postMessage({ type: 'toolDecision', call: card.dataset.call, decision: button.dataset.tool });
 	});
 
+	/** The quieter half of a row under the plus: what it is about right now, and where it goes. */
+	function addRight(...said) {
+		const right = document.createElement('span');
+		right.className = 'add-right';
+		right.append(...said);
+		return right;
+	}
+
+	/** The right-hand side of a row when it is only a hint - a key, another way to do the same - which is the first thing to go at the narrow widths. */
+	function addHint(...said) {
+		const hint = addRight(...said);
+		hint.classList.add('is-hint');
+		return hint;
+	}
+
+	/** A key, drawn as one, for the right-hand side of a row whose shortcut is worth knowing. */
+	function keyCap(key) {
+		const cap = document.createElement('kbd');
+		cap.textContent = key;
+		return cap;
+	}
+
+	/** The line above the tools and the app goes with them: a rule over nothing is a rule too many. */
+	function syncAddMenu() {
+		addToolsSep.hidden = toolsButton.hidden && browserButton.hidden;
+		// A row hidden while it had the focus leaves the focus on nothing, and the menu's keys are
+		// heard on the menu - so the reader would be left with an open menu no key can reach.
+		const focused = document.activeElement;
+		if (!addMenu.hidden && (focused === toolsButton || focused === browserButton) && /** @type {HTMLElement} */ (focused).hidden) {
+			menuRows(addMenu)[0]?.focus();
+		}
+	}
+
 	/**
-	 * The tools chip.
+	 * The tools row under the plus.
 	 *
 	 * Says the number, and - where the budget bit - says how many were held back and which. That
 	 * second half is the whole point of it: every product in this field truncates a long tool list,
-	 * and the complaint is never the limit, it is that nothing on screen says what went.
+	 * and the complaint is never the limit, it is that nothing on screen says what went. It is a
+	 * row under the plus and not a chip in the composer, because it is about what the model can
+	 * reach and not about this message - and a chip reading "connect a server" beside the model's
+	 * name was the one thing in the row nobody else's editor has.
 	 */
 	function drawTools(state) {
 		toolsButton.replaceChildren();
+		toolsButton.classList.remove('is-mute');
+		const row = (said, title, mute) => {
+			toolsButton.append(glyph('tools'), text('add-label', 'MCP servers'), addRight(said, glyph('right')));
+			toolsButton.title = title;
+			toolsButton.classList.toggle('is-mute', mute);
+		};
 		if (!state.available) {
 			toolsButton.hidden = !state.because;
 			if (state.because) {
-				toolsButton.append(glyph('tools'), text('mode-name', 'no tools'));
-				toolsButton.title = state.because;
-				toolsButton.classList.add('is-mute');
+				row('no tools', state.because, true);
 			}
+			syncAddMenu();
 			return;
 		}
-		toolsButton.classList.remove('is-mute');
+		toolsButton.hidden = false;
+		syncAddMenu();
 		const count = state.count || 0;
 		if (count === 0) {
-			toolsButton.hidden = false;
 			// A mode that does not call tools is not a machine with no servers on it. Said the same
 			// way round, somebody watching a server they started is told to connect one. Why this
 			// mode calls none of them is written extension-side, because Plan and Agent are given
 			// none for opposite reasons.
 			if (state.withheld && (state.connected || 0) > 0) {
-				toolsButton.append(glyph('tools'), text('mode-name', 'not used here'));
-				toolsButton.title = (state.connected === 1 ? '1 tool is connected' : state.connected + ' tools are connected')
-					+ '. ' + state.withheld + '\nClick to manage your servers.';
-				toolsButton.classList.add('is-mute');
+				row('not used here', (state.connected === 1 ? '1 tool is connected' : state.connected + ' tools are connected')
+					+ '. ' + state.withheld + '\nClick to manage your servers.', true);
 				return;
 			}
-			toolsButton.append(glyph('tools'), text('mode-name', 'connect a server'));
-			toolsButton.title = 'No MCP server is connected. Click to add one.';
+			row('connect one', 'No MCP server is connected. Click to add one.', false);
 			return;
 		}
-		toolsButton.hidden = false;
 		const deferred = (state.deferred || []).length;
-		toolsButton.append(glyph('tools'), text('mode-name', deferred ? `${count} tools, ${deferred} held` : `${count} tools`));
 		const said = [
 			`${count} tools from ${state.servers} ${state.servers === 1 ? 'server' : 'servers'}`,
 			`about ${Math.round((state.tokens || 0) / 100) / 10}k of ${Math.round((state.budget || 0) / 100) / 10}k tokens`,
@@ -2936,13 +3261,16 @@
 		if (!state.native) {
 			said.push('', 'This model has no tool API, so calls are read out of what it writes.');
 		}
-		toolsButton.title = said.join('\n');
+		row(deferred ? `${count} tools, ${deferred} held` : `${count} tools`, said.join('\n'), false);
 	}
 
-	toolsButton.addEventListener('click', () => vscode.postMessage({ type: 'mcp' }));
+	toolsButton.addEventListener('click', () => {
+		closeAddMenu();
+		vscode.postMessage({ type: 'mcp' });
+	});
 
 	/**
-	 * The chip about the app. Everything on it - the port, the sentence, whether it is dimmed -
+	 * The app's row under the plus. Everything on it - the port, the sentence, whether it is dimmed -
 	 * arrives composed from `pure/browserChip.ts`; this draws it and nothing else. The dot is by
 	 * shape alone: hollow while a server is known, filled while the agent holds a page on it. It
 	 * does not move, because the trail's running row already does.
@@ -2950,6 +3278,7 @@
 	function drawBrowser(chip) {
 		browserButton.replaceChildren();
 		browserButton.hidden = !chip || chip.hidden;
+		syncAddMenu();
 		if (browserButton.hidden) {
 			return;
 		}
@@ -2957,12 +3286,15 @@
 		const dot = document.createElement('span');
 		dot.className = `browser-dot is-${chip.dot}`;
 		dot.setAttribute('aria-hidden', 'true');
-		browserButton.append(glyph('window'), dot, text('mode-name browser-long', chip.text), text('mode-name browser-short', chip.short));
+		browserButton.append(glyph('window'), text('add-label', 'Your app'), addRight(dot, chip.text, glyph('right')));
 		browserButton.title = chip.title;
 		browserButton.setAttribute('aria-label', `The app: ${chip.text}. ${chip.title}`);
 	}
 
-	browserButton.addEventListener('click', () => vscode.postMessage({ type: 'openApp' }));
+	browserButton.addEventListener('click', () => {
+		closeAddMenu();
+		vscode.postMessage({ type: 'openApp' });
+	});
 
 	// The pictures on the trail, opened full size. Delegated because a row is redrawn whenever its
 	// step changes.
@@ -2976,6 +3308,8 @@
 	});
 
 	function openPicker() {
+		closeAddMenu();
+		closeSendMenu();
 		picker.hidden = false;
 		modelButton.setAttribute('aria-expanded', 'true');
 		pickerSearch.value = '';
@@ -3071,6 +3405,7 @@
 			return;
 		}
 		backgroundButton.disabled = true;
+		sendBackground.disabled = true;
 		vscode.postMessage({ type: 'background', text: trimmed, named: promptFiles(), pinned: promptPinned() });
 	}
 
@@ -3257,11 +3592,39 @@
 
 	sendButton.append(glyph('send'));
 	stopButton.append(glyph('stop'), document.createTextNode('Stop'));
-	backgroundButton.append(glyph('background'));
+	backgroundButton.append(glyph('chevron', 'when-split'), glyph('background', 'when-alone'));
 	const BACKGROUND_KEY = /Mac|iP(hone|ad)/.test(navigator.platform) ? '\u2318\u21e7Enter' : 'Ctrl+Shift+Enter';
-	backgroundButton.title = `Run in the background (${BACKGROUND_KEY})`;
-	backgroundButton.setAttribute('aria-label', backgroundButton.title);
-	backgroundButton.addEventListener('click', () => runInBackground());
+	drawSendGroup();
+	backgroundButton.addEventListener('click', () => {
+		// While an answer streams Send is gone, and this is the task button itself.
+		if (sendButton.hidden) {
+			runInBackground();
+			return;
+		}
+		if (sendMenu.hidden) {
+			openSendMenu();
+		} else {
+			closeSendMenu();
+		}
+	});
+	sendNow.append(glyph('send'), text('add-label', 'Send'), addHint(keyCap('Enter')));
+	sendNow.addEventListener('click', () => {
+		closeSendMenu();
+		ask(promptText());
+	});
+	sendBackground.append(glyph('background'), text('add-label', 'Run in the background'), addHint(keyCap(BACKGROUND_KEY)));
+	sendBackground.title = 'Start a task in a copy of the folder. This conversation stays as it is';
+	sendBackground.addEventListener('click', () => {
+		closeSendMenu();
+		runInBackground();
+	});
+	menuKeys(sendMenu, closeSendMenu, backgroundButton);
+	document.addEventListener('pointerdown', event => {
+		const target = /** @type {Node} */ (event.target);
+		if (!sendMenu.hidden && !sendMenu.contains(target) && !backgroundButton.contains(target)) {
+			closeSendMenu();
+		}
+	}, true);
 	$('task-strip-more').append(glyph('tasks'));
 	toBottom.append(glyph('down'));
 
@@ -3269,7 +3632,28 @@
 	sendButton.addEventListener('click', () => ask(promptText()));
 	stopButton.addEventListener('click', () => vscode.postMessage({ type: 'stop' }));
 
+	/**
+	 * The icon's colour, put back on every pill that lost it on the way in.
+	 *
+	 * A pill goes in through `insertHTML`, the one route that puts it on the browser's undo stack,
+	 * and that route re-parses it from markup - where a style attribute is exactly what this panel's
+	 * CSP refuses (`style-src-attr`, seen as a violation in the running window). So the colour, set as
+	 * a property when the pill was drawn, never arrived, and every file named with @ wore its icon in
+	 * the text colour beside a chip wearing the same icon in the theme's. The colour travels on the
+	 * pill in `data-icon`, and is set again from there as a property, which the CSP does not govern.
+	 */
+	function paintPills() {
+		for (const pill of prompt.querySelectorAll('.mention[data-icon]')) {
+			const mark = pill.firstElementChild;
+			const icon = JSON.parse(pill.dataset.icon);
+			if (mark && mark.classList.contains('file-icon') && icon.color && !mark.style.color) {
+				mark.style.color = icon.color;
+			}
+		}
+	}
+
 	prompt.addEventListener('input', () => {
+		paintPills();
 		refreshEmpty();
 		save();
 		updateFiles();
@@ -3345,7 +3729,14 @@
 	 */
 	function insertDrawnAtCaret(node) {
 		caretSomewhere();
-		if (document.execCommand('insertHTML', false, node.outerHTML)) {
+		// Its style attributes come off first. The CSP refuses them in markup, so they would never
+		// arrive anyway - `paintPills` puts the colour back as a property - and each one refused is
+		// a console error per pill.
+		const markup = /** @type {HTMLElement} */ (node.cloneNode(true));
+		for (const one of [markup, ...markup.querySelectorAll('[style]')]) {
+			one.removeAttribute('style');
+		}
+		if (document.execCommand('insertHTML', false, markup.outerHTML)) {
 			return;
 		}
 		const selection = document.getSelection();
@@ -3514,12 +3905,15 @@
 			case 'iconFont':
 				loadIconFont(message.uri);
 				refreshIcons();
+				// The theme changed, so the offered file's icon is asked for again with the pills'.
+				offeredIcons.clear();
+				drawAttachments();
 				break;
 
 			// The theme changed under a draft, or a pill was restored with an icon from a theme that
 			// is no longer the theme. Only the pills on screen are redrawn; the sentence around them
 			// is the reader's and is not touched.
-			case 'icons':
+			case 'icons': {
 				for (const pill of prompt.querySelectorAll('.mention')) {
 					const icon = message.icons && message.icons[pill.dataset.path];
 					if (icon && icon.char) {
@@ -3527,7 +3921,21 @@
 						pill.replaceChild(kindMark(pill.dataset.name, icon), pill.firstChild);
 					}
 				}
+				// The file the editor offers wears the same icon as a file named with @. Every one that
+				// was asked for is kept, offered now or not: the reader may have moved on to another
+				// file before the answer came, and will be back.
+				let offeredNow = false;
+				for (const [path, icon] of Object.entries(message.icons || {})) {
+					if (offeredIcons.has(path) && icon) {
+						offeredIcons.set(path, icon);
+						offeredNow = offeredNow || attachments.some(one => one.id === 'file' && one.label === path);
+					}
+				}
+				if (offeredNow) {
+					drawAttachments();
+				}
 				break;
+			}
 
 			case 'stage':
 				stagePinned(message.parts);
@@ -3612,7 +4020,7 @@
 				break;
 			}
 
-			// What the tools chip says. Sent rather than worked out here: the budget and the deferral
+			// What the tools row under the plus says. Sent rather than worked out here: the budget and the deferral
 			// are one answer, in pure/toolBudget.ts, and a second copy in the panel is a second answer.
 			case 'tools': {
 				drawTools(message);
@@ -3659,6 +4067,7 @@
 
 			case 'backgroundStarted': {
 				backgroundButton.disabled = false;
+				sendBackground.disabled = false;
 				if (message.ok) {
 					clearPrompt();
 					save();

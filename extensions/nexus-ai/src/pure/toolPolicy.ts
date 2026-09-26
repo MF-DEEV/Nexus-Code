@@ -160,7 +160,7 @@ export function toolsAllowedIn(mode: ModeId): boolean {
 /**
  * Why this mode is given no tools, in the words every surface uses. Empty where it is given them.
  *
- * In one place because three surfaces say it: the chip in the composer, the MCP window, and the
+ * In one place because three surfaces say it: the tools row under the composer's plus, the MCP window, and the
  * refusal a call gets if one ever arrives anyway. Only Plan is left, and Agent is not: a server's
  * tools are taught to it *in its own tag protocol* rather than beside it, so there are not two
  * protocols in one prompt and there is nothing to keep apart.
