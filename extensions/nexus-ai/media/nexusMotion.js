@@ -149,9 +149,14 @@
 		/**
 		 * `target`'s box in the container's own coordinates, by offsets rather than client
 		 * rectangles, so an item that is itself scaled by a press is measured at its real size.
+		 * Offsets leave out every scroll between the two, so each scrolled ancestor inside the
+		 * container is taken off by hand; the container's own scroll moves the mark too.
 		 * @param {HTMLElement} target
 		 */
 		measure(target) {
+			if (!this.container.contains(target) || target.offsetWidth === 0) {
+				return undefined;
+			}
 			let left = 0;
 			let top = 0;
 			/** @type {Element | null} */
@@ -159,15 +164,14 @@
 			while (node instanceof HTMLElement && node !== this.container) {
 				left += node.offsetLeft;
 				top += node.offsetTop;
-				const parent = node.offsetParent;
-				if (parent instanceof HTMLElement && parent !== this.container && this.container.contains(parent)) {
-					left -= parent.scrollLeft;
-					top -= parent.scrollTop;
-				}
-				node = parent;
+				node = node.offsetParent;
 			}
-			if (node !== this.container || target.offsetWidth === 0) {
+			if (node !== this.container) {
 				return undefined;
+			}
+			for (let scrolled = target.parentElement; scrolled && scrolled !== this.container; scrolled = scrolled.parentElement) {
+				left -= scrolled.scrollLeft;
+				top -= scrolled.scrollTop;
 			}
 			return { left, top, width: target.offsetWidth, height: target.offsetHeight };
 		}

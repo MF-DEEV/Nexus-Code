@@ -7,7 +7,7 @@
 
 import './nexusMotion.css';
 import { isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement } from '../../dom.js';
-import { INexusSpring, nexusMotion, springEasing } from '../../../common/nexusMotion.js';
+import { INexusSpring, nexusMotion, nexusSprings, springEasing } from '../../../common/nexusMotion.js';
 
 /**
  * Whether `element` may move. The workbench puts `monaco-enable-motion` on its container unless
@@ -35,6 +35,46 @@ export function springAnimate(element: HTMLElement, keyframes: Keyframe[], sprin
 		easings.set(spring, timing);
 	}
 	return element.animate(keyframes, { duration: timing.durationMs, easing: timing.easing, fill: options?.fill ?? 'none', delay: options?.delay ?? 0 });
+}
+
+/** Where the mark of each group's last current item was, and when it stopped being current. */
+const leftMarks = new WeakMap<Element, { readonly rect: DOMRectReadOnly; readonly at: number }>();
+
+/** A mark that went longer ago than this was put away, not handed on, and nothing slides from it. */
+const HANDOVER_MS = 100;
+
+/**
+ * Remembers where `mark` is as the item it belongs to stops being current, so that the mark of the
+ * item that becomes current next can arrive from here (`markArriving`). For strips whose every
+ * item carries its own mark - the activity bar's box, a panel tab's pill - where one shared
+ * element cannot be (see `SlidingIndicator`).
+ */
+export function markLeaving(group: Element, mark: HTMLElement): void {
+	if (mark.isConnected) {
+		leftMarks.set(group, { rect: mark.getBoundingClientRect(), at: Date.now() });
+	}
+}
+
+/**
+ * Slides `mark`, now drawn under the item that just became current, in from where the group's last
+ * mark was: the tabs indicator of Animate UI's `primitives-animate-tabs`, played on the element that
+ * is already in its final place. Only a mark handed over a moment ago moves; one put away earlier,
+ * as when a side bar was closed and is opened again, simply appears.
+ */
+export function markArriving(group: Element, mark: HTMLElement, spring: INexusSpring = nexusSprings.tabs): Animation | undefined {
+	const left = leftMarks.get(group);
+	leftMarks.delete(group);
+	if (!left || Date.now() - left.at > HANDOVER_MS || !mark.isConnected) {
+		return undefined;
+	}
+	const to = mark.getBoundingClientRect();
+	if (to.width === 0 || (to.left === left.rect.left && to.top === left.rect.top && to.width === left.rect.width && to.height === left.rect.height)) {
+		return undefined;
+	}
+	return springAnimate(mark, [
+		{ transform: `translate(${left.rect.left - to.left}px, ${left.rect.top - to.top}px)`, width: `${left.rect.width}px`, height: `${left.rect.height}px` },
+		{ transform: 'translate(0px, 0px)', width: `${to.width}px`, height: `${to.height}px` },
+	], spring);
 }
 
 /**

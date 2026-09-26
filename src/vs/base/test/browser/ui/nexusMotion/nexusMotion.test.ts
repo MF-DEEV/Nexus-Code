@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { $, append } from '../../../../browser/dom.js';
 import { mainWindow } from '../../../../browser/window.js';
-import { removeWithExit, springAnimate } from '../../../../browser/ui/nexusMotion/nexusMotion.js';
+import { markArriving, markLeaving, removeWithExit, springAnimate } from '../../../../browser/ui/nexusMotion/nexusMotion.js';
 import { SlidingIndicator } from '../../../../browser/ui/nexusMotion/slidingIndicator.js';
 import { nexusSprings } from '../../../../common/nexusMotion.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
@@ -42,21 +42,21 @@ suite('Nexus Motion (browser)', () => {
 		return { container, items: [item(container), item(container), item(container)] };
 	}
 
-	function placed(indicator: SlidingIndicator): { transform: string; width: string; height: string; display: string } {
+	function placed(indicator: SlidingIndicator): { transform: string; width: string; height: string; hidden: boolean; first: boolean } {
 		const style = indicator.element.style;
-		return { transform: style.transform, width: style.width, height: style.height, display: style.display };
+		return { transform: style.transform, width: style.width, height: style.height, hidden: indicator.element.hidden === true, first: indicator.element.parentElement?.firstElementChild === indicator.element };
 	}
 
 	test('the indicator sits under the item it is moved to, and leaves when there is none', () => {
 		const { container, items } = strip();
 		const indicator = store.add(new SlidingIndicator(container, 'test-indicator'));
-		assert.strictEqual(indicator.element.style.display, 'none');
+		assert.strictEqual(indicator.element.hidden, true);
 
 		indicator.moveTo(items[2]);
-		assert.deepStrictEqual(placed(indicator), { transform: 'translate(100px, 0px)', width: '40px', height: '20px', display: '' });
+		assert.deepStrictEqual(placed(indicator), { transform: 'translate(100px, 0px)', width: '40px', height: '20px', hidden: false, first: true });
 
 		indicator.moveTo(undefined);
-		assert.strictEqual(indicator.element.style.display, 'none');
+		assert.strictEqual(indicator.element.hidden, true);
 	});
 
 	test('it slides only where motion is on', () => {
@@ -93,6 +93,21 @@ suite('Nexus Motion (browser)', () => {
 		assert.strictEqual(indicator.element.style.transform, 'translate(50px, 0px)', 'the final place is already set');
 	});
 
+	test('an item in a scrolled strip inside the container is measured where it is seen', () => {
+		const container = append(root, $('div'));
+		container.style.position = 'relative';
+		const scroller = append(container, $('div'));
+		scroller.style.display = 'flex';
+		scroller.style.width = '100px';
+		scroller.style.overflow = 'hidden';
+		const inside = [item(scroller), item(scroller), item(scroller), item(scroller)];
+		scroller.scrollLeft = 50;
+		const indicator = store.add(new SlidingIndicator(container, 'test-indicator'));
+
+		indicator.moveTo(inside[2]);
+		assert.strictEqual(indicator.element.style.transform, 'translate(30px, 0px)');
+	});
+
 	test('layout moves the indicator without sliding', () => {
 		root.classList.add('monaco-enable-motion');
 		const { container, items } = strip();
@@ -103,11 +118,44 @@ suite('Nexus Motion (browser)', () => {
 		assert.deepStrictEqual({ width: indicator.element.style.width, animations: indicator.element.getAnimations().length }, { width: '60px', animations: 0 });
 	});
 
+	test('a layout straight after a move does not cut the slide short', () => {
+		root.classList.add('monaco-enable-motion');
+		const { container, items } = strip();
+		const indicator = store.add(new SlidingIndicator(container, 'test-indicator'));
+		indicator.moveTo(items[0]);
+		indicator.moveTo(items[2]);
+		const sliding = indicator.element.getAnimations()[0];
+		indicator.layout(items[2]);
+		assert.deepStrictEqual({ stillSliding: indicator.element.getAnimations()[0] === sliding, playState: sliding.playState }, { stillSliding: true, playState: 'running' });
+	});
+
 	test('disposing takes the indicator out of the strip', () => {
 		const { container } = strip();
 		const indicator = new SlidingIndicator(container, 'test-indicator');
 		indicator.dispose();
 		assert.strictEqual(container.querySelector('.nexus-motion-indicator'), null);
+	});
+
+	test('a mark handed from one item to the next slides from where the last one was', () => {
+		root.classList.add('monaco-enable-motion');
+		const { container, items } = strip();
+		const marks = items.map(item => {
+			item.style.position = 'relative';
+			const mark = append(item, $('div'));
+			mark.style.position = 'absolute';
+			mark.style.inset = '0';
+			return mark;
+		});
+
+		markLeaving(container, marks[0]);
+		const slid = markArriving(container, marks[2]);
+		const frames = (slid?.effect as KeyframeEffect | undefined)?.getKeyframes().map(frame => frame.transform);
+		slid?.cancel();
+
+		// Nothing was handed over this time: the mark simply appears.
+		const appeared = markArriving(container, marks[1]);
+
+		assert.deepStrictEqual({ frames, appeared }, { frames: ['translate(-100px, 0px)', 'translate(0px, 0px)'], appeared: undefined });
 	});
 
 	test('springAnimate does nothing where motion is off', () => {

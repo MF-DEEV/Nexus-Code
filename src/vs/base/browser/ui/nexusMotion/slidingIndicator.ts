@@ -22,10 +22,12 @@ interface IGeometry {
  * the item it arrives at: the indicator of Animate UI's `primitives-animate-tabs`, and the
  * background of `primitives-effects-highlight`.
  *
- * The mark is appended to `container`, which must be positioned, and is placed by `transform`,
- * `width` and `height` alone, so how it looks belongs to whoever gives it `className`. It
- * remembers where it last was rather than which element it was under, so it still slides when the
- * strip redraws its items between one call and the next.
+ * The mark is the first child of `container`, which must be positioned, so that items drawn after
+ * it paint over it; it is placed by `transform`, `width` and `height` alone, so how it looks
+ * belongs to whoever gives it `className`, and it is `hidden` whenever it is not drawn, which a
+ * stylesheet can ask about (`:has(> .x:not([hidden]))`). It remembers where it last was rather than
+ * which element it was under, so it still slides when the strip redraws its items between one call
+ * and the next.
  */
 export class SlidingIndicator extends Disposable {
 
@@ -42,8 +44,8 @@ export class SlidingIndicator extends Disposable {
 		super();
 		this.element = $(`.nexus-motion-indicator.${className}`);
 		this.element.setAttribute('aria-hidden', 'true');
-		this.element.style.display = 'none';
-		container.appendChild(this.element);
+		this.element.hidden = true;
+		container.prepend(this.element);
 		this._register(toDisposable(() => {
 			this.animation?.cancel();
 			this.element.remove();
@@ -60,7 +62,7 @@ export class SlidingIndicator extends Disposable {
 			this.animation?.cancel();
 			this.animation = undefined;
 			this.current = undefined;
-			this.element.style.display = 'none';
+			this.element.hidden = true;
 			return;
 		}
 		const from = this.current ? this.rendered() : undefined;
@@ -68,15 +70,17 @@ export class SlidingIndicator extends Disposable {
 		this.animation?.cancel();
 		this.animation = undefined;
 		this.place(next);
-		this.element.style.display = '';
+		this.element.hidden = false;
 		if (from && !sameGeometry(from, next)) {
 			this.animation = springAnimate(this.element, [frame(from), frame(next)], this.spring);
 		}
 	}
 
 	/**
-	 * Measures `target` again and puts the mark there without sliding, for when the strip itself
-	 * changed size rather than which item is current.
+	 * Measures `target` again for a strip that changed size or scrolled, rather than changed which
+	 * item is current: the mark is put there without sliding, unless it is still on its way, in
+	 * which case it carries on to where the item now is. A layout that follows a move at once, as
+	 * the workbench's do, therefore never cuts the slide short.
 	 */
 	layout(target: HTMLElement | undefined): void {
 		const next = target ? this.measure(target) : undefined;
@@ -84,11 +88,17 @@ export class SlidingIndicator extends Disposable {
 			this.moveTo(undefined);
 			return;
 		}
+		if (this.animation && this.animation.playState === 'running') {
+			if (!this.current || !sameGeometry(this.current, next)) {
+				this.moveTo(target);
+			}
+			return;
+		}
 		this.animation?.cancel();
 		this.animation = undefined;
 		this.current = next;
 		this.place(next);
-		this.element.style.display = '';
+		this.element.hidden = false;
 	}
 
 	private place(geometry: IGeometry): void {
@@ -113,9 +123,15 @@ export class SlidingIndicator extends Disposable {
 
 	/**
 	 * `target`'s box in the container's own coordinates. Offsets rather than client rectangles, so a
-	 * tab that is itself scaled by a press is measured at its real size.
+	 * tab that is itself scaled by a press is measured at its real size; offsets leave out every
+	 * scroll between the two (measured: an item 120px into a strip scrolled by 50 reports 120), so
+	 * each scrolled ancestor inside the container is taken off by hand. The container's own scroll
+	 * moves the mark with the items and is left alone.
 	 */
 	private measure(target: HTMLElement): IGeometry | undefined {
+		if (!this.container.contains(target) || target.offsetWidth === 0) {
+			return undefined;
+		}
 		let left = 0;
 		let top = 0;
 		let node: HTMLElement | null = target;
@@ -123,14 +139,14 @@ export class SlidingIndicator extends Disposable {
 			left += node.offsetLeft;
 			top += node.offsetTop;
 			const parent: Element | null = node.offsetParent;
-			if (parent !== this.container && isHTMLElement(parent) && this.container.contains(parent)) {
-				left -= parent.scrollLeft;
-				top -= parent.scrollTop;
-			}
 			node = isHTMLElement(parent) ? parent : null;
 		}
-		if (node !== this.container || target.offsetWidth === 0) {
+		if (node !== this.container) {
 			return undefined;
+		}
+		for (let scrolled = target.parentElement; scrolled && scrolled !== this.container; scrolled = scrolled.parentElement) {
+			left -= scrolled.scrollLeft;
+			top -= scrolled.scrollTop;
 		}
 		return { left, top, width: target.offsetWidth, height: target.offsetHeight };
 	}

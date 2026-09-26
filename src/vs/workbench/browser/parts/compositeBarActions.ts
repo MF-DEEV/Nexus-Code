@@ -28,6 +28,7 @@ import { badgeBackground, badgeForeground, contrastBorder } from '../../../platf
 import { Action2, IAction2Options } from '../../../platform/actions/common/actions.js';
 import { ViewContainerLocation } from '../../common/views.js';
 import { IPaneCompositePartService } from '../../services/panecomposite/browser/panecomposite.js';
+import { markArriving, markLeaving } from '../../../base/browser/ui/nexusMotion/nexusMotion.js'; // NEXUS PATCH
 import { createConfigureKeybindingAction } from '../../../platform/actions/common/menuService.js';
 import { HoverStyle } from '../../../base/browser/ui/hover/hover.js';
 
@@ -157,6 +158,7 @@ export class CompositeBarActionViewItem extends BaseActionViewItem {
 	protected container!: HTMLElement;
 	protected label!: HTMLElement;
 	protected badge!: HTMLElement;
+	protected activeItemIndicator: HTMLElement | undefined; // NEXUS PATCH
 	protected override readonly options: ICompositeBarActionViewItemOptions;
 
 	private badgeContent: HTMLElement | undefined;
@@ -278,7 +280,7 @@ export class CompositeBarActionViewItem extends BaseActionViewItem {
 		this.badgeContent = append(this.badge, $('.badge-content'));
 
 		// pane composite bar active border + background
-		append(container, $('.active-item-indicator'));
+		this.activeItemIndicator = append(container, $('.active-item-indicator')); // NEXUS PATCH: kept, to slide
 
 		hide(this.badge);
 
@@ -685,12 +687,21 @@ export class CompositeActionViewItem extends CompositeBarActionViewItem {
 	}
 
 	protected override updateChecked(): void {
+		// NEXUS PATCH: the mark under the current item slides over from the one before it, as Animate
+		// UI's tabs do: remembered as it leaves one item, played as it arrives on the next.
+		const group = this.container.parentElement;
 		if (this.action.checked) {
 			this.container.classList.add('checked');
 			this.container.setAttribute('aria-label', this.getTooltip() ?? this.container.title);
 			this.container.setAttribute('aria-expanded', 'true');
 			this.container.setAttribute('aria-selected', 'true');
+			if (group && this.activeItemIndicator) {
+				markArriving(group, this.activeItemIndicator);
+			}
 		} else {
+			if (group && this.activeItemIndicator && this.container.classList.contains('checked')) {
+				markLeaving(group, this.activeItemIndicator);
+			}
 			this.container.classList.remove('checked');
 			this.container.setAttribute('aria-label', this.getTooltip() ?? this.container.title);
 			this.container.setAttribute('aria-expanded', 'false');

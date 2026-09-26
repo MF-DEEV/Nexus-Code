@@ -20,6 +20,20 @@
 	border-radius: 0 var(--vscode-cornerRadius-medium) var(--vscode-cornerRadius-medium) 0 !important;
 }
 
+/*
+ * NEXUS PATCH: the rest of Animate UI's button: its 3px focus ring, at the strength the input boxes
+ * below use, and its small size (h-8, 32px) for a dialog's buttons, where there is room for it.
+ * Toolbars, tabs and lists keep the workbench's own density.
+ */
+.style-override-nexus .monaco-button:focus-visible {
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
+}
+
+.style-override-nexus .monaco-dialog-box > .dialog-buttons-row > .dialog-buttons > .monaco-button {
+	min-height: 32px;
+	padding-inline: 12px;
+}
+
 .style-override-nexus .monaco-custom-toggle,
 .style-override-nexus .monaco-checkbox {
 	border-radius: var(--vscode-cornerRadius-xSmall) !important;

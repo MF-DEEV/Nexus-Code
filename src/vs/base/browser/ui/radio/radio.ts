@@ -12,6 +12,7 @@ import { IHoverDelegate } from '../hover/hoverDelegate.js';
 import { Button } from '../button/button.js';
 import { DisposableMap, DisposableStore } from '../../../common/lifecycle.js';
 import { createInstantHoverDelegate } from '../hover/hoverDelegateFactory.js';
+import { SlidingIndicator } from '../nexusMotion/slidingIndicator.js'; // NEXUS PATCH
 
 export interface IRadioStyles {
 	readonly activeForeground?: string;
@@ -49,6 +50,8 @@ export class Radio extends Widget {
 	private activeItem: IRadioOptionItem | undefined;
 
 	private readonly buttons = this._register(new DisposableMap<Button, { item: IRadioOptionItem; dispose(): void }>());
+	// NEXUS PATCH: the active option is one pill that slides between them (Animate UI's tabs).
+	private readonly indicator: SlidingIndicator;
 
 	constructor(opts: IRadioOptions) {
 		super();
@@ -57,6 +60,7 @@ export class Radio extends Widget {
 
 		this.domNode = $('.monaco-custom-radio');
 		this.domNode.setAttribute('role', 'radio');
+		this.indicator = this._register(new SlidingIndicator(this.domNode, 'monaco-custom-radio-indicator')); // NEXUS PATCH
 
 		this.setItems(opts.items);
 	}
@@ -102,13 +106,18 @@ export class Radio extends Widget {
 
 	private updateButtons(): void {
 		let isActive = false;
+		let activeElement: HTMLElement | undefined; // NEXUS PATCH
 		for (const [button, { item }] of this.buttons) {
 			const isPreviousActive = isActive;
 			isActive = item === this.activeItem;
 			button.element.classList.toggle('active', isActive);
 			button.element.classList.toggle('previous-active', isPreviousActive);
 			button.label = item.text;
+			if (isActive) {
+				activeElement = button.element;
+			}
 		}
+		this.indicator.moveTo(activeElement); // NEXUS PATCH
 	}
 
 }

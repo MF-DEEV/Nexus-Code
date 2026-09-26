@@ -216,3 +216,240 @@
 ):focus-visible {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
 }
+
+/* ==============================================================================================
+ * VS Code's own widgets. The same Animate UI items, on the classes upstream draws with. Only what
+ * CSS can reach is here; the three strips whose current item slides (editor tabs, the activity bar
+ * and panel tabs, the radio control) and the menus, which draw in a shadow root, are small
+ * `NEXUS PATCH`es that call into vs/base/browser/ui/nexusMotion.
+ * ============================================================================================ */
+
+@keyframes nexus-motion-tooltip-in {
+	from {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-tooltip);
+	}
+}
+
+@keyframes nexus-motion-popover-in {
+	from {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-menu);
+	}
+}
+
+/* --- Button: `primitives-buttons-button` -------------------------------------------------------
+ * Every button presses to 0.95. Those that are a few words wide also grow to 1.05 under the pointer;
+ * a button as wide as its view (Commit, the welcome views, a vertical dialog) would grow across the
+ * view, and the two halves of a split button would part, so those only press, and a split button
+ * not even that.
+ */
+
+.monaco-workbench.monaco-enable-motion .monaco-button {
+	transition:
+		scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
+		background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		box-shadow var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.monaco-workbench.monaco-enable-motion .monaco-button:not(.disabled, .monaco-button-dropdown > .monaco-button, .scm-view .button-container .monaco-button, .welcome-view-content .monaco-button, .monaco-dialog-box.align-vertical .monaco-button, .profile-view-buttons-container .monaco-button):hover {
+	scale: var(--nexus-motion-scale-hover);
+}
+
+.monaco-workbench.monaco-enable-motion .monaco-button:not(.disabled, .monaco-button-dropdown > .monaco-button):active {
+	scale: var(--nexus-motion-scale-tap);
+}
+
+/* --- Icon button: `components-buttons-icon` ------------------------------------------------------
+ * The icons of every toolbar, title bar and tab, and the activity bar's. Not a menu's items, which
+ * are rows.
+ */
+
+.monaco-workbench.monaco-enable-motion .monaco-action-bar:not(.monaco-menu *) .action-item:not(.disabled) > .action-label.codicon {
+	transition:
+		scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
+		background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.monaco-workbench.monaco-enable-motion .monaco-action-bar:not(.monaco-menu *) .action-item:not(.disabled) > .action-label.codicon:hover {
+	scale: var(--nexus-motion-scale-hover);
+}
+
+.monaco-workbench.monaco-enable-motion .monaco-action-bar:not(.monaco-menu *) .action-item:not(.disabled) > .action-label.codicon:active {
+	scale: var(--nexus-motion-scale-tap);
+}
+
+/* --- Checkbox and toggle: `primitives-radix-checkbox` -------------------------------------------
+ * Both press like a button; a checkbox's tick is then drawn in from the left, 200ms after the box has
+ * settled. The tick is a glyph and cannot draw its own path, so it is uncovered instead.
+ */
+
+.monaco-workbench.monaco-enable-motion .monaco-custom-toggle {
+	transition:
+		scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
+		background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.monaco-workbench.monaco-enable-motion .monaco-custom-toggle:not(.disabled):hover {
+	scale: var(--nexus-motion-scale-hover);
+}
+
+.monaco-workbench.monaco-enable-motion .monaco-custom-toggle:not(.disabled):active {
+	scale: var(--nexus-motion-scale-tap);
+}
+
+.monaco-workbench.monaco-enable-motion .monaco-custom-toggle.monaco-checkbox.codicon-check::before {
+	clip-path: inset(0 0 0 0);
+	transition: clip-path var(--nexus-motion-duration-check) var(--nexus-motion-ease-in-out) var(--nexus-motion-delay-check);
+}
+
+@starting-style {
+	.monaco-workbench.monaco-enable-motion .monaco-custom-toggle.monaco-checkbox.codicon-check::before {
+		clip-path: inset(0 100% 0 0);
+	}
+}
+
+/* --- Inputs --------------------------------------------------------------------------------------
+ * The focus ring comes in with the colours, as Animate UI's inputs' does.
+ */
+
+.monaco-workbench.monaco-enable-motion :is(.monaco-inputbox, .monaco-select-box) {
+	transition:
+		border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		box-shadow var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		outline-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+/* --- Highlight: `primitives-effects-highlight` ---------------------------------------------------
+ * A row of a list or a tree takes its hover colour in rather than switching to it. The rows are
+ * recycled as a list scrolls, so one background sliding between them would chase rows that are
+ * no longer the ones under it: the colour fades in on the row and leaves at once.
+ */
+
+.monaco-workbench.monaco-enable-motion .monaco-list-row:hover {
+	transition: background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+/* --- Tooltip and popover: `primitives-radix-tooltip`, `primitives-radix-dropdown-menu` ----------
+ * A tooltip grows from half its size on the tooltip spring; a larger hover, such as the editor's,
+ * a popover's 0.95; the quick input opens as a popover too.
+ */
+
+.monaco-workbench.monaco-enable-motion .monaco-hover.workbench-hover.fade-in {
+	animation: nexus-motion-tooltip-in var(--nexus-motion-spring-tooltip-duration) var(--nexus-motion-spring-tooltip);
+}
+
+.monaco-workbench.monaco-enable-motion .monaco-hover.fade-in:not(.workbench-hover) {
+	animation: nexus-motion-popover-in var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out);
+}
+
+.monaco-workbench.monaco-enable-motion .quick-input-widget {
+	transform-origin: top center;
+	transition:
+		opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+		scale var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out);
+}
+
+@starting-style {
+	.monaco-workbench.monaco-enable-motion .quick-input-widget {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-menu);
+	}
+}
+
+/* --- Dialog: `primitives-radix-dialog` ---------------------------------------------------------- */
+
+.monaco-workbench.monaco-enable-motion .monaco-dialog-modal-block.dimmed {
+	transition: background-color var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out);
+}
+
+.monaco-workbench.monaco-enable-motion .monaco-dialog-box {
+	transition:
+		opacity var(--nexus-motion-spring-dialog-duration) var(--nexus-motion-spring-dialog),
+		filter var(--nexus-motion-spring-dialog-duration) var(--nexus-motion-spring-dialog),
+		transform var(--nexus-motion-spring-dialog-duration) var(--nexus-motion-spring-dialog);
+}
+
+@starting-style {
+	.monaco-workbench.monaco-enable-motion .monaco-dialog-modal-block.dimmed {
+		background-color: transparent;
+	}
+
+	.monaco-workbench.monaco-enable-motion .monaco-dialog-box {
+		opacity: 0;
+		filter: blur(var(--nexus-motion-blur));
+		transform: perspective(var(--nexus-motion-perspective)) rotateX(var(--nexus-motion-dialog-rotate)) scale(var(--nexus-motion-scale-dialog));
+	}
+}
+
+/* --- Sheet: `primitives-radix-sheet` -------------------------------------------------------------
+ * A notification slides in from the edge on the sheet spring rather than upstream's 300ms ease.
+ */
+
+.monaco-workbench.monaco-enable-motion > .notifications-toasts .notification-toast-container > .notification-toast:not(.notification-fade-in-done) {
+	transition:
+		transform var(--nexus-motion-spring-sheet-duration) var(--nexus-motion-spring-sheet),
+		opacity var(--nexus-motion-spring-sheet-duration) var(--nexus-motion-spring-sheet);
+}
+
+/* --- Progress: `primitives-radix-progress` ------------------------------------------------------- */
+
+.monaco-workbench.monaco-enable-motion .monaco-progress-container.discrete .progress-bit {
+	transition: width var(--nexus-motion-spring-progress-duration) var(--nexus-motion-spring-progress);
+}
+
+/* --- The status bar's items press like buttons. ------------------------------------------------- */
+
+.monaco-workbench.monaco-enable-motion .part.statusbar .statusbar-item > .statusbar-item-label {
+	transition:
+		scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
+		background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.monaco-workbench.monaco-enable-motion .part.statusbar .statusbar-item.has-command > .statusbar-item-label:active {
+	scale: var(--nexus-motion-scale-tap);
+}
+
+/* --- Tabs: `primitives-animate-tabs` -------------------------------------------------------------
+ * The editor's tabs are pills; the active one's extra tint is one pill of its own (`multiEditorTabs
+ * Control.ts`) that slides to the next active tab and gives the tab its ground back only while it
+ * is drawn. A panel's and the secondary side bar's tabs, and the activity bar's box, keep their
+ * mark on each item, which slides over from the last one (`compositeBarActions.ts`).
+ */
+
+.nexus-tab-indicator {
+	display: none;
+}
+
+.style-override-nexus.style-override-tabs .part.editor .nexus-tab-indicator:not([hidden]) {
+	display: block;
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+}
+
+.style-override-nexus.style-override-tabs .part.editor .monaco-scrollable-element:has(> .nexus-tab-indicator:not([hidden])) > .tabs-container > .tab.active {
+	background-color: color-mix(in srgb, var(--vscode-foreground) 5%, transparent) !important;
+}
+
+.monaco-workbench.style-override-tabs :is(.part.panel, .part.auxiliarybar) > :is(.title, .header-or-footer) > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked {
+	background-color: transparent !important;
+}
+
+.monaco-workbench.style-override-tabs :is(.part.panel, .part.auxiliarybar) > :is(.title, .header-or-footer) > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked .active-item-indicator {
+	top: 0;
+	left: 0;
+	z-index: 0;
+	width: 100%;
+	height: 100%;
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+}
+
+.monaco-workbench.style-override-tabs :is(.part.panel, .part.auxiliarybar) > :is(.title, .header-or-footer) > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item .action-label {
+	position: relative;
+	z-index: 1;
+}
