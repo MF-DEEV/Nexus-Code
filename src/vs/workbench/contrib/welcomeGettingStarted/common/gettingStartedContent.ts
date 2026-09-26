@@ -242,6 +242,26 @@ function createNexusAiSetupStep(): BuiltinGettingStartedStep {
 	};
 }
 
+// NEXUS PATCH (#43) — there is no sign-in sync, so the walkthrough points at a profile file instead.
+// The ids are the commands in `contrib/nexus/browser/profileTransfer.ts`, named here as literals
+// because a `common` file cannot import from `browser`; `profileTransfer.test.ts` checks they exist.
+function createNexusProfileTransferStep(): BuiltinGettingStartedStep {
+	const exportButton = Button(localize('nexusProfileTransfer.export', "Export Profile"), 'command:nexus.profiles.exportCurrent');
+	const importButton = Button(localize('nexusProfileTransfer.import', "Import Profile"), 'command:nexus.profiles.importFromFile');
+	return {
+		id: 'nexusProfileTransfer',
+		title: localize('gettingStarted.nexusProfileTransfer.title', "Bring your setup to another machine"),
+		description: localize('gettingStarted.nexusProfileTransfer.description.interpolated', "Nexus Code has no account to sync through. Save your settings, keyboard shortcuts, snippets and extensions to a profile file, then import that file on your other machine. API keys and Nexus AI cloud connections stay on this one.\n{0}\n{1}", exportButton, importButton),
+		completionEvents: [
+			'onCommand:nexus.profiles.exportCurrent',
+			'onCommand:nexus.profiles.importFromFile',
+		],
+		// Upstream's settingsSync.svg (two machines) with its VS Code mark taken out; profiles.svg would
+		// show upstream's profile templates, which this product does not have.
+		media: { type: 'svg', altText: 'A desktop and a laptop sharing one setup', path: 'nexusProfileTransfer.svg' },
+	};
+}
+
 export const walkthroughs: GettingStartedWalkthroughContent = [
 	{
 		id: 'Setup',
@@ -266,6 +286,7 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 					],
 					media: { type: 'markdown', path: 'theme_picker', }
 				},
+				createNexusProfileTransferStep(),
 				{
 					id: 'videoTutorial',
 					title: localize('gettingStarted.videoTutorial.title', "Watch video tutorials"),

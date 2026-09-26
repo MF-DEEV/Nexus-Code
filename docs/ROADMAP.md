@@ -17,7 +17,7 @@
 | **5a — Tryb Agent (pętla z narzędziami)** | ✅ v1 zrobione | Piąty tryb panelu: model sam czyta pliki, szuka w workspace, zmienia kod, uruchamia polecenia i czyta ich wyjście — aż nie zostanie mu nic do wywołania. `nexus-ai/src/agent/*` + `pure/{tools,agentLoop,commandSafety,diagnostics}.ts`. E2E na `qwen2.5-coder:7b`: przeczytał, poprawił błąd, uruchomił `npm test`, dostał exit 0 (`npm test` uruchomione ręcznie potwierdza). Agent czyta też diagnostykę edytora — `get_problems` oraz błędy podane z powrotem po każdej zmianie (`agent/problemWatch.ts`, `pure/diagnostics.ts`) |
 | **7 — Tab / autouzupełnianie** | ✅ v1 zrobione | Podpowiedzi w edytorze (ghost text) z lokalnego modelu przez FIM Ollamy. Zero łat rdzenia. E2E w prawdziwym oknie: podpowiedź jedno- i wielolinijkowa, Tab wstawia, `Alt+\` wymusza, pasek stanu z menu, wyłączanie per język, Ollama wyłączona = cisza bez błędów |
 | **7a — Przewidywanie następnej edycji** | ✅ v1 zrobione (Etap 2 za ustawieniem) | Po zmianie edytor wskazuje następne miejsce, które wymaga tej samej zmiany: znak na marginesie, **Tab skacze, drugie Tab zatwierdza**, aż do końca łańcucha. Całe rysowanie jest rdzenia (`isInlineEdit`), mózg jest w `nexus-ai`. Jedna łatka rdzenia, cztery linie. Zmierzone na 1500 commitach: 3,2% propozycji tam, gdzie nie było czego zmieniać. E2E w prawdziwym oknie, razem z dwoma przebiegami negatywnymi |
-| **6 — Dystrybucja** | ⏸️ następne | Instalator, auto-update, code-signing |
+| **6 — Dystrybucja** | ⏸️ następne | Instalator, auto-update, code-signing (przenoszenie ustawień między maszynami już jest, #43) |
 
 **Zasady, na których stoi Faza 5** (wynikły z pomiaru `qwen2.5-coder:1.5b`, nie z założeń):
 - **Model nigdy nie podaje identyfikatorów.** Przy filtrowaniu proponuje *terminy*, które czysty kod rozwiązuje względem żywego grafu; przy mapowaniu — granice i nazwy, a wejścia/wyjścia liczy edytor z prawdziwego kodu. Halucynacja daje „nic nie pasuje", nigdy złej akcji.
@@ -170,6 +170,7 @@
 - Podpisywanie kodu (certyfikat code-signing — **koszt**, do zaplanowania).
 - Instalatory (Windows na start; potem macOS/Linux).
 - Własna galeria rozszerzeń (Open VSX) i strona/README dla użytkowników.
+- Przenoszenie ustawień między maszynami: ✅ eksport i import profilu `.code-profile` z palety i z walkthrough „Get started” (#43). Własnego serwera Settings Sync świadomie nie ma; do synchronizacji w tle README wskazuje rozszerzenie `zokugun.sync-settings` z Open VSX. Klucze API i połączenia chmurowe nie przechodzą.
 
 **Definition of Done:** użytkownik pobiera instalator, instaluje Nexus Code, dostaje aktualizacje.
 

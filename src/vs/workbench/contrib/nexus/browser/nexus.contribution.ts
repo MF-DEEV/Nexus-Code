@@ -38,6 +38,7 @@ import { NexusTerminalPromptController } from './terminalPrompt.js';
 import './nodeCodeCommands.js';
 import './mcpBridge.js';
 import './terminalPromptActions.js';
+import './profileTransfer.js';
 
 class TurnSelectionIntoNodeAction extends EditorAction {
 
