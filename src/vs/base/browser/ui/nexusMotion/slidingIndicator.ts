@@ -5,8 +5,8 @@
 
 // NEXUS PATCH: new file. What moves and when is described in `vs/base/common/nexusMotion.ts`.
 
-import { $, isHTMLElement } from '../../dom.js';
-import { Disposable, toDisposable } from '../../../common/lifecycle.js';
+import { $, getWindow, isHTMLElement, scheduleAtNextAnimationFrame } from '../../dom.js';
+import { Disposable, MutableDisposable, toDisposable } from '../../../common/lifecycle.js';
 import { INexusSpring, nexusSprings } from '../../../common/nexusMotion.js';
 import { springAnimate } from './nexusMotion.js';
 
@@ -16,6 +16,21 @@ interface IGeometry {
 	readonly width: number;
 	readonly height: number;
 }
+
+export interface ISlidingIndicatorOptions {
+	/** The spring it slides on: `tabs` unless the strip is a list, which slides on `highlight`. */
+	readonly spring?: INexusSpring;
+	/**
+	 * Whether the mark wears the current item's own background and border, read from the item
+	 * whenever it is placed, for strips whose owners style their current item themselves. While the
+	 * mark is drawn the container carries `nexus-motion-indicated`, which is what a stylesheet uses
+	 * to take the item's own ground away; it is lifted for the moment the colours are read.
+	 */
+	readonly wearsItsColours?: boolean;
+}
+
+/** A strip built before it is in the document is waited for this many frames, and then not. */
+const ATTACH_FRAMES = 20;
 
 /**
  * The one mark under whichever item of a strip is current, which slides from the item it left to
@@ -27,7 +42,8 @@ interface IGeometry {
  * belongs to whoever gives it `className`, and it is `hidden` whenever it is not drawn, which a
  * stylesheet can ask about (`:has(> .x:not([hidden]))`). It remembers where it last was rather than
  * which element it was under, so it still slides when the strip redraws its items between one call
- * and the next.
+ * and the next; and an item that is not in the document yet, as in a strip its owner builds before
+ * attaching it, is waited for rather than given up on.
  */
 export class SlidingIndicator extends Disposable {
 
@@ -35,13 +51,18 @@ export class SlidingIndicator extends Disposable {
 
 	private current: IGeometry | undefined;
 	private animation: Animation | undefined;
+	private readonly spring: INexusSpring;
+	private readonly wearsItsColours: boolean;
+	private readonly waiting = this._register(new MutableDisposable());
 
 	constructor(
 		private readonly container: HTMLElement,
 		className: string,
-		private readonly spring: INexusSpring = nexusSprings.tabs,
+		options?: ISlidingIndicatorOptions,
 	) {
 		super();
+		this.spring = options?.spring ?? nexusSprings.tabs;
+		this.wearsItsColours = !!options?.wearsItsColours;
 		this.element = $(`.nexus-motion-indicator.${className}`);
 		this.element.setAttribute('aria-hidden', 'true');
 		this.element.hidden = true;
@@ -49,6 +70,7 @@ export class SlidingIndicator extends Disposable {
 		this._register(toDisposable(() => {
 			this.animation?.cancel();
 			this.element.remove();
+			this.container.classList.remove('nexus-motion-indicated');
 		}));
 	}
 
@@ -57,20 +79,18 @@ export class SlidingIndicator extends Disposable {
 	 * `undefined` takes the mark away.
 	 */
 	moveTo(target: HTMLElement | undefined): void {
+		this.waiting.clear();
 		const next = target ? this.measure(target) : undefined;
 		if (!next) {
-			this.animation?.cancel();
-			this.animation = undefined;
-			this.current = undefined;
-			this.element.hidden = true;
+			this.hide();
+			this.waitForAttach(target);
 			return;
 		}
 		const from = this.current ? this.rendered() : undefined;
 		this.current = next;
 		this.animation?.cancel();
 		this.animation = undefined;
-		this.place(next);
-		this.element.hidden = false;
+		this.show(next, target!);
 		if (from && !sameGeometry(from, next)) {
 			this.animation = springAnimate(this.element, [frame(from), frame(next)], this.spring);
 		}
@@ -83,9 +103,11 @@ export class SlidingIndicator extends Disposable {
 	 * the workbench's do, therefore never cuts the slide short.
 	 */
 	layout(target: HTMLElement | undefined): void {
+		this.waiting.clear();
 		const next = target ? this.measure(target) : undefined;
 		if (!next) {
-			this.moveTo(undefined);
+			this.hide();
+			this.waitForAttach(target);
 			return;
 		}
 		if (this.animation && this.animation.playState === 'running') {
@@ -97,8 +119,45 @@ export class SlidingIndicator extends Disposable {
 		this.animation?.cancel();
 		this.animation = undefined;
 		this.current = next;
-		this.place(next);
+		this.show(next, target!);
+	}
+
+	private hide(): void {
+		this.animation?.cancel();
+		this.animation = undefined;
+		this.current = undefined;
+		this.element.hidden = true;
+		this.container.classList.remove('nexus-motion-indicated');
+	}
+
+	private show(geometry: IGeometry, target: HTMLElement): void {
+		this.place(geometry);
+		if (this.wearsItsColours) {
+			// Read with the container's claim on the item's ground lifted, so it is the item's own.
+			this.container.classList.remove('nexus-motion-indicated');
+			const style = getWindow(target).getComputedStyle(target);
+			this.element.style.backgroundColor = style.backgroundColor;
+			this.element.style.borderColor = style.borderColor;
+		}
 		this.element.hidden = false;
+		this.container.classList.add('nexus-motion-indicated');
+	}
+
+	/**
+	 * An item that is not in the document yet cannot be measured, and its owner will not say when it
+	 * is: the mark looks again on the next frames, for a while.
+	 */
+	private waitForAttach(target: HTMLElement | undefined, frames = ATTACH_FRAMES): void {
+		if (!target || target.isConnected || frames === 0) {
+			return;
+		}
+		this.waiting.value = scheduleAtNextAnimationFrame(getWindow(target), () => {
+			if (target.isConnected) {
+				this.layout(target);
+			} else {
+				this.waitForAttach(target, frames - 1);
+			}
+		});
 	}
 
 	private place(geometry: IGeometry): void {

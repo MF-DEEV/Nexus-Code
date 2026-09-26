@@ -946,6 +946,8 @@ export class NexusModelLibrary extends Disposable {
 			window.clearTimeout(this.hoverTimer);
 			this.hoverTimer = undefined;
 		}
+		// The copy first: the tab pill is torn down with the window, and the copy should carry it.
+		removeOverlay(this.block);
 		this.whileOpen.clear();
 		this.whileDrawn.clear();
 		this.sides.clear();
@@ -959,7 +961,6 @@ export class NexusModelLibrary extends Disposable {
 		this.chrome = [];
 		this.inList = [];
 		this.hoverWanted = undefined;
-		removeOverlay(this.block);
 		this.block = undefined;
 		this.box = undefined;
 		this.list = undefined;

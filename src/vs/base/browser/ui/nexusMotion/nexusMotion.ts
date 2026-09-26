@@ -6,7 +6,7 @@
 // NEXUS PATCH: new file. What moves and when is described in `vs/base/common/nexusMotion.ts`.
 
 import './nexusMotion.css';
-import { isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement } from '../../dom.js';
+import { getWindow, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement } from '../../dom.js';
 import { INexusSpring, nexusMotion, nexusSprings, springEasing } from '../../../common/nexusMotion.js';
 
 /**
@@ -50,8 +50,13 @@ const HANDOVER_MS = 100;
  * element cannot be (see `SlidingIndicator`).
  */
 export function markLeaving(group: Element, mark: HTMLElement): void {
-	if (mark.isConnected) {
-		leftMarks.set(group, { rect: mark.getBoundingClientRect(), at: Date.now() });
+	const rect = mark.isConnected ? mark.getBoundingClientRect() : undefined;
+	// A mark a theme hides (high contrast hides the activity bar's while its item is focused) has
+	// no place to leave from, and a slide from nowhere would start in the window's corner.
+	if (rect && rect.width > 0 && rect.height > 0) {
+		leftMarks.set(group, { rect, at: Date.now() });
+	} else {
+		leftMarks.delete(group);
 	}
 }
 
@@ -68,7 +73,7 @@ export function markArriving(group: Element, mark: HTMLElement, spring: INexusSp
 		return undefined;
 	}
 	const to = mark.getBoundingClientRect();
-	if (to.width === 0 || (to.left === left.rect.left && to.top === left.rect.top && to.width === left.rect.width && to.height === left.rect.height)) {
+	if (to.width === 0 || to.height === 0 || (to.left === left.rect.left && to.top === left.rect.top && to.width === left.rect.width && to.height === left.rect.height)) {
 		return undefined;
 	}
 	return springAnimate(mark, [
@@ -126,8 +131,17 @@ export function menuExit(copy: HTMLElement): Animation {
 	], { duration: nexusMotion.durationMs.menu, easing: nexusMotion.easing.easeInOut, fill: 'forwards' });
 }
 
+/** However the exit goes, its copy is gone well after the longest of them would have ended. */
+const EXIT_AT_MOST_MS = 3000;
+
 async function removeWhenSettled(copy: HTMLElement, animations: readonly Animation[]): Promise<void> {
-	await Promise.allSettled(animations.map(animation => animation.finished));
+	const window = getWindow(copy);
+	let timer: number | undefined;
+	await Promise.race([
+		Promise.allSettled(animations.map(animation => animation.finished)),
+		new Promise<void>(resolve => { timer = window.setTimeout(resolve, EXIT_AT_MOST_MS); }),
+	]);
+	window.clearTimeout(timer);
 	copy.remove();
 }
 

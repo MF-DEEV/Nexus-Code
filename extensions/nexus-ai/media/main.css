@@ -2867,9 +2867,9 @@ with no transition is a jump and not stillness. */
 @media (prefers-reduced-motion: no-preference) {
 
 	/* Button (`primitives-buttons-button`): grows to 1.05 under the pointer and settles to 0.95 while
-	pressed, on Motion's spring for scale. A starter is as wide as the panel, where 5% more is a jump
-	across the column, so it only answers the press. */
-	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .starter) {
+	pressed, on Motion's spring for scale. A starter, a step of the trail and the usage line are as
+	wide as the panel, where 5% more is a jump across the column, so they only answer the press. */
+	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make, .starter, button.step-head, #usage-row) {
 		transition:
 			scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
 			color var(--quick) var(--ease),
@@ -2879,11 +2879,11 @@ with no transition is a jump and not stillness. */
 			opacity var(--quick) var(--ease);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget):hover:not([disabled]) {
+	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make):hover:not([disabled]) {
 		scale: var(--nexus-motion-scale-hover);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .starter):active:not([disabled]) {
+	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make, .starter, button.step-head, #usage-row):active:not([disabled]) {
 		scale: var(--nexus-motion-scale-tap);
 	}
 
@@ -2917,6 +2917,28 @@ with no transition is a jump and not stillness. */
 
 	@starting-style {
 		body:not(.vscode-reduce-motion) :is(#picker, #modes, #files, #add-menu, #send-menu, #history-panel):not([hidden]) {
+			opacity: 0;
+			scale: var(--nexus-motion-scale-menu);
+		}
+	}
+
+	/* The strip saying this conversation is a background task arrives the same way, out of the
+	composer it sits on. */
+	body:not(.vscode-reduce-motion) #task-strip {
+		transform-origin: bottom center;
+		transition:
+			opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			scale var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			display var(--nexus-motion-duration-menu) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion) #task-strip[hidden] {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-menu);
+	}
+
+	@starting-style {
+		body:not(.vscode-reduce-motion) #task-strip:not([hidden]) {
 			opacity: 0;
 			scale: var(--nexus-motion-scale-menu);
 		}
@@ -3030,9 +3052,9 @@ with no transition is a jump and not stillness. */
 	/* Copy's tick (`components-buttons-copy`) and the copy mark coming back both grow out of a blur. */
 	body:not(.vscode-reduce-motion) :is(.is-done .glyph-check, .ghost:not(.is-done) .glyph-copy) {
 		transition:
-			scale 250ms var(--nexus-motion-ease-in-out),
-			opacity 250ms var(--nexus-motion-ease-in-out),
-			filter 250ms var(--nexus-motion-ease-in-out);
+			scale var(--nexus-motion-duration-copy) var(--nexus-motion-ease-in-out),
+			opacity var(--nexus-motion-duration-copy) var(--nexus-motion-ease-in-out),
+			filter var(--nexus-motion-duration-copy) var(--nexus-motion-ease-in-out);
 	}
 
 	@starting-style {
@@ -3045,7 +3067,7 @@ with no transition is a jump and not stillness. */
 }
 
 /* Animate UI's focus: a 3px ring in the focus colour, at the strength the workbench's own inputs use. */
-:is(.filled, .ghost, .chooser, .chip, .chip-drop, .starter, .history-forget):focus-visible {
+:is(.filled, .ghost, .chooser, .chip, .chip-drop, .starter, .history-forget, .suggestion, .files-make, #picker-search, #install-name):focus-visible {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
 }
 

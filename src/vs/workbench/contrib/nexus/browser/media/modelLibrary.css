@@ -774,6 +774,13 @@ Not the error colour - nothing is broken, something is missing. */
 	border-color: transparent;
 }
 
+/* In high contrast the track's colour is the button's, which can be the page's own: the border says
+where it is. */
+.hc-black .nexus-mcp-check,
+.hc-light .nexus-mcp-check {
+	border-color: var(--vscode-contrastBorder);
+}
+
 .nexus-mcp-check:focus-visible {
 	outline: 1px solid var(--vscode-focusBorder);
 	outline-offset: 1px;

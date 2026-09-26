@@ -20,8 +20,12 @@
  * | Checkboxes                                              | `primitives-radix-checkbox`          | as a button; the check draws 200ms +200ms |
  * | Switches                                                | `primitives-radix-switch`            | thumb `switchThumb`                      |
  * | Tab strips, segmented controls, the activity bar        | `primitives-animate-tabs`            | indicator `tabs`, panel `tabsPanel`, blur 4px |
- * | Hovered rows in short lists, menu items                 | `primitives-effects-highlight`       | `highlight`                              |
+ * | Hovered rows of a webview's lists and menus             | `primitives-effects-highlight`       | `highlight`                              |
+ * | Rows of the workbench's lists and menus                 | `primitives-effects-highlight`       | the colour fades in over 150ms; the rows |
+ * |                                                         |                                      | are recycled or found by index, so the   |
+ * |                                                         |                                      | background does not slide between them   |
  * | Menus, pickers, popovers                                | `primitives-radix-dropdown-menu`     | opacity and scale 0.95, 200ms ease-in-out |
+ * | A copy button's tick                                    | `components-buttons-copy`            | scale 0, opacity 0.4 and blur 4px, 250ms |
  * | Tooltips                                                | `primitives-radix-tooltip`           | opacity and scale 0.5, `tooltip`         |
  * | Collapsible sections                                    | `primitives-radix-accordion`         | height, opacity, y 20px, 350ms ease-in-out |
  * | Windows over the workbench, confirmations               | `primitives-radix-dialog`            | backdrop 200ms, box blur and scale 0.8, `dialog` |
@@ -105,6 +109,8 @@ export const nexusMotion = {
 		colors: 150,
 		/** A tab's label changing colour as it becomes current (`duration-500 ease-in-out`). */
 		tabText: 500,
+		/** A copy button's icon turning into its tick, and back (`components-buttons-copy`). */
+		copy: 250,
 	},
 	delayMs: {
 		/** A checkbox's check waits for the box to settle before it draws. */
@@ -221,6 +227,7 @@ export function nexusMotionCssVariables(): readonly (readonly [name: string, val
 	variables.push(['--nexus-motion-duration-tween', `${nexusMotion.durationMs.tween}ms`]);
 	variables.push(['--nexus-motion-duration-colors', `${nexusMotion.durationMs.colors}ms`]);
 	variables.push(['--nexus-motion-duration-tab-text', `${nexusMotion.durationMs.tabText}ms`]);
+	variables.push(['--nexus-motion-duration-copy', `${nexusMotion.durationMs.copy}ms`]);
 	variables.push(['--nexus-motion-delay-check', `${nexusMotion.delayMs.check}ms`]);
 	variables.push(['--nexus-motion-ease-tween', nexusMotion.easing.tween]);
 	variables.push(['--nexus-motion-ease-in-out', nexusMotion.easing.easeInOut]);

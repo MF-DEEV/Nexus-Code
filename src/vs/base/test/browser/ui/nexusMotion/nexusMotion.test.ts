@@ -8,6 +8,7 @@ import { $, append } from '../../../../browser/dom.js';
 import { mainWindow } from '../../../../browser/window.js';
 import { markArriving, markLeaving, removeWithExit, springAnimate } from '../../../../browser/ui/nexusMotion/nexusMotion.js';
 import { SlidingIndicator } from '../../../../browser/ui/nexusMotion/slidingIndicator.js';
+import { Radio } from '../../../../browser/ui/radio/radio.js';
 import { nexusSprings } from '../../../../common/nexusMotion.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
@@ -156,6 +157,44 @@ suite('Nexus Motion (browser)', () => {
 		const appeared = markArriving(container, marks[1]);
 
 		assert.deepStrictEqual({ frames, appeared }, { frames: ['translate(-100px, 0px)', 'translate(0px, 0px)'], appeared: undefined });
+	});
+
+	// High contrast hides the activity bar's mark while its item is focused, which clicking it does:
+	// the mark it left had no size, and a slide from it began in the window's corner.
+	test('a mark that left with no size is not slid from', () => {
+		root.classList.add('monaco-enable-motion');
+		const { container, items } = strip();
+		const hiddenMark = append(items[0], $('div'));
+		const mark = append(items[2], $('div'));
+		mark.style.width = '10px';
+		mark.style.height = '10px';
+
+		markLeaving(container, hiddenMark);
+		assert.strictEqual(markArriving(container, mark), undefined);
+	});
+
+	// The radio control is built before its owner attaches it, and its buttons are styled by whoever
+	// builds on it: the pill waits to be in the document, and wears the active button's colours.
+	test('the radio control\'s pill appears once the control is attached, and follows the active option', async () => {
+		const radio = store.add(new Radio({ items: [{ text: 'One', isActive: true }, { text: 'Two' }, { text: 'Three' }] }));
+		const pill = radio.domNode.firstElementChild as HTMLElement;
+		const hiddenWhileDetached = pill.hidden;
+		append(root, radio.domNode);
+		await new Promise(resolve => mainWindow.requestAnimationFrame(() => mainWindow.requestAnimationFrame(resolve)));
+
+		const buttons = [...radio.domNode.children].filter(child => child !== pill) as HTMLElement[];
+		const drawnUnder = (button: HTMLElement) => pill.style.transform === `translate(${button.offsetLeft}px, ${button.offsetTop}px)` && pill.style.width === `${button.offsetWidth}px`;
+		const underFirst = drawnUnder(buttons[0]);
+		radio.setActiveItem(2);
+
+		assert.deepStrictEqual({
+			hiddenWhileDetached,
+			shownOnceAttached: pill.hidden === false,
+			underFirst,
+			underThird: drawnUnder(buttons[2]),
+			claimsTheGround: radio.domNode.classList.contains('nexus-motion-indicated'),
+			wearsColours: pill.style.backgroundColor !== '',
+		}, { hiddenWhileDetached: true, shownOnceAttached: true, underFirst: true, underThird: true, claimsTheGround: true, wearsColours: true });
 	});
 
 	test('springAnimate does nothing where motion is off', () => {

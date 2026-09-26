@@ -1485,7 +1485,8 @@
 		palette.style.display = 'block';
 		palette.classList.add('is-open');
 		drawPalette();
-		const rect = palette.getBoundingClientRect();
+		// Its laid-out size, not its drawn one: it arrives from 0.95, and would be placed as if smaller.
+		const rect = { width: palette.offsetWidth, height: palette.offsetHeight };
 		palette.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
 		palette.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
 		paletteSearch.focus();
@@ -1520,7 +1521,8 @@
 		hint.textContent = 'Name this value, and it is read by that name where it stood';
 		paletteList.appendChild(hint);
 		paletteSearch.value = suggested;
-		const rect = palette.getBoundingClientRect();
+		// Its laid-out size, not its drawn one: it arrives from 0.95, and would be placed as if smaller.
+		const rect = { width: palette.offsetWidth, height: palette.offsetHeight };
 		palette.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
 		palette.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
 		paletteSearch.focus();
@@ -1755,7 +1757,8 @@
 
 		menu.style.display = 'block';
 		menu.classList.add('is-open');
-		const rect = menu.getBoundingClientRect();
+		// Its laid-out size, not its drawn one: it arrives from 0.95, and would be placed as if smaller.
+		const rect = { width: menu.offsetWidth, height: menu.offsetHeight };
 		menu.style.left = `${Math.min(clientX, window.innerWidth - rect.width - 8)}px`;
 		menu.style.top = `${Math.min(clientY, window.innerHeight - rect.height - 8)}px`;
 	}

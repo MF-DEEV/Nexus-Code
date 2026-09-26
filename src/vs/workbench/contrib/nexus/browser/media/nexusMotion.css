@@ -189,8 +189,19 @@
 
 /* --- Focus ------------------------------------------------------------------------------------
  * Animate UI's 3px ring, in the same strength the workbench's own inputs are given, fading in
- * with the colours.
+ * with the colours; the text fields Nexus draws take it too.
  */
+
+.monaco-workbench.monaco-enable-motion :is(.nexus-library-search, .nexus-library-field, .nexus-tasks-new-input, .nexus-prompt-input, .nexus-terminal-prompt-input, .nexus-node-code-rename) {
+	transition:
+		border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		box-shadow var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		outline-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+:is(.nexus-library-search, .nexus-library-field, .nexus-tasks-new-input, .nexus-node-code-rename):focus {
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
+}
 
 :is(
 	.nexus-library-primary,
@@ -262,6 +273,33 @@
 	scale: var(--nexus-motion-scale-tap);
 }
 
+/* A split button, Commit among them, presses as one piece whichever half was pressed. */
+.monaco-workbench.monaco-enable-motion .monaco-button-dropdown {
+	transition: scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press);
+}
+
+.monaco-workbench.monaco-enable-motion .monaco-button-dropdown:not(:has(> .monaco-button.disabled)):active {
+	scale: var(--nexus-motion-scale-tap);
+}
+
+/* Buttons drawn without the button widget: the find widget's, the extension editor's Install and
+friends, the custom menu bar's titles, the welcome page's categories and links. Those a few words
+wide grow as well as press; the rest only press. */
+.monaco-workbench.monaco-enable-motion :is(.monaco-editor .find-widget .button, .monaco-action-bar .action-item > .action-label.extension-action.label, .menubar > .menubar-menu-button, .gettingStartedContainer .getting-started-category, .gettingStartedContainer .button-link, .monaco-breadcrumb-item) {
+	transition:
+		scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
+		background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.monaco-workbench.monaco-enable-motion :is(.monaco-editor .find-widget .button, .monaco-action-bar .action-item > .action-label.extension-action.label):not(.disabled):hover {
+	scale: var(--nexus-motion-scale-hover);
+}
+
+.monaco-workbench.monaco-enable-motion :is(.monaco-editor .find-widget .button, .monaco-action-bar .action-item > .action-label.extension-action.label, .menubar > .menubar-menu-button, .gettingStartedContainer .getting-started-category, .gettingStartedContainer .button-link, .monaco-breadcrumb-item):not(.disabled):active {
+	scale: var(--nexus-motion-scale-tap);
+}
+
 /* --- Icon button: `components-buttons-icon` ------------------------------------------------------
  * The icons of every toolbar, title bar and tab, and the activity bar's. Not a menu's items, which
  * are rows.
@@ -284,7 +322,11 @@
 
 /* --- Checkbox and toggle: `primitives-radix-checkbox` -------------------------------------------
  * Both press like a button; a checkbox's tick is then drawn in from the left, 200ms after the box has
- * settled. The tick is a glyph and cannot draw its own path, so it is uncovered instead.
+ * settled. The tick is a glyph and cannot draw its own path, so it is uncovered instead. Only on the
+ * checkbox the reader is on: a tick is also added when a list draws or recycles a row, and a checked
+ * row that looked unchecked for 400ms as it scrolled by would be a lie. The settings editor's
+ * checkboxes do not take it: measured, their row is re-attached as the value changes, which cancels
+ * any transition on it, so the tick is simply there.
  */
 
 .monaco-workbench.monaco-enable-motion .monaco-custom-toggle {
@@ -302,13 +344,13 @@
 	scale: var(--nexus-motion-scale-tap);
 }
 
-.monaco-workbench.monaco-enable-motion .monaco-custom-toggle.monaco-checkbox.codicon-check::before {
+.monaco-workbench.monaco-enable-motion .monaco-custom-toggle.monaco-checkbox.codicon-check:focus::before {
 	clip-path: inset(0 0 0 0);
 	transition: clip-path var(--nexus-motion-duration-check) var(--nexus-motion-ease-in-out) var(--nexus-motion-delay-check);
 }
 
 @starting-style {
-	.monaco-workbench.monaco-enable-motion .monaco-custom-toggle.monaco-checkbox.codicon-check::before {
+	.monaco-workbench.monaco-enable-motion .monaco-custom-toggle.monaco-checkbox.codicon-check:focus::before {
 		clip-path: inset(0 100% 0 0);
 	}
 }
@@ -390,10 +432,31 @@
  * A notification slides in from the edge on the sheet spring rather than upstream's 300ms ease.
  */
 
+/* The notification centre opens from the corner it lives in, as a popover does. */
+.monaco-workbench.monaco-enable-motion > .notifications-center.visible {
+	transform-origin: bottom right;
+	transition:
+		opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+		scale var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out);
+}
+
+@starting-style {
+	.monaco-workbench.monaco-enable-motion > .notifications-center.visible {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-menu);
+	}
+}
+
 .monaco-workbench.monaco-enable-motion > .notifications-toasts .notification-toast-container > .notification-toast:not(.notification-fade-in-done) {
 	transition:
 		transform var(--nexus-motion-spring-sheet-duration) var(--nexus-motion-spring-sheet),
 		opacity var(--nexus-motion-spring-sheet-duration) var(--nexus-motion-spring-sheet);
+}
+
+/* A toast knows it has arrived from the first `transitionend` inside it, whoever it came from; its
+buttons' own transitions wait until it has, or hovering one would cut its arrival short. */
+.monaco-workbench.monaco-enable-motion > .notifications-toasts .notification-toast:not(.notification-fade-in-done) :is(.monaco-button, .action-label) {
+	transition: none !important;
 }
 
 /* --- Progress: `primitives-radix-progress` ------------------------------------------------------- */

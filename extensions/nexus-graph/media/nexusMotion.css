@@ -49,6 +49,7 @@
 	--nexus-motion-duration-tween: 300ms;
 	--nexus-motion-duration-colors: 150ms;
 	--nexus-motion-duration-tab-text: 500ms;
+	--nexus-motion-duration-copy: 250ms;
 	--nexus-motion-delay-check: 200ms;
 	--nexus-motion-ease-tween: cubic-bezier(0.25, 0.1, 0.35, 1);
 	--nexus-motion-ease-in-out: cubic-bezier(0.42, 0, 0.58, 1);

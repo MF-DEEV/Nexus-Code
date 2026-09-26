@@ -1125,7 +1125,8 @@
 		"--nexus-motion-duration-tab-text",
 		"--nexus-motion-ease-colors",
 		"--nexus-motion-spring-sheet",
-		"--nexus-motion-spring-sheet-duration"
+		"--nexus-motion-spring-sheet-duration",
+		"--nexus-motion-duration-copy"
 	],
 	"sizes": [
 		"--vscode-agents-fontSize-body1",

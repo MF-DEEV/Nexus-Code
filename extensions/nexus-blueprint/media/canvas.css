@@ -1037,7 +1037,8 @@ body.is-finding #find {
 	border-top: 1px solid var(--card-border);
 }
 
-#find-list:empty {
+/* Empty when it holds nothing but the highlight's mark, which never leaves it. */
+#find-list:not(:has(> :not(.nexus-motion-indicator))) {
 	display: none;
 }
 
@@ -1712,14 +1713,16 @@ itself from left to right once the box has settled. */
 }
 
 .review-item input[type='checkbox']:focus-visible,
-:is(.bar-button, .find-button, .diff-state, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold):focus-visible {
+:is(.bar-button, .find-button, .diff-state, .trail-step, .diff-row-button, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, #functions, #find-input, #palette-search):focus-visible {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
 }
 
 @media (prefers-reduced-motion: no-preference) {
 
-	/* Button (`primitives-buttons-button`): 1.05 under the pointer, 0.95 pressed, on Motion's spring. */
-	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']) {
+	/* Button (`primitives-buttons-button`): 1.05 under the pointer, 0.95 pressed, on Motion's spring.
+	A row of the changes list is as wide as its panel, so it only answers the press; the inputs only
+	take their focus ring in. */
+	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, .trail-step, .diff-row-button, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox'], #functions, #find-input, #palette-search) {
 		transition:
 			scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
 			color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
@@ -1728,11 +1731,11 @@ itself from left to right once the box has settled. */
 			box-shadow var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']):hover:not(:disabled) {
+	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, .trail-step, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']):hover:not(:disabled) {
 		scale: var(--nexus-motion-scale-hover);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']):active:not(:disabled) {
+	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, .trail-step, .diff-row-button, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']):active:not(:disabled) {
 		scale: var(--nexus-motion-scale-tap);
 	}
 

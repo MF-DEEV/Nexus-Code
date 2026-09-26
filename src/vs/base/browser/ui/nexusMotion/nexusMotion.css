@@ -42,6 +42,7 @@
 	--nexus-motion-duration-tween: 300ms;
 	--nexus-motion-duration-colors: 150ms;
 	--nexus-motion-duration-tab-text: 500ms;
+	--nexus-motion-duration-copy: 250ms;
 	--nexus-motion-delay-check: 200ms;
 	--nexus-motion-ease-tween: cubic-bezier(0.25, 0.1, 0.35, 1);
 	--nexus-motion-ease-in-out: cubic-bezier(0.42, 0, 0.58, 1);
@@ -58,18 +59,27 @@
 	box-sizing: border-box;
 }
 
-/* A copy playing an exit is moved by its exit alone: a transition of its own would start again. */
+/* A copy playing an exit is moved by its exit alone: a transition or an animation of its own would
+start again from its beginning, and a row that was arriving would blink out and fade back in. */
 .nexus-motion-exiting,
-.nexus-motion-exiting * {
+.nexus-motion-exiting *,
+.nexus-motion-exiting *::before,
+.nexus-motion-exiting *::after {
 	pointer-events: none;
 	transition: none !important;
+	animation: none !important;
 }
 
 /*
- * The radio control's active option (`radio.ts`): one pill under it, in the colours the active button
- * had, which the button gives up while the pill is drawn. The pill is the control's first child, so
- * the rounding upstream gives the first button by `:first-child` is given here again.
+ * The radio control's active option (`radio.ts`): one pill under it that slides to the next, wearing
+ * the colours the active button has, however the control built on the radio styled it; the button
+ * gives up its own ground while the pill is drawn. The pill is the control's first child, so the
+ * rounding upstream gives the first button by `:first-child` is given here again.
  */
+.monaco-custom-radio {
+	position: relative;
+}
+
 .monaco-custom-radio > .monaco-button {
 	position: relative;
 }
@@ -80,12 +90,11 @@
 }
 
 .monaco-custom-radio-indicator {
-	border: 1px solid var(--vscode-radio-activeBorder, transparent);
+	border: 1px solid transparent;
 	border-radius: 3px;
-	background-color: var(--vscode-radio-activeBackground);
 }
 
-.monaco-custom-radio:has(> .monaco-custom-radio-indicator:not([hidden])) > .monaco-button.active {
+.monaco-custom-radio.nexus-motion-indicated > .monaco-button.active {
 	background-color: transparent !important;
 	border-color: transparent !important;
 }

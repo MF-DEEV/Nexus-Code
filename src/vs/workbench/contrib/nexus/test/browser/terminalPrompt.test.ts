@@ -62,6 +62,31 @@ suite('Nexus - the box over a terminal', () => {
 		});
 	});
 
+	// Closing is instant for everything that asks - `visible`, the typed text, the focus - and where
+	// the workbench allows motion what the reader sees go is an inert copy, as Animate UI's menus leave.
+	test('closing hides the box at once, and with motion on leaves only an inert copy that then goes', async () => {
+		const { widget, parent } = open();
+		parent.classList.add('monaco-enable-motion');
+		widget.show();
+		widget.hide();
+
+		const copies = () => [...parent.querySelectorAll<HTMLElement>('.nexus-terminal-prompt.nexus-motion-exiting')];
+		const copy = copies()[0];
+		assert.deepStrictEqual({
+			visible: widget.visible,
+			copies: copies().length,
+			inert: copy?.inert,
+			hidden: copy?.getAttribute('aria-hidden'),
+		}, { visible: false, copies: 1, inert: true, hidden: 'true' });
+
+		for (const animation of copy.getAnimations()) {
+			animation.finish();
+		}
+		await new Promise(resolve => setTimeout(resolve, 0));
+		widget.hide();
+		assert.deepStrictEqual({ copies: copies().length }, { copies: 0 });
+	});
+
 	// The whole safety argument, as a fact about the DOM: a command the extension marked
 	// unrunnable is drawn with no Run button anywhere, not with one that refuses when pressed.
 	test('Run is drawn only for a command that may be run', () => {

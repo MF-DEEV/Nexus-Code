@@ -317,11 +317,11 @@ export class NexusSessionChanges extends Disposable {
 		if (!this.block) {
 			return;
 		}
+		removeOverlay(this.block);
 		this.whileOpen.clear();
 		this.whileDrawn.clear();
 		this.inList = [];
 		this.chrome = [];
-		removeOverlay(this.block);
 		this.block = undefined;
 		this.box = undefined;
 		this.list = undefined;

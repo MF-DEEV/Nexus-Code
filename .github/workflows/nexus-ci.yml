@@ -105,6 +105,12 @@ jobs:
             extensions/nexus-graph/media/graph.js \
             src/vs/workbench/contrib/files/browser/explorerViewlet.ts \
             src/vs/workbench/contrib/debug/common/debugModel.ts \
+            src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts \
+            src/vs/workbench/browser/parts/compositeBarActions.ts \
+            src/vs/base/browser/ui/radio/radio.ts \
+            src/vs/base/browser/ui/menu/menu.ts \
+            src/vs/base/test/common/nexusMotion.test.ts \
+            src/vs/base/test/browser/ui/nexusMotion \
             build/nexus
 
   tests:

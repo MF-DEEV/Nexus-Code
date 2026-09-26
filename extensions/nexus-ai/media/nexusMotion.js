@@ -96,7 +96,9 @@
 			this.animation?.cancel();
 			this.animation = undefined;
 			this.place(next);
-			this.element.hidden = false;
+			if (this.element.hidden) {
+				this.element.hidden = false;
+			}
 			if (from) {
 				if (from.left !== next.left || from.top !== next.top || from.width !== next.width || from.height !== next.height) {
 					this.animation = animate(this.element, [frame(from), frame(next)], this.spring);
@@ -117,22 +119,30 @@
 		}
 
 		leave() {
-			this.animation?.cancel();
-			this.animation = undefined;
 			if (this.element.hidden || !this.current) {
+				this.animation?.cancel();
+				this.animation = undefined;
 				this.current = undefined;
-				this.element.hidden = true;
+				// Written only when it changes: every write queues a mutation record, even of the same
+				// value, and a list watching itself would be woken by its own mark every frame.
+				if (!this.element.hidden) {
+					this.element.hidden = true;
+				}
 				return;
 			}
 			this.current = undefined;
-			const going = this.fades ? animate(this.element, [{ opacity: 1 }, { opacity: 0 }], this.spring, 'forwards') : undefined;
+			// From however far it had faded in, not from fully there, or a quick pass would flash it.
+			const from = getComputedStyle(this.element).opacity;
+			this.animation?.cancel();
+			this.animation = undefined;
+			const going = this.fades ? animate(this.element, [{ opacity: from }, { opacity: 0 }], this.spring, 'forwards') : undefined;
 			if (!going) {
 				this.element.hidden = true;
 				return;
 			}
 			this.animation = going;
 			going.finished.then(() => {
-				if (!this.current) {
+				if (!this.current && !this.element.hidden) {
 					this.element.hidden = true;
 				}
 				going.cancel();
@@ -232,7 +242,12 @@
 				update();
 			}
 		});
-		new MutationObserver(soon).observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+		// What the mark does to itself is not a change in the list.
+		new MutationObserver(records => {
+			if (records.some(record => record.target !== indicator.element && !(record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].every(node => node === indicator.element)))) {
+				soon();
+			}
+		}).observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
 		list.classList.add('nexus-motion-highlighting');
 		return { update: soon };
 	}
@@ -243,6 +258,23 @@
 	let tip;
 	/** @type {HTMLElement | undefined} */
 	let tipFor;
+	/** The one element whose `title` is lifted right now, given back before any other is lifted. */
+	/** @type {HTMLElement | undefined} */
+	let lifted;
+
+	/** Gives the lifted element its `title` back, unless something set a new one meanwhile. */
+	function giveBack() {
+		const element = lifted;
+		lifted = undefined;
+		if (!element) {
+			return;
+		}
+		const words = element.getAttribute('data-nexus-title');
+		if (words !== null && !element.hasAttribute('title')) {
+			element.setAttribute('title', words);
+		}
+		element.removeAttribute('data-nexus-title');
+	}
 	/** @type {Animation | undefined} */
 	let tipAnimation;
 
@@ -276,6 +308,10 @@
 		tipAnimation?.cancel();
 		element.hidden = false;
 		element.classList.remove('is-below');
+		// Measured where it has the whole width to itself: left where the last tooltip was, near the
+		// right edge, it would wrap narrow and tall and be placed by that shape.
+		element.style.left = '0px';
+		element.style.top = '0px';
 		const anchor = target.getBoundingClientRect();
 		const box = element.getBoundingClientRect();
 		const gap = 6;
@@ -298,9 +334,13 @@
 			return;
 		}
 		tipFor = undefined;
-		tipAnimation?.cancel();
 		const element = tip;
-		const going = animate(element, [{ opacity: 1, scale: '1' }, { opacity: 0, scale: '0.5' }], 'tooltip', 'forwards');
+		// From where it is drawn: a tooltip left before it had grown in leaves from there, rather
+		// than flashing to full size first.
+		const style = getComputedStyle(element);
+		const from = { opacity: style.opacity, scale: style.scale === 'none' ? '1' : style.scale };
+		tipAnimation?.cancel();
+		const going = animate(element, [from, { opacity: 0, scale: '0.5' }], 'tooltip', 'forwards');
 		tipAnimation = going;
 		if (!going) {
 			element.hidden = true;
@@ -329,14 +369,33 @@
 	 */
 	function tooltips() {
 		document.addEventListener('pointerover', event => {
-			const element = titled(event.target);
-			if (!element || element === tipFor) {
+			// A finger has no hover: a tap would show the tip and take it away in the same breath.
+			if (event.pointerType === 'touch') {
 				return;
+			}
+			const element = titled(event.target);
+			// An element removed while it was hovered never hears its pointerout, so its title is
+			// given back, and its tip taken away, as soon as the pointer is over anything else.
+			if (lifted && lifted !== element && !(event.target instanceof Node && lifted.contains(event.target))) {
+				giveBack();
+			}
+			if (!element) {
+				if (tipFor && !(tipFor.isConnected && event.target instanceof Node && tipFor.contains(event.target))) {
+					hideTip();
+				}
+				return;
+			}
+			if (element === tipFor) {
+				return;
+			}
+			if (element !== lifted) {
+				giveBack();
 			}
 			const words = element.getAttribute('title') ?? element.getAttribute('data-nexus-title') ?? '';
 			if (element.hasAttribute('title')) {
 				element.setAttribute('data-nexus-title', words);
 				element.removeAttribute('title');
+				lifted = element;
 			}
 			if (words) {
 				showTip(element, words);
@@ -347,17 +406,16 @@
 			if (!element || (event.relatedTarget instanceof Node && element.contains(event.relatedTarget))) {
 				return;
 			}
-			const words = element.getAttribute('data-nexus-title');
-			if (words !== null && !element.hasAttribute('title')) {
-				element.setAttribute('title', words);
+			if (element === lifted) {
+				giveBack();
 			}
-			element.removeAttribute('data-nexus-title');
 			hideTip(element);
 		}, true);
 		document.addEventListener('focusin', event => {
 			const element = titled(event.target);
-			if (element && element.matches(':focus-visible')) {
-				showTip(element, element.getAttribute('title') ?? '');
+			const words = element ? (element.getAttribute('title') ?? element.getAttribute('data-nexus-title') ?? '') : '';
+			if (element && words && element.matches(':focus-visible')) {
+				showTip(element, words);
 			}
 		});
 		document.addEventListener('focusout', event => hideTip(titled(event.target)));

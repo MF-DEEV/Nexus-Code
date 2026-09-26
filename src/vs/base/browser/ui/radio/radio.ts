@@ -60,7 +60,8 @@ export class Radio extends Widget {
 
 		this.domNode = $('.monaco-custom-radio');
 		this.domNode.setAttribute('role', 'radio');
-		this.indicator = this._register(new SlidingIndicator(this.domNode, 'monaco-custom-radio-indicator')); // NEXUS PATCH
+		// NEXUS PATCH: wearing the active button's own colours, since the controls built on this one style it themselves.
+		this.indicator = this._register(new SlidingIndicator(this.domNode, 'monaco-custom-radio-indicator', { wearsItsColours: true }));
 
 		this.setItems(opts.items);
 	}

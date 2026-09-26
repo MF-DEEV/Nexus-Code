@@ -144,8 +144,9 @@ export abstract class NexusOverlay extends Disposable {
 		if (!this.block) {
 			return;
 		}
-		this.whileOpen.clear();
+		// The copy first: what is torn down with the window, an indicator among it, goes too.
 		removeOverlay(this.block);
+		this.whileOpen.clear();
 		this.block = undefined;
 		this.box = undefined;
 		this.head = undefined;
@@ -196,9 +197,14 @@ export abstract class NexusOverlay extends Disposable {
  * through here, whichever shell drew it: the box is the ground's first child in all of them.
  */
 export function removeOverlay(block: HTMLElement): void {
+	// Where the window is drawn right now, which is not where it rests if it is closed while it is
+	// still arriving: the exit starts from there rather than jumping to the rest first.
+	const window = getWindow(block);
+	const ground = window.getComputedStyle(block).backgroundColor;
+	const original = block.firstElementChild;
+	const drawn = isHTMLElement(original) && block.isConnected ? window.getComputedStyle(original) : undefined;
 	removeWithExit(block, copy => {
 		const box = copy.firstElementChild;
-		const ground = getWindow(copy).getComputedStyle(copy).backgroundColor;
 		const { blur, perspective, dialogRotate, scale } = nexusMotion;
 		return [
 			copy.animate([{ backgroundColor: ground }, { backgroundColor: 'transparent' }], {
@@ -207,7 +213,11 @@ export function removeOverlay(block: HTMLElement): void {
 				fill: 'forwards',
 			}),
 			isHTMLElement(box) ? springAnimate(box, [
-				{ opacity: 1, filter: 'blur(0px)', transform: `perspective(${perspective}px) rotateX(0deg) scale(1)` },
+				{
+					opacity: drawn?.opacity ?? 1,
+					filter: drawn && drawn.filter !== 'none' ? drawn.filter : 'blur(0px)',
+					transform: drawn && drawn.transform !== 'none' ? drawn.transform : `perspective(${perspective}px) rotateX(0deg) scale(1)`,
+				},
 				{ opacity: 0, filter: `blur(${blur}px)`, transform: `perspective(${perspective}px) rotateX(${dialogRotate}deg) scale(${scale.dialog})` },
 			], nexusSprings.dialog, { fill: 'forwards' }) : undefined,
 		];

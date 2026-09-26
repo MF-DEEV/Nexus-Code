@@ -717,8 +717,9 @@ sit above it and give up their own ground only while it is drawn, so the choice 
 
 @media (prefers-reduced-motion: no-preference) {
 
-	/* Button (`primitives-buttons-button`): 1.05 under the pointer, 0.95 pressed, on Motion's spring. */
-	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button, .legend-summary) {
+	/* Button (`primitives-buttons-button`): 1.05 under the pointer, 0.95 pressed, on Motion's spring.
+	The legend's and the sheet's rows are as wide as their panel, so they only answer the press. */
+	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button, .legend-summary, .sheet-action, #legendPanel .row, #sheetBody button) {
 		transition:
 			scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
 			color var(--nexus-motion) var(--nexus-motion-ease-colors),
@@ -726,11 +727,11 @@ sit above it and give up their own ground only while it is drawn, so the choice 
 			border-color var(--nexus-motion) var(--nexus-motion-ease-colors);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button):hover:not(:disabled) {
+	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button, .sheet-action):hover:not(:disabled) {
 		scale: var(--nexus-motion-scale-hover);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button, .legend-summary):active:not(:disabled) {
+	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button, .legend-summary, .sheet-action, #legendPanel .row, #sheetBody button):active:not(:disabled) {
 		scale: var(--nexus-motion-scale-tap);
 	}
 
@@ -776,7 +777,11 @@ sit above it and give up their own ground only while it is drawn, so the choice 
 	}
 }
 
-/* Animate UI's focus ring: 3px of the focus colour, as the workbench's own inputs draw it. */
-:is(.chip, .stepper button, .icon-button, #zoom button, #status button, .segmented button, .legend-summary):focus-visible {
+/* Animate UI's focus ring: 3px of the focus colour, as the workbench's own inputs draw it, fading in. */
+#search {
+	transition: border-color var(--nexus-motion) var(--nexus-motion-ease-colors), box-shadow var(--nexus-motion) var(--nexus-motion-ease-colors);
+}
+
+:is(.chip, .stepper button, .icon-button, #zoom button, #status button, .segmented button, .legend-summary, .sheet-action, #search):focus-visible {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--nexus-accent) 30%, transparent);
 }
