@@ -56,6 +56,15 @@
 	const rearrangeEl = element('statusRearrange');
 	const announcerEl = element('announcer');
 
+	// Animate UI's helpers (nexusMotion.js): the pill under the chosen level of detail slides between
+	// the two, as `primitives-animate-tabs` does, and the graph's own camera moves are held to nothing
+	// where the reader asked for less motion - Cytoscape's animations see neither switch otherwise.
+	const motion = /** @type {any} */ (window).nexusMotion;
+	const segmentedEl = /** @type {HTMLElement | null} */ (controlsEl.querySelector('.segmented'));
+	const modeIndicator = motion && segmentedEl ? new motion.SlidingIndicator(segmentedEl, 'segmented-indicator', 'tabs') : undefined;
+	/** @param {number} ms */
+	const moving = ms => (motion && !motion.enabled() ? 0 : ms);
+
 	/** @type {any} */
 	let cy;
 	/** @type {any} */
@@ -691,7 +700,7 @@
 		if (options && options.reveal && cy) {
 			const node = cy.getElementById(id);
 			if (!node.empty()) {
-				cy.animate({ center: { eles: node }, duration: 180 });
+				cy.animate({ center: { eles: node }, duration: moving(180) });
 			}
 		}
 		const node = model && model.nodes.find(candidate => candidate.id === id);
@@ -718,6 +727,7 @@
 		for (const button of controlsEl.querySelectorAll('[data-mode]')) {
 			button.setAttribute('aria-selected', String(button.getAttribute('data-mode') === model.mode));
 		}
+		modeIndicator?.moveTo(controlsEl.querySelector('[data-mode][aria-selected="true"]'));
 
 		scopeChipEl.classList.toggle('hidden', !model.scope);
 		if (model.scope) {
@@ -972,7 +982,7 @@
 		showBanner('error', `${errorPath.message} — ${frames[0].id}:${frames[0].line}`, true);
 		let path = cy.collection();
 		frames.forEach(frame => { path = path.union(cy.getElementById(frame.id)); });
-		cy.animate({ fit: { eles: path, padding: 40 }, duration: 260 });
+		cy.animate({ fit: { eles: path, padding: 40 }, duration: moving(260) });
 	}
 
 	function clearErrorPath() {
@@ -1001,7 +1011,7 @@
 			}
 		}
 		if (group.length > 0) {
-			cy.animate({ fit: { eles: group, padding: 60 }, duration: 220 });
+			cy.animate({ fit: { eles: group, padding: 60 }, duration: moving(220) });
 		}
 		announce(`Cycle ${cycleIndex + 1} of ${model.cycles.length}: ${members.join(', ')}.`);
 	}

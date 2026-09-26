@@ -1627,6 +1627,167 @@ the same thing. */
 	color: var(--muted);
 }
 
+/* --- how the chrome moves: Animate UI ---------------------------------------------------------------
+ *
+ * Animate UI's values, from nexusMotion.css. The chrome only: the drawing's own motion - boxes and
+ * wires staged through a change, the walkthrough - keeps its rules (notes/diff.md). Whatever would
+ * change size at rest is gated on both switches, as the stillness rules below hold every duration
+ * to nothing.
+ */
+
+/* Before, Both and After are one pill that slides (`SlidingIndicator` in canvas.js). The buttons give
+up their own ground only while the pill is drawn, so the choice never goes unmarked. */
+#diff-states {
+	position: relative;
+}
+
+#diff-states .diff-state {
+	position: relative;
+	z-index: 1;
+}
+
+#diff-states:has(> .diff-state-indicator:not([hidden])) .diff-state.is-on {
+	background: transparent;
+}
+
+.diff-state-indicator {
+	background: var(--vscode-button-background);
+}
+
+/* One highlight under the rows of the menu, the palette and the find list (`highlight()` in
+nexusMotion.js), in the colour the rows chose themselves. */
+#palette-list,
+#find-list {
+	position: relative;
+}
+
+.menu-highlight {
+	border-radius: 3px;
+	background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground));
+}
+
+.pick-highlight {
+	border-radius: 3px;
+	background: var(--vscode-list-activeSelectionBackground, var(--accent));
+}
+
+/* Animate UI's checkbox: a rounded box that fills with the button's colour, and a check that draws
+itself from left to right once the box has settled. */
+.review-item input[type='checkbox'] {
+	appearance: none;
+	display: grid;
+	place-content: center;
+	width: 16px;
+	height: 16px;
+	border: 1px solid var(--vscode-checkbox-border, var(--card-border));
+	border-radius: 4px;
+	background: var(--vscode-checkbox-background, transparent);
+	color: var(--vscode-button-foreground);
+	cursor: pointer;
+}
+
+.review-item input[type='checkbox']::before {
+	content: '';
+	width: 10px;
+	height: 10px;
+	background: currentColor;
+	clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+	mask-image: linear-gradient(to right, black 50%, transparent 50%);
+	mask-size: 200% 100%;
+	mask-position: 100% 0;
+}
+
+.review-item input[type='checkbox']:checked {
+	border-color: transparent;
+	background: var(--vscode-button-background);
+}
+
+.review-item input[type='checkbox']:checked::before {
+	mask-position: 0 0;
+}
+
+.review-item input[type='checkbox']:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.review-item input[type='checkbox']:focus-visible,
+:is(.bar-button, .find-button, .diff-state, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold):focus-visible {
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+
+	/* Button (`primitives-buttons-button`): 1.05 under the pointer, 0.95 pressed, on Motion's spring. */
+	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']) {
+		transition:
+			scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
+			color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+			background var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+			border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+			box-shadow var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+	}
+
+	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']):hover:not(:disabled) {
+		scale: var(--nexus-motion-scale-hover);
+	}
+
+	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']):active:not(:disabled) {
+		scale: var(--nexus-motion-scale-tap);
+	}
+
+	/* The check draws itself 200ms after the box, over 200ms. */
+	body:not(.vscode-reduce-motion) .review-item input[type='checkbox']::before {
+		transition: mask-position var(--nexus-motion-duration-check) var(--nexus-motion-ease-in-out) var(--nexus-motion-delay-check);
+	}
+
+	/* While the highlight is drawn, the rows under it give up their own ground and sit above it. */
+	body:not(.vscode-reduce-motion) :is(#menu.nexus-motion-highlighting > button, #palette-list.nexus-motion-highlighting .palette-row, #find-list.nexus-motion-highlighting .find-hit) {
+		position: relative;
+		z-index: 1;
+	}
+
+	body:not(.vscode-reduce-motion) :is(#menu.nexus-motion-highlighting > button:hover, #palette-list.nexus-motion-highlighting .palette-row:is(:hover, .is-picked), #find-list.nexus-motion-highlighting .find-hit:is(:hover, .is-current)) {
+		background: transparent;
+	}
+
+	/* The menu, the palette and the side panels arrive as Animate UI's menus do: from 0.95, in 200ms,
+	and leave the same way. What shows them is unchanged - an inline display for the two that open
+	at the pointer, a class on the body for the panels. */
+	body:not(.vscode-reduce-motion) :is(#menu, #palette, #find, #review, #diff-changes) {
+		transition:
+			opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			scale var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			display var(--nexus-motion-duration-menu) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion) :is(#menu, #palette, #find) {
+		transform-origin: top left;
+	}
+
+	body:not(.vscode-reduce-motion) :is(#review, #diff-changes) {
+		transform-origin: top right;
+	}
+
+	body:not(.vscode-reduce-motion) :is(#menu:not(.is-open), #palette:not(.is-open)),
+	body:not(.vscode-reduce-motion):not(.is-finding) #find,
+	body:not(.vscode-reduce-motion):not(.is-reviewing):not(.is-diffing) #review,
+	body:not(.vscode-reduce-motion):not(.is-diffing) #diff-changes {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-menu);
+	}
+
+	@starting-style {
+		body:not(.vscode-reduce-motion) :is(#menu.is-open, #palette.is-open),
+		body.is-finding:not(.vscode-reduce-motion) #find,
+		body:is(.is-reviewing, .is-diffing):not(.vscode-reduce-motion) #review,
+		body.is-diffing:not(.vscode-reduce-motion) #diff-changes {
+			opacity: 0;
+			scale: var(--nexus-motion-scale-menu);
+		}
+	}
+}
+
 /*
  * Both switches have to be read: the iframe cannot see the workbench's own reduce-motion setting,
  * and the host cannot see the operating system's. The walkthrough is the only thing here that

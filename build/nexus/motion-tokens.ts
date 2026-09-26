@@ -18,10 +18,15 @@ const REPO_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 
 /** Stylesheets that carry the token block between the two marker comments. */
 const TOKEN_FILES: readonly string[] = [
 	'src/vs/base/browser/ui/nexusMotion/nexusMotion.css',
+	'extensions/nexus-ai/media/nexusMotion.css',
 ];
 
 /** Files a webview needs that are the same in every extension, from the one that is edited. */
 const COPIES: readonly { readonly source: string; readonly copy: string }[] = [
+	{ source: 'extensions/nexus-ai/media/nexusMotion.css', copy: 'extensions/nexus-graph/media/nexusMotion.css' },
+	{ source: 'extensions/nexus-ai/media/nexusMotion.css', copy: 'extensions/nexus-blueprint/media/nexusMotion.css' },
+	{ source: 'extensions/nexus-ai/media/nexusMotion.js', copy: 'extensions/nexus-graph/media/nexusMotion.js' },
+	{ source: 'extensions/nexus-ai/media/nexusMotion.js', copy: 'extensions/nexus-blueprint/media/nexusMotion.js' },
 ];
 
 const START = '/* nexus-motion tokens: written by build/nexus/motion-tokens.ts from src/vs/base/common/nexusMotion.ts */';

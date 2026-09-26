@@ -90,4 +90,30 @@ suite('Nexus Blueprint - the walkthrough travels between steps', () => {
 			workbench: true,
 		});
 	});
+
+	// The chrome moves as Animate UI's does, from the files every webview shares. The menu and the
+	// palette are still shown by an inline display, so the class the stylesheet animates on has to
+	// travel with it both ways, or a menu would open invisible or close without leaving.
+	test('the chrome takes Animate UI\'s motion, and the menus carry the class it moves on', () => {
+		const script = read('canvas.js');
+		const css = read('canvas.css');
+		const panel = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'src', 'canvasPanel.ts'), 'utf8');
+		const count = (text: string, needle: string) => text.split(needle).length - 1;
+
+		assert.deepStrictEqual({
+			loadsShared: panel.includes('<link href="${motionStyle}" rel="stylesheet">') && panel.includes('<script nonce="${nonce}" src="${motionScript}"></script>'),
+			pillFollows: script.includes('diffIndicator?.moveTo(diffChrome.buttons[diffSide]);'),
+			pillOnlyWhileDrawn: css.includes('#diff-states:has(> .diff-state-indicator:not([hidden])) .diff-state.is-on'),
+			menuOpens: count(script, `menu.classList.add('is-open')`) === 1 && count(script, `menu.classList.remove('is-open')`) === 1,
+			paletteOpens: count(script, `palette.classList.add('is-open')`) === 2 && script.includes(`palette.classList.remove('is-naming', 'is-open')`),
+			checkWaitsForTheBox: css.includes('mask-position var(--nexus-motion-duration-check) var(--nexus-motion-ease-in-out) var(--nexus-motion-delay-check)'),
+		}, {
+			loadsShared: true,
+			pillFollows: true,
+			pillOnlyWhileDrawn: true,
+			menuOpens: true,
+			paletteOpens: true,
+			checkWaitsForTheBox: true,
+		});
+	});
 });

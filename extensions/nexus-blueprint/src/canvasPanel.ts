@@ -1053,6 +1053,9 @@ export class CanvasPanel {
 		const webview = this.panel.webview;
 		const script = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'canvas.js'));
 		const style = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'canvas.css'));
+		// Animate UI's values and helpers, the same files in every webview in the product.
+		const motionStyle = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'nexusMotion.css'));
+		const motionScript = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'nexusMotion.js'));
 		const nonce = nonceOf(this.document.uri.toString(), this.document.version);
 		return `<!DOCTYPE html>
 <html lang="en">
@@ -1060,6 +1063,7 @@ export class CanvasPanel {
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link href="${motionStyle}" rel="stylesheet">
 <link href="${style}" rel="stylesheet">
 <title>Blueprint</title>
 </head>
@@ -1132,6 +1136,7 @@ export class CanvasPanel {
 </div>
 </section>
 </div>
+<script nonce="${nonce}" src="${motionScript}"></script>
 <script nonce="${nonce}" src="${script}"></script>
 </body>
 </html>`;

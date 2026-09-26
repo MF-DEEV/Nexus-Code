@@ -103,6 +103,36 @@ suite('Nexus AI - the panel\'s own chrome', () => {
 		assert.strictEqual(offending, 0);
 	});
 
+	// How the panel moves is Animate UI's, shared with every other webview: the tokens and the
+	// helpers load before the panel's own, under the same nonce and the same stylesheet source, so
+	// the CSP needs nothing new. What moves honours both switches, since the iframe cannot see the
+	// workbench's setting and the host sends it as a class.
+	test('the panel loads the motion every webview shares, and stills it on both switches', () => {
+		const markup = read('media', 'panel.html');
+		const provider = read('src', 'chatViewProvider.ts');
+		const sheet = read('media', 'main.css');
+		const shared = read('media', 'nexusMotion.css');
+		const at = (needle: string) => markup.indexOf(needle);
+
+		assert.deepStrictEqual({
+			styleFirst: at('href="{{motionStyle}}"') !== -1 && at('href="{{motionStyle}}"') < at('href="{{style}}"'),
+			scriptFirst: at('src="{{motionScript}}"') !== -1 && at('src="{{motionScript}}"') < at('src="{{script}}"'),
+			scriptHasNonce: markup.includes('<script nonce="{{nonce}}" src="{{motionScript}}"></script>'),
+			filled: ['motionStyle', 'motionScript'].every(one => provider.includes(`{\\{${one}\\}\\}`)),
+			gatedOnTheSystem: sheet.includes('@media (prefers-reduced-motion: no-preference)'),
+			gatedOnTheHost: sheet.includes('body:not(.vscode-reduce-motion)'),
+			highlightStandsDown: shared.includes('body.vscode-reduce-motion .nexus-motion-highlight'),
+		}, {
+			styleFirst: true,
+			scriptFirst: true,
+			scriptHasNonce: true,
+			filled: true,
+			gatedOnTheSystem: true,
+			gatedOnTheHost: true,
+			highlightStandsDown: true,
+		});
+	});
+
 	// `execCommand('insertText')` returns false and does nothing on a contenteditable that has never
 	// held anything - not an error, nothing - so pasting into the empty composer lost the paste
 	// entirely while typing and Shift+Enter both worked. Measured: click the empty field, Ctrl+V,

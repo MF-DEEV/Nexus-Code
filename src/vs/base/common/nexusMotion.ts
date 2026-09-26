@@ -26,6 +26,7 @@
  * | Collapsible sections                                    | `primitives-radix-accordion`         | height, opacity, y 20px, 350ms ease-in-out |
  * | Windows over the workbench, confirmations               | `primitives-radix-dialog`            | backdrop 200ms, box blur and scale 0.8, `dialog` |
  * | Progress bars                                           | `primitives-radix-progress`          | `progress`                               |
+ * | A panel sliding in from an edge                         | `primitives-radix-sheet`             | from 100% off its edge, `sheet`          |
  *
  * A new interactive element takes its row from this table. When none fits, find the item in the
  * registry, read its values, and add a row here; never a timing of its own.
@@ -58,6 +59,8 @@ export const nexusSprings = {
 	dialog: { stiffness: 150, damping: 25 },
 	/** `primitives-radix-progress`. */
 	progress: { stiffness: 100, damping: 30 },
+	/** The panel of `primitives-radix-sheet`, sliding in from its edge. */
+	sheet: { stiffness: 150, damping: 22 },
 	/** Motion's default for `scale`, which `whileHover` and `whileTap` on every Animate UI button use. */
 	press: { stiffness: 550, damping: 30 },
 	/** Motion's default for `x` and `y`. */

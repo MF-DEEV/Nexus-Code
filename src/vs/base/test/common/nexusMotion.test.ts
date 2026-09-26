@@ -23,6 +23,7 @@ suite('Nexus Motion', () => {
 			tooltip: 500,
 			dialog: 750,
 			progress: 1450,
+			sheet: 550,
 			press: 500,
 			move: 500,
 		});
