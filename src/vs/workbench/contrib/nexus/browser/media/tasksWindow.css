@@ -500,14 +500,13 @@
 }
 
 /*
- * Motion. A row that arrives fades in, staggered by its place in the list (the delay is written on
- * the row itself, 30ms a place); a row whose state changed has its mark and its word fade in again;
- * a row that is gone collapses. The running mark breathes at the trail's own rate, so the two
- * surfaces pulse together. The curve and the 220ms are the panel's own numbers, written out here
- * because the workbench's stylesheet check allows no custom property it has not been told about.
+ * Motion. A row that arrives fades in on the spring Animate UI's tab panels use, staggered by its
+ * place in the list (the delay is written on the row itself, 30ms a place); a row whose state
+ * changed has its mark and its word fade in again; a row that is gone collapses. The running mark
+ * breathes at the trail's own rate, so the two surfaces pulse together.
  */
 .nexus-tasks-row.is-arriving {
-	animation: nexus-tasks-arrive 220ms cubic-bezier(0.2, 0, 0, 1) both;
+	animation: nexus-tasks-arrive var(--nexus-motion-spring-tabs-panel-duration) var(--nexus-motion-spring-tabs-panel) both;
 }
 
 .nexus-tasks-row.is-changed .nexus-tasks-mark,

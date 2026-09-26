@@ -285,6 +285,31 @@ suite('Nexus - the model library', () => {
 		});
 	});
 
+	// Where the workbench allows motion, the window leaves the way Animate UI's dialog does. What
+	// leaves is a copy nobody can reach: the window itself is gone at once, as it always was.
+	test('with motion on, closing leaves only an inert copy, which goes when its exit is done', async () => {
+		container.classList.add('monaco-enable-motion');
+		await library.show();
+		container.querySelector<HTMLElement>('.nexus-library-close')?.click();
+
+		const copy = container.querySelector<HTMLElement>('.nexus-motion-exiting');
+		// The exit's own, not the stylesheet's: the copy also carries the footer's spinner.
+		const exits = () => copy?.getAnimations({ subtree: true }).filter(animation => !(animation instanceof CSSAnimation)) ?? [];
+		assert.deepStrictEqual({
+			window: container.querySelector('.nexus-library-block:not(.nexus-motion-exiting)'),
+			open: library.isOpen,
+			copyIsInert: copy?.inert,
+			copyIsHidden: copy?.getAttribute('aria-hidden'),
+			exits: exits().length,
+		}, { window: null, open: false, copyIsInert: true, copyIsHidden: 'true', exits: 2 });
+
+		for (const animation of exits()) {
+			animation.finish();
+		}
+		await new Promise(resolve => setTimeout(resolve, 0));
+		assert.strictEqual(copy!.isConnected, false);
+	});
+
 	test('a click on the dimmed workbench behind closes it; a click inside does not', async () => {
 		await library.show();
 		container.querySelector<HTMLElement>('.nexus-library')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
@@ -400,6 +425,22 @@ suite('Nexus - the model library', () => {
 			checked: 'On This Machine',
 			services: 0,
 		});
+	});
+
+	// Choosing a tab draws the tabs afresh, and the one that was clicked went with the old drawing:
+	// the focus fell to the page behind the window, where Escape and Tab never reached it again.
+	test('the focus stays on the tab that was chosen, where Escape still reaches the window', async () => {
+		await library.show();
+		const clicked = tab('Cloud')!;
+		clicked.focus();
+		clicked.click();
+		const active = container.ownerDocument.activeElement;
+
+		assert.deepStrictEqual({
+			label: active?.textContent,
+			isTheCurrentTab: !!active?.matches('.nexus-library-tab.checked'),
+			drawnAfresh: active !== clicked,
+		}, { label: 'Cloud', isTheCurrentTab: true, drawnAfresh: true });
 	});
 
 	test('the Cloud tab draws one card per service and tells the extension where it is', async () => {

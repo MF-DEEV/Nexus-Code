@@ -1120,7 +1120,10 @@
 		"--nexus-motion-delay-check",
 		"--nexus-motion-ease-tween",
 		"--nexus-motion-ease-in-out",
-		"--nexus-motion-ease-out"
+		"--nexus-motion-ease-out",
+		"--nexus-motion-duration-colors",
+		"--nexus-motion-duration-tab-text",
+		"--nexus-motion-ease-colors"
 	],
 	"sizes": [
 		"--vscode-agents-fontSize-body1",

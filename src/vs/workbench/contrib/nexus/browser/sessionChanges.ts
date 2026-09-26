@@ -12,6 +12,7 @@ import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.j
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
+import { removeOverlay } from './nexusOverlay.js';
 
 // Everything this conversation has done to the workspace, in one window.
 //
@@ -320,7 +321,7 @@ export class NexusSessionChanges extends Disposable {
 		this.whileDrawn.clear();
 		this.inList = [];
 		this.chrome = [];
-		this.block.remove();
+		removeOverlay(this.block);
 		this.block = undefined;
 		this.box = undefined;
 		this.list = undefined;

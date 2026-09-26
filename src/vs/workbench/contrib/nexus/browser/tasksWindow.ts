@@ -486,9 +486,9 @@ export class NexusTasks extends NexusOverlay {
 
 	private arrive(root: HTMLElement, index: number): void {
 		root.classList.add('is-arriving');
-		// Staggered by its place, 30ms a row and no more than eight rows' worth: written on the
-		// row rather than read from a custom property, since the stylesheet check allows none.
-		root.style.animationDelay = `${Math.min(index, 8) * 30}ms`;
+		// Staggered by its place, 30ms a row and no more than three rows' worth, so that the last
+		// of them still lands on Animate UI's panel spring (500ms) inside the timer below.
+		root.style.animationDelay = `${Math.min(index, 3) * 30}ms`;
 		const done = () => {
 			root.classList.remove('is-arriving');
 			root.style.removeProperty('animation-delay');

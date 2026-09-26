@@ -7,12 +7,16 @@
 
 import { $, addDisposableListener, addStandardDisposableListener, clearNode, EventType, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { IKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
+import { springAnimate } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js';
+import { SlidingIndicator } from '../../../../base/browser/ui/nexusMotion/slidingIndicator.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { nexusMotion, nexusSprings } from '../../../../base/common/nexusMotion.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { MAKER_MARKS } from './makerMarks.js';
+import { removeOverlay } from './nexusOverlay.js';
 
 export interface INexusLibraryVariant {
 	readonly tag: string;
@@ -188,6 +192,11 @@ export class NexusModelLibrary extends Disposable {
 	private noteText: HTMLElement | undefined;
 	private search: HTMLInputElement | undefined;
 	private tabBar: HTMLElement | undefined;
+	private tabButtons: HTMLElement[] = [];
+	/** The pill under the current tab, which slides to the next one: `primitives-animate-tabs`. */
+	private tabIndicator: SlidingIndicator | undefined;
+	/** Set by a switch of tab, so the list the new tab draws arrives the way a tab panel does. */
+	private tabChanged = false;
 	private filterBar: HTMLElement | undefined;
 	private busy: HTMLElement | undefined;
 	private readonly whileOpen = this._register(new DisposableStore());
@@ -291,6 +300,7 @@ export class NexusModelLibrary extends Disposable {
 
 		this.tabBar = box.appendChild($('.nexus-library-tabs'));
 		this.tabBar.setAttribute('role', 'tablist');
+		this.tabIndicator = this.whileOpen.add(new SlidingIndicator(this.tabBar, 'nexus-library-tab-indicator'));
 		this.filterBar = box.appendChild($('.nexus-library-filters'));
 		this.list = box.appendChild($('.nexus-library-list'));
 
@@ -326,14 +336,28 @@ export class NexusModelLibrary extends Disposable {
 		if (!host) {
 			return;
 		}
-		clearNode(host);
-		for (const one of TABS) {
+		// The buttons only: the indicator stays, and remembers where it was, which is what lets it
+		// slide from the tab it left to one drawn afresh.
+		const active = host.ownerDocument.activeElement;
+		const hadFocus = this.tabButtons.some(old => old === active);
+		for (const old of this.tabButtons) {
+			old.remove();
+		}
+		this.tabButtons = TABS.map(one => {
 			const button = host.appendChild($('button.nexus-library-tab'));
 			button.textContent = one.label;
 			button.classList.toggle('checked', one.id === this.tab);
 			button.setAttribute('role', 'tab');
 			button.setAttribute('aria-selected', String(one.id === this.tab));
 			this.whileOpen.add(addDisposableListener(button, EventType.CLICK, () => this.chooseTab(one.id)));
+			return button;
+		});
+		const current = this.tabButtons[TABS.findIndex(one => one.id === this.tab)];
+		this.tabIndicator?.moveTo(current);
+		// The tab that was clicked has just been replaced, and the focus would otherwise fall to the
+		// document behind the window, where Escape and Tab no longer reach it.
+		if (hadFocus) {
+			current?.focus();
 		}
 	}
 
@@ -348,6 +372,7 @@ export class NexusModelLibrary extends Disposable {
 			return;
 		}
 		this.tab = tab;
+		this.tabChanged = true;
 		if (this.search) {
 			this.search.value = '';
 			this.search.placeholder = tab === 'cloud'
@@ -423,7 +448,7 @@ export class NexusModelLibrary extends Disposable {
 		if (!box) {
 			return;
 		}
-		const focusable = [...this.chrome.slice(0, 2), ...childrenOf(this.tabBar), ...this.filterButtons(), ...this.inList, ...this.chrome.slice(2)]
+		const focusable = [...this.chrome.slice(0, 2), ...this.tabButtons, ...this.filterButtons(), ...this.inList, ...this.chrome.slice(2)]
 			.filter(one => one.isConnected && !one.hasAttribute('disabled'));
 		if (focusable.length === 0) {
 			return;
@@ -547,6 +572,10 @@ export class NexusModelLibrary extends Disposable {
 		this.fields.clear();
 		this.inList = [];
 		list.classList.toggle('is-cloud', this.tab === 'cloud');
+		if (this.tabChanged) {
+			this.tabChanged = false;
+			springAnimate(list, [{ filter: `blur(${nexusMotion.blur}px)` }, { filter: 'blur(0px)' }], nexusSprings.tabsPanel);
+		}
 
 		if (this.tab === 'cloud') {
 			this.drawServices(state, owner);
@@ -930,7 +959,7 @@ export class NexusModelLibrary extends Disposable {
 		this.chrome = [];
 		this.inList = [];
 		this.hoverWanted = undefined;
-		this.block.remove();
+		removeOverlay(this.block);
 		this.block = undefined;
 		this.box = undefined;
 		this.list = undefined;
@@ -938,6 +967,9 @@ export class NexusModelLibrary extends Disposable {
 		this.busy = undefined;
 		this.search = undefined;
 		this.tabBar = undefined;
+		this.tabButtons = [];
+		this.tabIndicator = undefined;
+		this.tabChanged = false;
 		this.filterBar = undefined;
 		this.state = undefined;
 		this.returnFocusTo?.focus();

@@ -38,10 +38,13 @@
 	--nexus-motion-duration-accordion: 350ms;
 	--nexus-motion-duration-check: 200ms;
 	--nexus-motion-duration-tween: 300ms;
+	--nexus-motion-duration-colors: 150ms;
+	--nexus-motion-duration-tab-text: 500ms;
 	--nexus-motion-delay-check: 200ms;
 	--nexus-motion-ease-tween: cubic-bezier(0.25, 0.1, 0.35, 1);
 	--nexus-motion-ease-in-out: cubic-bezier(0.42, 0, 0.58, 1);
 	--nexus-motion-ease-out: cubic-bezier(0, 0, 0.58, 1);
+	--nexus-motion-ease-colors: cubic-bezier(0.4, 0, 0.2, 1);
 }
 /* end nexus-motion tokens */
 
@@ -53,6 +56,9 @@
 	box-sizing: border-box;
 }
 
-.nexus-motion-exiting {
+/* A copy playing an exit is moved by its exit alone: a transition of its own would start again. */
+.nexus-motion-exiting,
+.nexus-motion-exiting * {
 	pointer-events: none;
+	transition: none !important;
 }

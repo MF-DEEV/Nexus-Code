@@ -7,7 +7,7 @@
 
 import './nexusMotion.css';
 import { isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement } from '../../dom.js';
-import { INexusSpring, springEasing } from '../../../common/nexusMotion.js';
+import { INexusSpring, nexusMotion, springEasing } from '../../../common/nexusMotion.js';
 
 /**
  * Whether `element` may move. The workbench puts `monaco-enable-motion` on its container unless
@@ -22,9 +22,10 @@ const easings = new Map<INexusSpring, { readonly easing: string; readonly durati
 /**
  * Plays `keyframes` on `element` along `spring`, or does nothing and returns `undefined` when the
  * element may not move. The element should already carry its final style, so that nothing jumps
- * when the animation ends or is cancelled.
+ * when the animation ends or is cancelled; an exit, whose element goes when it ends, holds its last
+ * frame with `fill: 'forwards'` instead.
  */
-export function springAnimate(element: HTMLElement, keyframes: Keyframe[], spring: INexusSpring): Animation | undefined {
+export function springAnimate(element: HTMLElement, keyframes: Keyframe[], spring: INexusSpring, options?: { readonly fill?: FillMode; readonly delay?: number }): Animation | undefined {
 	if (!isMotionEnabled(element)) {
 		return undefined;
 	}
@@ -33,7 +34,7 @@ export function springAnimate(element: HTMLElement, keyframes: Keyframe[], sprin
 		timing = springEasing(spring);
 		easings.set(spring, timing);
 	}
-	return element.animate(keyframes, { duration: timing.durationMs, easing: timing.easing });
+	return element.animate(keyframes, { duration: timing.durationMs, easing: timing.easing, fill: options?.fill ?? 'none', delay: options?.delay ?? 0 });
 }
 
 /**
@@ -45,9 +46,17 @@ export function springAnimate(element: HTMLElement, keyframes: Keyframe[], sprin
  * When the element may not move there is no copy.
  */
 export function removeWithExit(element: HTMLElement, animate: (copy: HTMLElement) => readonly (Animation | undefined)[]): void {
+	leaveWithExit(element, () => element.remove(), animate);
+}
+
+/**
+ * `removeWithExit` for an element that is hidden rather than removed: `leave` hides it, at once,
+ * and the copy plays the exit where it was.
+ */
+export function leaveWithExit(element: HTMLElement, leave: () => void, animate: (copy: HTMLElement) => readonly (Animation | undefined)[]): void {
 	const parent = element.parentElement;
 	if (!parent || !isMotionEnabled(element)) {
-		element.remove();
+		leave();
 		return;
 	}
 	const copy = element.cloneNode(true) as HTMLElement;
@@ -55,9 +64,8 @@ export function removeWithExit(element: HTMLElement, animate: (copy: HTMLElement
 	copy.inert = true;
 	copy.setAttribute('aria-hidden', 'true');
 	copy.classList.add('nexus-motion-exiting');
-	const next = element.nextSibling;
-	element.remove();
-	parent.insertBefore(copy, next);
+	parent.insertBefore(copy, element.nextSibling);
+	leave();
 
 	const animations = animate(copy).filter((animation): animation is Animation => animation !== undefined);
 	if (animations.length === 0) {
@@ -67,15 +75,26 @@ export function removeWithExit(element: HTMLElement, animate: (copy: HTMLElement
 	removeWhenSettled(copy, animations);
 }
 
+/**
+ * How a menu or popover leaves, from `primitives-radix-dropdown-menu`: back to 0.95 as it fades, in
+ * 200ms. For the copy `removeWithExit` and `leaveWithExit` hand over.
+ */
+export function menuExit(copy: HTMLElement): Animation {
+	return copy.animate([
+		{ opacity: 1, scale: '1' },
+		{ opacity: 0, scale: String(nexusMotion.scale.menu) },
+	], { duration: nexusMotion.durationMs.menu, easing: nexusMotion.easing.easeInOut, fill: 'forwards' });
+}
+
 async function removeWhenSettled(copy: HTMLElement, animations: readonly Animation[]): Promise<void> {
 	await Promise.allSettled(animations.map(animation => animation.finished));
 	copy.remove();
 }
 
 /**
- * Readies the copy to stand in for the original while it leaves: no ids to collide
- * with the next window of the same kind, and what was typed carried over, because `cloneNode`
- * copies attributes and not values, so a search box would otherwise empty itself as it fades.
+ * Readies the copy to stand in for the original while it leaves: no ids to collide with the next
+ * window of the same kind, what was typed carried over so a search box does not empty itself as it
+ * fades, and no password at all.
  */
 function prepareCopy(original: HTMLElement, copy: HTMLElement): void {
 	// A clone holds its descendants in the same order as the original, so two walks pair them up.
@@ -87,7 +106,11 @@ function prepareCopy(original: HTMLElement, copy: HTMLElement): void {
 		if (isHTMLElement(to)) {
 			to.removeAttribute('id');
 		}
-		if ((isHTMLInputElement(from) && from.type !== 'password' && isHTMLInputElement(to)) || (isHTMLTextAreaElement(from) && isHTMLTextAreaElement(to))) {
+		if (isHTMLInputElement(to) && to.type === 'password') {
+			// Cloning an input copies what was typed into it, and a key typed into a window that is
+			// closing is not to be kept on screen, even inert, for the length of an exit.
+			to.value = '';
+		} else if ((isHTMLInputElement(from) && isHTMLInputElement(to)) || (isHTMLTextAreaElement(from) && isHTMLTextAreaElement(to))) {
 			to.value = from.value;
 		}
 		from = originals.nextNode();

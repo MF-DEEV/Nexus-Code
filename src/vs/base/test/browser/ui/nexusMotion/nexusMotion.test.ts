@@ -131,6 +131,9 @@ suite('Nexus Motion (browser)', () => {
 		const element = append(root, $('div.window#window'));
 		const input = append(element, $<HTMLInputElement>('input#search'));
 		input.value = 'typed';
+		const key = append(element, $<HTMLInputElement>('input'));
+		key.type = 'password';
+		key.value = 'sk-secret';
 		const after = append(root, $('div.after'));
 
 		let finish: () => void = () => { };
@@ -147,7 +150,8 @@ suite('Nexus Motion (browser)', () => {
 			inert: copy.inert,
 			hidden: copy.getAttribute('aria-hidden'),
 			ids: root.querySelectorAll('[id]').length,
-			typed: copy.querySelector('input')!.value,
+			typed: (copy.children[0] as HTMLInputElement).value,
+			key: (copy.children[1] as HTMLInputElement).value,
 			before: copy.nextElementSibling === after,
 		}, {
 			classes: ['window', 'nexus-motion-exiting'],
@@ -155,6 +159,7 @@ suite('Nexus Motion (browser)', () => {
 			hidden: 'true',
 			ids: 0,
 			typed: 'typed',
+			key: '',
 			before: true,
 		});
 

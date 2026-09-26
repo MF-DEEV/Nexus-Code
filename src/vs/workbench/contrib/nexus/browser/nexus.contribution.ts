@@ -7,6 +7,7 @@ import './media/nodeCode.css';
 import './media/inlineEdit.css';
 import './media/inlinePrompt.css';
 import './media/modelLibrary.css';
+import './media/nexusMotion.css';
 import './media/sessionChanges.css';
 import './media/tasksWindow.css';
 import './media/terminalPrompt.css';

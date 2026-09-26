@@ -1,0 +1,218 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* NEXUS PATCH */
+
+/*
+ * How the things Nexus draws in the workbench move when they are touched: Animate UI's components,
+ * played by CSS. The numbers are the `--nexus-motion-*` tokens, written from
+ * vs/base/common/nexusMotion.ts, which also says which `@animate-ui` item each interaction is. How
+ * each thing looks stays in its own stylesheet; this file is only what moves, so that one place
+ * answers "what does a press do" for all of them.
+ *
+ * Every rule is under `.monaco-enable-motion`, which the workbench takes off its container when the
+ * reader, or their system, asks for less motion. With it off, nothing here applies and everything
+ * simply is where it ends up.
+ */
+
+/* --- Button: `primitives-buttons-button` -------------------------------------------------------
+ * Grows to 1.05 under the pointer and settles to 0.95 while pressed, on Motion's spring for scale.
+ * `scale` rather than `transform`, so a button that is also placed by a transform keeps its place.
+ */
+
+.monaco-workbench.monaco-enable-motion :is(
+	.nexus-library-primary,
+	.nexus-library-secondary,
+	.nexus-library-reload,
+	.nexus-library-filter,
+	.nexus-library-size,
+	.nexus-library-more,
+	.nexus-library-close,
+	.nexus-mcp-action,
+	.nexus-mcp-setup,
+	.nexus-mcp-toggle,
+	.nexus-session-button,
+	.nexus-session-close,
+	.nexus-tasks-button,
+	.nexus-tasks-new-go,
+	.nexus-prompt-button,
+	.nexus-terminal-prompt-button,
+	.nexus-inline-actions button,
+	.nexus-node-code-action
+) {
+	transition:
+		scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
+		color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		box-shadow var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		opacity var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.monaco-workbench.monaco-enable-motion :is(
+	.nexus-library-primary,
+	.nexus-library-secondary,
+	.nexus-library-reload,
+	.nexus-library-filter,
+	.nexus-library-size,
+	.nexus-library-more,
+	.nexus-library-close,
+	.nexus-mcp-action,
+	.nexus-mcp-setup,
+	.nexus-mcp-toggle,
+	.nexus-session-button,
+	.nexus-session-close,
+	.nexus-tasks-button,
+	.nexus-tasks-new-go,
+	.nexus-prompt-button,
+	.nexus-terminal-prompt-button,
+	.nexus-inline-actions button,
+	.nexus-node-code-action
+):hover:not(:disabled, .is-off, [aria-disabled='true']) {
+	scale: var(--nexus-motion-scale-hover);
+}
+
+.monaco-workbench.monaco-enable-motion :is(
+	.nexus-library-primary,
+	.nexus-library-secondary,
+	.nexus-library-reload,
+	.nexus-library-filter,
+	.nexus-library-size,
+	.nexus-library-more,
+	.nexus-library-close,
+	.nexus-mcp-action,
+	.nexus-mcp-setup,
+	.nexus-mcp-toggle,
+	.nexus-session-button,
+	.nexus-session-close,
+	.nexus-tasks-button,
+	.nexus-tasks-new-go,
+	.nexus-prompt-button,
+	.nexus-terminal-prompt-button,
+	.nexus-inline-actions button,
+	.nexus-node-code-action
+):active:not(:disabled, .is-off, [aria-disabled='true']) {
+	scale: var(--nexus-motion-scale-tap);
+}
+
+/* --- Highlight: `primitives-effects-highlight` -------------------------------------------------
+ * A card or a row that is hovered takes its tint in, and gives it back, rather than switching. The
+ * rows are separate cards, so the tint fades in place instead of sliding from one to the next.
+ */
+
+.monaco-workbench.monaco-enable-motion :is(.nexus-tasks-main, .nexus-library-card, .nexus-mcp-card, .nexus-session-turn, .nexus-node-code) {
+	transition:
+		color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight),
+		background-color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight),
+		border-color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight);
+}
+
+/* --- Tabs: `primitives-animate-tabs` ------------------------------------------------------------
+ * The pill under the current tab is a `SlidingIndicator` and slides on its own; the label changes
+ * colour the way the styled tabs do, over 500ms.
+ */
+
+.monaco-workbench.monaco-enable-motion .nexus-library-tab {
+	transition: color var(--nexus-motion-duration-tab-text) var(--nexus-motion-ease-colors);
+}
+
+/* --- Switch: `primitives-radix-switch` ----------------------------------------------------------
+ * The thumb travels on the switch spring, and stretches while held.
+ */
+
+.monaco-workbench.monaco-enable-motion .nexus-mcp-check {
+	transition: background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.monaco-workbench.monaco-enable-motion .nexus-mcp-check-thumb {
+	transition:
+		translate var(--nexus-motion-spring-switch-thumb-duration) var(--nexus-motion-spring-switch-thumb),
+		width var(--nexus-motion-spring-switch-thumb-duration) var(--nexus-motion-spring-switch-thumb),
+		background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+/* --- Progress: `primitives-radix-progress` ------------------------------------------------------ */
+
+.monaco-workbench.monaco-enable-motion .nexus-library-bar:not(.indeterminate) .nexus-library-bar-fill {
+	transition: width var(--nexus-motion-spring-progress-duration) var(--nexus-motion-spring-progress);
+}
+
+/* --- Dialog: `primitives-radix-dialog` ----------------------------------------------------------
+ * A window over the workbench: the ground darkens over 200ms while the box tips forward out of a
+ * blur on the dialog spring. Its exit is played by `removeOverlay`, on a copy, since the window
+ * itself is gone the moment it is closed.
+ */
+
+.monaco-workbench.monaco-enable-motion :is(.nexus-library-block, .nexus-session-block) {
+	transition: background-color var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out);
+}
+
+.monaco-workbench.monaco-enable-motion :is(.nexus-library-block > .nexus-library, .nexus-session-block > .nexus-session) {
+	transition:
+		opacity var(--nexus-motion-spring-dialog-duration) var(--nexus-motion-spring-dialog),
+		filter var(--nexus-motion-spring-dialog-duration) var(--nexus-motion-spring-dialog),
+		transform var(--nexus-motion-spring-dialog-duration) var(--nexus-motion-spring-dialog);
+}
+
+@starting-style {
+	.monaco-workbench.monaco-enable-motion :is(.nexus-library-block, .nexus-session-block) {
+		background-color: transparent;
+	}
+
+	.monaco-workbench.monaco-enable-motion :is(.nexus-library-block > .nexus-library, .nexus-session-block > .nexus-session) {
+		opacity: 0;
+		filter: blur(var(--nexus-motion-blur));
+		transform: perspective(var(--nexus-motion-perspective)) rotateX(var(--nexus-motion-dialog-rotate)) scale(var(--nexus-motion-scale-dialog));
+	}
+}
+
+/* --- Popover: `primitives-radix-dropdown-menu` --------------------------------------------------
+ * What opens in place, next to the thing that asked for it: the prompt in a file and in a terminal,
+ * and the bar that accepts or rejects a change, grow in from 0.95. Not a Node-Code block: those are
+ * drawn afresh whenever any of them changes, and would all arrive again on every click.
+ */
+
+.monaco-workbench.monaco-enable-motion :is(.nexus-prompt, .nexus-terminal-prompt, .nexus-inline-actions) {
+	transition:
+		opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+		scale var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out);
+}
+
+@starting-style {
+	.monaco-workbench.monaco-enable-motion :is(.nexus-prompt, .nexus-terminal-prompt, .nexus-inline-actions) {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-menu);
+	}
+}
+
+/* --- Focus ------------------------------------------------------------------------------------
+ * Animate UI's 3px ring, in the same strength the workbench's own inputs are given, fading in
+ * with the colours.
+ */
+
+:is(
+	.nexus-library-primary,
+	.nexus-library-secondary,
+	.nexus-library-reload,
+	.nexus-library-filter,
+	.nexus-library-size,
+	.nexus-library-more,
+	.nexus-library-close,
+	.nexus-library-tab,
+	.nexus-mcp-action,
+	.nexus-mcp-setup,
+	.nexus-mcp-toggle,
+	.nexus-mcp-check,
+	.nexus-session-button,
+	.nexus-session-close,
+	.nexus-tasks-button,
+	.nexus-tasks-new-go,
+	.nexus-tasks-main,
+	.nexus-prompt-button,
+	.nexus-terminal-prompt-button,
+	.nexus-inline-actions button
+):focus-visible {
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
+}

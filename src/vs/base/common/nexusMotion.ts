@@ -21,7 +21,7 @@
  * | Switches                                                | `primitives-radix-switch`            | thumb `switchThumb`                      |
  * | Tab strips, segmented controls, the activity bar        | `primitives-animate-tabs`            | indicator `tabs`, panel `tabsPanel`, blur 4px |
  * | Hovered rows in short lists, menu items                 | `primitives-effects-highlight`       | `highlight`                              |
- * | Menus, pickers, popovers                                | `primitives-radix-dropdown-menu`     | opacity and scale 0.95, 200ms            |
+ * | Menus, pickers, popovers                                | `primitives-radix-dropdown-menu`     | opacity and scale 0.95, 200ms ease-in-out |
  * | Tooltips                                                | `primitives-radix-tooltip`           | opacity and scale 0.5, `tooltip`         |
  * | Collapsible sections                                    | `primitives-radix-accordion`         | height, opacity, y 20px, 350ms ease-in-out |
  * | Windows over the workbench, confirmations               | `primitives-radix-dialog`            | backdrop 200ms, box blur and scale 0.8, `dialog` |
@@ -90,7 +90,7 @@ export const nexusMotion = {
 	/** How far a collapsible section's content travels as it opens, in px. */
 	accordionRise: 20,
 	durationMs: {
-		/** A menu or popover opening and closing, and a dialog's backdrop. */
+		/** A menu or popover opening and closing, and a dialog's backdrop. Eased in and out. */
 		menu: 200,
 		/** A collapsible section opening and closing. */
 		accordion: 350,
@@ -98,6 +98,10 @@ export const nexusMotion = {
 		check: 200,
 		/** Motion's default tween, used for colour and opacity where a component names no transition. */
 		tween: 300,
+		/** Tailwind's default transition, which Animate UI's styled buttons use for their colours. */
+		colors: 150,
+		/** A tab's label changing colour as it becomes current (`duration-500 ease-in-out`). */
+		tabText: 500,
 	},
 	delayMs: {
 		/** A checkbox's check waits for the box to settle before it draws. */
@@ -110,6 +114,8 @@ export const nexusMotion = {
 		easeInOut: 'cubic-bezier(0.42, 0, 0.58, 1)',
 		/** Motion's `easeOut`. */
 		easeOut: 'cubic-bezier(0, 0, 0.58, 1)',
+		/** Tailwind's `ease-in-out`, which its colour transitions use. */
+		colors: 'cubic-bezier(0.4, 0, 0.2, 1)',
 	},
 } as const;
 
@@ -210,10 +216,13 @@ export function nexusMotionCssVariables(): readonly (readonly [name: string, val
 	variables.push(['--nexus-motion-duration-accordion', `${nexusMotion.durationMs.accordion}ms`]);
 	variables.push(['--nexus-motion-duration-check', `${nexusMotion.durationMs.check}ms`]);
 	variables.push(['--nexus-motion-duration-tween', `${nexusMotion.durationMs.tween}ms`]);
+	variables.push(['--nexus-motion-duration-colors', `${nexusMotion.durationMs.colors}ms`]);
+	variables.push(['--nexus-motion-duration-tab-text', `${nexusMotion.durationMs.tabText}ms`]);
 	variables.push(['--nexus-motion-delay-check', `${nexusMotion.delayMs.check}ms`]);
 	variables.push(['--nexus-motion-ease-tween', nexusMotion.easing.tween]);
 	variables.push(['--nexus-motion-ease-in-out', nexusMotion.easing.easeInOut]);
 	variables.push(['--nexus-motion-ease-out', nexusMotion.easing.easeOut]);
+	variables.push(['--nexus-motion-ease-colors', nexusMotion.easing.colors]);
 	return variables;
 }
 
