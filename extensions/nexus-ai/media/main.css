@@ -46,10 +46,14 @@ down both sides of a 170px panel. */
 	--s-8: var(--vscode-spacing-size160, 16px);
 	--s-10: var(--vscode-spacing-size200, 20px);
 
-	/* Utility motion, at the productive end of the band every design system agrees on. */
-	--ease: cubic-bezier(0.2, 0, 0, 1);
-	--quick: 120ms;
-	--settle: 220ms;
+	/* Utility motion, from Animate UI through nexusMotion.css: a colour or a small change takes
+	Tailwind's 150ms, anything that arrives takes a menu's 200ms. */
+	--ease: var(--nexus-motion-ease-colors);
+	--quick: var(--nexus-motion-duration-colors);
+	--settle: var(--nexus-motion-duration-menu);
+
+	/* A section opening to its own height rather than to a guess at one. */
+	interpolate-size: allow-keywords;
 }
 
 * {
@@ -2851,6 +2855,237 @@ failed. */
 @keyframes breathe {
 	0%, 60%, 100% { opacity: 0.35; }
 	30% { opacity: 1; }
+}
+
+/* --- how things move: Animate UI ------------------------------------------------------------------- */
+
+/* Animate UI's values, through the tokens in nexusMotion.css (written from core's nexusMotion.ts, which
+also names the `@animate-ui` item behind each). The switches below in "less motion" still hold every
+duration to nothing; what is also gated here is what would change size at rest, since a hover scale
+with no transition is a jump and not stillness. */
+
+@media (prefers-reduced-motion: no-preference) {
+
+	/* Button (`primitives-buttons-button`): grows to 1.05 under the pointer and settles to 0.95 while
+	pressed, on Motion's spring for scale. A starter, a step of the trail and the usage line are as
+	wide as the panel, where 5% more is a jump across the column, so they only answer the press. */
+	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make, .starter, button.step-head, #usage-row) {
+		transition:
+			scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
+			color var(--quick) var(--ease),
+			background-color var(--quick) var(--ease),
+			border-color var(--quick) var(--ease),
+			box-shadow var(--quick) var(--ease),
+			opacity var(--quick) var(--ease);
+	}
+
+	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make):hover:not([disabled]) {
+		scale: var(--nexus-motion-scale-hover);
+	}
+
+	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make, .starter, button.step-head, #usage-row):active:not([disabled]) {
+		scale: var(--nexus-motion-scale-tap);
+	}
+
+	/* Menus and pickers (`primitives-radix-dropdown-menu`): each grows out of the control that opened
+	it, from 0.95, and shrinks back into it as it closes. `hidden` stays the switch: the display
+	transition holds a closing menu on screen for as long as it takes to leave. */
+	body:not(.vscode-reduce-motion) :is(#picker, #modes, #files, #add-menu, #send-menu, #history-panel) {
+		transform-origin: bottom left;
+		transition:
+			opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			scale var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			display var(--nexus-motion-duration-menu) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion) #send-menu {
+		transform-origin: bottom right;
+	}
+
+	body:not(.vscode-reduce-motion) #history-panel {
+		transform-origin: top right;
+	}
+
+	body:not(.vscode-reduce-motion) :is(#picker, #modes, #files, #add-menu, #send-menu, #history-panel):not([hidden]) {
+		animation: none;
+	}
+
+	body:not(.vscode-reduce-motion) :is(#picker, #modes, #files, #add-menu, #send-menu, #history-panel)[hidden] {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-menu);
+	}
+
+	@starting-style {
+		body:not(.vscode-reduce-motion) :is(#picker, #modes, #files, #add-menu, #send-menu, #history-panel):not([hidden]) {
+			opacity: 0;
+			scale: var(--nexus-motion-scale-menu);
+		}
+	}
+
+	/* The strip saying this conversation is a background task arrives the same way, out of the
+	composer it sits on. */
+	body:not(.vscode-reduce-motion) #task-strip {
+		transform-origin: bottom center;
+		transition:
+			opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			scale var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			display var(--nexus-motion-duration-menu) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion) #task-strip[hidden] {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-menu);
+	}
+
+	@starting-style {
+		body:not(.vscode-reduce-motion) #task-strip:not([hidden]) {
+			opacity: 0;
+			scale: var(--nexus-motion-scale-menu);
+		}
+	}
+
+	/* The rows of those lists are under one highlight that slides between them (`highlight()` in
+	nexusMotion.js); their own hover colour stands down while it does, and they sit above it. */
+	body:not(.vscode-reduce-motion) .nexus-motion-highlighting :is(.file-row, .mode-row, .model-row, .add-row, .history-row) {
+		position: relative;
+		z-index: 1;
+	}
+
+	body:not(.vscode-reduce-motion) .nexus-motion-highlighting :is(.file-row, .mode-row, .model-row, .add-row, .history-row):is(:hover, :focus-visible),
+	body:not(.vscode-reduce-motion) #files-list.nexus-motion-highlighting .file-row.is-current {
+		background: transparent;
+	}
+
+	/* The confirmation before putting a message's changes back (`primitives-radix-dialog`): the ground
+	darkens over 200ms while the card tips forward out of a blur on the dialog spring, and the other
+	way on the way out. */
+	body:not(.vscode-reduce-motion) #undo-ask {
+		transition:
+			background-color var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			display var(--nexus-motion-spring-dialog-duration) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion) #undo-card {
+		transition:
+			opacity var(--nexus-motion-spring-dialog-duration) var(--nexus-motion-spring-dialog),
+			filter var(--nexus-motion-spring-dialog-duration) var(--nexus-motion-spring-dialog),
+			transform var(--nexus-motion-spring-dialog-duration) var(--nexus-motion-spring-dialog);
+	}
+
+	body:not(.vscode-reduce-motion) #undo-ask[hidden] {
+		background-color: transparent;
+	}
+
+	body:not(.vscode-reduce-motion) #undo-ask[hidden] #undo-card {
+		opacity: 0;
+		filter: blur(var(--nexus-motion-blur));
+		transform: perspective(var(--nexus-motion-perspective)) rotateX(var(--nexus-motion-dialog-rotate)) scale(var(--nexus-motion-scale-dialog));
+	}
+
+	@starting-style {
+		body:not(.vscode-reduce-motion) #undo-ask:not([hidden]) {
+			background-color: transparent;
+		}
+
+		body:not(.vscode-reduce-motion) #undo-ask:not([hidden]) #undo-card {
+			opacity: 0;
+			filter: blur(var(--nexus-motion-blur));
+			transform: perspective(var(--nexus-motion-perspective)) rotateX(var(--nexus-motion-dialog-rotate)) scale(var(--nexus-motion-scale-dialog));
+		}
+	}
+
+	/* A step of the reasoning trail, and a tool's output, open as Animate UI's accordion: to their own
+	height, fading in as they rise 20px, over 350ms. The chevron turns in 200ms. */
+	body:not(.vscode-reduce-motion) .step-detail {
+		transition:
+			height var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+			opacity var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+			translate var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+			margin var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+			padding var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+			display var(--nexus-motion-duration-accordion) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion) .step-detail[hidden] {
+		height: 0;
+		margin-block: 0;
+		padding-block: 0;
+		opacity: 0;
+		translate: 0 var(--nexus-motion-accordion-rise);
+		overflow: hidden;
+	}
+
+	@starting-style {
+		body:not(.vscode-reduce-motion) .step-detail:not([hidden]) {
+			height: 0;
+			margin-block: 0;
+			padding-block: 0;
+			opacity: 0;
+			translate: 0 var(--nexus-motion-accordion-rise);
+		}
+	}
+
+	body:not(.vscode-reduce-motion) .tool-result::details-content {
+		height: 0;
+		opacity: 0;
+		overflow: clip;
+		transition:
+			height var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+			opacity var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+			content-visibility var(--nexus-motion-duration-accordion) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion) .tool-result[open]::details-content {
+		height: auto;
+		opacity: 1;
+	}
+
+	body:not(.vscode-reduce-motion) .step-chevron {
+		transition: transform var(--nexus-motion-duration-menu) var(--ease);
+	}
+
+	/* A download's bar (`primitives-radix-progress`) follows the numbers on the progress spring. */
+	body:not(.vscode-reduce-motion) #install-bar-fill {
+		transition: width var(--nexus-motion-spring-progress-duration) var(--nexus-motion-spring-progress);
+	}
+
+	/* Copy's tick (`components-buttons-copy`) and the copy mark coming back both grow out of a blur. */
+	body:not(.vscode-reduce-motion) :is(.is-done .glyph-check, .ghost:not(.is-done) .glyph-copy) {
+		transition:
+			scale var(--nexus-motion-duration-copy) var(--nexus-motion-ease-in-out),
+			opacity var(--nexus-motion-duration-copy) var(--nexus-motion-ease-in-out),
+			filter var(--nexus-motion-duration-copy) var(--nexus-motion-ease-in-out);
+	}
+
+	@starting-style {
+		body:not(.vscode-reduce-motion) :is(.is-done .glyph-check, .ghost:not(.is-done) .glyph-copy) {
+			scale: 0;
+			opacity: 0.4;
+			filter: blur(var(--nexus-motion-blur));
+		}
+	}
+}
+
+/* Animate UI's focus: a 3px ring in the focus colour, at the strength the workbench's own inputs use. */
+:is(.filled, .ghost, .chooser, .chip, .chip-drop, .starter, .history-forget, .suggestion, .files-make, #picker-search, #install-name):focus-visible {
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
+}
+
+/* What the highlight looks like: the rows' own hover colour, or the @ list's selection colour. */
+.row-highlight {
+	border-radius: var(--r-small);
+	background: var(--vscode-list-hoverBackground, var(--raised-hover));
+}
+
+.row-highlight.is-selection {
+	background: var(--vscode-list-activeSelectionBackground, var(--raised-hover));
+}
+
+#files-list,
+#modes-list,
+#picker-list,
+#history-list {
+	position: relative;
 }
 
 /* --- less motion ------------------------------------------------------------------------------------- */

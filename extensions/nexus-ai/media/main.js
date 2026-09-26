@@ -3369,6 +3369,19 @@
 	const historyPanel = $('history-panel');
 	const historyList = $('history-list');
 
+	// Animate UI's highlight under the rows of every list a menu here holds: one background that
+	// slides to the row the pointer or the keys are on (`nexusMotion.js`). The @ list's current row
+	// is chosen by the keys without taking the focus, so it is named as well.
+	const motion = /** @type {any} */ (window).nexusMotion;
+	if (motion) {
+		motion.highlight(filesList, { item: '.file-row', current: '.file-row.is-current', className: 'row-highlight is-selection' });
+		motion.highlight(modesList, { item: '.mode-row', className: 'row-highlight' });
+		motion.highlight(pickerList, { item: '.model-row', className: 'row-highlight' });
+		motion.highlight(addMenu, { item: '.add-row', className: 'row-highlight' });
+		motion.highlight(sendMenu, { item: '.add-row', className: 'row-highlight' });
+		motion.highlight(historyList, { item: '.history-row', className: 'row-highlight' });
+	}
+
 	/** How long ago, in the terms a person would use rather than a date nobody reads. */
 	function when(at) {
 		const seconds = Math.max(0, (Date.now() - at) / 1000);

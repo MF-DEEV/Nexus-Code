@@ -71,6 +71,10 @@ jobs:
       - name: Check agent notes
         run: node build/nexus/check-agent-notes.ts
 
+      # Animate UI's values are decided once in nexusMotion.ts and written into every stylesheet.
+      - name: Check motion tokens
+        run: node build/nexus/motion-tokens.ts --check
+
       # Type errors only — `npm run compile` also emits and mangles, which costs minutes and
       # which the test jobs cannot use anyway (mangled class names break upstream suites).
       - name: Type-check sources
@@ -89,15 +93,24 @@ jobs:
         run: |
           npx eslint --no-error-on-unmatched-pattern \
             src/vs/workbench/contrib/nexus \
+            src/vs/base/common/nexusMotion.ts \
+            src/vs/base/browser/ui/nexusMotion \
             extensions/nexus-ai/src \
             extensions/nexus-ai/media/main.js \
             extensions/nexus-ai/media/logos.js \
+            extensions/nexus-ai/media/nexusMotion.js \
             extensions/nexus-blueprint/src \
             extensions/nexus-blueprint/media/canvas.js \
             extensions/nexus-graph/src \
             extensions/nexus-graph/media/graph.js \
             src/vs/workbench/contrib/files/browser/explorerViewlet.ts \
             src/vs/workbench/contrib/debug/common/debugModel.ts \
+            src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts \
+            src/vs/workbench/browser/parts/compositeBarActions.ts \
+            src/vs/base/browser/ui/radio/radio.ts \
+            src/vs/base/browser/ui/menu/menu.ts \
+            src/vs/base/test/common/nexusMotion.test.ts \
+            src/vs/base/test/browser/ui/nexusMotion \
             build/nexus
 
   tests:
@@ -169,4 +182,4 @@ jobs:
         run: |
           npm run test-browser-no-install -- \
             --browser chromium \
-            --glob "**/vs/workbench/contrib/{nexus,debug,files}/test/**/*.test.js"
+            --glob "**/vs/{workbench/contrib/{nexus,debug,files}/test/**/*.test.js,base/test/**/nexusMotion.test.js}"

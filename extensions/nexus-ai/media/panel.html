@@ -3,7 +3,9 @@
 
 	The markup lives here rather than in a template string so that the design harness and the
 	extension render the same thing: a preview that has drifted from the panel is worse than no
-	preview. The extension fills in {{style}}, {{script}}, {{mark}}, {{nonce}} and {{csp}}.
+	preview. The extension fills in {{style}}, {{script}}, {{motionStyle}}, {{motionScript}}, {{mark}},
+	{{nonce}} and {{csp}}. The motion files are Animate UI's values and helpers, shared by every
+	webview in the product (nexusMotion.css, nexusMotion.js).
 
 	Nothing in this panel is a toolbar. The view already has a title bar - it carries the name of the
 	conversation and the buttons that act on it, contributed as view/title menu items - and a second
@@ -16,6 +18,7 @@
 	<meta charset="UTF-8">
 	{{csp}}
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<link href="{{motionStyle}}" rel="stylesheet">
 	<link href="{{style}}" rel="stylesheet">
 	<title>Nexus AI</title>
 </head>
@@ -248,6 +251,7 @@
 		</div>
 	</footer>
 
+	<script nonce="{{nonce}}" src="{{motionScript}}"></script>
 	<script nonce="{{nonce}}" src="{{logos}}"></script>
 	<script nonce="{{nonce}}" src="{{script}}"></script>
 </body>

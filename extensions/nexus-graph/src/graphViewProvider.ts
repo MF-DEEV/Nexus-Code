@@ -411,6 +411,9 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		const cytoscapeUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'cytoscape.min.js'));
 		const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'graph.js'));
 		const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'graph.css'));
+		// Animate UI's values and helpers, the same files in every webview in the product.
+		const motionStyleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'nexusMotion.css'));
+		const motionScriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'nexusMotion.js'));
 		const nonce = generateNonce();
 		return `<!DOCTYPE html>
 <html lang="en">
@@ -418,6 +421,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	<meta charset="UTF-8">
 	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<link href="${motionStyleUri}" rel="stylesheet">
 	<link href="${styleUri}" rel="stylesheet">
 	<title>Architecture</title>
 </head>
@@ -500,6 +504,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 
 		<div id="announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 	</div>
+	<script nonce="${nonce}" src="${motionScriptUri}"></script>
 	<script nonce="${nonce}" src="${cytoscapeUri}"></script>
 	<script nonce="${nonce}" src="${scriptUri}"></script>
 </body>

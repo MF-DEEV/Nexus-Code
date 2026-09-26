@@ -120,6 +120,17 @@ export class NexusMcpWindow extends NexusOverlay {
 	}
 
 	private draw(body: HTMLElement): void {
+		// Each switch as it was before this drawing, so one that changed can be drawn where it was
+		// and then moved: the list is drawn afresh on every push, and a switch that simply appeared
+		// in its new place would never be seen to flip.
+		const before = new Map<string, boolean>();
+		for (const one of this.focusable) {
+			if (one.getAttribute('data-nexus-mcp') === 'toggleTool') {
+				before.set(switchKey(one.getAttribute('data-nexus-server') ?? '', one.getAttribute('data-nexus-tool') ?? ''), one.getAttribute('aria-checked') === 'true');
+			}
+		}
+		const flipped: [HTMLElement, boolean][] = [];
+
 		clearNode(body);
 		this.focusable = [];
 		body.classList.add('nexus-mcp-list');
@@ -133,7 +144,15 @@ export class NexusMcpWindow extends NexusOverlay {
 		}
 
 		for (const server of this.state.servers) {
-			this.drawServer(body, server);
+			this.drawServer(body, server, before, flipped);
+		}
+		if (flipped.length > 0) {
+			// Drawn in the old position and styled there, then set to the new one: the transition
+			// in between is the flip.
+			void body.offsetWidth;
+			for (const [check, enabled] of flipped) {
+				check.setAttribute('aria-checked', String(enabled));
+			}
 		}
 
 		if (this.noteText) {
@@ -149,7 +168,7 @@ export class NexusMcpWindow extends NexusOverlay {
 		}
 	}
 
-	private drawServer(host: HTMLElement, server: INexusMcpWindowServer): void {
+	private drawServer(host: HTMLElement, server: INexusMcpWindowServer, before: ReadonlyMap<string, boolean>, flipped: [HTMLElement, boolean][]): void {
 		const card = host.appendChild($('.nexus-mcp-card'));
 		card.classList.add(`is-${server.state}`);
 
@@ -211,10 +230,15 @@ export class NexusMcpWindow extends NexusOverlay {
 		const list = card.appendChild($('.nexus-mcp-tools'));
 		for (const tool of server.tools) {
 			const row = list.appendChild($('.nexus-mcp-tool'));
-			const check = row.appendChild($('button.nexus-mcp-check.codicon')) as HTMLElement;
-			check.classList.add(tool.enabled ? 'codicon-check' : 'codicon-blank');
+			// Animate UI's switch: a track and a thumb that travels along it.
+			const check = row.appendChild($('button.nexus-mcp-check')) as HTMLElement;
+			check.appendChild($('span.nexus-mcp-check-thumb')).setAttribute('aria-hidden', 'true');
 			check.setAttribute('role', 'switch');
-			check.setAttribute('aria-checked', String(tool.enabled));
+			const was = before.get(switchKey(server.id, tool.name));
+			check.setAttribute('aria-checked', String(was ?? tool.enabled));
+			if (was !== undefined && was !== tool.enabled) {
+				flipped.push([check, tool.enabled]);
+			}
 			check.setAttribute('aria-label', tool.name);
 			check.setAttribute('data-nexus-mcp', 'toggleTool');
 			check.setAttribute('data-nexus-server', server.id);
@@ -342,4 +366,8 @@ function marksFor(tool: INexusMcpWindowTool): string[] {
 		marks.push(localize('nexus.mcp.deferred', "found on demand"));
 	}
 	return marks;
+}
+
+function switchKey(server: string, tool: string): string {
+	return `${server}\u0000${tool}`;
 }

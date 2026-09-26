@@ -465,35 +465,45 @@
 
 /* --- the two halves ------------------------------------------------------------------------- */
 
+/*
+ * Animate UI's tabs: a muted track with the current tab lifted out of it as a pill. The pill is one
+ * element that slides from tab to tab (`SlidingIndicator`), so it is drawn here and the tabs sit
+ * above it with no ground of their own.
+ */
 .nexus-library-tabs {
+	position: relative;
 	display: flex;
-	gap: 2px;
-	padding: 0 18px;
-	border-bottom: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	width: fit-content;
+	margin: 0 18px;
+	padding: 3px;
+	border-radius: 8px;
+	background-color: color-mix(in srgb, var(--vscode-foreground) 7%, transparent);
+}
+
+.nexus-library-tab-indicator {
+	border: 1px solid var(--vscode-editorWidget-border, transparent);
+	border-radius: 6px;
+	background-color: var(--vscode-editorWidget-background);
+	box-shadow: 0 1px 2px var(--vscode-widget-shadow, transparent);
 }
 
 .nexus-library-tab {
 	position: relative;
-	padding: 7px 12px 8px;
-	color: inherit;
+	z-index: 1;
+	padding: 4px 12px;
+	color: var(--vscode-descriptionForeground);
 	background: transparent;
-	border: none;
-	border-bottom: 1px solid transparent;
-	margin-bottom: -1px;
+	border: 1px solid transparent;
+	border-radius: 6px;
 	font-family: inherit;
 	font-size: 13px;
-	opacity: 0.7;
+	font-weight: 500;
 	cursor: pointer;
 }
 
-.nexus-library-tab:hover {
-	opacity: 1;
-	background-color: var(--vscode-toolbar-hoverBackground);
-}
-
+.nexus-library-tab:hover,
 .nexus-library-tab.checked {
-	opacity: 1;
-	border-bottom-color: var(--vscode-focusBorder);
+	color: var(--vscode-foreground);
 }
 
 .nexus-library-tab:focus-visible {
@@ -602,8 +612,10 @@
 }
 
 .hc-black .nexus-library-tabs,
-.hc-light .nexus-library-tabs {
-	border-bottom-color: var(--vscode-contrastBorder);
+.hc-light .nexus-library-tabs,
+.hc-black .nexus-library-tab-indicator,
+.hc-light .nexus-library-tab-indicator {
+	border: 1px solid var(--vscode-contrastBorder);
 }
 
 /* --- the MCP window ---------------------------------------------------------------------------
@@ -736,12 +748,69 @@ Not the error colour - nothing is broken, something is missing. */
 	padding: 8px 0 0;
 }
 
+/*
+ * Animate UI's switch: a 32 by 20 track with a 16px thumb that travels 12px, and stretches to 19px
+ * while it is held. The track is the button's colour when on and a wash of the text colour when off,
+ * so it reads in every theme; the thumb is the page's own colour on a light theme and the text's on
+ * a dark one, which is how shadcn draws it.
+ */
 .nexus-mcp-check {
-	padding: 0;
-	color: var(--vscode-foreground);
-	background: none;
-	border: none;
+	position: relative;
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	width: 32px;
+	height: 20px;
+	margin-top: 1px;
+	padding: 0 1px;
+	background-color: color-mix(in srgb, var(--vscode-foreground) 18%, transparent);
+	border: 1px solid var(--vscode-checkbox-border, transparent);
+	border-radius: 999px;
 	cursor: pointer;
+}
+
+.nexus-mcp-check[aria-checked='true'] {
+	background-color: var(--vscode-button-background);
+	border-color: transparent;
+}
+
+/* In high contrast the track's colour is the button's, which can be the page's own: the border says
+where it is. */
+.hc-black .nexus-mcp-check,
+.hc-light .nexus-mcp-check {
+	border-color: var(--vscode-contrastBorder);
+}
+
+.nexus-mcp-check:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.nexus-mcp-check-thumb {
+	display: block;
+	width: 16px;
+	height: 16px;
+	border-radius: 999px;
+	background-color: var(--vscode-editor-background);
+	pointer-events: none;
+}
+
+.vs-dark .nexus-mcp-check-thumb,
+.hc-black .nexus-mcp-check-thumb {
+	background-color: var(--vscode-foreground);
+}
+
+.nexus-mcp-check[aria-checked='true'] .nexus-mcp-check-thumb {
+	translate: 12px 0;
+	background-color: var(--vscode-button-foreground);
+}
+
+.nexus-mcp-check:active .nexus-mcp-check-thumb {
+	width: 19px;
+}
+
+.nexus-mcp-check[aria-checked='true']:active .nexus-mcp-check-thumb {
+	translate: 9px 0;
 }
 
 .nexus-mcp-tool-main {

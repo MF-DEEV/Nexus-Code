@@ -16,7 +16,8 @@
 	--nexus-surface: var(--vscode-editorWidget-background, #252526);
 	--nexus-radius: 4px;
 	--nexus-row: 26px;
-	--nexus-motion: 120ms;
+	/* Animate UI's colour transition, from nexusMotion.css. */
+	--nexus-motion: var(--nexus-motion-duration-colors);
 }
 
 html,
@@ -686,4 +687,101 @@ body.vscode-reduce-motion *::after {
 	animation-duration: 0.001ms !important;
 	animation-iteration-count: 1 !important;
 	transition-duration: 0.001ms !important;
+}
+
+/* --- how things move: Animate UI ----------------------------------------------------------------- */
+
+/* Animate UI's values, from nexusMotion.css. Everything that would change size at rest is gated on
+both switches below, the way the stillness rules above hold every duration to nothing. */
+
+/* The chosen level of detail is one pill that slides (`SlidingIndicator` in graph.js); the buttons
+sit above it and give up their own ground only while it is drawn, so the choice is never unmarked. */
+.segmented {
+	position: relative;
+}
+
+.segmented button {
+	position: relative;
+	z-index: 1;
+}
+
+.segmented:has(> .segmented-indicator:not([hidden])) button[aria-selected='true'],
+.segmented:has(> .segmented-indicator:not([hidden])) button[aria-selected='true']:hover {
+	background: transparent;
+}
+
+.segmented-indicator {
+	border-radius: 3px;
+	background: var(--vscode-button-background, var(--nexus-accent));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+
+	/* Button (`primitives-buttons-button`): 1.05 under the pointer, 0.95 pressed, on Motion's spring.
+	The legend's and the sheet's rows are as wide as their panel, so they only answer the press. */
+	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button, .legend-summary, .sheet-action, #legendPanel .row, #sheetBody button) {
+		transition:
+			scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
+			color var(--nexus-motion) var(--nexus-motion-ease-colors),
+			background var(--nexus-motion) var(--nexus-motion-ease-colors),
+			border-color var(--nexus-motion) var(--nexus-motion-ease-colors);
+	}
+
+	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button, .sheet-action):hover:not(:disabled) {
+		scale: var(--nexus-motion-scale-hover);
+	}
+
+	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button, .legend-summary, .sheet-action, #legendPanel .row, #sheetBody button):active:not(:disabled) {
+		scale: var(--nexus-motion-scale-tap);
+	}
+
+	/* The file's sheet (`primitives-radix-sheet`) comes up from the bottom edge on the sheet spring
+	and goes back down; `hidden` stays the switch. */
+	body:not(.vscode-reduce-motion) #sheet {
+		transition:
+			translate var(--nexus-motion-spring-sheet-duration) var(--nexus-motion-spring-sheet),
+			opacity var(--nexus-motion-spring-sheet-duration) var(--nexus-motion-spring-sheet),
+			display var(--nexus-motion-spring-sheet-duration) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion) #sheet.hidden {
+		translate: 0 100%;
+		opacity: 0;
+	}
+
+	@starting-style {
+		body:not(.vscode-reduce-motion) #sheet:not(.hidden) {
+			translate: 0 100%;
+			opacity: 0;
+		}
+	}
+
+	/* The legend and the banner arrive as a menu does (`primitives-radix-dropdown-menu`). */
+	body:not(.vscode-reduce-motion) :is(#legendPanel, #banner) {
+		transition:
+			opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			scale var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			display var(--nexus-motion-duration-menu) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion) :is(#legendPanel, #banner).hidden {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-menu);
+	}
+
+	@starting-style {
+		body:not(.vscode-reduce-motion) :is(#legendPanel, #banner):not(.hidden) {
+			opacity: 0;
+			scale: var(--nexus-motion-scale-menu);
+		}
+	}
+}
+
+/* Animate UI's focus ring: 3px of the focus colour, as the workbench's own inputs draw it, fading in. */
+#search {
+	transition: border-color var(--nexus-motion) var(--nexus-motion-ease-colors), box-shadow var(--nexus-motion) var(--nexus-motion-ease-colors);
+}
+
+:is(.chip, .stepper button, .icon-button, #zoom button, #status button, .segmented button, .legend-summary, .sheet-action, #search):focus-visible {
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--nexus-accent) 30%, transparent);
 }

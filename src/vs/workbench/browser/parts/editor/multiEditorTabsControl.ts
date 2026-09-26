@@ -58,6 +58,7 @@ import { IReadonlyEditorGroupModel } from '../../../common/editor/editorGroupMod
 import { IHostService } from '../../../services/host/browser/host.js';
 import { BugIndicatingError } from '../../../../base/common/errors.js';
 import { applyDragImage } from '../../../../base/browser/ui/dnd/dnd.js';
+import { SlidingIndicator } from '../../../../base/browser/ui/nexusMotion/slidingIndicator.js'; // NEXUS PATCH
 
 interface IEditorInputLabel {
 	readonly editor: EditorInput;
@@ -109,6 +110,10 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 	private tabsAndActionsContainer: HTMLElement | undefined;
 	private tabsContainer: HTMLElement | undefined;
 	private tabsScrollbar: ScrollableElement | undefined;
+	// NEXUS PATCH: the pill under the active tab, which slides to the next one (Animate UI's tabs).
+	// It lives beside the tabs rather than among them, which are found by their index.
+	private tabIndicator: SlidingIndicator | undefined;
+	private activeTabElement: HTMLElement | undefined;
 	private tabSizingFixedDisposables: DisposableStore | undefined;
 
 	private readonly closeEditorAction = this._register(this.instantiationService.createInstance(CloseEditorTabAction, CloseEditorTabAction.ID, CloseEditorTabAction.LABEL));
@@ -186,6 +191,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 		// Tabs Scrollbar
 		this.tabsScrollbar = this.createTabsScrollbar(this.tabsContainer);
 		this.tabsAndActionsContainer.appendChild(this.tabsScrollbar.getDomNode());
+		this.tabIndicator = this._register(new SlidingIndicator(this.tabsScrollbar.getDomNode(), 'nexus-tab-indicator')); // NEXUS PATCH
 
 		// Tabs Container listeners
 		this.registerTabsContainerListeners(this.tabsContainer, this.tabsScrollbar);
@@ -211,6 +217,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 		this._register(tabsScrollbar.onScroll(e => {
 			if (e.scrollLeftChanged) {
 				scrollable.scrollLeft = e.scrollLeft;
+				this.tabIndicator?.layout(this.activeTabElement); // NEXUS PATCH
 			}
 		}));
 
@@ -1679,6 +1686,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 
 		tabContainer.classList.toggle('active', isActive);
 		tabContainer.classList.toggle('selected', isSelected);
+		// NEXUS PATCH: the pill follows the active tab.
+		if (isActive) {
+			this.activeTabElement = tabContainer;
+			this.tabIndicator?.moveTo(tabContainer);
+		}
 		tabContainer.setAttribute('aria-selected', isActive ? 'true' : 'false');
 		tabContainer.tabIndex = isActive ? 0 : -1; // Only active tab can be focused into
 		tabActionBar.setFocusable(isActive);
@@ -1851,6 +1863,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 		// Layout tabs
 		if (dimensions.container !== Dimension.None && dimensions.available !== Dimension.None) {
 			this.doLayoutTabs(dimensions, options);
+			this.tabIndicator?.layout(this.activeTabElement); // NEXUS PATCH
 		}
 
 		// Remember the dimensions used in the control so that we can

@@ -1,0 +1,173 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// NEXUS PATCH: new file. What moves and when is described in `vs/base/common/nexusMotion.ts`.
+
+import './nexusMotion.css';
+import { getWindow, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement } from '../../dom.js';
+import { INexusSpring, nexusMotion, nexusSprings, springEasing } from '../../../common/nexusMotion.js';
+
+/**
+ * Whether `element` may move. The workbench puts `monaco-enable-motion` on its container unless
+ * the user, or the system, asked for less motion; anything outside a workbench stays still.
+ */
+export function isMotionEnabled(element: HTMLElement): boolean {
+	return element.closest('.monaco-enable-motion') !== null;
+}
+
+const easings = new Map<INexusSpring, { readonly easing: string; readonly durationMs: number }>();
+
+/**
+ * Plays `keyframes` on `element` along `spring`, or does nothing and returns `undefined` when the
+ * element may not move. The element should already carry its final style, so that nothing jumps
+ * when the animation ends or is cancelled; an exit, whose element goes when it ends, holds its last
+ * frame with `fill: 'forwards'` instead.
+ */
+export function springAnimate(element: HTMLElement, keyframes: Keyframe[], spring: INexusSpring, options?: { readonly fill?: FillMode; readonly delay?: number }): Animation | undefined {
+	if (!isMotionEnabled(element)) {
+		return undefined;
+	}
+	let timing = easings.get(spring);
+	if (!timing) {
+		timing = springEasing(spring);
+		easings.set(spring, timing);
+	}
+	return element.animate(keyframes, { duration: timing.durationMs, easing: timing.easing, fill: options?.fill ?? 'none', delay: options?.delay ?? 0 });
+}
+
+/** Where the mark of each group's last current item was, and when it stopped being current. */
+const leftMarks = new WeakMap<Element, { readonly rect: DOMRectReadOnly; readonly at: number }>();
+
+/** A mark that went longer ago than this was put away, not handed on, and nothing slides from it. */
+const HANDOVER_MS = 100;
+
+/**
+ * Remembers where `mark` is as the item it belongs to stops being current, so that the mark of the
+ * item that becomes current next can arrive from here (`markArriving`). For strips whose every
+ * item carries its own mark - the activity bar's box, a panel tab's pill - where one shared
+ * element cannot be (see `SlidingIndicator`).
+ */
+export function markLeaving(group: Element, mark: HTMLElement): void {
+	const rect = mark.isConnected ? mark.getBoundingClientRect() : undefined;
+	// A mark a theme hides (high contrast hides the activity bar's while its item is focused) has
+	// no place to leave from, and a slide from nowhere would start in the window's corner.
+	if (rect && rect.width > 0 && rect.height > 0) {
+		leftMarks.set(group, { rect, at: Date.now() });
+	} else {
+		leftMarks.delete(group);
+	}
+}
+
+/**
+ * Slides `mark`, now drawn under the item that just became current, in from where the group's last
+ * mark was: the tabs indicator of Animate UI's `primitives-animate-tabs`, played on the element that
+ * is already in its final place. Only a mark handed over a moment ago moves; one put away earlier,
+ * as when a side bar was closed and is opened again, simply appears.
+ */
+export function markArriving(group: Element, mark: HTMLElement, spring: INexusSpring = nexusSprings.tabs): Animation | undefined {
+	const left = leftMarks.get(group);
+	leftMarks.delete(group);
+	if (!left || Date.now() - left.at > HANDOVER_MS || !mark.isConnected) {
+		return undefined;
+	}
+	const to = mark.getBoundingClientRect();
+	if (to.width === 0 || to.height === 0 || (to.left === left.rect.left && to.top === left.rect.top && to.width === left.rect.width && to.height === left.rect.height)) {
+		return undefined;
+	}
+	return springAnimate(mark, [
+		{ transform: `translate(${left.rect.left - to.left}px, ${left.rect.top - to.top}px)`, width: `${left.rect.width}px`, height: `${left.rect.height}px` },
+		{ transform: 'translate(0px, 0px)', width: `${to.width}px`, height: `${to.height}px` },
+	], spring);
+}
+
+/**
+ * Removes `element` from the document now, and lets a copy of it play its exit.
+ *
+ * The element itself goes at once, so focus, listeners and anything that asks whether it is still
+ * there behave exactly as they did before it had an exit. The copy is inert, hidden from assistive
+ * technology, has no ids, and removes itself when every animation `animate` started has finished.
+ * When the element may not move there is no copy.
+ */
+export function removeWithExit(element: HTMLElement, animate: (copy: HTMLElement) => readonly (Animation | undefined)[]): void {
+	leaveWithExit(element, () => element.remove(), animate);
+}
+
+/**
+ * `removeWithExit` for an element that is hidden rather than removed: `leave` hides it, at once,
+ * and the copy plays the exit where it was.
+ */
+export function leaveWithExit(element: HTMLElement, leave: () => void, animate: (copy: HTMLElement) => readonly (Animation | undefined)[]): void {
+	const parent = element.parentElement;
+	if (!parent || !isMotionEnabled(element)) {
+		leave();
+		return;
+	}
+	const copy = element.cloneNode(true) as HTMLElement;
+	prepareCopy(element, copy);
+	copy.inert = true;
+	copy.setAttribute('aria-hidden', 'true');
+	copy.classList.add('nexus-motion-exiting');
+	parent.insertBefore(copy, element.nextSibling);
+	leave();
+
+	const animations = animate(copy).filter((animation): animation is Animation => animation !== undefined);
+	if (animations.length === 0) {
+		copy.remove();
+		return;
+	}
+	removeWhenSettled(copy, animations);
+}
+
+/**
+ * How a menu or popover leaves, from `primitives-radix-dropdown-menu`: back to 0.95 as it fades, in
+ * 200ms. For the copy `removeWithExit` and `leaveWithExit` hand over.
+ */
+export function menuExit(copy: HTMLElement): Animation {
+	return copy.animate([
+		{ opacity: 1, scale: '1' },
+		{ opacity: 0, scale: String(nexusMotion.scale.menu) },
+	], { duration: nexusMotion.durationMs.menu, easing: nexusMotion.easing.easeInOut, fill: 'forwards' });
+}
+
+/** However the exit goes, its copy is gone well after the longest of them would have ended. */
+const EXIT_AT_MOST_MS = 3000;
+
+async function removeWhenSettled(copy: HTMLElement, animations: readonly Animation[]): Promise<void> {
+	const window = getWindow(copy);
+	let timer: number | undefined;
+	await Promise.race([
+		Promise.allSettled(animations.map(animation => animation.finished)),
+		new Promise<void>(resolve => { timer = window.setTimeout(resolve, EXIT_AT_MOST_MS); }),
+	]);
+	window.clearTimeout(timer);
+	copy.remove();
+}
+
+/**
+ * Readies the copy to stand in for the original while it leaves: no ids to collide with the next
+ * window of the same kind, what was typed carried over so a search box does not empty itself as it
+ * fades, and no password at all.
+ */
+function prepareCopy(original: HTMLElement, copy: HTMLElement): void {
+	// A clone holds its descendants in the same order as the original, so two walks pair them up.
+	const originals = original.ownerDocument.createTreeWalker(original, NodeFilter.SHOW_ELEMENT);
+	const copies = copy.ownerDocument.createTreeWalker(copy, NodeFilter.SHOW_ELEMENT);
+	let from: Node | null = originals.currentNode;
+	let to: Node | null = copies.currentNode;
+	while (from && to) {
+		if (isHTMLElement(to)) {
+			to.removeAttribute('id');
+		}
+		if (isHTMLInputElement(to) && to.type === 'password') {
+			// Cloning an input copies what was typed into it, and a key typed into a window that is
+			// closing is not to be kept on screen, even inert, for the length of an exit.
+			to.value = '';
+		} else if ((isHTMLInputElement(from) && isHTMLInputElement(to)) || (isHTMLTextAreaElement(from) && isHTMLTextAreaElement(to))) {
+			to.value = from.value;
+		}
+		from = originals.nextNode();
+		to = copies.nextNode();
+	}
+}

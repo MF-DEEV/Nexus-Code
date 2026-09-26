@@ -4316,6 +4316,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			.replace(/\{\{style\}\}/g, String(media('main.css')))
 			.replace(/\{\{script\}\}/g, String(media('main.js')))
 			.replace(/\{\{logos\}\}/g, String(media('logos.js')))
+			.replace(/\{\{motionStyle\}\}/g, String(media('nexusMotion.css')))
+			.replace(/\{\{motionScript\}\}/g, String(media('nexusMotion.js')))
 			.replace(/\{\{mark\}\}/g, String(media('nexus-mark.png')))
 			.replace(/\{\{nonce\}\}/g, nonce)
 			.replace(/\{\{csp\}\}/g, csp);

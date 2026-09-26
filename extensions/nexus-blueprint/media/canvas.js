@@ -1483,8 +1483,10 @@
 		paletteChoice = choose;
 		paletteSearch.value = '';
 		palette.style.display = 'block';
+		palette.classList.add('is-open');
 		drawPalette();
-		const rect = palette.getBoundingClientRect();
+		// Its laid-out size, not its drawn one: it arrives from 0.95, and would be placed as if smaller.
+		const rect = { width: palette.offsetWidth, height: palette.offsetHeight };
 		palette.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
 		palette.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
 		paletteSearch.focus();
@@ -1495,7 +1497,7 @@
 			return;
 		}
 		palette.style.display = 'none';
-		palette.classList.remove('is-naming');
+		palette.classList.remove('is-naming', 'is-open');
 		paletteChoice = undefined;
 	}
 
@@ -1512,13 +1514,15 @@
 		paletteChoice = undefined;
 		palette.classList.add('is-naming');
 		palette.style.display = 'block';
+		palette.classList.add('is-open');
 		paletteList.replaceChildren();
 		const hint = document.createElement('li');
 		hint.className = 'palette-empty';
 		hint.textContent = 'Name this value, and it is read by that name where it stood';
 		paletteList.appendChild(hint);
 		paletteSearch.value = suggested;
-		const rect = palette.getBoundingClientRect();
+		// Its laid-out size, not its drawn one: it arrives from 0.95, and would be placed as if smaller.
+		const rect = { width: palette.offsetWidth, height: palette.offsetHeight };
 		palette.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
 		palette.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
 		paletteSearch.focus();
@@ -1752,13 +1756,16 @@
 		}
 
 		menu.style.display = 'block';
-		const rect = menu.getBoundingClientRect();
+		menu.classList.add('is-open');
+		// Its laid-out size, not its drawn one: it arrives from 0.95, and would be placed as if smaller.
+		const rect = { width: menu.offsetWidth, height: menu.offsetHeight };
 		menu.style.left = `${Math.min(clientX, window.innerWidth - rect.width - 8)}px`;
 		menu.style.top = `${Math.min(clientY, window.innerHeight - rect.height - 8)}px`;
 	}
 
 	function closeMenu() {
 		menu.style.display = 'none';
+		menu.classList.remove('is-open');
 	}
 
 	function askAi() {
@@ -1997,6 +2004,18 @@
 		},
 	};
 
+	// Animate UI's helpers (nexusMotion.js): the pill under Before, Both or After slides between them
+	// as `primitives-animate-tabs` does, and one highlight slides under the rows of the menu, the
+	// palette and the find list. None of it moves the drawing, which has its own rules (notes/diff.md).
+	const motion = /** @type {any} */ (window).nexusMotion;
+	const diffStates = document.getElementById('diff-states');
+	const diffIndicator = motion && diffStates ? new motion.SlidingIndicator(diffStates, 'diff-state-indicator', 'tabs') : undefined;
+	if (motion) {
+		motion.highlight(menu, { item: 'button', className: 'menu-highlight' });
+		motion.highlight(paletteList, { item: '.palette-row', current: '.palette-row.is-picked', className: 'pick-highlight' });
+		motion.highlight(find.list, { item: '.find-hit', current: '.find-hit.is-current', className: 'pick-highlight' });
+	}
+
 	/**
 	 * Motion driven from here is not covered by either reduce-motion switch: the media query and the
 	 * workbench's own class both reach stylesheets, and this moves boxes frame by frame. So both are
@@ -2219,6 +2238,7 @@
 			button.setAttribute('aria-checked', String(on));
 			button.tabIndex = on ? 0 : -1;
 		}
+		diffIndicator?.moveTo(diffChrome.buttons[diffSide]);
 	}
 
 	/**

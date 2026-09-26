@@ -7,8 +7,10 @@
 
 import { $, addDisposableListener, addStandardDisposableListener, EventType, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { IKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
+import { removeWithExit, springAnimate } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { nexusMotion, nexusSprings } from '../../../../base/common/nexusMotion.js';
 import { localize } from '../../../../nls.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 
@@ -142,8 +144,9 @@ export abstract class NexusOverlay extends Disposable {
 		if (!this.block) {
 			return;
 		}
+		// The copy first: what is torn down with the window, an indicator among it, goes too.
+		removeOverlay(this.block);
 		this.whileOpen.clear();
-		this.block.remove();
 		this.block = undefined;
 		this.box = undefined;
 		this.head = undefined;
@@ -185,4 +188,38 @@ export abstract class NexusOverlay extends Disposable {
 		this.hide();
 		super.dispose();
 	}
+}
+
+/**
+ * Takes a window over the workbench away the way Animate UI's dialog leaves: the ground clears as the
+ * box tips back, shrinks and blurs out. The window is gone at once, for focus and for anything that
+ * asks; what the reader sees go is an inert copy of it. Every window drawn over the workbench leaves
+ * through here, whichever shell drew it: the box is the ground's first child in all of them.
+ */
+export function removeOverlay(block: HTMLElement): void {
+	// Where the window is drawn right now, which is not where it rests if it is closed while it is
+	// still arriving: the exit starts from there rather than jumping to the rest first.
+	const window = getWindow(block);
+	const ground = window.getComputedStyle(block).backgroundColor;
+	const original = block.firstElementChild;
+	const drawn = isHTMLElement(original) && block.isConnected ? window.getComputedStyle(original) : undefined;
+	removeWithExit(block, copy => {
+		const box = copy.firstElementChild;
+		const { blur, perspective, dialogRotate, scale } = nexusMotion;
+		return [
+			copy.animate([{ backgroundColor: ground }, { backgroundColor: 'transparent' }], {
+				duration: nexusMotion.durationMs.menu,
+				easing: nexusMotion.easing.easeInOut,
+				fill: 'forwards',
+			}),
+			isHTMLElement(box) ? springAnimate(box, [
+				{
+					opacity: drawn?.opacity ?? 1,
+					filter: drawn && drawn.filter !== 'none' ? drawn.filter : 'blur(0px)',
+					transform: drawn && drawn.transform !== 'none' ? drawn.transform : `perspective(${perspective}px) rotateX(0deg) scale(1)`,
+				},
+				{ opacity: 0, filter: `blur(${blur}px)`, transform: `perspective(${perspective}px) rotateX(${dialogRotate}deg) scale(${scale.dialog})` },
+			], nexusSprings.dialog, { fill: 'forwards' }) : undefined,
+		];
+	});
 }

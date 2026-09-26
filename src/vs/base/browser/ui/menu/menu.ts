@@ -1330,6 +1330,40 @@ ${formatRule(Codicon.menuSubmenu)}
 
 .monaco-menu .action-item {
 	cursor: default;
+}
+
+/*
+ * NEXUS PATCH: a menu opens as Animate UI's dropdown does (primitives-radix-dropdown-menu), growing
+ * in from 0.95 over 200ms, and its items take their highlight in over Tailwind's 150ms. The values
+ * are the workbench's --nexus-motion-* tokens, which inherit into a shadow root; the fallbacks are
+ * the same numbers, for a menu drawn where the tokens were never loaded. Not a submenu: it is
+ * measured the moment it is made (\`createSubmenu\`), and at 0.95 it would be placed as if it were
+ * smaller than it is. Each selector has a rule of its own, because an engine without
+ * \`:host-context\` drops a whole rule that names it.
+ */
+@keyframes nexus-motion-menu-in {
+	from {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-menu, 0.95);
+	}
+}
+
+.monaco-enable-motion .context-view.monaco-menu-container:not(.monaco-submenu) {
+	animation: nexus-motion-menu-in var(--nexus-motion-duration-menu, 200ms) var(--nexus-motion-ease-in-out, cubic-bezier(0.42, 0, 0.58, 1));
+	transform-origin: top left;
+}
+
+:host-context(.monaco-enable-motion) .context-view.monaco-menu-container:not(.monaco-submenu) {
+	animation: nexus-motion-menu-in var(--nexus-motion-duration-menu, 200ms) var(--nexus-motion-ease-in-out, cubic-bezier(0.42, 0, 0.58, 1));
+	transform-origin: top left;
+}
+
+.monaco-enable-motion .monaco-menu .monaco-action-bar.vertical .action-menu-item {
+	transition: background-color var(--nexus-motion-duration-colors, 150ms) var(--nexus-motion-ease-colors, cubic-bezier(0.4, 0, 0.2, 1)), color var(--nexus-motion-duration-colors, 150ms) var(--nexus-motion-ease-colors, cubic-bezier(0.4, 0, 0.2, 1));
+}
+
+:host-context(.monaco-enable-motion) .monaco-menu .monaco-action-bar.vertical .action-menu-item {
+	transition: background-color var(--nexus-motion-duration-colors, 150ms) var(--nexus-motion-ease-colors, cubic-bezier(0.4, 0, 0.2, 1)), color var(--nexus-motion-duration-colors, 150ms) var(--nexus-motion-ease-colors, cubic-bezier(0.4, 0, 0.2, 1));
 }`;
 
 	if (isForShadowDom) {

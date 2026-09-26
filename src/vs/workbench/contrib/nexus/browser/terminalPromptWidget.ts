@@ -5,6 +5,7 @@
 
 import { $, addDisposableListener, append, clearNode, IFocusTracker, trackFocus } from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
+import { leaveWithExit, menuExit } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -135,7 +136,10 @@ export class NexusTerminalPromptWidget extends Disposable {
 	}
 
 	hide(): void {
-		this.container.style.display = 'none';
+		// Hidden at once, so `visible` and the focus answer as before; what fades is a copy.
+		if (this.container.style.display !== 'none') {
+			leaveWithExit(this.container, () => { this.container.style.display = 'none'; }, copy => [menuExit(copy)]);
+		}
 		this.input.value = '';
 		this.command = '';
 		this.phase = 'asking';
