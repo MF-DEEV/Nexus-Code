@@ -1,0 +1,171 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { $, append } from '../../../../browser/dom.js';
+import { mainWindow } from '../../../../browser/window.js';
+import { removeWithExit, springAnimate } from '../../../../browser/ui/nexusMotion/nexusMotion.js';
+import { SlidingIndicator } from '../../../../browser/ui/nexusMotion/slidingIndicator.js';
+import { nexusSprings } from '../../../../common/nexusMotion.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
+
+suite('Nexus Motion (browser)', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	let root: HTMLElement;
+
+	setup(() => {
+		root = append(mainWindow.document.body, $('div'));
+	});
+
+	teardown(() => {
+		root.remove();
+	});
+
+	/** A 40px by 20px item at the end of `container`. */
+	function item(container: HTMLElement): HTMLElement {
+		const element = append(container, $('div'));
+		element.style.width = '40px';
+		element.style.height = '20px';
+		element.style.flex = 'none';
+		return element;
+	}
+
+	/** A strip of three items, 10px apart, inside `root`. */
+	function strip(): { container: HTMLElement; items: HTMLElement[] } {
+		const container = append(root, $('div'));
+		container.style.position = 'relative';
+		container.style.display = 'flex';
+		container.style.gap = '10px';
+		return { container, items: [item(container), item(container), item(container)] };
+	}
+
+	function placed(indicator: SlidingIndicator): { transform: string; width: string; height: string; display: string } {
+		const style = indicator.element.style;
+		return { transform: style.transform, width: style.width, height: style.height, display: style.display };
+	}
+
+	test('the indicator sits under the item it is moved to, and leaves when there is none', () => {
+		const { container, items } = strip();
+		const indicator = store.add(new SlidingIndicator(container, 'test-indicator'));
+		assert.strictEqual(indicator.element.style.display, 'none');
+
+		indicator.moveTo(items[2]);
+		assert.deepStrictEqual(placed(indicator), { transform: 'translate(100px, 0px)', width: '40px', height: '20px', display: '' });
+
+		indicator.moveTo(undefined);
+		assert.strictEqual(indicator.element.style.display, 'none');
+	});
+
+	test('it slides only where motion is on', () => {
+		const { container, items } = strip();
+		const indicator = store.add(new SlidingIndicator(container, 'test-indicator'));
+
+		indicator.moveTo(items[0]);
+		indicator.moveTo(items[1]);
+		assert.strictEqual(indicator.element.getAnimations().length, 0, 'without monaco-enable-motion');
+
+		root.classList.add('monaco-enable-motion');
+		indicator.moveTo(items[2]);
+		assert.strictEqual(indicator.element.getAnimations().length, 1, 'with monaco-enable-motion');
+	});
+
+	test('with motion on it slides from where it was, even when the strip redrew its items', () => {
+		root.classList.add('monaco-enable-motion');
+		const { container, items } = strip();
+		const indicator = store.add(new SlidingIndicator(container, 'test-indicator'));
+		indicator.moveTo(items[0]);
+		assert.strictEqual(indicator.element.getAnimations().length, 0, 'appearing does not slide');
+
+		// The strip throws its items away and draws them again, as the model library's tabs do.
+		for (const old of items) {
+			old.remove();
+		}
+		const redrawn = [item(container), item(container), item(container)];
+
+		indicator.moveTo(redrawn[1]);
+		const animations = indicator.element.getAnimations();
+		assert.strictEqual(animations.length, 1);
+		const keyframes = (animations[0].effect as KeyframeEffect).getKeyframes();
+		assert.deepStrictEqual(keyframes.map(frame => frame.transform), ['translate(0px, 0px)', 'translate(50px, 0px)']);
+		assert.strictEqual(indicator.element.style.transform, 'translate(50px, 0px)', 'the final place is already set');
+	});
+
+	test('layout moves the indicator without sliding', () => {
+		root.classList.add('monaco-enable-motion');
+		const { container, items } = strip();
+		const indicator = store.add(new SlidingIndicator(container, 'test-indicator'));
+		indicator.moveTo(items[0]);
+		items[0].style.width = '60px';
+		indicator.layout(items[0]);
+		assert.deepStrictEqual({ width: indicator.element.style.width, animations: indicator.element.getAnimations().length }, { width: '60px', animations: 0 });
+	});
+
+	test('disposing takes the indicator out of the strip', () => {
+		const { container } = strip();
+		const indicator = new SlidingIndicator(container, 'test-indicator');
+		indicator.dispose();
+		assert.strictEqual(container.querySelector('.nexus-motion-indicator'), null);
+	});
+
+	test('springAnimate does nothing where motion is off', () => {
+		const element = append(root, $('div'));
+		assert.strictEqual(springAnimate(element, [{ opacity: 0 }, { opacity: 1 }], nexusSprings.press), undefined);
+		root.classList.add('monaco-enable-motion');
+		const animation = springAnimate(element, [{ opacity: 0 }, { opacity: 1 }], nexusSprings.press);
+		assert.ok(animation);
+		assert.strictEqual(animation.effect?.getTiming().duration, 500);
+		animation.cancel();
+	});
+
+	test('removeWithExit takes the element away at once and leaves no copy where motion is off', () => {
+		const element = append(root, $('div.window#window'));
+		removeWithExit(element, copy => [copy.animate([{ opacity: 1 }, { opacity: 0 }], 100)]);
+		assert.deepStrictEqual({ attached: element.isConnected, children: root.children.length }, { attached: false, children: 0 });
+	});
+
+	test('with motion on, a copy nobody can reach plays the exit and then goes', async () => {
+		root.classList.add('monaco-enable-motion');
+		const element = append(root, $('div.window#window'));
+		const input = append(element, $<HTMLInputElement>('input#search'));
+		input.value = 'typed';
+		const after = append(root, $('div.after'));
+
+		let finish: () => void = () => { };
+		removeWithExit(element, copy => {
+			const animation = copy.animate([{ opacity: 1 }, { opacity: 0 }], 10_000);
+			finish = () => animation.finish();
+			return [animation];
+		});
+
+		assert.strictEqual(element.isConnected, false);
+		const copy = root.firstElementChild as HTMLElement;
+		assert.deepStrictEqual({
+			classes: [...copy.classList],
+			inert: copy.inert,
+			hidden: copy.getAttribute('aria-hidden'),
+			ids: root.querySelectorAll('[id]').length,
+			typed: copy.querySelector('input')!.value,
+			before: copy.nextElementSibling === after,
+		}, {
+			classes: ['window', 'nexus-motion-exiting'],
+			inert: true,
+			hidden: 'true',
+			ids: 0,
+			typed: 'typed',
+			before: true,
+		});
+
+		finish();
+		await new Promise(resolve => setTimeout(resolve, 0));
+		assert.strictEqual(copy.isConnected, false);
+	});
+
+	test('removeWithExit is safe on an element that is not attached', () => {
+		const element = $('div');
+		removeWithExit(element, () => []);
+		assert.strictEqual(element.isConnected, false);
+	});
+});
