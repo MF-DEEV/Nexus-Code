@@ -2313,8 +2313,6 @@
 			if (tag) {
 				modelButton.append(text('model-tag', tag));
 			}
-			modelButton.title = [face.name, face.remote ? face.via : face.purpose, face.parameters, face.quantisation, face.size, face.context && `${face.context} context`]
-				.filter(Boolean).join(' · ');
 		}
 		modelButton.append(glyph('chevron'));
 	}
@@ -2484,9 +2482,9 @@
 		button.setAttribute('role', 'option');
 		button.setAttribute('aria-selected', String(face.name === current));
 		// The columns are drawn once and hidden from a screen reader, so the row says in words what
-		// its cells mean. Worked out in src/pure/picker.ts, never assembled here.
+		// its cells mean. Worked out in src/pure/picker.ts, never assembled here. No title: the row
+		// already shows all of it, and a tooltip over every row of an open list is in the way.
 		button.setAttribute('aria-label', row.spoken);
-		button.title = row.spoken;
 		button.append(familyGlyph(face));
 		button.append(text('model-title', face.title + (face.tag && face.tag !== 'latest' ? `:${face.tag}` : '')));
 		// Which release an alias such as `opus` stands for today, right beside it.
@@ -2856,7 +2854,6 @@
 			return;
 		}
 		modeButton.append(glyph(here.glyph), text('mode-name', here.label), glyph('chevron', 'chooser-caret'));
-		modeButton.title = `${here.label} — ${here.detail} (Shift+Tab to switch)`;
 		modeButton.setAttribute('aria-label', `Mode: ${here.label}`);
 		// The one thing the panel says about itself that is not about this message: a mode that can
 		// write to your files should be visible without opening anything.
@@ -3643,6 +3640,12 @@
 			refreshEmpty();
 			modelButton.disabled = false;
 			modeButton.disabled = false;
+			// The choosers carry a title only while a task dims them, to say why. The lifted copy goes
+			// too, or the tooltip hands it back to a chooser hovered as the task ends.
+			for (const chooser of [modelButton, modeButton]) {
+				chooser.removeAttribute('title');
+				chooser.removeAttribute('data-nexus-title');
+			}
 			sendButton.title = 'Send (Enter)';
 			stopButton.title = 'Stop generating (Escape)';
 			return;
