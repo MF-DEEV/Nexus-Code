@@ -36,7 +36,7 @@ function state(tools: INexusMcpWindowTool[], catalogue: INexusMcpWindowCatalogue
 	return {
 		servers: [{
 			id: 'fs', collectionId: 'c', label: 'Files', state: 'running', error: '', origin: '', enabled: true,
-			toolsAreLive: true, tools, builtin: false, note: '', needs: '', needsAction: '',
+			toolsAreLive: true, tools, builtin: false, note: '', needs: '', needsAction: '', mark: 'github', removable: true,
 		}],
 		catalogue,
 		tokens: 0, budget: 0, deferred: 0, note: '', off: '',
@@ -226,5 +226,42 @@ suite('Nexus - the MCP window', () => {
 			action: focused?.getAttribute('data-nexus-mcp'),
 			server: focused?.getAttribute('data-nexus-server'),
 		}, { action: 'restart', server: 'mcp.config.usrlocal.my "x" server' });
+	});
+
+	// The list is emptied and filled on every push, which puts it back at the top: a click on Install
+	// halfway down threw the reader to the first card.
+	test('a redraw keeps the list where it was scrolled to, and a new tab starts at the top', async () => {
+		const many = Array.from({ length: 12 }, (_, index) => entry(`server${index}`));
+		commands.answer = state([], many);
+		await window.show();
+		tab('catalogue').click();
+		const list = container.querySelector<HTMLElement>('.nexus-mcp-list')!;
+		list.style.height = '120px';
+		list.style.overflowY = 'auto';
+		list.scrollTop = 300;
+		const before = list.scrollTop;
+		window.update(state([], many.map((one, index) => index === 7 ? { ...one, state: 'installing' } : one)));
+		const kept = list.scrollTop;
+		tab('servers').click();
+		assert.deepStrictEqual({ scrolled: before > 0, kept: kept === before, afterTab: list.scrollTop }, { scrolled: true, kept: true, afterTab: 0 });
+	});
+
+	test('a server card carries its logo, filled from the marks it names', async () => {
+		commands.answer = state([]);
+		await window.show();
+		const mark = container.querySelector('[data-nexus-server-card] .nexus-mcp-server-mark path');
+		assert.strictEqual(mark?.getAttribute('fill'), 'currentColor');
+	});
+
+	test('Remove is offered on an installed server, here and in the catalogue, and asks the panel', async () => {
+		commands.answer = state([], [entry('files', { state: 'added', serverId: 'fs', serverState: 'running' })]);
+		await window.show();
+		container.querySelector<HTMLElement>('[data-nexus-server-card] [data-nexus-mcp="remove"]')!.click();
+		tab('catalogue').click();
+		card('files').querySelector<HTMLElement>('[data-nexus-mcp="remove"]')!.click();
+		assert.deepStrictEqual(commands.sent, [
+			{ id: 'nexusAi.mcpWindow.remove', args: ['fs'] },
+			{ id: 'nexusAi.mcpWindow.remove', args: ['fs'] },
+		]);
 	});
 });

@@ -16,7 +16,8 @@ import { mcpAccessConfig, McpAccessValue } from '../../../../platform/mcp/common
 import { IMcpServerConfiguration, IMcpServerVariable } from '../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { MCP } from '../../../../platform/mcp/common/modelContextProtocol.js';
 import { registerWorkbenchContribution2, WorkbenchPhase, IWorkbenchContribution } from '../../../common/contributions.js';
-import { IWorkbenchMcpManagementService } from '../../../services/mcp/common/mcpWorkbenchManagementService.js';
+import { IWorkbenchMcpManagementService, LocalMcpServerScope } from '../../../services/mcp/common/mcpWorkbenchManagementService.js';
+import { StorageScope } from '../../../../platform/storage/common/storage.js';
 import { isContributionEnabled } from '../../chat/common/enablement.js';
 import { IToolProgressStep, ToolProgress } from '../../chat/common/tools/languageModelToolsService.js';
 import { McpCommandIds } from '../../mcp/common/mcpCommandIds.js';
@@ -54,6 +55,8 @@ export interface INexusMcpServer {
 	readonly toolsAreLive: boolean;
 	readonly instructions: string;
 	readonly tools: readonly INexusMcpTool[];
+	/** Whether it is written in an mcp.json the editor itself manages, and so can be taken out of it. */
+	readonly removable: boolean;
 }
 
 export interface INexusMcpState {
@@ -119,6 +122,11 @@ export interface INexusMcpInstallInput {
 	readonly password: boolean;
 }
 
+export interface INexusMcpRemoveOutcome {
+	readonly removed: boolean;
+	readonly error: string;
+}
+
 export interface INexusMcpInstallOutcome {
 	readonly installed: boolean;
 	/** The id the editor lists the new server by, or empty where it was not listed in time. */
@@ -141,6 +149,13 @@ const DISCOVERY_WAIT_MS = 10000;
  * install waits for that. Longer than the 500ms the editor's server list is throttled by.
  */
 const SETTLE_MS = 1000;
+
+/**
+ * The collections upstream reads out of the mcp.json files it manages itself - the profile's, a
+ * workspace's - as opposed to the ones it discovers in other applications' configs, which are not
+ * the editor's to rewrite.
+ */
+const EDITOR_CONFIG_COLLECTION = 'mcp.config.';
 const SETTLE_MOST_MS = 5000;
 
 export function needsOf(error: unknown): string {
@@ -285,6 +300,7 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 		this._register(CommandsRegistry.registerCommand('nexus.mcp.addServer', () =>
 			this.commandService.executeCommand(McpCommandIds.AddConfiguration)));
 		this._register(CommandsRegistry.registerCommand('nexus.mcp.install', (_accessor, request: INexusMcpInstall) => this.install(request)));
+		this._register(CommandsRegistry.registerCommand('nexus.mcp.remove', (_accessor, serverId: string) => this.remove(serverId)));
 		this._register(CommandsRegistry.registerCommand('nexus.mcp.refresh', () => {
 			this.mcpService.resetCaches();
 		}));
@@ -316,6 +332,7 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 			toolsAreLive: server.cacheState.read(reader) === McpServerCacheState.Live,
 			instructions: metadata?.serverInstructions ?? '',
 			tools: server.tools.read(reader).map(toolOf),
+			removable: server.collection.id.startsWith(EDITOR_CONFIG_COLLECTION),
 		};
 	}
 
@@ -460,6 +477,40 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 		await this.definitionSettled(server);
 		server.start({ promptType: 'all-untrusted', autoTrustChanges: true }).then(undefined, () => { });
 		return { installed: true, serverId: server.definition.id, error: '' };
+	}
+
+	/**
+	 * Takes a server out of the mcp.json it is written in, through upstream's own uninstall, and
+	 * forgets the values saved for its inputs - unless another server still refers to them.
+	 *
+	 * Only a server the editor manages: one found in another application's config is that
+	 * application's to change, and a server provided by an extension has no file to take it out of.
+	 */
+	private async remove(serverId: string): Promise<INexusMcpRemoveOutcome> {
+		const server = this.serverFor(serverId);
+		if (!server || !server.collection.id.startsWith(EDITOR_CONFIG_COLLECTION)) {
+			return { removed: false, error: localize('nexus.mcp.notRemovable', "{0} is not in an mcp.json this editor manages, so it cannot be removed from here.", server?.definition.label ?? serverId) };
+		}
+		try {
+			const origin = server.readDefinitions().get().server?.presentation?.origin?.uri;
+			const installed = await this.managementService.getInstalled();
+			const local = installed.find(one => one.name === server.definition.label && (!origin || one.mcpResource.toString() === origin.toString()));
+			if (!local) {
+				return { removed: false, error: localize('nexus.mcp.notFound', "{0} was not found in its mcp.json.", server.definition.label) };
+			}
+			await this.managementService.uninstall(local);
+			const inputsOf = (config: object) => new Set([...JSON.stringify(config).matchAll(/\$\{input:([\w.-]+)\}/g)].map(one => one[1]));
+			const stillUsed = new Set(installed.filter(one => one !== local).flatMap(one => [...inputsOf(one.config)]));
+			const scope = local.scope === LocalMcpServerScope.Workspace ? StorageScope.WORKSPACE : StorageScope.PROFILE;
+			for (const input of inputsOf(local.config)) {
+				if (!stillUsed.has(input)) {
+					await this.registry.clearSavedInputs(scope, `\${input:${input}}`);
+				}
+			}
+			return { removed: true, error: '' };
+		} catch (error) {
+			return { removed: false, error: messageOf(error) };
+		}
 	}
 
 	/** Resolves once the server's definition has gone `SETTLE_MS` without changing, or after `SETTLE_MOST_MS`. */

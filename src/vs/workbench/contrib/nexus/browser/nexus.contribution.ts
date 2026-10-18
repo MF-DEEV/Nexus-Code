@@ -11,6 +11,7 @@ import './media/nexusMotion.css';
 import './media/sessionChanges.css';
 import './media/tasksWindow.css';
 import './media/terminalPrompt.css';
+import './media/webviewTip.css';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { getCodeEditor, ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { EditorAction, EditorContributionInstantiation, registerEditorAction, registerEditorContribution, ServicesAccessor } from '../../../../editor/browser/editorExtensions.js';
@@ -40,6 +41,7 @@ import './nodeCodeCommands.js';
 import './mcpBridge.js';
 import './terminalPromptActions.js';
 import './profileTransfer.js';
+import './webviewTip.js';
 
 class TurnSelectionIntoNodeAction extends EditorAction {
 

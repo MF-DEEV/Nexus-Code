@@ -35,6 +35,21 @@
 	const addScopes = $('add-scopes');
 	const addToolsSep = $('add-tools-sep');
 	const sendMenu = $('send-menu');
+	// Their rows carry tooltips, which go beside the menu rather than over the rows around them: out
+	// past the panel's edge, drawn by the workbench, and beside or over the menu where it cannot.
+	for (const menu of [addMenu, sendMenu]) {
+		menu.setAttribute('data-nexus-tip-around', '');
+		menu.setAttribute('data-nexus-tip-outside', '');
+	}
+	/** The motion helpers (`nexusMotion.js`), loaded before this script, or nothing where they are not. */
+	const motion = /** @type {any} */ (window).nexusMotion;
+	if (motion) {
+		motion.outsideTip = {
+			/** @param {DOMRect} row @param {string} text */
+			show: (row, text) => vscode.postMessage({ type: 'sideTip', top: row.top, bottom: row.bottom, text }),
+			hide: () => vscode.postMessage({ type: 'sideTipHide' }),
+		};
+	}
 	const sendNow = $('send-now');
 	const sendBackground = $('send-background');
 	const statusEl = $('status');
@@ -3566,7 +3581,6 @@
 	// Animate UI's highlight under the rows of every list a menu here holds: one background that
 	// slides to the row the pointer or the keys are on (`nexusMotion.js`). The @ list's current row
 	// is chosen by the keys without taking the focus, so it is named as well.
-	const motion = /** @type {any} */ (window).nexusMotion;
 	if (motion) {
 		motion.highlight(filesList, { item: '.file-row', current: '.file-row.is-current', className: 'row-highlight is-selection' });
 		motion.highlight(modesList, { item: '.mode-row', className: 'row-highlight' });
@@ -4243,6 +4257,16 @@
 			// are one answer, in pure/toolBudget.ts, and a second copy in the panel is a second answer.
 			case 'tools': {
 				drawTools(message);
+				break;
+			}
+
+			// The host did not draw the tip: for good in a build without the workbench side, or this once
+			// where there was no room beside the panel. Either way the menu places it beside or over itself.
+			case 'sideTipLocal': {
+				if (motion && message.always) {
+					motion.outsideTip = undefined;
+				}
+				motion?.tipHere();
 				break;
 			}
 			case 'browser': {

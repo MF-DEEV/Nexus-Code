@@ -11,6 +11,7 @@ import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelSc
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { StorageScope } from '../../../../../platform/storage/common/storage.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MCP } from '../../../../../platform/mcp/common/modelContextProtocol.js';
@@ -64,9 +65,9 @@ interface IFakeServer extends IMcpServer {
 	startFails?: Error;
 }
 
-function fakeServer(tools: IMcpTool[], over: { id?: string; label?: string; state?: McpConnectionState; startFails?: Error; cacheState?: McpServerCacheState } = {}): IFakeServer {
+function fakeServer(tools: IMcpTool[], over: { id?: string; label?: string; state?: McpConnectionState; startFails?: Error; cacheState?: McpServerCacheState; collection?: string } = {}): IFakeServer {
 	const server = {
-		collection: { id: 'workspace', label: 'Workspace', order: 0 },
+		collection: { id: over.collection ?? 'workspace', label: 'Workspace', order: 0 },
 		definition: { id: over.id ?? 'filesystem', label: over.label ?? 'filesystem' },
 		enablement: observableValue('enablement', ContributionEnablementState.EnabledProfile),
 		connection: observableValue('connection', undefined),
@@ -106,6 +107,9 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 		readonly installed: { server: unknown; options: unknown }[];
 		readonly saved: { inputId: string; target: ConfigurationTarget; value: unknown }[];
 		fails?: Error;
+		local?: { name: string; mcpResource: URI; scope: string; config: object }[];
+		readonly uninstalled?: string[];
+		readonly cleared?: { scope: unknown; inputId: unknown }[];
 	}
 
 	function bridgeWith(servers: IMcpServer[], sent: { id: string; args: unknown[] }[] = [], installs: IInstalls = { installed: [], saved: [] }) {
@@ -131,10 +135,17 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 				installs.installed.push({ server, options });
 				return {};
 			},
+			getInstalled: async () => installs.local ?? [],
+			uninstall: async (local: { name: string }) => {
+				(installs.uninstalled as string[] | undefined)?.push(local.name);
+			},
 		} as unknown as IWorkbenchMcpManagementService);
 		instantiation.stub(IMcpRegistry, {
 			setSavedInput: async (inputId: string, target: ConfigurationTarget, value: unknown) => {
 				installs.saved.push({ inputId, target, value });
+			},
+			clearSavedInputs: async (scope: unknown, inputId: unknown) => {
+				(installs.cleared as { scope: unknown; inputId: unknown }[] | undefined)?.push({ scope, inputId });
 			},
 		} as unknown as IMcpRegistry);
 		const bridge = store.add(instantiation.createInstance(NexusMcpBridge));
@@ -327,6 +338,7 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 				toolsAreLive: false,
 				instructions: 'Ask before writing.',
 				tools: 1,
+				removable: false,
 			}],
 		});
 	});
@@ -468,5 +480,42 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 			saved: [],
 			starts: 0,
 		});
+	});
+
+	function removeOn(bridge: NexusMcpBridge, serverId: string): Promise<{ removed: boolean; error: string }> {
+		return (bridge as unknown as { remove(id: string): Promise<{ removed: boolean; error: string }> }).remove(serverId);
+	}
+
+	// Upstream's own uninstall takes it out of the file. A token saved for it is forgotten too, but
+	// not one another server in the same file still refers to.
+	test('a server the editor manages is removed, with the values only it used', async () => {
+		const file = URI.file('/u/mcp.json');
+		const github = fakeServer([], { id: 'mcp.config.usrlocal.github', label: 'github', collection: 'mcp.config.usrlocal' });
+		(github as { readDefinitions: unknown }).readDefinitions = () => observableValue('definitions', { server: { presentation: { origin: { uri: file } } }, collection: undefined });
+		const installs: IInstalls = {
+			installed: [], saved: [], uninstalled: [], cleared: [],
+			local: [
+				{ name: 'github', mcpResource: file, scope: 'user', config: { type: 'http', url: 'x', headers: { a: '${input:github-token}', b: '${input:shared}' } } },
+				{ name: 'other', mcpResource: file, scope: 'user', config: { type: 'stdio', command: 'x', env: { K: '${input:shared}' } } },
+			],
+		};
+		const { bridge } = bridgeWith([github], [], installs);
+		assert.deepStrictEqual({
+			outcome: await removeOn(bridge, 'mcp.config.usrlocal.github'),
+			uninstalled: installs.uninstalled,
+			cleared: installs.cleared,
+		}, {
+			outcome: { removed: true, error: '' },
+			uninstalled: ['github'],
+			cleared: [{ scope: StorageScope.PROFILE, inputId: '${input:github-token}' }],
+		});
+	});
+
+	// One found in another application's config (Claude Desktop's, Cursor's) is that application's.
+	test('a server the editor does not manage is not removed, and says why', async () => {
+		const installs: IInstalls = { installed: [], saved: [], uninstalled: [], cleared: [] };
+		const { bridge } = bridgeWith([fakeServer([], { id: 'cursor.files', label: 'files', collection: 'cursor-discovery' })], [], installs);
+		const outcome = await removeOn(bridge, 'cursor.files');
+		assert.deepStrictEqual({ removed: outcome.removed, said: /cannot be removed/.test(outcome.error), uninstalled: installs.uninstalled }, { removed: false, said: true, uninstalled: [] });
 	});
 });

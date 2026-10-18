@@ -211,6 +211,15 @@ export function installedServer(entry: McpCatalogEntry, servers: readonly McpSer
 	return servers.find(one => one.label.toLowerCase() === wanted);
 }
 
+/** The protocol's own mark, for a server the catalogue did not add: Nexus Browser, or one added by hand. */
+export const PROTOCOL_MARK = 'modelcontextprotocol';
+
+/** A listed server's logo: the catalogue's, where the server is one of its entries by name. */
+export function markOfServer(server: Pick<McpServerView, 'label'>): string {
+	const wanted = server.label.toLowerCase();
+	return MCP_CATALOG.find(one => one.id === wanted)?.mark ?? PROTOCOL_MARK;
+}
+
 /** What the card says will run, so the reader sees it before agreeing to it. */
 export function launchOf(entry: McpCatalogEntry): string {
 	return entry.config.type === 'http' ? entry.config.url : [entry.config.command, ...entry.config.args].join(' ');
