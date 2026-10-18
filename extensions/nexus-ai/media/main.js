@@ -4054,7 +4054,7 @@
 			refreshEmpty();
 			save();
 		} else if (event.key === 'Tab' && event.shiftKey && modes.length) {
-			// The one shortcut the chooser advertises. Taken from the composer only, so Shift+Tab
+			// The next mode round the ring. Taken from the composer only, so Shift+Tab
 			// still walks backwards out of every other control in the panel.
 			event.preventDefault();
 			const at = modes.findIndex(one => one.id === mode);
