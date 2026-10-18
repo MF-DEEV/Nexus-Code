@@ -17,7 +17,7 @@
 // disabled, and for the same reason: the failure has to be legible, not fatal.
 
 import * as vscode from 'vscode';
-import { EMPTY_STATE, McpCall, McpInstall, McpInstallOutcome, McpProgress, McpResult, McpStartOutcome, McpState } from './pure/mcpState';
+import { EMPTY_STATE, McpCall, McpInstall, McpInstallOutcome, McpProgress, McpRemoveOutcome, McpResult, McpStartOutcome, McpState } from './pure/mcpState';
 
 const STATE = 'nexus.mcp.state';
 const CALL = 'nexus.mcp.call';
@@ -29,6 +29,7 @@ const SHOW_OUTPUT = 'nexus.mcp.showOutput';
 const SHOW_CONFIGURATION = 'nexus.mcp.showConfiguration';
 const ADD_SERVER = 'nexus.mcp.addServer';
 const INSTALL = 'nexus.mcp.install';
+const REMOVE = 'nexus.mcp.remove';
 const REFRESH = 'nexus.mcp.refresh';
 
 export class McpBridge implements vscode.Disposable {
@@ -135,6 +136,12 @@ export class McpBridge implements vscode.Disposable {
 	async install(request: McpInstall): Promise<McpInstallOutcome> {
 		return await this.ask<McpInstallOutcome>(INSTALL, request)
 			?? { installed: false, serverId: '', error: 'This editor has no MCP bridge, so nothing can be added from here.' };
+	}
+
+	/** Takes a server out of the mcp.json it is written in, with the values saved for it. */
+	async remove(serverId: string): Promise<McpRemoveOutcome> {
+		return await this.ask<McpRemoveOutcome>(REMOVE, serverId)
+			?? { removed: false, error: 'This editor has no MCP bridge, so nothing can be removed from here.' };
 	}
 
 	async refresh(): Promise<void> {

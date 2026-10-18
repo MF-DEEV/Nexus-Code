@@ -36,7 +36,7 @@ function state(tools: INexusMcpWindowTool[], catalogue: INexusMcpWindowCatalogue
 	return {
 		servers: [{
 			id: 'fs', collectionId: 'c', label: 'Files', state: 'running', error: '', origin: '', enabled: true,
-			toolsAreLive: true, tools, builtin: false, note: '', needs: '', needsAction: '', mark: 'github',
+			toolsAreLive: true, tools, builtin: false, note: '', needs: '', needsAction: '', mark: 'github', removable: true,
 		}],
 		catalogue,
 		tokens: 0, budget: 0, deferred: 0, note: '', off: '',
@@ -251,5 +251,17 @@ suite('Nexus - the MCP window', () => {
 		await window.show();
 		const mark = container.querySelector('[data-nexus-server-card] .nexus-mcp-server-mark path');
 		assert.strictEqual(mark?.getAttribute('fill'), 'currentColor');
+	});
+
+	test('Remove is offered on an installed server, here and in the catalogue, and asks the panel', async () => {
+		commands.answer = state([], [entry('files', { state: 'added', serverId: 'fs', serverState: 'running' })]);
+		await window.show();
+		container.querySelector<HTMLElement>('[data-nexus-server-card] [data-nexus-mcp="remove"]')!.click();
+		tab('catalogue').click();
+		card('files').querySelector<HTMLElement>('[data-nexus-mcp="remove"]')!.click();
+		assert.deepStrictEqual(commands.sent, [
+			{ id: 'nexusAi.mcpWindow.remove', args: ['fs'] },
+			{ id: 'nexusAi.mcpWindow.remove', args: ['fs'] },
+		]);
 	});
 });

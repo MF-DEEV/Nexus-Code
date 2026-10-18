@@ -64,6 +64,8 @@ export interface McpWindowServer {
 	readonly needsAction: string;
 	/** The key of its logo in the workbench's `mcpMarks.ts`. */
 	readonly mark: string;
+	/** Whether Remove is offered: it is written in an mcp.json the editor manages. */
+	readonly removable: boolean;
 }
 
 /** A value a catalogue server takes, typed in its card. */
@@ -149,6 +151,7 @@ export class McpWindow implements vscode.Disposable {
 			vscode.commands.registerCommand('nexusAi.mcpWindow.toggleTool', (server: string, tool: string) => this.toggleTool(server, tool)),
 			vscode.commands.registerCommand('nexusAi.mcpWindow.install', (id: string, values: Record<string, string>) => this.install(id, values ?? {})),
 			vscode.commands.registerCommand('nexusAi.mcpWindow.getRuntime', (id: string) => this.getRuntime(id)),
+			vscode.commands.registerCommand('nexusAi.mcpWindow.remove', (server: string) => this.remove(server)),
 			// The list changes under the window as servers start, stop and re-read their tools.
 			this.bridge.onDidChange(() => void this.refresh()),
 		);
@@ -237,6 +240,30 @@ export class McpWindow implements vscode.Disposable {
 		await this.refresh();
 	}
 
+	/**
+	 * Takes a server out of its mcp.json, asked first: it rewrites a file of the reader's, and a token
+	 * saved for the server goes with it.
+	 */
+	private async remove(serverId: string): Promise<void> {
+		const server = this.bridge.state.servers.find(one => one.id === serverId);
+		if (!server) {
+			return;
+		}
+		const where = server.origin ? vscode.Uri.parse(server.origin).fsPath : 'its mcp.json';
+		const choice = await vscode.window.showWarningMessage(
+			`Remove ${server.label}?`,
+			{ modal: true, detail: `It is taken out of ${where}, and a token saved for it is forgotten. It can be installed again from the catalogue.` },
+			'Remove');
+		if (choice !== 'Remove') {
+			return;
+		}
+		const outcome = await this.bridge.remove(serverId);
+		if (!outcome.removed) {
+			void vscode.window.showErrorMessage(outcome.error);
+		}
+		await this.refresh();
+	}
+
 	private async getRuntime(id: string): Promise<void> {
 		const page = RUNTIME_PAGES[catalogEntry(id)?.runtime ?? 'remote'];
 		if (page) {
@@ -293,6 +320,7 @@ export class McpWindow implements vscode.Disposable {
 			needs: '',
 			needsAction: '',
 			mark: markOfServer(server),
+			removable: server.removable,
 		}));
 		// A browser with nothing to drive is not listed by the editor at all, since nothing is
 		// provided for it; the card is still drawn, because the card is where the way out is.
@@ -347,6 +375,7 @@ export class McpWindow implements vscode.Disposable {
 			})),
 			builtin: true,
 			mark: PROTOCOL_MARK,
+			removable: false,
 			note: readiness?.ready
 				? `Shipped with Nexus AI: Playwright's browser server driving ${channelName(readiness.channel)}${settings.headless ? ', headless' : ''}, in a profile of its own. The agent is taught it as the tools below, in Agent mode; it starts on the agent's first look and stops after ${settings.idleMinutes} idle ${settings.idleMinutes === 1 ? 'minute' : 'minutes'}.`
 				: 'Shipped with Nexus AI: Playwright\'s browser server, which the agent is taught as the tools below once there is a browser to drive.',

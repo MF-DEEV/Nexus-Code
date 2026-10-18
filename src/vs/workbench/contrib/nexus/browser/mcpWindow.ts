@@ -54,6 +54,8 @@ export interface INexusMcpWindowServer {
 	readonly needsAction: string;
 	/** The key of its logo in `mcpMarks.ts`: the catalogue's where it came from there, the protocol's otherwise. */
 	readonly mark: string;
+	/** Whether Remove is offered: it is written in an mcp.json the editor manages. */
+	readonly removable: boolean;
 }
 
 /** A value a catalogue server takes, typed in its card. Always a secret. */
@@ -637,6 +639,13 @@ export class NexusMcpWindow extends NexusOverlay {
 			show.setAttribute('data-nexus-entry', entry.id);
 			show.setAttribute('data-nexus-server', entry.serverId);
 			this.focusable.push(show);
+			const remove = side.appendChild($('button.nexus-library-secondary.nexus-mcp-remove'));
+			remove.textContent = localize('nexus.mcp.remove', "Remove");
+			remove.title = localize('nexus.mcp.removeTitle', "Take {0} out of your MCP servers", entry.name);
+			remove.setAttribute('data-nexus-mcp', 'remove');
+			remove.setAttribute('data-nexus-entry', entry.id);
+			remove.setAttribute('data-nexus-server', entry.serverId);
+			this.focusable.push(remove);
 			return;
 		}
 		const install = side.appendChild($<HTMLButtonElement>('button.nexus-library-primary'));
@@ -799,6 +808,9 @@ export class NexusMcpWindow extends NexusOverlay {
 			case 'setup':
 				void this.commandService.executeCommand('nexusAi.mcpWindow.setup', server);
 				return;
+			case 'remove':
+				void this.commandService.executeCommand('nexusAi.mcpWindow.remove', server);
+				return;
 			default:
 				return;
 		}
@@ -855,6 +867,7 @@ function actionsFor(server: INexusMcpWindowServer): [string, string][] {
 		['restart', localize('nexus.mcp.restart', "Restart")],
 		['output', localize('nexus.mcp.output', "Output")],
 		['configure', localize('nexus.mcp.configure', "Configuration")],
+		...(server.removable ? [['remove', localize('nexus.mcp.remove', "Remove")] as [string, string]] : []),
 	];
 }
 

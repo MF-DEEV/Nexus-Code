@@ -21,7 +21,7 @@ function marks(): Map<string, string[]> {
 }
 
 function server(label: string): McpServerView {
-	return { id: `profile.${label}`, label, collectionId: 'profile', collectionLabel: 'User', origin: '', state: 'stopped', error: '', enabled: true, toolsAreLive: false, instructions: '', tools: [] };
+	return { id: `profile.${label}`, label, collectionId: 'profile', collectionLabel: 'User', origin: '', state: 'stopped', error: '', enabled: true, toolsAreLive: false, instructions: '', tools: [], removable: true };
 }
 
 function entry(id: string) {

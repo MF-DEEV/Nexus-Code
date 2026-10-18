@@ -46,6 +46,8 @@ export interface McpServerView {
 	readonly toolsAreLive: boolean;
 	readonly instructions: string;
 	readonly tools: readonly McpToolView[];
+	/** Whether it is written in an mcp.json the editor manages, and so can be taken out of it. */
+	readonly removable: boolean;
 }
 
 export interface McpState {
@@ -104,6 +106,11 @@ export interface McpInstallInput {
 	readonly type: string;
 	readonly description: string;
 	readonly password: boolean;
+}
+
+export interface McpRemoveOutcome {
+	readonly removed: boolean;
+	readonly error: string;
 }
 
 export interface McpInstallOutcome {

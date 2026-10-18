@@ -50,6 +50,7 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 			install: fieldsOf(core, 'INexusMcpInstall'),
 			installInput: fieldsOf(core, 'INexusMcpInstallInput'),
 			installed: fieldsOf(core, 'INexusMcpInstallOutcome'),
+			removed: fieldsOf(core, 'INexusMcpRemoveOutcome'),
 		}, {
 			state: fieldsOf(pure, 'McpState'),
 			server: fieldsOf(pure, 'McpServerView'),
@@ -63,6 +64,7 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 			install: fieldsOf(pure, 'McpInstall'),
 			installInput: fieldsOf(pure, 'McpInstallInput'),
 			installed: fieldsOf(pure, 'McpInstallOutcome'),
+			removed: fieldsOf(pure, 'McpRemoveOutcome'),
 		});
 	});
 
