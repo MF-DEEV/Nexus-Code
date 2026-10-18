@@ -996,3 +996,11 @@ could be hidden - so it is read as written rather than trimmed to a line. */
 .hc-light .nexus-mcp-chip {
 	border-color: var(--vscode-contrastBorder);
 }
+
+/* A server's logo at the start of its card's head, the catalogue's mark where it came from there. */
+.nexus-mcp-head > .nexus-mcp-server-mark {
+	flex: 0 0 auto;
+	width: 18px;
+	height: 18px;
+	opacity: 0.9;
+}

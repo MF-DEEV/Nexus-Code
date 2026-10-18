@@ -177,7 +177,9 @@ export abstract class NexusOverlay extends Disposable {
 		// the reader was on has done better than the box.
 		const now = box?.ownerDocument.activeElement;
 		if (wasInside && isHTMLElement(active) && !active.isConnected && !(isHTMLElement(now) && box?.contains(now))) {
-			box?.focus();
+			// Without moving anything: the box holds the list, and a focus that scrolls would throw the
+			// reader away from the card they just clicked.
+			box?.focus({ preventScroll: true });
 		}
 	}
 

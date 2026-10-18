@@ -13,7 +13,7 @@
 import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { McpBridge } from './mcpBridge';
-import { catalogEntry, commandFor, installableOf, installedServer, launchOf, MCP_CATALOG, McpCatalogEntry, McpCatalogRuntime, onPath } from './pure/mcpCatalog';
+import { catalogEntry, commandFor, installableOf, installedServer, launchOf, markOfServer, MCP_CATALOG, McpCatalogEntry, McpCatalogRuntime, onPath, PROTOCOL_MARK } from './pure/mcpCatalog';
 import { McpServerView, stateOf } from './pure/mcpState';
 import { ModeId } from './pure/modes';
 import { qualifyTool } from './pure/toolNames';
@@ -62,6 +62,8 @@ export interface McpWindowServer {
 	readonly needs: string;
 	/** The button beside `needs`, or empty where there is nothing to click. */
 	readonly needsAction: string;
+	/** The key of its logo in the workbench's `mcpMarks.ts`. */
+	readonly mark: string;
 }
 
 /** A value a catalogue server takes, typed in its card. */
@@ -290,6 +292,7 @@ export class McpWindow implements vscode.Disposable {
 			note: '',
 			needs: '',
 			needsAction: '',
+			mark: markOfServer(server),
 		}));
 		// A browser with nothing to drive is not listed by the editor at all, since nothing is
 		// provided for it; the card is still drawn, because the card is where the way out is.
@@ -343,6 +346,7 @@ export class McpWindow implements vscode.Disposable {
 				deferred: false,
 			})),
 			builtin: true,
+			mark: PROTOCOL_MARK,
 			note: readiness?.ready
 				? `Shipped with Nexus AI: Playwright's browser server driving ${channelName(readiness.channel)}${settings.headless ? ', headless' : ''}, in a profile of its own. The agent is taught it as the tools below, in Agent mode; it starts on the agent's first look and stops after ${settings.idleMinutes} idle ${settings.idleMinutes === 1 ? 'minute' : 'minutes'}.`
 				: 'Shipped with Nexus AI: Playwright\'s browser server, which the agent is taught as the tools below once there is a browser to drive.',

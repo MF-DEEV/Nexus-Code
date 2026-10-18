@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { catalogEntry, installableOf, installedServer, launchOf, MCP_CATALOG, onPath } from '../mcpCatalog';
+import { catalogEntry, installableOf, installedServer, launchOf, markOfServer, MCP_CATALOG, onPath, PROTOCOL_MARK } from '../mcpCatalog';
 import { McpServerView } from '../mcpState';
 
 /** The marks the window draws, read out of the core file one line per brand. */
@@ -150,5 +150,11 @@ suite('Nexus AI - the MCP catalogue', () => {
 			windows: onPath('npx', { Path: 'C:\\Windows;C:\\Program Files\\nodejs\\', PATHEXT: '.COM;.EXE;.BAT;.CMD' }, 'win32', exists),
 			noPath: onPath('npx', {}, 'linux', exists),
 		}, { mac: true, macMissing: false, windows: true, noPath: false });
+	});
+
+	test('a listed server wears its catalogue logo, and the protocol\'s where it has none', () => {
+		assert.deepStrictEqual(
+			[markOfServer(server('Linear')), markOfServer(server('memory')), markOfServer(server('my-own')), markOfServer(server('Nexus Browser'))],
+			['linear', 'modelcontextprotocol', PROTOCOL_MARK, PROTOCOL_MARK]);
 	});
 });
