@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../base/browser/dom.js';
+import { popoverEnter } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js'; // NEXUS PATCH
 import { IKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import '../../../../base/browser/ui/codicons/codiconStyles.js'; // The codicon symbol styles are defined here and must be loaded
 import { IListEvent, IListGestureEvent, IListMouseEvent } from '../../../../base/browser/ui/list/list.js';
@@ -455,6 +456,7 @@ export class SuggestWidget implements IDisposable {
 		if (this._state === state) {
 			return;
 		}
+		const arriving = this._state === State.Hidden; // NEXUS PATCH
 		this._state = state;
 
 		this.element.domNode.classList.toggle('frozen', state === State.Frozen);
@@ -513,6 +515,12 @@ export class SuggestWidget implements IDisposable {
 				this._show();
 				this._details.widget.focus();
 				break;
+		}
+
+		// NEXUS PATCH: it opens as a popover does, out of 0.95, when it comes up - not again as it goes
+		// from loading to its list, which is the same widget already on screen
+		if (arriving && state !== State.Hidden) {
+			popoverEnter(this.element.domNode);
 		}
 	}
 

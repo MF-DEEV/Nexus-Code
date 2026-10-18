@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../base/browser/dom.js';
+import { popoverEnter } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js'; // NEXUS PATCH
 import * as aria from '../../../../base/browser/ui/aria/aria.js';
 import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -154,6 +155,10 @@ export class ParameterHintsWidget extends Disposable implements IContentWidget {
 			this.domNodes?.element.classList.add('visible');
 		}, 100);
 		this.editor.layoutContentWidget(this);
+		// NEXUS PATCH: it comes up as a popover does, out of 0.95
+		if (this.domNodes) {
+			popoverEnter(this.domNodes.element);
+		}
 	}
 
 	public hide(): void {
