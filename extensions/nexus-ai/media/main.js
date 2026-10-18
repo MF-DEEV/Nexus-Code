@@ -3782,9 +3782,10 @@
 	}
 
 	function install(model) {
-		// Cancel is shown exactly while a download is running. Starting a second one would replace
-		// the first without saying so, and the first one's completion would then take the Cancel
-		// button away from the one still going.
+		// Cancel is shown exactly while a download is running, wherever it was started (pullProgress
+		// shows it for one the library began). Starting a second one would replace the first without
+		// saying so, and the first one's completion would then take the Cancel button away from the
+		// one still going.
 		if (!installCancel.hidden) {
 			return;
 		}
@@ -4518,6 +4519,11 @@
 			}
 
 			case 'pullProgress': {
+				// The library installs through the same installer, so a download can be under way that
+				// this panel did not start. It is shown here all the same, which is also what keeps
+				// a suggestion from starting a second one over it.
+				installProgress.hidden = false;
+				installCancel.hidden = false;
 				const known = message.total > 0;
 				installBar.classList.toggle('is-indeterminate', !known);
 				if (known) {
@@ -4539,7 +4545,7 @@
 				installCancel.hidden = true;
 				installBar.classList.remove('is-indeterminate');
 				installBarFill.style.width = message.error || message.cancelled ? '0' : '100%';
-				installStatus.textContent = message.error ? message.error : message.cancelled ? 'Cancelled' : `${message.model} installed`;
+				installStatus.textContent = message.error ? message.error : message.cancelled ? `${message.model} cancelled` : `${message.model} installed`;
 				installStatus.title = installStatus.textContent;
 				// The picker is where a download lives, and a download is worth hearing about even
 				// if you have looked away from it.

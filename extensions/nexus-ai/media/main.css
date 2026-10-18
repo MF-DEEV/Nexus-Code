@@ -3083,7 +3083,7 @@ with no transition is a jump and not stillness. */
 			opacity var(--quick) var(--ease);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make):hover:not([disabled]):not([id='connect-service']) {
+	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make):hover:not([disabled]):not([id='connect-service'], [id='browse-models']) {
 		scale: var(--nexus-motion-scale-hover);
 	}
 
