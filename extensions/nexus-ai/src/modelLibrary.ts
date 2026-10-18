@@ -75,7 +75,10 @@ export class ModelLibrary {
 	}
 
 	async browse(tab?: LibraryTab): Promise<void> {
-		this.opensOn = tab === 'cloud' ? 'cloud' : 'local';
+		// Read by the next `opened`, and only that one. With the window already up there is no next
+		// `opened` for it - the workbench just brings the window forward - so it is not set at all,
+		// rather than left waiting to put an opening from somewhere else on the wrong tab.
+		this.opensOn = !this.showing && tab === 'cloud' ? 'cloud' : 'local';
 		await vscode.commands.executeCommand(OPEN_IN_EDITOR);
 	}
 

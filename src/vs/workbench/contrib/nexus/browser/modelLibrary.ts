@@ -93,8 +93,9 @@ export interface INexusLibraryState {
 
 /**
  * The two halves of the library. NEXUS PATCH: a model used to mean a model on this machine, and
- * the local-first default has not moved - this tab is first, it is what the window opens on, and
- * nothing on the other one is reachable until somebody connects it by hand.
+ * the local-first default has not moved - this tab is first, it is what the window opens on unless
+ * the panel's cloud half asked for the other one, and nothing on the other one is reachable until
+ * somebody connects it by hand.
  */
 const TABS: readonly { readonly id: string; readonly label: string }[] = [
 	{ id: 'local', label: localize('nexus.library.tab.local', "On This Machine") },
@@ -248,7 +249,14 @@ export class NexusModelLibrary extends Disposable {
 			// NEXUS PATCH: which half the window opens on is the extension's to say - the panel's
 			// cloud tab asks for the cloud one, because the only thing worth doing there is
 			// connecting a service - so it is read off the state rather than assumed to be local.
+			// Opening on a tab is not a change of tab: the window is still arriving, so the line under
+			// the tabs appears where it belongs instead of sliding across, and the list arrives with the
+			// window instead of out of a blur of its own on top of that entrance.
+			if (state.tab !== this.tab) {
+				this.tabIndicator?.moveTo(undefined);
+			}
 			this.applyTab(state.tab);
+			this.tabChanged = false;
 			this.draw(state);
 		}
 	}

@@ -2336,25 +2336,39 @@
 
 	function drawPickerTabs() {
 		const counts = (pickerViews && pickerViews.local.counts) || { local: 0, cloud: 0 };
-		pickerTabs.replaceChildren();
-		for (const one of TABS) {
-			const button = document.createElement('button');
-			button.className = `picker-tab${one.id === pickerTab ? ' is-on' : ''}`;
-			button.type = 'button';
-			button.setAttribute('role', 'tab');
-			button.setAttribute('aria-selected', String(one.id === pickerTab));
+		// Built once and then only told which half is chosen and what the counts are: a tab replaced on
+		// every draw is born in its new colour, and its label never takes it over the 500ms the tabs
+		// do. Every keystroke in the search box draws the picker, which would replace them that often.
+		if (pickerTabs.querySelectorAll('.picker-tab').length !== TABS.length) {
+			for (const old of pickerTabs.querySelectorAll('.picker-tab')) {
+				old.remove();
+			}
+			for (const one of TABS) {
+				const button = document.createElement('button');
+				button.className = 'picker-tab';
+				button.type = 'button';
+				button.setAttribute('role', 'tab');
+				button.dataset.tab = one.id;
+				// The title carries the label because at 170px the label itself is gone.
+				button.title = one.label;
+				button.append(glyph(one.glyph), text('picker-tab-name', one.label), text('picker-tab-count', ''));
+				button.addEventListener('click', () => showTab(one.id));
+				pickerTabs.append(button);
+			}
+		}
+		for (const button of /** @type {NodeListOf<HTMLElement>} */ (pickerTabs.querySelectorAll('.picker-tab'))) {
+			const on = button.dataset.tab === pickerTab;
+			button.classList.toggle('is-on', on);
+			button.setAttribute('aria-selected', String(on));
 			// Only the tab in view is a tab stop; the arrows move between them, which is what a
 			// tablist is for and what stops two extra stops appearing in front of the search box.
-			button.tabIndex = one.id === pickerTab ? 0 : -1;
-			button.dataset.tab = one.id;
-			// The title carries the label because at 170px the label itself is gone.
-			button.title = one.label;
-			button.append(glyph(one.glyph), text('picker-tab-name', one.label), text('picker-tab-count', String(counts[one.id])));
-			button.addEventListener('click', () => showTab(one.id));
-			pickerTabs.append(button);
+			button.tabIndex = on ? 0 : -1;
+			const count = button.querySelector('.picker-tab-count');
+			if (count) {
+				count.textContent = String(counts[/** @type {'local' | 'cloud'} */ (button.dataset.tab)]);
+			}
 		}
-		// The strip is drawn afresh, so the mark is told where the chosen tab is now; it remembers
-		// where it was, which is what lets it slide from the old one.
+		// The mark remembers where it was, which is what lets it slide from the old tab.
 		pickerTabIndicator?.moveTo(pickerTabs.querySelector('.picker-tab.is-on'));
 	}
 
@@ -2373,8 +2387,13 @@
 		pickerSearch.value = '';
 		drawPicker();
 		// The other half comes up out of a blur, as a panel of Animate UI's tabs does.
+		// The whole of it - the heads, the list or what stands for an empty one, and the footer.
 		const blur = getComputedStyle(document.documentElement).getPropertyValue('--nexus-motion-blur').trim() || '4px';
-		/** @type {any} */ (window).nexusMotion?.animate(pickerList, [{ filter: `blur(${blur})` }, { filter: 'blur(0px)' }], 'tabs-panel');
+		for (const part of [pickerColumns, pickerList, pickerEmpty, installPanel, connectPanel]) {
+			if (!part.hidden) {
+				/** @type {any} */ (window).nexusMotion?.animate(part, [{ filter: `blur(${blur})` }, { filter: 'blur(0px)' }], 'tabs-panel');
+			}
+		}
 		pickerSearch.focus();
 	}
 
@@ -3494,6 +3513,9 @@
 	function closePicker() {
 		picker.hidden = true;
 		modelButton.setAttribute('aria-expanded', 'false');
+		// Put away, not handed on: the picker may open on the other half next time, and the line
+		// should be under it from the start rather than slide across as the picker arrives.
+		pickerTabIndicator?.leave();
 	}
 
 	modelButton.addEventListener('click', () => picker.hidden ? openPicker() : closePicker());

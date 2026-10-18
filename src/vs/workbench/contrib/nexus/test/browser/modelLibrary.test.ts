@@ -236,6 +236,34 @@ suite('Nexus - the model library', () => {
 		}, { status: 'pulling manifest', indeterminate: true });
 	});
 
+	// The bar reaches each new figure on a spring, which it can only do if it is the same bar: one
+	// built afresh on every report is born at the figure and never moves.
+	test('a download reported again moves the bar it drew, rather than drawing another', async () => {
+		await library.show();
+		library.progress({ model: 'qwen2.5-coder:7b', status: 'pulling manifest' });
+		const bar = cards()[0].querySelector('.nexus-library-bar');
+		const cancel = cards()[0].querySelector('[data-nexus-cancel]');
+		library.progress({ model: 'qwen2.5-coder:7b', status: 'pulling', completed: 30, total: 120 });
+		library.progress({ model: 'qwen2.5-coder:7b', status: 'pulling', completed: 60, total: 120 });
+		const card = cards()[0];
+
+		assert.deepStrictEqual({
+			theSameBar: card.querySelector('.nexus-library-bar') === bar,
+			theSameCancel: card.querySelector('[data-nexus-cancel]') === cancel,
+			bars: card.querySelectorAll('.nexus-library-bar').length,
+			indeterminate: !!bar?.classList.contains('indeterminate'),
+			width: card.querySelector<HTMLElement>('.nexus-library-bar-fill')?.style.width,
+			status: card.querySelector('.nexus-library-status')?.textContent,
+		}, {
+			theSameBar: true,
+			theSameCancel: true,
+			bars: 1,
+			indeterminate: false,
+			width: '50%',
+			status: 'pulling 50%',
+		});
+	});
+
 	test('cancelling asks the extension to stop, and nothing else', async () => {
 		await library.show();
 		library.progress({ model: 'qwen2.5-coder:7b', status: 'pulling', completed: 1, total: 2 });
