@@ -115,6 +115,9 @@ const GROUPS: readonly { readonly id: string; readonly label: string }[] = [
 	{ id: 'data', label: localize('nexus.mcp.group.data', "Data") },
 ];
 
+/** The attributes that say which control in the list an element is. */
+const FOCUS_MARKS = ['data-nexus-field', 'data-nexus-mcp', 'data-nexus-entry', 'data-nexus-server', 'data-nexus-tool'];
+
 /** The outlined hexagon the model library draws for a maker it has no mark for. */
 const NO_MARK = 'M12 3.3l7.5 4.35v8.7L12 20.7l-7.5-4.35v-8.7L12 3.3z';
 
@@ -506,7 +509,7 @@ export class NexusMcpWindow extends NexusOverlay {
 		}
 		const preamble = body.appendChild($('.nexus-library-preamble.nexus-mcp-preamble'));
 		preamble.textContent = localize('nexus.mcp.cataloguePreamble',
-			"Servers made by the people who run the thing they reach. Install writes the server into your settings for every project and starts it; a hosted one asks you to sign in once, in the browser. A token you type here is kept encrypted by the editor, never written into a file.");
+			"Servers from the companies behind each service and from the Model Context Protocol project. Install adds one to your settings for every project and starts it; a service you sign in to asks once, in the browser. A token you type here is kept encrypted by the editor, never written into a file.");
 
 		const shown = this.state.catalogue.filter(one => this.group === 'all' || one.group === this.group);
 		if (shown.length === 0) {
@@ -674,31 +677,31 @@ export class NexusMcpWindow extends NexusOverlay {
 		}
 	}
 
-	/** The element with the focus, by what it is rather than by identity, so a redraw can find it again. */
-	private whereFocused(body: HTMLElement): { selector: string; caret: number | undefined } | undefined {
+	/**
+	 * The element with the focus, by what it is rather than by identity, so a redraw can find it
+	 * again: the attributes that name it, compared as strings. Not a selector - a server's id holds
+	 * the reader's own key from mcp.json, a quote in it made the selector invalid, and the throw in
+	 * the middle of the redraw left the window deaf to Escape and Tab.
+	 */
+	private whereFocused(body: HTMLElement): { readonly marks: readonly [string, string][]; readonly caret: number | undefined } | undefined {
 		const active = body.ownerDocument.activeElement;
 		if (!isHTMLElement(active) || !body.contains(active)) {
 			return undefined;
 		}
-		const field = active.getAttribute('data-nexus-field');
-		if (field) {
-			return { selector: `[data-nexus-field="${field}"]`, caret: (active as HTMLInputElement).selectionStart ?? undefined };
+		const marks = FOCUS_MARKS
+			.map(name => [name, active.getAttribute(name)] as const)
+			.filter((one): one is [string, string] => one[1] !== null);
+		if (marks.length === 0) {
+			return undefined;
 		}
-		const action = active.getAttribute('data-nexus-mcp');
-		const owner = active.getAttribute('data-nexus-entry') ?? active.getAttribute('data-nexus-server');
-		if (action && owner) {
-			const key = active.hasAttribute('data-nexus-entry') ? 'data-nexus-entry' : 'data-nexus-server';
-			const tool = active.getAttribute('data-nexus-tool');
-			return { selector: `[data-nexus-mcp="${action}"][${key}="${owner}"]${tool ? `[data-nexus-tool="${tool}"]` : ''}`, caret: undefined };
-		}
-		return undefined;
+		return { marks, caret: isHTMLInputElement(active) ? active.selectionStart ?? undefined : undefined };
 	}
 
-	private restoreFocus(was: { selector: string; caret: number | undefined } | undefined): void {
+	private restoreFocus(was: { readonly marks: readonly [string, string][]; readonly caret: number | undefined } | undefined): void {
 		if (!was) {
 			return;
 		}
-		const found = this.focusable.find(one => one.matches(was.selector));
+		const found = this.focusable.find(one => FOCUS_MARKS.every(name => one.getAttribute(name) === (was.marks.find(mark => mark[0] === name)?.[1] ?? null)));
 		if (!found) {
 			return;
 		}

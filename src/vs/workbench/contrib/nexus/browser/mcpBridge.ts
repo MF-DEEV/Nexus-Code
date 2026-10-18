@@ -425,6 +425,9 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 	 * takes as long as the reader takes, and the window follows it through the state it is pushed.
 	 */
 	private async install(request: INexusMcpInstall): Promise<INexusMcpInstallOutcome> {
+		// The servers of this name there already are, so the one started below is the one this install
+		// wrote: it is started trusted, and a workspace's server that happens to share the name must not be.
+		const before = new Set(this.mcpService.servers.get().filter(one => one.definition.label === request.name).map(one => one.definition.id));
 		try {
 			await this.managementService.install({
 				name: request.name,
@@ -446,7 +449,7 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 			return { installed: false, serverId: '', error: messageOf(error) };
 		}
 
-		const server = await this.discovered(request.name);
+		const server = await this.discovered(request.name, before);
 		if (!server) {
 			return { installed: true, serverId: '', error: '' };
 		}
@@ -478,8 +481,8 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 	}
 
 	/** The server of this name once the editor lists it, or nothing if it is not listed in time. */
-	private discovered(name: string): Promise<IMcpServer | undefined> {
-		const find = (servers: readonly IMcpServer[]) => servers.find(one => one.definition.label === name);
+	private discovered(name: string, before: ReadonlySet<string>): Promise<IMcpServer | undefined> {
+		const find = (servers: readonly IMcpServer[]) => servers.find(one => one.definition.label === name && !before.has(one.definition.id));
 		const now = find(this.mcpService.servers.get());
 		if (now) {
 			return Promise.resolve(now);

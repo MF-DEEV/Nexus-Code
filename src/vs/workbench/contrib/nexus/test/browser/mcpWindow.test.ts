@@ -210,4 +210,21 @@ suite('Nexus - the MCP window', () => {
 			focused: container.ownerDocument.activeElement?.closest('[data-nexus-server-card]')?.getAttribute('data-nexus-server-card'),
 		}, { said: 'Running', tab: 'true', focused: 'fs' });
 	});
+
+	// A server's id carries the reader's own key from mcp.json, and a key may hold a quote. Built
+	// into a selector, it threw in the middle of the redraw, which left the focus on a removed button
+	// and the window deaf to Escape and Tab.
+	test('the focus survives a redraw whatever the server is called', async () => {
+		const named = (label: string) => ({ ...state([]), servers: [{ ...state([]).servers[0], id: `mcp.config.usrlocal.${label}`, label }] });
+		commands.answer = named('my "x" server');
+		await window.show();
+		const start = container.querySelector<HTMLElement>('[data-nexus-mcp="restart"]')!;
+		start.focus();
+		window.update(named('my "x" server'));
+		const focused = container.ownerDocument.activeElement;
+		assert.deepStrictEqual({
+			action: focused?.getAttribute('data-nexus-mcp'),
+			server: focused?.getAttribute('data-nexus-server'),
+		}, { action: 'restart', server: 'mcp.config.usrlocal.my "x" server' });
+	});
 });

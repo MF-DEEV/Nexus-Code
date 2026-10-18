@@ -408,8 +408,10 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 			seen.push(`start at ${definitions.get().server.label}`);
 			return { state: McpConnectionState.Kind.Running };
 		};
-		const { bridge } = bridgeWith([server]);
+		const { bridge, list } = bridgeWith([]);
 		const outcome = installOn(bridge, CONTEXT7);
+		await Promise.resolve();
+		list.set([server], undefined);
 		for (const label of ['v2', 'v3']) {
 			await new Promise(resolve => setTimeout(resolve, 600));
 			seen.push(`changed to ${label}`);
@@ -417,6 +419,24 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 		}
 		await outcome;
 		assert.deepStrictEqual(seen, ['changed to v2', 'changed to v3', 'start at v3']);
+	}));
+
+	// The start trusts the server outright, so it has to be the one this install wrote: a workspace's
+	// .vscode/mcp.json may hold a server of the same name, and that one keeps its trust prompt.
+	test('a server of the same name that was there before is not the one started', () => runWithFakedTimers({}, async () => {
+		const theirs = fakeServer([], { id: 'mcp.config.ws0.context7', label: 'context7' });
+		const ours = fakeServer([], { id: 'mcp.config.usrlocal.context7', label: 'context7' });
+		const { bridge, list } = bridgeWith([theirs]);
+		const outcome = installOn(bridge, CONTEXT7);
+		await Promise.resolve();
+		list.set([theirs, ours], undefined);
+		assert.deepStrictEqual({
+			outcome: await outcome,
+			starts: [(theirs as IFakeServer).starts, (ours as IFakeServer).starts],
+		}, {
+			outcome: { installed: true, serverId: 'mcp.config.usrlocal.context7', error: '' },
+			starts: [0, 1],
+		});
 	}));
 
 	test('a value left empty is not saved, and a server with no inputs writes none', () => runWithFakedTimers({}, async () => {

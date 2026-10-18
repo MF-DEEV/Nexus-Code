@@ -27,9 +27,6 @@ const OPEN = 'nexus.mcpServers.open';
 const UPDATE = 'nexus.mcpServers.update';
 const CLOSE = 'nexus.mcpServers.close';
 
-/** How long a server written to `mcp.json` may take to be listed before its card stops waiting. */
-const LISTED_WAIT_MS = 30000;
-
 /** Where a reader without the runtime gets it: the vendor's own page, not a package manager guessed at. */
 const RUNTIME_PAGES: Partial<Record<McpCatalogRuntime, string>> = {
 	node: 'https://nodejs.org/en/download',
@@ -213,25 +210,27 @@ export class McpWindow implements vscode.Disposable {
 			await this.refresh();
 			return;
 		}
+		// With MCP off by policy the editor lists no server at all, so one written now would only
+		// spin and then sit in the file, unlisted, with nothing said about why.
+		if (this.bridge.state.access === 'none') {
+			this.failed.set(id, 'MCP is switched off for this editor by policy (chat.mcp.access), so no server can be added.');
+			await this.refresh();
+			return;
+		}
 		this.failed.delete(id);
 		this.installing.add(id);
 		await this.refresh();
 
 		const installable = installableOf(entry, new Set(Object.keys(typed)));
 		const outcome = await this.bridge.install({ ...installable, values: typed });
+		this.installing.delete(id);
 		if (!outcome.installed) {
-			this.installing.delete(id);
 			this.failed.set(id, outcome.error || `${entry.name} could not be added.`);
-		} else if (outcome.serverId || installedServer(entry, this.bridge.state.servers)) {
-			this.installing.delete(id);
-		} else {
-			// Written, but not listed yet: the card waits for the editor to discover it, and stops
-			// waiting rather than spinning for good if it never does.
-			setTimeout(() => {
-				if (this.installing.delete(id)) {
-					void this.refresh();
-				}
-			}, LISTED_WAIT_MS);
+		} else if (!outcome.serverId && !installedServer(entry, this.bridge.state.servers)) {
+			// Written, and the editor gave it ten seconds without listing it. Said, rather than the card
+			// quietly going back to Install over a server that is already in the file; it turns into
+			// Installed by itself the moment the editor does list it.
+			this.failed.set(id, `${entry.name} was written to your mcp.json, but the editor has not listed it. Check that file, or reload the window.`);
 		}
 		await this.refresh();
 	}
@@ -448,7 +447,7 @@ function chipsOf(entry: McpCatalogEntry): string[] {
 function needsOf(runtime: McpCatalogRuntime): string {
 	switch (runtime) {
 		case 'node':
-			return 'Needs Node.js 18 or later, which this machine does not have on its PATH.';
+			return 'Needs Node.js, whose npx this machine does not have on its PATH.';
 		case 'uv':
 			return 'Needs uv, the Python tool runner, which this machine does not have on its PATH.';
 		default:

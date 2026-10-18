@@ -47,8 +47,7 @@ export interface McpCatalogEntry {
 	readonly signIn: boolean;
 	readonly inputs: readonly McpCatalogInput[];
 	readonly config: McpCatalogConfig;
-	readonly homepage: string;
-	/** For an `app` server: what has to be running for it to answer. */
+	/** A sentence the card carries about what else it takes, where it takes more than an install. */
 	readonly requires?: string;
 }
 
@@ -66,21 +65,18 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
 		runtime: 'remote', signIn: true,
 		inputs: [{ id: 'github-token', label: 'Personal access token (optional, otherwise sign in with GitHub)', optional: true }],
 		config: { type: 'http', url: 'https://api.githubcopilot.com/mcp/', headers: { 'X-MCP-Toolsets': 'repos,issues,pull_requests,actions', 'Authorization': 'Bearer ${input:github-token}' } },
-		homepage: 'https://github.com/github/github-mcp-server',
 	},
 	{
 		id: 'git', name: 'Git', maker: 'Model Context Protocol', mark: 'git', group: 'code',
 		description: 'Log, diff, blame, branches and commits of the repository open here, without going through a terminal.',
 		runtime: 'uv', signIn: false, inputs: [],
 		config: { type: 'stdio', command: 'uvx', args: ['mcp-server-git'] },
-		homepage: 'https://github.com/modelcontextprotocol/servers/tree/main/src/git',
 	},
 	{
 		id: 'filesystem', name: 'Filesystem', maker: 'Model Context Protocol', mark: 'modelcontextprotocol', group: 'code',
-		description: 'Reads, writes, moves and searches files in the folders open here. The editor hands it those folders and nothing else.',
+		description: 'Reads, writes, moves and searches files in the folders open here, and nothing outside them. With no folder open it can reach nothing.',
 		runtime: 'node', signIn: false, inputs: [],
 		config: { type: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem'] },
-		homepage: 'https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem',
 	},
 	{
 		id: 'context7', name: 'Context7', maker: 'Upstash', mark: 'context7', group: 'docs',
@@ -88,64 +84,56 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
 		runtime: 'remote', signIn: false,
 		inputs: [{ id: 'context7-api-key', label: 'API key (optional, raises the rate limit)', optional: true }],
 		config: { type: 'http', url: 'https://mcp.context7.com/mcp', headers: { 'Authorization': 'Bearer ${input:context7-api-key}' } },
-		homepage: 'https://context7.com',
 	},
 	{
 		id: 'fetch', name: 'Fetch', maker: 'Model Context Protocol', mark: 'modelcontextprotocol', group: 'docs',
 		description: 'Opens a web page and turns it into Markdown the model can read: a changelog, an issue thread, a blog post.',
 		runtime: 'uv', signIn: false, inputs: [],
 		config: { type: 'stdio', command: 'uvx', args: ['mcp-server-fetch'] },
-		homepage: 'https://github.com/modelcontextprotocol/servers/tree/main/src/fetch',
 	},
 	{
 		id: 'linear', name: 'Linear', maker: 'Linear', mark: 'linear', group: 'services',
 		description: 'Find, create and update issues, projects and comments in your Linear workspace.',
 		runtime: 'remote', signIn: true, inputs: [],
 		config: { type: 'http', url: 'https://mcp.linear.app/mcp' },
-		homepage: 'https://linear.app/docs/mcp',
 	},
 	{
 		id: 'notion', name: 'Notion', maker: 'Notion', mark: 'notion', group: 'services',
 		description: 'Search your workspace, read pages and databases, and write specs and notes back to them.',
 		runtime: 'remote', signIn: true, inputs: [],
 		config: { type: 'http', url: 'https://mcp.notion.com/mcp' },
-		homepage: 'https://developers.notion.com/docs/mcp',
 	},
 	{
 		id: 'sentry', name: 'Sentry', maker: 'Sentry', mark: 'sentry', group: 'services',
 		description: 'Errors, stack traces and releases from your Sentry projects, next to the code they point at.',
 		runtime: 'remote', signIn: true, inputs: [],
 		config: { type: 'http', url: 'https://mcp.sentry.dev/mcp' },
-		homepage: 'https://mcp.sentry.dev',
 	},
 	{
 		id: 'vercel', name: 'Vercel', maker: 'Vercel', mark: 'vercel', group: 'services',
 		description: 'Projects, deployments and build logs on Vercel, and a search of Vercel\'s documentation.',
 		runtime: 'remote', signIn: true, inputs: [],
 		config: { type: 'http', url: 'https://mcp.vercel.com' },
-		homepage: 'https://vercel.com/docs/agent-resources/vercel-mcp',
+		requires: 'Vercel lets in only the editors it has reviewed, so its sign-in may turn Nexus Code away.',
 	},
 	{
 		id: 'supabase', name: 'Supabase', maker: 'Supabase', mark: 'supabase', group: 'services',
 		description: 'Tables, SQL, migrations, logs and edge functions of your Supabase projects.',
 		runtime: 'remote', signIn: true, inputs: [],
 		config: { type: 'http', url: 'https://mcp.supabase.com/mcp' },
-		homepage: 'https://supabase.com/docs/guides/getting-started/mcp',
 	},
 	{
 		id: 'stripe', name: 'Stripe', maker: 'Stripe', mark: 'stripe', group: 'services',
 		description: 'Customers, payments, subscriptions and invoices in your Stripe account, plus Stripe\'s documentation.',
 		runtime: 'remote', signIn: true, inputs: [],
 		config: { type: 'http', url: 'https://mcp.stripe.com' },
-		homepage: 'https://docs.stripe.com/mcp',
 	},
 	{
 		id: 'figma', name: 'Figma', maker: 'Figma', mark: 'figma', group: 'services',
 		description: 'The frame selected in Figma, its variables and components, so a design can be built as it was drawn.',
 		runtime: 'app', signIn: false, inputs: [],
 		config: { type: 'http', url: 'http://127.0.0.1:3845/mcp' },
-		homepage: 'https://help.figma.com/hc/en-us/articles/32132100833559',
-		requires: 'Runs inside the Figma desktop app: turn on its MCP server under Preferences.',
+		requires: 'Runs inside the Figma desktop app: in Dev Mode, turn on "Enable desktop MCP server" in the inspect panel. Needs a Dev or Full seat.',
 	},
 	{
 		id: 'postgres', name: 'Postgres', maker: 'Crystal DBA', mark: 'postgresql', group: 'data',
@@ -153,21 +141,20 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
 		runtime: 'uv', signIn: false,
 		inputs: [{ id: 'postgres-database-uri', label: 'Connection string, postgresql://user:password@host:5432/db', optional: false }],
 		config: { type: 'stdio', command: 'uvx', args: ['postgres-mcp', '--access-mode=restricted'], env: { 'DATABASE_URI': '${input:postgres-database-uri}' } },
-		homepage: 'https://github.com/crystaldba/postgres-mcp',
 	},
 	{
 		id: 'memory', name: 'Memory', maker: 'Model Context Protocol', mark: 'modelcontextprotocol', group: 'data',
 		description: 'A knowledge graph the assistant keeps between conversations: people, projects and decisions it was told about.',
 		runtime: 'node', signIn: false, inputs: [],
-		config: { type: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'] },
-		homepage: 'https://github.com/modelcontextprotocol/servers/tree/main/src/memory',
+		// Its graph lives beside the package by default, which under `npx` is a cache that a clean or an
+		// update empties: the memory the card promises between conversations would go with it.
+		config: { type: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], env: { 'MEMORY_FILE_PATH': '${userHome}/.nexus-code-memory.jsonl' } },
 	},
 	{
 		id: 'sequential-thinking', name: 'Sequential Thinking', maker: 'Model Context Protocol', mark: 'modelcontextprotocol', group: 'data',
 		description: 'Lets a model work through a hard problem in numbered steps it can revise, instead of answering in one go.',
 		runtime: 'node', signIn: false, inputs: [],
 		config: { type: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-sequential-thinking'] },
-		homepage: 'https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking',
 	},
 ];
 

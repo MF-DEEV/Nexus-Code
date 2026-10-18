@@ -173,7 +173,10 @@ export abstract class NexusOverlay extends Disposable {
 		const active = box?.ownerDocument.activeElement;
 		const wasInside = isHTMLElement(active) && !!box?.contains(active);
 		draw();
-		if (wasInside && isHTMLElement(active) && !active.isConnected) {
+		// Only where the drawing left the focus outside: a window that put it back on the control
+		// the reader was on has done better than the box.
+		const now = box?.ownerDocument.activeElement;
+		if (wasInside && isHTMLElement(active) && !active.isConnected && !(isHTMLElement(now) && box?.contains(now))) {
 			box?.focus();
 		}
 	}
