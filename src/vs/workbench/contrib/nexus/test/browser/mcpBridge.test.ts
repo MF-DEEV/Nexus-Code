@@ -7,6 +7,7 @@ import assert from 'assert';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -366,7 +367,7 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 	// The value goes to the editor's input storage as a resolved value naming a password input,
 	// which is what keeps it with the encrypted secrets; the file gets the reference alone. And the
 	// server the reader clicked Install on is started trusted, once the editor lists it.
-	test('a server is written to the profile, its secret kept as one, and started trusted', async () => {
+	test('a server is written to the profile, its secret kept as one, and started trusted', () => runWithFakedTimers({}, async () => {
 		const server = fakeServer([], { id: 'profile.context7', label: 'context7' });
 		const starts: IMcpServerStartOpts[] = [];
 		(server as { start: unknown }).start = async (opts: IMcpServerStartOpts) => {
@@ -393,9 +394,32 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 			},
 			starts: [{ promptType: 'all-untrusted', autoTrustChanges: true }],
 		});
-	});
+	}));
 
-	test('a value left empty is not saved, and a server with no inputs writes none', async () => {
+	// Measured against the real editor: the file is read again while the install is still writing
+	// it, and a server started on the first reading was stopped "because the definition changed"
+	// half a second later, and on every change after. So it is started once the definition is still.
+	test('a new server is started only once its definition has stopped changing', () => runWithFakedTimers({}, async () => {
+		const definitions = observableValue('definitions', { server: { label: 'v1' }, collection: undefined });
+		const server = fakeServer([], { id: 'profile.context7', label: 'context7' });
+		const seen: string[] = [];
+		(server as { readDefinitions: unknown }).readDefinitions = () => definitions;
+		(server as { start: unknown }).start = async () => {
+			seen.push(`start at ${definitions.get().server.label}`);
+			return { state: McpConnectionState.Kind.Running };
+		};
+		const { bridge } = bridgeWith([server]);
+		const outcome = installOn(bridge, CONTEXT7);
+		for (const label of ['v2', 'v3']) {
+			await new Promise(resolve => setTimeout(resolve, 600));
+			seen.push(`changed to ${label}`);
+			definitions.set({ server: { label }, collection: undefined }, undefined);
+		}
+		await outcome;
+		assert.deepStrictEqual(seen, ['changed to v2', 'changed to v3', 'start at v3']);
+	}));
+
+	test('a value left empty is not saved, and a server with no inputs writes none', () => runWithFakedTimers({}, async () => {
 		const { bridge, list, installs } = bridgeWith([]);
 		list.set([fakeServer([], { id: 'profile.memory', label: 'memory' }), fakeServer([], { id: 'profile.context7', label: 'context7' })], undefined);
 		await installOn(bridge, { ...CONTEXT7, values: { 'context7-api-key': '' } });
@@ -408,7 +432,7 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 			saved: [],
 			inputsWritten: [CONTEXT7.inputs, undefined],
 		});
-	});
+	}));
 
 	test('an install that fails is answered with why, and nothing is saved or started', async () => {
 		const server = fakeServer([], { label: 'context7' });

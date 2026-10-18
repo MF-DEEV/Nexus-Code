@@ -192,8 +192,15 @@ export class NexusMcpWindow extends NexusOverlay {
 		if (!this.tabChosen && this.isOpen) {
 			this.tabChosen = true;
 			if (!this.state.servers.some(one => !one.builtin) && this.state.catalogue.length > 0) {
+				const owner = this.box?.ownerDocument;
+				const onTab = !!owner && this.tabButtons.includes(owner.activeElement as HTMLElement);
 				this.tab = 'catalogue';
 				this.drawTabs();
+				// The window opened with the focus on the tab it was on then. Left there, its ring reads
+				// as the current tab's pill around the other one.
+				if (onTab) {
+					this.firstFocus()?.focus();
+				}
 			}
 		}
 		if (this.isOpen && this.body) {

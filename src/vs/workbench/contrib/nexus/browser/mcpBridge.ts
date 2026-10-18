@@ -7,7 +7,7 @@
 
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -135,6 +135,13 @@ const TOOLS_WAIT_MS = 15000;
 
 /** How long a server just written into `mcp.json` gets to be discovered before the install gives up on starting it. */
 const DISCOVERY_WAIT_MS = 10000;
+
+/**
+ * How long a new server's definition has to stay unchanged before it is started, and the most the
+ * install waits for that. Longer than the 500ms the editor's server list is throttled by.
+ */
+const SETTLE_MS = 1000;
+const SETTLE_MOST_MS = 5000;
 
 export function needsOf(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
@@ -443,8 +450,31 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 		if (!server) {
 			return { installed: true, serverId: '', error: '' };
 		}
+		// Measured: the file is read more than once while the install writes it, and a server started
+		// on the first reading is stopped by the editor half a second later "because the definition
+		// changed" - and stopped again on every change after, so it never comes up. Started once the
+		// definition has stopped moving, it stays up.
+		await this.definitionSettled(server);
 		server.start({ promptType: 'all-untrusted', autoTrustChanges: true }).then(undefined, () => { });
 		return { installed: true, serverId: server.definition.id, error: '' };
+	}
+
+	/** Resolves once the server's definition has gone `SETTLE_MS` without changing, or after `SETTLE_MOST_MS`. */
+	private definitionSettled(server: IMcpServer): Promise<void> {
+		const definitions = server.readDefinitions();
+		return new Promise(resolve => {
+			const watching = new DisposableStore();
+			const quiet = watching.add(new MutableDisposable());
+			const done = () => {
+				watching.dispose();
+				resolve();
+			};
+			watching.add(disposableTimeout(done, SETTLE_MOST_MS));
+			watching.add(autorun(reader => {
+				definitions.read(reader);
+				quiet.value = disposableTimeout(done, SETTLE_MS);
+			}));
+		});
 	}
 
 	/** The server of this name once the editor lists it, or nothing if it is not listed in time. */

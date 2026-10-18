@@ -889,10 +889,15 @@ could be hidden - so it is read as written rather than trimmed to a line. */
 
 .nexus-mcp-list.is-catalogue {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr));
 	gap: 10px;
 	align-content: start;
 	align-items: stretch;
+}
+
+/* A server's two lines are a sentence about what it reaches, and cut short they say nothing. */
+.nexus-mcp-entry .nexus-library-description {
+	-webkit-line-clamp: 3;
 }
 
 .nexus-mcp-preamble {
