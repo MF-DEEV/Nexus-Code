@@ -294,9 +294,10 @@
 		return tip;
 	}
 
-	/** The element whose tooltip the host is drawing outside this page, through `outsideTip`. */
+	/** The element whose tooltip the host is drawing outside this page, through `outsideTip`, and its words. */
 	/** @type {HTMLElement | undefined} */
 	let outsideFor;
+	let outsideWords = '';
 
 	/** The narrowest a tooltip beside a menu may be squeezed to before it goes above or below it instead. */
 	const SIDE_MIN_WIDTH = 140;
@@ -311,19 +312,21 @@
 	 * side, they go above or below the whole menu, still clear of every row in it.
 	 * @param {HTMLElement} target
 	 * @param {string} words
+	 * @param {boolean} [here] placed on this page even where the host could draw it outside
 	 */
-	function showTip(target, words) {
+	function showTip(target, words, here = false) {
 		// A page in a host that can draw past its own edge - the AI panel, in the workbench - hands a
 		// menu's tooltips to it (`nexusMotion.outsideTip`), and they open beside the panel.
 		const outside = /** @type {any} */ (window).nexusMotion?.outsideTip;
 		const host = target.parentElement?.closest('[data-nexus-tip-outside]');
-		if (outside && host) {
+		if (outside && host && !here) {
 			if (tip && !tip.hidden) {
 				tipAnimation?.cancel();
 				tip.hidden = true;
 			}
 			tipFor = target;
 			outsideFor = target;
+			outsideWords = words;
 			outside.show(target.getBoundingClientRect(), words);
 			return;
 		}
@@ -511,6 +514,19 @@
 		}
 	}
 
-	/** @type {any} */ (window).nexusMotion = { enabled, timing, animate, SlidingIndicator, highlight };
+	/**
+	 * Places on this page the tooltip the host was asked to draw and did not, if its element is still
+	 * the one being pointed at.
+	 */
+	function tipHere() {
+		const target = outsideFor;
+		if (!target || !target.isConnected) {
+			return;
+		}
+		outsideFor = undefined;
+		showTip(target, outsideWords, true);
+	}
+
+	/** @type {any} */ (window).nexusMotion = { enabled, timing, animate, SlidingIndicator, highlight, tipHere };
 	tooltips();
 })();

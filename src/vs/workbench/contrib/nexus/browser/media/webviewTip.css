@@ -7,8 +7,10 @@
 
 /* A menu row's tooltip beside the panel: a small block that wraps, not one line stretched across
 the editor. Balanced, so the last line is not a single word. */
+/* Important because a hover held to its side writes its own max-width inline - the whole room on
+that side, which is the one long line this block is here to avoid. */
 .monaco-hover.workbench-hover.nexus-webview-tip {
-	max-width: 220px;
+	max-width: 220px !important;
 }
 
 .monaco-hover.workbench-hover.nexus-webview-tip .hover-contents {

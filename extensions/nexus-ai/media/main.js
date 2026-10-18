@@ -4260,12 +4260,13 @@
 				break;
 			}
 
-			// The host cannot draw past the panel's edge after all - a build without the workbench
-			// side - so menus fall back to placing their own tooltips beside or over themselves.
+			// The host did not draw the tip: for good in a build without the workbench side, or this once
+			// where there was no room beside the panel. Either way the menu places it beside or over itself.
 			case 'sideTipLocal': {
-				if (motion) {
+				if (motion && message.always) {
 					motion.outsideTip = undefined;
 				}
+				motion?.tipHere();
 				break;
 			}
 			case 'browser': {

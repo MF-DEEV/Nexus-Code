@@ -1430,12 +1430,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// A menu row's tooltip, drawn by the workbench beside the panel (`contrib/nexus/browser/webviewTip.ts`),
 			// because the panel cannot paint past its own edge. Without that command, the panel places its own.
 			case 'sideTip': {
-				// Rejected only where nobody registered the command; a tip the workbench could not place
-				// this once (the view off screen) is simply not drawn.
-				const reachable = await vscode.commands.executeCommand<boolean>('nexus.webviewTip.show', { view: ChatViewProvider.viewType, top: message.top, bottom: message.bottom, text: message.text })
-					.then(() => true, () => false);
-				if (!reachable) {
-					this.post({ type: 'sideTipLocal' });
+				// Rejected where nobody registered the command, and the panel places its own from then on;
+				// false where the workbench had no room beside the panel this once, and it places this one.
+				const drawn = await vscode.commands.executeCommand<boolean>('nexus.webviewTip.show', { view: ChatViewProvider.viewType, top: message.top, bottom: message.bottom, text: message.text })
+					.then(answer => answer === true ? 'drawn' : 'declined', () => 'missing');
+				if (drawn !== 'drawn') {
+					this.post({ type: 'sideTipLocal', always: drawn === 'missing' });
 				}
 				return;
 			}

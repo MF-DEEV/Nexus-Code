@@ -15,6 +15,9 @@ import { ILayoutService } from '../../../../platform/layout/browser/layoutServic
 import { IView } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 
+/** The room a side needs: the tip's 220px block, its pointer and a margin. */
+const TIP_ROOM = 240;
+
 /**
  * A tooltip a webview view asks for, beside the view rather than inside it.
  *
@@ -48,7 +51,10 @@ export class NexusWebviewTip extends Disposable {
 		super();
 	}
 
-	/** True where the tip was drawn, false where the view is not on screen to draw it beside. */
+	/**
+	 * True where the tip was drawn. False where it was not - the view is not on screen, or there is
+	 * no room beside it - and the webview places this one itself.
+	 */
 	show(tip: INexusWebviewTip): boolean {
 		this.shown.clear();
 		const view = this.viewsService.getViewWithId<IView & { readonly element?: HTMLElement }>(tip.view);
@@ -60,22 +66,32 @@ export class NexusWebviewTip extends Disposable {
 			return false;
 		}
 		const frame = body.getBoundingClientRect();
-		// What the hover is placed against: the row's height, on the panel's own left edge, so the
-		// hover opens out to the left of the panel rather than over the webview it came from.
+		// Left of the panel where there is room - the AI panel is docked on the right - and right of
+		// it where the panel was moved to the left. Never flipped back onto the panel by the hover
+		// itself: with no room either side the panel places the tip beside its own menu instead.
+		const targetWindow = getWindow(body);
+		const side = frame.left >= TIP_ROOM ? HoverPosition.LEFT
+			: targetWindow.innerWidth - frame.right >= TIP_ROOM ? HoverPosition.RIGHT
+				: undefined;
+		if (side === undefined) {
+			return false;
+		}
+		// What the hover is placed against: the row's height, on the panel's edge on that side, so
+		// it opens out away from the panel rather than over the webview it came from.
 		const anchor = $('.nexus-webview-tip-anchor');
 		anchor.style.position = 'fixed';
-		anchor.style.left = `${frame.left}px`;
+		anchor.style.left = `${side === HoverPosition.LEFT ? frame.left : frame.right - 1}px`;
 		anchor.style.top = `${frame.top + tip.top}px`;
 		anchor.style.width = '1px';
 		anchor.style.height = `${Math.max(1, tip.bottom - tip.top)}px`;
 		anchor.style.pointerEvents = 'none';
 		anchor.style.visibility = 'hidden';
-		this.layoutService.getContainer(getWindow(body)).appendChild(anchor);
+		this.layoutService.getContainer(targetWindow).appendChild(anchor);
 
 		const hover = this.hoverService.showInstantHover({
 			content: tip.text,
 			target: { targetElements: [anchor] },
-			position: { hoverPosition: HoverPosition.LEFT },
+			position: { hoverPosition: side, forcePosition: true },
 			appearance: { showPointer: true, compact: true },
 			additionalClasses: ['nexus-webview-tip'],
 		}, false);
@@ -86,7 +102,7 @@ export class NexusWebviewTip extends Disposable {
 		}));
 		// The pointer over the webview sends this document nothing, so a move here means it has left
 		// the panel - which the webview does not always hear when the pointer goes out fast.
-		store.add(addDisposableListener(getWindow(body).document, EventType.MOUSE_MOVE, () => this.hide()));
+		store.add(addDisposableListener(targetWindow.document, EventType.MOUSE_MOVE, () => this.hide()));
 		this.shown.value = store;
 		return !!hover;
 	}

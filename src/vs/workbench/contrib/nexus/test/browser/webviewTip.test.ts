@@ -28,18 +28,20 @@ suite('Nexus - a webview menu\'s tooltip beside the panel', () => {
 	let shown: IShown[];
 	let disposed: number;
 	let tips: NexusWebviewTip;
+	let pane: HTMLElement;
 
 	setup(() => {
 		container = mainWindow.document.createElement('div');
 		mainWindow.document.body.appendChild(container);
 		// The pane as the views service hands it over: its header, then the body the webview is laid over.
-		const pane = container.appendChild(mainWindow.document.createElement('div'));
+		pane = container.appendChild(mainWindow.document.createElement('div'));
 		pane.appendChild(mainWindow.document.createElement('div')).style.height = '22px';
 		const body = pane.appendChild(mainWindow.document.createElement('div'));
 		body.className = 'pane-body';
 		pane.style.position = 'fixed';
 		pane.style.left = '600px';
 		pane.style.top = '40px';
+		pane.style.width = '280px';
 		body.style.height = '400px';
 		shown = [];
 		disposed = 0;
@@ -48,8 +50,9 @@ suite('Nexus - a webview menu\'s tooltip beside the panel', () => {
 		services.stub(IViewsService, { getViewWithId: (id: string) => id === 'nexusAi.chat' ? { element: pane } : null } as unknown as IViewsService);
 		services.stub(ILayoutService, { getContainer: () => container } as unknown as ILayoutService);
 		services.stub(IHoverService, {
-			showInstantHover: (options: { content: unknown; position: { hoverPosition: unknown }; additionalClasses: unknown; target: { targetElements: HTMLElement[] } }) => {
+			showInstantHover: (options: { content: unknown; position: { hoverPosition: unknown; forcePosition: unknown }; additionalClasses: unknown; target: { targetElements: HTMLElement[] } }) => {
 				const anchor = options.target.targetElements[0];
+				assert.strictEqual(options.position.forcePosition, true, 'a hover left to choose its side flips back over the panel');
 				shown.push({ content: options.content, position: options.position.hoverPosition, classes: options.additionalClasses, anchor: { left: anchor.style.left, top: anchor.style.top, height: anchor.style.height } });
 				return { dispose: () => disposed++ };
 			},
@@ -87,6 +90,20 @@ suite('Nexus - a webview menu\'s tooltip beside the panel', () => {
 			afterMove: disposed,
 			anchorsLeft: container.getElementsByClassName('nexus-webview-tip-anchor').length,
 		}, { afterSecond: 1, afterMove: 2, anchorsLeft: 0 });
+	});
+
+	// Docked on the left of the window, the panel has nothing to its left: the tip goes to its right,
+	// from the panel's right edge, rather than being flipped back over the rows by the hover.
+	test('a panel on the left of the window gets its tip on the right', () => {
+		pane.style.left = '0px';
+		tips.show({ view: 'nexusAi.chat', top: 0, bottom: 20, text: 'tip' });
+		assert.deepStrictEqual(shown.map(one => ({ position: one.position, left: one.anchor.left })), [{ position: HoverPosition.RIGHT, left: '279px' }]);
+	});
+
+	test('with no room at either side nothing is drawn, so the panel places it itself', () => {
+		pane.style.left = '0px';
+		pane.style.width = `${mainWindow.innerWidth}px`;
+		assert.deepStrictEqual({ drawn: tips.show({ view: 'nexusAi.chat', top: 0, bottom: 20, text: 'tip' }), shown }, { drawn: false, shown: [] });
 	});
 
 	test('a view that is not on screen draws nothing', () => {
