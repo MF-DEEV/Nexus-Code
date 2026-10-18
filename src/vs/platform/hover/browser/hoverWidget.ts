@@ -7,6 +7,7 @@ import './hover.css';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { Event, Emitter } from '../../../base/common/event.js';
 import * as dom from '../../../base/browser/dom.js';
+import { removeWithExit, tooltipExit } from '../../../base/browser/ui/nexusMotion/nexusMotion.js'; // NEXUS PATCH
 import { IKeybindingService } from '../../keybinding/common/keybinding.js';
 import { KeyCode } from '../../../base/common/keyCodes.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
@@ -666,7 +667,10 @@ export class HoverWidget extends Widget implements IHoverWidget {
 		if (!this._isDisposed) {
 			this._onDispose.fire();
 			this._target.dispose?.();
-			this._hoverContainer.remove();
+			// NEXUS PATCH: a tooltip leaves as it arrived, back to half its size on the tooltip spring, on
+			// a copy laid over the workbench, since the context view holding it hides with it; the hover
+			// itself is gone at once, for focus and for whatever asks whether it is up
+			removeWithExit(this._hoverContainer, copy => [tooltipExit(copy)], { lift: true });
 			this._messageListeners.dispose();
 			super.dispose();
 		}

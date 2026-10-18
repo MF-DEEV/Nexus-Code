@@ -90,15 +90,24 @@ export function markArriving(group: Element, mark: HTMLElement, spring: INexusSp
  * technology, has no ids, and removes itself when every animation `animate` started has finished.
  * When the element may not move there is no copy.
  */
-export function removeWithExit(element: HTMLElement, animate: (copy: HTMLElement) => readonly (Animation | undefined)[]): void {
-	leaveWithExit(element, () => element.remove(), animate);
+export function removeWithExit(element: HTMLElement, animate: (copy: HTMLElement) => readonly (Animation | undefined)[], options?: IExitOptions): void {
+	leaveWithExit(element, () => element.remove(), animate, options);
+}
+
+export interface IExitOptions {
+	/**
+	 * Lays the copy over the workbench where the element was seen, rather than beside it. For an
+	 * element whose host empties or hides itself as it goes - a hover inside a context view - which
+	 * would take a copy beside it along.
+	 */
+	readonly lift?: boolean;
 }
 
 /**
  * `removeWithExit` for an element that is hidden rather than removed: `leave` hides it, at once,
  * and the copy plays the exit where it was.
  */
-export function leaveWithExit(element: HTMLElement, leave: () => void, animate: (copy: HTMLElement) => readonly (Animation | undefined)[]): void {
+export function leaveWithExit(element: HTMLElement, leave: () => void, animate: (copy: HTMLElement) => readonly (Animation | undefined)[], options?: IExitOptions): void {
 	const parent = element.parentElement;
 	if (!parent || !isMotionEnabled(element)) {
 		leave();
@@ -109,7 +118,20 @@ export function leaveWithExit(element: HTMLElement, leave: () => void, animate: 
 	copy.inert = true;
 	copy.setAttribute('aria-hidden', 'true');
 	copy.classList.add('nexus-motion-exiting');
-	parent.insertBefore(copy, element.nextSibling);
+	const workbench = options?.lift ? element.closest<HTMLElement>('.monaco-enable-motion') : null;
+	if (workbench) {
+		const seen = element.getBoundingClientRect();
+		copy.style.position = 'fixed';
+		copy.style.left = `${seen.left}px`;
+		copy.style.top = `${seen.top}px`;
+		copy.style.width = `${seen.width}px`;
+		copy.style.height = `${seen.height}px`;
+		copy.style.margin = '0';
+		copy.style.zIndex = '2600';
+		workbench.appendChild(copy);
+	} else {
+		parent.insertBefore(copy, element.nextSibling);
+	}
 	leave();
 
 	const animations = animate(copy).filter((animation): animation is Animation => animation !== undefined);
@@ -129,6 +151,66 @@ export function menuExit(copy: HTMLElement): Animation {
 		{ opacity: 1, scale: '1' },
 		{ opacity: 0, scale: String(nexusMotion.scale.menu) },
 	], { duration: nexusMotion.durationMs.menu, easing: nexusMotion.easing.easeInOut, fill: 'forwards' });
+}
+
+/**
+ * How a tooltip leaves, from `primitives-radix-tooltip`: back to half its size as it fades, on the
+ * tooltip spring it arrived on. For the copy `removeWithExit` and `leaveWithExit` hand over.
+ */
+export function tooltipExit(copy: HTMLElement): Animation | undefined {
+	return springAnimate(copy, [
+		{ opacity: 1, scale: '1' },
+		{ opacity: 0, scale: String(nexusMotion.scale.tooltip) },
+	], nexusSprings.tooltip, { fill: 'forwards' });
+}
+
+/**
+ * A popover arriving, from `primitives-radix-dropdown-menu`: out of 0.95 as it fades in, in 200ms.
+ * For one that is shown by code on an element that stays in the document, where a stylesheet's
+ * `@starting-style` never fires; `origin` is the side it grows from.
+ */
+export function popoverEnter(element: HTMLElement, origin = 'top left'): Animation | undefined {
+	if (!isMotionEnabled(element)) {
+		return undefined;
+	}
+	return element.animate([
+		{ opacity: 0, scale: String(nexusMotion.scale.menu), transformOrigin: origin },
+		{ opacity: 1, scale: '1', transformOrigin: origin },
+	], { duration: nexusMotion.durationMs.menu, easing: nexusMotion.easing.easeInOut });
+}
+
+/**
+ * Takes a window over the workbench away the way Animate UI's dialog leaves: the ground clears as the
+ * box tips back, shrinks and blurs out. The window is gone at once, for focus and for anything that
+ * asks; what the reader sees go is an inert copy of it. `boxOf` finds the box in the ground, and in
+ * its copy: the windows Nexus draws hold it as the first child, a workbench dialog deeper down.
+ */
+export function removeWithDialogExit(block: HTMLElement, boxOf: (ground: HTMLElement) => Element | null): void {
+	// Where the window is drawn right now, which is not where it rests if it is closed while it is
+	// still arriving: the exit starts from there rather than jumping to the rest first.
+	const window = getWindow(block);
+	const ground = window.getComputedStyle(block).backgroundColor;
+	const original = boxOf(block);
+	const drawn = isHTMLElement(original) && block.isConnected ? window.getComputedStyle(original) : undefined;
+	removeWithExit(block, copy => {
+		const box = boxOf(copy);
+		const { blur, perspective, dialogRotate, scale } = nexusMotion;
+		return [
+			copy.animate([{ backgroundColor: ground }, { backgroundColor: 'transparent' }], {
+				duration: nexusMotion.durationMs.menu,
+				easing: nexusMotion.easing.easeInOut,
+				fill: 'forwards',
+			}),
+			isHTMLElement(box) ? springAnimate(box, [
+				{
+					opacity: drawn?.opacity ?? 1,
+					filter: drawn && drawn.filter !== 'none' ? drawn.filter : 'blur(0px)',
+					transform: drawn && drawn.transform !== 'none' ? drawn.transform : `perspective(${perspective}px) rotateX(0deg) scale(1)`,
+				},
+				{ opacity: 0, filter: `blur(${blur}px)`, transform: `perspective(${perspective}px) rotateX(${dialogRotate}deg) scale(${scale.dialog})` },
+			], nexusSprings.dialog, { fill: 'forwards' }) : undefined,
+		];
+	});
 }
 
 /** However the exit goes, its copy is gone well after the longest of them would have ended. */
