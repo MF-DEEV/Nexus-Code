@@ -14,6 +14,7 @@ import { Color, RGBA } from '../../../common/color.js';
 import { Emitter, Event } from '../../../common/event.js';
 import { KeyCode } from '../../../common/keyCodes.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../common/lifecycle.js';
+import { nexusMotion } from '../../../common/nexusMotion.js'; // NEXUS PATCH
 import { ScrollEvent } from '../../../common/scrollable.js';
 import './paneview.css';
 import { localize } from '../../../../nls.js';
@@ -701,10 +702,12 @@ export class PaneView extends Disposable {
 
 		this.element.classList.add('animated');
 
+		// NEXUS PATCH: held for as long as Animate UI's accordion takes to open or close, which the
+		// stylesheet now plays here instead of upstream's 150ms, and a little over so it is not cut short
 		this.animationTimer = getWindow(this.element).setTimeout(() => {
 			this.animationTimer = undefined;
 			this.element.classList.remove('animated');
-		}, 200);
+		}, nexusMotion.durationMs.accordion + 50);
 	}
 
 	private getPaneHeaderElements(): HTMLElement[] {

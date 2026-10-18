@@ -628,3 +628,13 @@ and a tab's close button comes and goes on the tween rather than blinking. */
 html .monaco-workbench.monaco-enable-motion .settings-editor > .settings-body .settings-tree-container .setting-toolbar-container > .monaco-toolbar .codicon {
 	transition: opacity var(--nexus-motion-duration-tween) var(--nexus-motion-ease-tween);
 }
+
+/* --- Accordion: `primitives-radix-accordion` ----------------------------------------------------
+ * A section of the side bar opens and closes over Animate UI's 350ms, eased in and out, in place of
+ * upstream's 150ms ease-out; `paneview.ts` keeps the transition on for that long.
+ */
+
+.monaco-workbench.monaco-enable-motion .monaco-pane-view.animated .split-view-view {
+	transition-duration: var(--nexus-motion-duration-accordion);
+	transition-timing-function: var(--nexus-motion-ease-in-out);
+}
