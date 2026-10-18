@@ -7,17 +7,20 @@
 
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { mcpAccessConfig, McpAccessValue } from '../../../../platform/mcp/common/mcpManagement.js';
+import { IMcpServerConfiguration, IMcpServerVariable } from '../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { MCP } from '../../../../platform/mcp/common/modelContextProtocol.js';
 import { registerWorkbenchContribution2, WorkbenchPhase, IWorkbenchContribution } from '../../../common/contributions.js';
+import { IWorkbenchMcpManagementService } from '../../../services/mcp/common/mcpWorkbenchManagementService.js';
 import { isContributionEnabled } from '../../chat/common/enablement.js';
 import { IToolProgressStep, ToolProgress } from '../../chat/common/tools/languageModelToolsService.js';
 import { McpCommandIds } from '../../mcp/common/mcpCommandIds.js';
+import { IMcpRegistry } from '../../mcp/common/mcpRegistryTypes.js';
 import { IMcpServer, IMcpService, IMcpTool, McpConnectionState, McpServerCacheState } from '../../mcp/common/mcpTypes.js';
 
 export interface INexusMcpToolAnnotations {
@@ -95,12 +98,50 @@ export interface INexusMcpStartOutcome {
 	readonly error: string;
 }
 
+/**
+ * A server to add to the profile's `mcp.json`, as the catalogue in the panel describes it.
+ *
+ * `config` and `inputs` are upstream's own `IMcpServerConfiguration` and `IMcpServerVariable` as
+ * plain data. `values` are what the reader typed for those inputs, which go into the editor's input
+ * storage - with the secrets, for an input marked `password` - and never into the file.
+ */
+export interface INexusMcpInstall {
+	readonly name: string;
+	readonly config: object;
+	readonly inputs: readonly INexusMcpInstallInput[];
+	readonly values: Readonly<Record<string, string>>;
+}
+
+export interface INexusMcpInstallInput {
+	readonly id: string;
+	readonly type: string;
+	readonly description: string;
+	readonly password: boolean;
+}
+
+export interface INexusMcpInstallOutcome {
+	readonly installed: boolean;
+	/** The id the editor lists the new server by, or empty where it was not listed in time. */
+	readonly serverId: string;
+	readonly error: string;
+}
+
 const EMPTY_CONTENT: INexusMcpContent = { type: 'text', text: '', data: '', mimeType: '', uri: '', name: '', description: '' };
 
 const NEEDS_PREFIX = 'User interaction required: ';
 
 /** How long a just-started server gets to list its tools before a call is judged against an empty list. */
 const TOOLS_WAIT_MS = 15000;
+
+/** How long a server just written into `mcp.json` gets to be discovered before the install gives up on starting it. */
+const DISCOVERY_WAIT_MS = 10000;
+
+/**
+ * How long a new server's definition has to stay unchanged before it is started, and the most the
+ * install waits for that. Longer than the 500ms the editor's server list is throttled by.
+ */
+const SETTLE_MS = 1000;
+const SETTLE_MOST_MS = 5000;
 
 export function needsOf(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
@@ -212,6 +253,8 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 		@IMcpService private readonly mcpService: IMcpService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IWorkbenchMcpManagementService private readonly managementService: IWorkbenchMcpManagementService,
+		@IMcpRegistry private readonly registry: IMcpRegistry,
 	) {
 		super();
 
@@ -241,6 +284,7 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 			this.commandService.executeCommand(McpCommandIds.ShowConfiguration, collectionId, serverId)));
 		this._register(CommandsRegistry.registerCommand('nexus.mcp.addServer', () =>
 			this.commandService.executeCommand(McpCommandIds.AddConfiguration)));
+		this._register(CommandsRegistry.registerCommand('nexus.mcp.install', (_accessor, request: INexusMcpInstall) => this.install(request)));
 		this._register(CommandsRegistry.registerCommand('nexus.mcp.refresh', () => {
 			this.mcpService.resetCaches();
 		}));
@@ -365,6 +409,104 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 		} catch (error) {
 			return { started: false, needs: needsOf(error), error: messageOf(error) };
 		}
+	}
+
+	/**
+	 * Adds a server to the profile's `mcp.json` and starts it, the way upstream's own Add Server does
+	 * once its wizard is through (`McpAddConfigurationCommand.run`).
+	 *
+	 * Two things differ, both on purpose. A value marked `password` is saved as a resolved value that
+	 * names its input, which is what puts it with the encrypted secrets: upstream saves the values
+	 * its wizard collected as plain text. And the start trusts the server outright
+	 * (`autoTrustChanges`), which upstream reserves for an affordance that showed the reader the
+	 * config first - the card the reader clicked Install on says what will run, word for word.
+	 *
+	 * The start is not waited for. A remote server's first start is a sign-in in the browser, which
+	 * takes as long as the reader takes, and the window follows it through the state it is pushed.
+	 */
+	private async install(request: INexusMcpInstall): Promise<INexusMcpInstallOutcome> {
+		// The servers of this name there already are, so the one started below is the one this install
+		// wrote: it is started trusted, and a workspace's server that happens to share the name must not be.
+		const before = new Set(this.mcpService.servers.get().filter(one => one.definition.label === request.name).map(one => one.definition.id));
+		try {
+			await this.managementService.install({
+				name: request.name,
+				config: request.config as IMcpServerConfiguration,
+				inputs: request.inputs.length > 0 ? request.inputs as unknown as IMcpServerVariable[] : undefined,
+			}, { target: ConfigurationTarget.USER_LOCAL });
+			// Saved before the server can be discovered, so its first start finds them and does not stop
+			// to ask for what the reader already typed.
+			for (const input of request.inputs) {
+				const value = request.values[input.id];
+				if (value) {
+					await this.registry.setSavedInput(`\${input:${input.id}}`, ConfigurationTarget.USER_LOCAL, {
+						value,
+						input: { id: input.id, type: 'promptString', description: input.description, password: input.password },
+					});
+				}
+			}
+		} catch (error) {
+			return { installed: false, serverId: '', error: messageOf(error) };
+		}
+
+		const server = await this.discovered(request.name, before);
+		if (!server) {
+			return { installed: true, serverId: '', error: '' };
+		}
+		// Measured: the file is read more than once while the install writes it, and a server started
+		// on the first reading is stopped by the editor half a second later "because the definition
+		// changed" - and stopped again on every change after, so it never comes up. Started once the
+		// definition has stopped moving, it stays up.
+		await this.definitionSettled(server);
+		server.start({ promptType: 'all-untrusted', autoTrustChanges: true }).then(undefined, () => { });
+		return { installed: true, serverId: server.definition.id, error: '' };
+	}
+
+	/** Resolves once the server's definition has gone `SETTLE_MS` without changing, or after `SETTLE_MOST_MS`. */
+	private definitionSettled(server: IMcpServer): Promise<void> {
+		const definitions = server.readDefinitions();
+		return new Promise(resolve => {
+			const watching = new DisposableStore();
+			const quiet = watching.add(new MutableDisposable());
+			const done = () => {
+				watching.dispose();
+				resolve();
+			};
+			watching.add(disposableTimeout(done, SETTLE_MOST_MS));
+			watching.add(autorun(reader => {
+				definitions.read(reader);
+				quiet.value = disposableTimeout(done, SETTLE_MS);
+			}));
+		});
+	}
+
+	/** The server of this name once the editor lists it, or nothing if it is not listed in time. */
+	private discovered(name: string, before: ReadonlySet<string>): Promise<IMcpServer | undefined> {
+		const find = (servers: readonly IMcpServer[]) => servers.find(one => one.definition.label === name && !before.has(one.definition.id));
+		const now = find(this.mcpService.servers.get());
+		if (now) {
+			return Promise.resolve(now);
+		}
+		return new Promise(resolve => {
+			const watching = new DisposableStore();
+			const done = (server: IMcpServer | undefined) => {
+				watching.dispose();
+				resolve(server);
+			};
+			watching.add(disposableTimeout(() => done(undefined), DISCOVERY_WAIT_MS));
+			// Created only once the server is known to be missing, for the reason `toolsSettled` gives.
+			const listening = autorun(reader => {
+				const found = find(this.mcpService.servers.read(reader));
+				if (found) {
+					done(found);
+				}
+			});
+			if (watching.isDisposed) {
+				listening.dispose();
+			} else {
+				watching.add(listening);
+			}
+		});
 	}
 
 	/**

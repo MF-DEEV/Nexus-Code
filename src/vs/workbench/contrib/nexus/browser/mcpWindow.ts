@@ -5,10 +5,15 @@
 
 // NEXUS PATCH
 
-import { $, addDisposableListener, clearNode, EventType, isHTMLElement } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, clearNode, EventType, isHTMLElement, isHTMLInputElement } from '../../../../base/browser/dom.js';
+import { springAnimate } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js';
+import { SlidingIndicator } from '../../../../base/browser/ui/nexusMotion/slidingIndicator.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { nexusMotion, nexusSprings } from '../../../../base/common/nexusMotion.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
+import { MCP_MARKS } from './mcpMarks.js';
 import { NexusOverlay } from './nexusOverlay.js';
 
 /**
@@ -49,8 +54,38 @@ export interface INexusMcpWindowServer {
 	readonly needsAction: string;
 }
 
+/** A value a catalogue server takes, typed in its card. Always a secret. */
+export interface INexusMcpWindowCatalogueInput {
+	readonly id: string;
+	readonly label: string;
+	readonly optional: boolean;
+}
+
+/** One server the catalogue offers to add, as the extension describes it. */
+export interface INexusMcpWindowCatalogueEntry {
+	readonly id: string;
+	readonly name: string;
+	readonly maker: string;
+	/** The key of its logo in `mcpMarks.ts`. */
+	readonly mark: string;
+	readonly group: string;
+	readonly description: string;
+	/** The URL it is reached at or the command it runs, shown before the reader agrees to it. */
+	readonly launch: string;
+	readonly chips: readonly string[];
+	/** `available`, `needs`, `installing`, `added` or `failed`. */
+	readonly state: string;
+	readonly needs: string;
+	readonly needsAction: string;
+	readonly inputs: readonly INexusMcpWindowCatalogueInput[];
+	readonly error: string;
+	readonly serverId: string;
+	readonly serverState: string;
+}
+
 export interface INexusMcpWindowState {
 	readonly servers: readonly INexusMcpWindowServer[];
+	readonly catalogue: readonly INexusMcpWindowCatalogueEntry[];
 	readonly tokens: number;
 	readonly budget: number;
 	readonly deferred: number;
@@ -59,7 +94,59 @@ export interface INexusMcpWindowState {
 	readonly off: string;
 }
 
-const EMPTY: INexusMcpWindowState = { servers: [], tokens: 0, budget: 0, deferred: 0, note: '', off: '' };
+const EMPTY: INexusMcpWindowState = { servers: [], catalogue: [], tokens: 0, budget: 0, deferred: 0, note: '', off: '' };
+
+type McpWindowTab = 'servers' | 'catalogue';
+
+/**
+ * The two halves of the window. What is already connected comes first, as it always did: the
+ * catalogue is where a server comes from, not where the window lives.
+ */
+const TABS: readonly { readonly id: McpWindowTab; readonly label: string }[] = [
+	{ id: 'servers', label: localize('nexus.mcp.tab.servers', "Your Servers") },
+	{ id: 'catalogue', label: localize('nexus.mcp.tab.catalogue', "Catalogue") },
+];
+
+const GROUPS: readonly { readonly id: string; readonly label: string }[] = [
+	{ id: 'all', label: localize('nexus.mcp.group.all', "All") },
+	{ id: 'code', label: localize('nexus.mcp.group.code', "Code") },
+	{ id: 'docs', label: localize('nexus.mcp.group.docs', "Docs") },
+	{ id: 'services', label: localize('nexus.mcp.group.services', "Services") },
+	{ id: 'data', label: localize('nexus.mcp.group.data', "Data") },
+];
+
+/** The attributes that say which control in the list an element is. */
+const FOCUS_MARKS = ['data-nexus-field', 'data-nexus-mcp', 'data-nexus-entry', 'data-nexus-server', 'data-nexus-tool'];
+
+/** The outlined hexagon the model library draws for a maker it has no mark for. */
+const NO_MARK = 'M12 3.3l7.5 4.35v8.7L12 20.7l-7.5-4.35v-8.7L12 3.3z';
+
+/**
+ * A catalogue server's logo. Filled under the default nonzero rule, which is what simple-icons
+ * draws its marks for: the even-odd rule the model library uses for its own set punches holes in
+ * overlapping subpaths of these.
+ */
+export function mcpMarkFor(mark: string, owner: Document): SVGElement {
+	const svg = owner.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	svg.setAttribute('class', 'nexus-library-mark');
+	svg.setAttribute('viewBox', '0 0 24 24');
+	svg.setAttribute('aria-hidden', 'true');
+	const drawn = Object.prototype.hasOwnProperty.call(MCP_MARKS, mark) ? MCP_MARKS[mark] : undefined;
+	for (const data of drawn ?? [NO_MARK]) {
+		const path = owner.createElementNS('http://www.w3.org/2000/svg', 'path');
+		path.setAttribute('d', data);
+		if (drawn) {
+			path.setAttribute('fill', 'currentColor');
+		} else {
+			path.setAttribute('fill', 'none');
+			path.setAttribute('stroke', 'currentColor');
+			path.setAttribute('stroke-width', '1.6');
+			path.setAttribute('stroke-linejoin', 'round');
+		}
+		svg.appendChild(path);
+	}
+	return svg;
+}
 
 export class NexusMcpWindow extends NexusOverlay {
 
@@ -69,6 +156,21 @@ export class NexusMcpWindow extends NexusOverlay {
 	private addButton: HTMLElement | undefined;
 	private readonly opened = new Set<string>();
 	private focusable: HTMLElement[] = [];
+	private tab: McpWindowTab = 'servers';
+	private group = 'all';
+	/** Whether the tab was chosen yet this time the window is up; the first state may choose it. */
+	private tabChosen = false;
+	private tabChanged = false;
+	private tabBar: HTMLElement | undefined;
+	private groupBar: HTMLElement | undefined;
+	private tabButtons: HTMLElement[] = [];
+	private groupChips: HTMLElement[] = [];
+	private tabIndicator: SlidingIndicator | undefined;
+	private groupIndicator: SlidingIndicator | undefined;
+	/** What was typed into a catalogue card's fields, which outlives the redraw on every push. */
+	private readonly typed = new Map<string, string>();
+	/** Listeners hung off the current drawing of the list, dropped with it. */
+	private readonly whileDrawn = this._register(new DisposableStore());
 
 	constructor(
 		@ICommandService private readonly commandService: ICommandService,
@@ -87,28 +189,64 @@ export class NexusMcpWindow extends NexusOverlay {
 
 	update(state: INexusMcpWindowState): void {
 		this.state = state ?? EMPTY;
+		// Somebody with nothing connected yet came here for the catalogue, so the window opens on it.
+		// Decided on the first state only: a tab that moved under the reader later would be a tab
+		// that moved because a server stopped.
+		if (!this.tabChosen && this.isOpen) {
+			this.tabChosen = true;
+			if (!this.state.servers.some(one => !one.builtin) && this.state.catalogue.length > 0) {
+				const owner = this.box?.ownerDocument;
+				const onTab = !!owner && this.tabButtons.includes(owner.activeElement as HTMLElement);
+				this.tab = 'catalogue';
+				this.drawTabs();
+				// The window opened with the focus on the tab it was on then. Left there, its ring reads
+				// as the current tab's pill around the other one.
+				if (onTab) {
+					this.firstFocus()?.focus();
+				}
+			}
+		}
 		if (this.isOpen && this.body) {
 			this.redraw(() => this.draw(this.body!));
 		}
 	}
 
 	protected fill(body: HTMLElement): void {
+		const box = this.box!;
+		// Between the head and the list, as the model library has them.
+		const tabBar = this.tabBar = box.insertBefore($('.nexus-library-tabs'), body);
+		tabBar.setAttribute('role', 'tablist');
+		this.tabIndicator = this.whileOpen.add(new SlidingIndicator(tabBar, 'nexus-library-tab-indicator'));
+		const groupBar = this.groupBar = box.insertBefore($('.nexus-library-filters'), body);
+		this.groupIndicator = this.whileOpen.add(new SlidingIndicator(groupBar, 'nexus-library-filter-indicator', { wearsItsColours: true }));
+
 		const foot = this.foot!;
 		this.noteText = foot.appendChild($('span.nexus-library-note'));
 		this.meter = foot.appendChild($('span.nexus-mcp-meter'));
 		const add = this.addButton = foot.appendChild($('button.nexus-library-reload'));
-		add.textContent = localize('nexus.mcp.add', "Add a Server");
+		add.textContent = localize('nexus.mcp.addManually', "Add Manually...");
+		add.title = localize('nexus.mcp.addManuallyTitle', "Add a server the catalogue does not have, by its command or address");
 		this.whileOpen.add(addDisposableListener(add, EventType.CLICK, () => {
 			void this.commandService.executeCommand('nexusAi.mcpWindow.add');
 		}));
 		this.whileOpen.add(addDisposableListener(body, EventType.CLICK, event => this.onClick(event)));
+		this.drawTabs();
 		this.draw(body);
 	}
 
 	protected override focusOrder(): HTMLElement[] {
-		// The list first, then the footer: what a reader came here to do is switch something on or
-		// start something, and both are in the list.
-		return [...this.focusable, ...(this.addButton ? [this.addButton] : [])];
+		// The tabs, then the list, then the footer: what a reader came here to do is switch
+		// something on, start something or add something, and all three are in the list.
+		return [
+			...this.tabButtons,
+			...(this.tab === 'catalogue' ? this.groupChips : []),
+			...this.focusable,
+			...(this.addButton ? [this.addButton] : []),
+		];
+	}
+
+	protected override firstFocus(): HTMLElement | undefined {
+		return this.tabButtons.find(one => one.getAttribute('aria-selected') === 'true');
 	}
 
 	protected override onHidden(): void {
@@ -117,9 +255,113 @@ export class NexusMcpWindow extends NexusOverlay {
 		this.addButton = undefined;
 		this.focusable = [];
 		this.state = EMPTY;
+		this.tab = 'servers';
+		this.group = 'all';
+		this.tabChosen = false;
+		this.tabChanged = false;
+		this.tabBar = undefined;
+		this.groupBar = undefined;
+		this.tabButtons = [];
+		this.groupChips = [];
+		this.tabIndicator = undefined;
+		this.groupIndicator = undefined;
+		// A token half typed into a card dies with the window, as a key in the model library does.
+		this.typed.clear();
+		this.whileDrawn.clear();
+	}
+
+	/**
+	 * The tabs and the group chips, built once and afterwards only told which is current: a button
+	 * replaced on every change is born in its new colour and never takes it, and the one clicked
+	 * would take the focus out of the window with it.
+	 */
+	private drawTabs(): void {
+		const tabBar = this.tabBar;
+		const groupBar = this.groupBar;
+		if (!tabBar || !groupBar) {
+			return;
+		}
+		if (this.tabButtons.length === 0) {
+			this.tabButtons = TABS.map(one => {
+				const button = tabBar.appendChild($('button.nexus-library-tab'));
+				button.textContent = one.label;
+				button.setAttribute('role', 'tab');
+				button.setAttribute('data-nexus-tab', one.id);
+				this.whileOpen.add(addDisposableListener(button, EventType.CLICK, () => this.chooseTab(one.id)));
+				return button;
+			});
+		}
+		TABS.forEach((one, index) => {
+			const button = this.tabButtons[index];
+			button.classList.toggle('checked', one.id === this.tab);
+			button.setAttribute('aria-selected', String(one.id === this.tab));
+		});
+		this.tabIndicator?.moveTo(this.tabButtons[TABS.findIndex(one => one.id === this.tab)]);
+
+		groupBar.classList.toggle('is-hidden', this.tab !== 'catalogue');
+		if (this.tab !== 'catalogue') {
+			this.groupIndicator?.moveTo(undefined);
+			return;
+		}
+		if (this.groupChips.length === 0) {
+			this.groupChips = GROUPS.map(one => {
+				const button = groupBar.appendChild($('button.nexus-library-filter'));
+				button.textContent = one.label;
+				this.whileOpen.add(addDisposableListener(button, EventType.CLICK, () => {
+					if (this.group !== one.id) {
+						this.group = one.id;
+						this.drawTabs();
+						this.tabChanged = true;
+						if (this.body) {
+							this.redraw(() => this.draw(this.body!));
+						}
+					}
+				}));
+				return button;
+			});
+		}
+		GROUPS.forEach((one, index) => {
+			const chip = this.groupChips[index];
+			chip.classList.toggle('checked', one.id === this.group);
+			chip.setAttribute('aria-pressed', String(one.id === this.group));
+		});
+		this.groupIndicator?.moveTo(this.groupChips[GROUPS.findIndex(one => one.id === this.group)]);
+	}
+
+	private chooseTab(tab: McpWindowTab): void {
+		this.tabChosen = true;
+		if (tab === this.tab) {
+			return;
+		}
+		this.tab = tab;
+		this.tabChanged = true;
+		this.drawTabs();
+		if (this.body) {
+			this.redraw(() => this.draw(this.body!));
+		}
 	}
 
 	private draw(body: HTMLElement): void {
+		// Where the reader was in the list, before the drawing it was in is thrown away: every push
+		// redraws every card, and a server starting elsewhere must not take the caret out of the
+		// token somebody is typing, or the focus off the button they are about to press.
+		const was = this.whereFocused(body);
+		this.whileDrawn.clear();
+		body.classList.toggle('is-catalogue', this.tab === 'catalogue');
+		body.setAttribute('role', 'tabpanel');
+		if (this.tabChanged) {
+			this.tabChanged = false;
+			springAnimate(body, [{ filter: `blur(${nexusMotion.blur}px)` }, { filter: 'blur(0px)' }], nexusSprings.tabsPanel);
+		}
+		if (this.tab === 'catalogue') {
+			this.drawCatalogue(body);
+		} else {
+			this.drawServers(body);
+		}
+		this.restoreFocus(was);
+	}
+
+	private drawServers(body: HTMLElement): void {
 		// Each switch as it was before this drawing, so one that changed can be drawn where it was
 		// and then moved: the list is drawn afresh on every push, and a switch that simply appeared
 		// in its new place would never be seen to flip.
@@ -138,9 +380,14 @@ export class NexusMcpWindow extends NexusOverlay {
 		if (this.state.off) {
 			body.appendChild($('.nexus-mcp-empty')).textContent = this.state.off;
 		} else if (this.state.servers.length === 0) {
-			body.appendChild($('.nexus-mcp-empty')).textContent = localize(
+			const empty = body.appendChild($('.nexus-mcp-empty'));
+			empty.appendChild($('p')).textContent = localize(
 				'nexus.mcp.none',
 				"No MCP server is configured. A server is a program on this machine, or an address, that the assistant can call - a repository, a database, a browser.");
+			const browse = empty.appendChild($('button.nexus-library-primary'));
+			browse.textContent = localize('nexus.mcp.browse', "Browse the Catalogue");
+			browse.setAttribute('data-nexus-mcp', 'browse');
+			this.focusable.push(browse);
 		}
 
 		for (const server of this.state.servers) {
@@ -155,22 +402,13 @@ export class NexusMcpWindow extends NexusOverlay {
 			}
 		}
 
-		if (this.noteText) {
-			this.noteText.textContent = this.state.note;
-		}
-		if (this.meter) {
-			this.meter.textContent = this.state.budget > 0
-				? localize('nexus.mcp.meter', "{0} of {1} tokens of tools{2}",
-					thousands(this.state.tokens),
-					thousands(this.state.budget),
-					this.state.deferred ? localize('nexus.mcp.held', ", {0} held back", this.state.deferred) : '')
-				: '';
-		}
+		this.drawMeter();
 	}
 
 	private drawServer(host: HTMLElement, server: INexusMcpWindowServer, before: ReadonlyMap<string, boolean>, flipped: [HTMLElement, boolean][]): void {
 		const card = host.appendChild($('.nexus-mcp-card'));
 		card.classList.add(`is-${server.state}`);
+		card.setAttribute('data-nexus-server-card', server.id);
 
 		const head = card.appendChild($('.nexus-mcp-head'));
 		const name = head.appendChild($('span.nexus-mcp-name'));
@@ -260,6 +498,233 @@ export class NexusMcpWindow extends NexusOverlay {
 		}
 	}
 
+	private drawCatalogue(body: HTMLElement): void {
+		clearNode(body);
+		this.focusable = [];
+		body.classList.add('nexus-mcp-list');
+		this.drawMeter();
+
+		if (this.state.off) {
+			body.appendChild($('.nexus-mcp-empty')).textContent = this.state.off;
+		}
+		const preamble = body.appendChild($('.nexus-library-preamble.nexus-mcp-preamble'));
+		preamble.textContent = localize('nexus.mcp.cataloguePreamble',
+			"Servers from the companies behind each service and from the Model Context Protocol project. Install adds one to your settings for every project and starts it; a service you sign in to asks once, in the browser. A token you type here is kept encrypted by the editor, never written into a file.");
+
+		const shown = this.state.catalogue.filter(one => this.group === 'all' || one.group === this.group);
+		if (shown.length === 0) {
+			body.appendChild($('.nexus-library-empty')).textContent = localize('nexus.mcp.catalogueEmpty', "Nothing in this group yet.");
+			return;
+		}
+		const owner = body.ownerDocument;
+		for (const entry of shown) {
+			body.appendChild(this.catalogueCard(entry, owner));
+		}
+	}
+
+	private catalogueCard(entry: INexusMcpWindowCatalogueEntry, owner: Document): HTMLElement {
+		const card = $('.nexus-library-card.nexus-mcp-entry');
+		card.classList.add(`is-${entry.state}`);
+		card.setAttribute('data-nexus-entry', entry.id);
+
+		card.appendChild($('.nexus-library-mark-box')).appendChild(mcpMarkFor(entry.mark, owner));
+
+		const main = card.appendChild($('.nexus-library-main'));
+		const heading = main.appendChild($('.nexus-library-name-row'));
+		heading.appendChild($('span.nexus-library-name')).textContent = entry.name;
+		if (entry.state === 'added') {
+			heading.appendChild($('span.nexus-library-held')).textContent = localize('nexus.mcp.installed', "Installed");
+		}
+		main.appendChild($('.nexus-mcp-maker')).textContent = localize('nexus.mcp.by', "by {0}", entry.maker);
+		main.appendChild($('p.nexus-library-description')).textContent = entry.description;
+
+		const chips = main.appendChild($('.nexus-mcp-chips'));
+		for (const chip of entry.chips) {
+			chips.appendChild($('span.nexus-mcp-chip')).textContent = chip;
+		}
+
+		// Word for word what goes into mcp.json, which is what lets the start trust it: the reader
+		// saw this before they clicked Install.
+		const launch = main.appendChild($('code.nexus-mcp-launch'));
+		launch.textContent = entry.launch;
+
+		if (entry.state !== 'added') {
+			this.drawInputs(main, entry);
+		}
+		if (entry.needs) {
+			const needs = main.appendChild($('.nexus-mcp-needs'));
+			needs.appendChild($('span.nexus-mcp-needs-said')).textContent = entry.needs;
+			if (entry.needsAction) {
+				const get = needs.appendChild($('button.nexus-mcp-setup'));
+				get.textContent = entry.needsAction;
+				get.setAttribute('data-nexus-mcp', 'getRuntime');
+				get.setAttribute('data-nexus-entry', entry.id);
+				this.focusable.push(get);
+			}
+		}
+		if (entry.error) {
+			const error = main.appendChild($('p.nexus-library-service-error'));
+			error.id = `nexus-mcp-error-${entry.id}`;
+			error.textContent = entry.error;
+		}
+
+		this.drawEntryAction(card.appendChild($('.nexus-library-side')), entry);
+		return card;
+	}
+
+	/**
+	 * The values a server takes, in its card - not a quick input, which would open over this window
+	 * and take the focus out of its trap. Each has a label of its own above it, because the field is
+	 * a password and its placeholder vanishes the moment anything is typed.
+	 */
+	private drawInputs(main: HTMLElement, entry: INexusMcpWindowCatalogueEntry): void {
+		if (entry.inputs.length === 0) {
+			return;
+		}
+		const form = main.appendChild($('.nexus-library-form.nexus-mcp-form'));
+		for (const input of entry.inputs) {
+			const label = form.appendChild($('label.nexus-mcp-field-label')) as HTMLLabelElement;
+			label.textContent = input.label;
+			const field = form.appendChild($('input.nexus-library-field')) as HTMLInputElement;
+			field.type = 'password';
+			field.spellcheck = false;
+			field.autocomplete = 'off';
+			field.id = `nexus-mcp-field-${input.id}`;
+			label.htmlFor = field.id;
+			field.value = this.typed.get(input.id) ?? '';
+			field.required = !input.optional;
+			field.setAttribute('data-nexus-field', input.id);
+			field.setAttribute('data-nexus-entry', entry.id);
+			if (entry.error) {
+				field.setAttribute('aria-describedby', `nexus-mcp-error-${entry.id}`);
+			}
+			this.whileDrawn.add(addDisposableListener(field, EventType.INPUT, () => {
+				this.typed.set(input.id, field.value);
+				this.syncInstall(entry);
+			}));
+			this.whileDrawn.add(addDisposableListener(field, EventType.KEY_DOWN, (event: KeyboardEvent) => {
+				if (event.key === 'Enter' && this.canInstall(entry)) {
+					event.preventDefault();
+					this.install(entry);
+				}
+			}));
+			this.focusable.push(field);
+		}
+	}
+
+	private drawEntryAction(side: HTMLElement, entry: INexusMcpWindowCatalogueEntry): void {
+		side.setAttribute('aria-busy', String(entry.state === 'installing'));
+		if (entry.state === 'installing') {
+			side.appendChild($('.nexus-library-bar.indeterminate')).appendChild($('.nexus-library-bar-fill'));
+			side.appendChild($('span.nexus-library-status')).textContent = localize('nexus.mcp.installing', "Installing…");
+			return;
+		}
+		if (entry.state === 'added') {
+			const said = side.appendChild($('span.nexus-mcp-entry-state'));
+			said.classList.add(`is-${entry.serverState || 'stopped'}`);
+			said.textContent = serverWord(entry.serverState);
+			const show = side.appendChild($('button.nexus-library-secondary'));
+			show.textContent = localize('nexus.mcp.showServer', "Show Server");
+			show.setAttribute('data-nexus-mcp', 'showServer');
+			show.setAttribute('data-nexus-entry', entry.id);
+			show.setAttribute('data-nexus-server', entry.serverId);
+			this.focusable.push(show);
+			return;
+		}
+		const install = side.appendChild($<HTMLButtonElement>('button.nexus-library-primary'));
+		install.textContent = entry.state === 'failed'
+			? localize('nexus.mcp.tryAgain', "Try Again")
+			: localize('nexus.mcp.install', "Install");
+		install.title = localize('nexus.mcp.installTitle', "Add {0} to your MCP servers and start it", entry.name);
+		install.setAttribute('data-nexus-mcp', 'install');
+		install.setAttribute('data-nexus-entry', entry.id);
+		install.disabled = !this.canInstall(entry);
+		this.focusable.push(install);
+	}
+
+	/** Install is offered once the machine can run the server and every value it cannot do without is typed. */
+	private canInstall(entry: INexusMcpWindowCatalogueEntry): boolean {
+		return entry.state !== 'needs' && entry.state !== 'installing' && entry.state !== 'added'
+			&& entry.inputs.every(input => input.optional || (this.typed.get(input.id) ?? '').trim() !== '');
+	}
+
+	/** Moves the Install button on as a value is typed, without redrawing the card the caret is in. */
+	private syncInstall(entry: INexusMcpWindowCatalogueEntry): void {
+		for (const one of this.focusable) {
+			if (one.getAttribute('data-nexus-mcp') === 'install' && one.getAttribute('data-nexus-entry') === entry.id) {
+				(one as HTMLButtonElement).disabled = !this.canInstall(entry);
+			}
+		}
+	}
+
+	private install(entry: INexusMcpWindowCatalogueEntry): void {
+		const values = Object.fromEntries(entry.inputs.map(input => [input.id, this.typed.get(input.id) ?? '']));
+		void this.commandService.executeCommand('nexusAi.mcpWindow.install', entry.id, values);
+		// Sent, and gone from here: the editor keeps what matters, and a token left in this window's
+		// memory would outlive the card it was typed into for as long as the window stays up.
+		for (const input of entry.inputs) {
+			this.typed.delete(input.id);
+		}
+	}
+
+	/** Takes the reader to the card of the server an entry became. */
+	private showServer(serverId: string): void {
+		this.chooseTab('servers');
+		const card = [...(this.body?.children ?? [])].find(one => one.getAttribute('data-nexus-server-card') === serverId);
+		if (isHTMLElement(card)) {
+			card.scrollIntoView({ block: 'nearest' });
+			this.focusable.find(one => one.getAttribute('data-nexus-server') === serverId)?.focus();
+		}
+	}
+
+	/**
+	 * The element with the focus, by what it is rather than by identity, so a redraw can find it
+	 * again: the attributes that name it, compared as strings. Not a selector - a server's id holds
+	 * the reader's own key from mcp.json, a quote in it made the selector invalid, and the throw in
+	 * the middle of the redraw left the window deaf to Escape and Tab.
+	 */
+	private whereFocused(body: HTMLElement): { readonly marks: readonly [string, string][]; readonly caret: number | undefined } | undefined {
+		const active = body.ownerDocument.activeElement;
+		if (!isHTMLElement(active) || !body.contains(active)) {
+			return undefined;
+		}
+		const marks = FOCUS_MARKS
+			.map(name => [name, active.getAttribute(name)] as const)
+			.filter((one): one is [string, string] => one[1] !== null);
+		if (marks.length === 0) {
+			return undefined;
+		}
+		return { marks, caret: isHTMLInputElement(active) ? active.selectionStart ?? undefined : undefined };
+	}
+
+	private restoreFocus(was: { readonly marks: readonly [string, string][]; readonly caret: number | undefined } | undefined): void {
+		if (!was) {
+			return;
+		}
+		const found = this.focusable.find(one => FOCUS_MARKS.every(name => one.getAttribute(name) === (was.marks.find(mark => mark[0] === name)?.[1] ?? null)));
+		if (!found) {
+			return;
+		}
+		found.focus();
+		if (was.caret !== undefined && isHTMLInputElement(found)) {
+			found.setSelectionRange(was.caret, was.caret);
+		}
+	}
+
+	private drawMeter(): void {
+		if (this.noteText) {
+			this.noteText.textContent = this.state.note;
+		}
+		if (this.meter) {
+			this.meter.textContent = this.state.budget > 0
+				? localize('nexus.mcp.meter', "{0} of {1} tokens of tools{2}",
+					thousands(this.state.tokens),
+					thousands(this.state.budget),
+					this.state.deferred ? localize('nexus.mcp.held', ", {0} held back", this.state.deferred) : '')
+				: '';
+		}
+	}
+
 	private onClick(event: MouseEvent): void {
 		const target = event.target;
 		const button = isHTMLElement(target) ? target.closest('[data-nexus-mcp]') : undefined;
@@ -268,6 +733,26 @@ export class NexusMcpWindow extends NexusOverlay {
 		}
 		const action = button.getAttribute('data-nexus-mcp') ?? '';
 		const server = button.getAttribute('data-nexus-server') ?? '';
+		const entryId = button.getAttribute('data-nexus-entry') ?? '';
+		if (action === 'browse') {
+			this.chooseTab('catalogue');
+			return;
+		}
+		if (action === 'showServer') {
+			this.showServer(server);
+			return;
+		}
+		if (action === 'install') {
+			const entry = this.state.catalogue.find(one => one.id === entryId);
+			if (entry && this.canInstall(entry)) {
+				this.install(entry);
+			}
+			return;
+		}
+		if (action === 'getRuntime') {
+			void this.commandService.executeCommand('nexusAi.mcpWindow.getRuntime', entryId);
+			return;
+		}
 		if (action === 'tools') {
 			if (this.opened.has(server)) {
 				this.opened.delete(server);
@@ -314,6 +799,20 @@ export class NexusMcpWindow extends NexusOverlay {
 
 function thousands(value: number): string {
 	return value >= 1000 ? `${Math.round(value / 100) / 10}k` : String(value);
+}
+
+/** How a catalogue card says what the server it added is doing. */
+function serverWord(state: string): string {
+	switch (state) {
+		case 'running':
+			return localize('nexus.mcp.running', "Running");
+		case 'starting':
+			return localize('nexus.mcp.starting', "Starting");
+		case 'error':
+			return localize('nexus.mcp.failed', "Failed");
+		default:
+			return localize('nexus.mcp.stopped', "Stopped");
+	}
 }
 
 function wordFor(server: INexusMcpWindowServer, _open: boolean): string {

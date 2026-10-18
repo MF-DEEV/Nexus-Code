@@ -47,6 +47,9 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 			content: fieldsOf(core, 'INexusMcpContent'),
 			progress: fieldsOf(core, 'INexusMcpProgress'),
 			outcome: fieldsOf(core, 'INexusMcpStartOutcome'),
+			install: fieldsOf(core, 'INexusMcpInstall'),
+			installInput: fieldsOf(core, 'INexusMcpInstallInput'),
+			installed: fieldsOf(core, 'INexusMcpInstallOutcome'),
 		}, {
 			state: fieldsOf(pure, 'McpState'),
 			server: fieldsOf(pure, 'McpServerView'),
@@ -57,6 +60,9 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 			content: fieldsOf(pure, 'McpContent'),
 			progress: fieldsOf(pure, 'McpProgress'),
 			outcome: fieldsOf(pure, 'McpStartOutcome'),
+			install: fieldsOf(pure, 'McpInstall'),
+			installInput: fieldsOf(pure, 'McpInstallInput'),
+			installed: fieldsOf(pure, 'McpInstallOutcome'),
 		});
 	});
 
@@ -169,10 +175,14 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 			state: fieldsOf(core, 'INexusMcpWindowState'),
 			server: fieldsOf(core, 'INexusMcpWindowServer'),
 			tool: fieldsOf(core, 'INexusMcpWindowTool'),
+			entry: fieldsOf(core, 'INexusMcpWindowCatalogueEntry'),
+			input: fieldsOf(core, 'INexusMcpWindowCatalogueInput'),
 		}, {
 			state: fieldsOf(panel, 'McpWindowState'),
 			server: fieldsOf(panel, 'McpWindowServer'),
 			tool: fieldsOf(panel, 'McpWindowTool'),
+			entry: fieldsOf(panel, 'McpWindowCatalogueEntry'),
+			input: fieldsOf(panel, 'McpWindowCatalogueInput'),
 		});
 	});
 

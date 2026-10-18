@@ -10,7 +10,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
-import { INexusMcpWindowState, INexusMcpWindowTool, NexusMcpWindow } from '../../browser/mcpWindow.js';
+import { INexusMcpWindowCatalogueEntry, INexusMcpWindowState, INexusMcpWindowTool, NexusMcpWindow } from '../../browser/mcpWindow.js';
 
 class AnsweringCommands implements ICommandService {
 
@@ -18,8 +18,12 @@ class AnsweringCommands implements ICommandService {
 	readonly onWillExecuteCommand = Event.None;
 	readonly onDidExecuteCommand = Event.None;
 	answer: INexusMcpWindowState | undefined;
+	readonly sent: { id: string; args: unknown[] }[] = [];
 
-	async executeCommand<T>(id: string): Promise<T | undefined> {
+	async executeCommand<T>(id: string, ...args: unknown[]): Promise<T | undefined> {
+		if (id !== 'nexusAi.mcpWindow.opened') {
+			this.sent.push({ id, args });
+		}
 		return (id === 'nexusAi.mcpWindow.opened' ? this.answer : undefined) as T | undefined;
 	}
 }
@@ -28,15 +32,26 @@ function tool(name: string, enabled: boolean): INexusMcpWindowTool {
 	return { name, title: name, description: `What ${name} does.`, readOnly: false, destructive: false, enabled, always: false, deferred: false };
 }
 
-function state(tools: INexusMcpWindowTool[]): INexusMcpWindowState {
+function state(tools: INexusMcpWindowTool[], catalogue: INexusMcpWindowCatalogueEntry[] = []): INexusMcpWindowState {
 	return {
 		servers: [{
 			id: 'fs', collectionId: 'c', label: 'Files', state: 'running', error: '', origin: '', enabled: true,
 			toolsAreLive: true, tools, builtin: false, note: '', needs: '', needsAction: '',
 		}],
+		catalogue,
 		tokens: 0, budget: 0, deferred: 0, note: '', off: '',
 	};
 }
+
+function entry(id: string, over: Partial<INexusMcpWindowCatalogueEntry> = {}): INexusMcpWindowCatalogueEntry {
+	return {
+		id, name: id, maker: 'Maker', mark: id, group: 'code', description: `What ${id} reaches.`, launch: `https://${id}.example/mcp`,
+		chips: ['Hosted'], state: 'available', needs: '', needsAction: '', inputs: [], error: '', serverId: '', serverState: '',
+		...over,
+	};
+}
+
+const POSTGRES = entry('postgres', { group: 'data', inputs: [{ id: 'postgres-uri', label: 'Connection string', optional: false }] });
 
 suite('Nexus - the MCP window', () => {
 
@@ -94,5 +109,122 @@ suite('Nexus - the MCP window', () => {
 				{ tool: 'write', checked: 'false', thumb: 'nexus-mcp-check-thumb' },
 			],
 		});
+	});
+
+	function tab(name: string): HTMLElement {
+		return container.querySelector<HTMLElement>(`[data-nexus-tab="${name}"]`)!;
+	}
+
+	function card(id: string): HTMLElement {
+		return container.querySelector<HTMLElement>(`[data-nexus-entry="${id}"].nexus-mcp-entry`)!;
+	}
+
+	function installOf(id: string): HTMLButtonElement {
+		return card(id).querySelector<HTMLButtonElement>('[data-nexus-mcp="install"]')!;
+	}
+
+	// Somebody with nothing connected came for the catalogue. The tabs are built once: a tab
+	// replaced on every switch never takes its colour, and takes the focus with it.
+	test('with no server of its own the window opens on the catalogue, its tabs built once', async () => {
+		commands.answer = { ...state([], [entry('github'), entry('nomark', { mark: 'nomark', group: 'docs' })]), servers: [] };
+		await window.show();
+		const tabs = [tab('servers'), tab('catalogue')];
+		const opened = { selected: tab('catalogue').getAttribute('aria-selected'), cards: [...container.querySelectorAll('.nexus-mcp-entry')].map(one => one.getAttribute('data-nexus-entry')) };
+		tab('servers').click();
+		const after = container.querySelectorAll('.nexus-mcp-entry').length;
+		tab('catalogue').click();
+
+		assert.deepStrictEqual({
+			opened,
+			cardsOnServersTab: after,
+			sameTabs: tab('servers') === tabs[0] && tab('catalogue') === tabs[1],
+			// A mark the set has is filled; one it lacks is the outlined hexagon.
+			marks: ['github', 'nomark'].map(id => card(id).querySelector('path')?.getAttribute('fill')),
+		}, {
+			opened: { selected: 'true', cards: ['github', 'nomark'] },
+			cardsOnServersTab: 0,
+			sameTabs: true,
+			marks: ['currentColor', 'none'],
+		});
+	});
+
+	test('a group chip narrows the catalogue to its servers', async () => {
+		commands.answer = state([], [entry('github'), POSTGRES]);
+		await window.show();
+		tab('catalogue').click();
+		[...container.querySelectorAll<HTMLElement>('.nexus-library-filter')].find(one => one.textContent === 'Data')!.click();
+		assert.deepStrictEqual([...container.querySelectorAll('.nexus-mcp-entry')].map(one => one.getAttribute('data-nexus-entry')), ['postgres']);
+	});
+
+	// The value a server cannot do without is typed in its card; what was typed survives the redraw
+	// every push makes, is sent with Install, and is gone from the window once sent.
+	test('Install waits for a required value, keeps it through a redraw and sends it', async () => {
+		commands.answer = state([], [POSTGRES]);
+		await window.show();
+		tab('catalogue').click();
+		const before = installOf('postgres').disabled;
+		const field = card('postgres').querySelector<HTMLInputElement>('input')!;
+		field.value = 'postgresql://me@db/app';
+		field.dispatchEvent(new InputEvent('input'));
+		const typed = installOf('postgres').disabled;
+		window.update(state([], [POSTGRES]));
+		const kept = card('postgres').querySelector<HTMLInputElement>('input')!.value;
+		installOf('postgres').click();
+		window.update(state([], [POSTGRES]));
+
+		assert.deepStrictEqual({
+			before, typed, kept,
+			type: field.type,
+			label: card('postgres').querySelector('label')?.textContent,
+			sent: commands.sent,
+			afterSending: card('postgres').querySelector<HTMLInputElement>('input')!.value,
+		}, {
+			before: true, typed: false, kept: 'postgresql://me@db/app',
+			type: 'password',
+			label: 'Connection string',
+			sent: [{ id: 'nexusAi.mcpWindow.install', args: ['postgres', { 'postgres-uri': 'postgresql://me@db/app' }] }],
+			afterSending: '',
+		});
+	});
+
+	test('a server the machine cannot run offers its runtime instead of Install', async () => {
+		commands.answer = state([], [entry('memory', { state: 'needs', needs: 'Needs Node.js.', needsAction: 'Get Node.js' })]);
+		await window.show();
+		tab('catalogue').click();
+		card('memory').querySelector<HTMLElement>('[data-nexus-mcp="getRuntime"]')!.click();
+		assert.deepStrictEqual({ install: installOf('memory').disabled, sent: commands.sent }, {
+			install: true,
+			sent: [{ id: 'nexusAi.mcpWindow.getRuntime', args: ['memory'] }],
+		});
+	});
+
+	test('an installed server says what it is doing and leads to its card', async () => {
+		commands.answer = state([], [entry('files', { state: 'added', serverId: 'fs', serverState: 'running' })]);
+		await window.show();
+		tab('catalogue').click();
+		const said = card('files').querySelector('.nexus-mcp-entry-state')?.textContent;
+		card('files').querySelector<HTMLElement>('[data-nexus-mcp="showServer"]')!.click();
+		assert.deepStrictEqual({
+			said,
+			tab: tab('servers').getAttribute('aria-selected'),
+			focused: container.ownerDocument.activeElement?.closest('[data-nexus-server-card]')?.getAttribute('data-nexus-server-card'),
+		}, { said: 'Running', tab: 'true', focused: 'fs' });
+	});
+
+	// A server's id carries the reader's own key from mcp.json, and a key may hold a quote. Built
+	// into a selector, it threw in the middle of the redraw, which left the focus on a removed button
+	// and the window deaf to Escape and Tab.
+	test('the focus survives a redraw whatever the server is called', async () => {
+		const named = (label: string) => ({ ...state([]), servers: [{ ...state([]).servers[0], id: `mcp.config.usrlocal.${label}`, label }] });
+		commands.answer = named('my "x" server');
+		await window.show();
+		const start = container.querySelector<HTMLElement>('[data-nexus-mcp="restart"]')!;
+		start.focus();
+		window.update(named('my "x" server'));
+		const focused = container.ownerDocument.activeElement;
+		assert.deepStrictEqual({
+			action: focused?.getAttribute('data-nexus-mcp'),
+			server: focused?.getAttribute('data-nexus-server'),
+		}, { action: 'restart', server: 'mcp.config.usrlocal.my "x" server' });
 	});
 });

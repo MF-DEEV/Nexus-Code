@@ -10,8 +10,10 @@
 // workbench draws it and answers with intents. Neither side type-checks the other, so a test in
 // `src/test` pins the field names and the command ids in both directions.
 
+import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { McpBridge } from './mcpBridge';
+import { catalogEntry, commandFor, installableOf, installedServer, launchOf, MCP_CATALOG, McpCatalogEntry, McpCatalogRuntime, onPath } from './pure/mcpCatalog';
 import { McpServerView, stateOf } from './pure/mcpState';
 import { ModeId } from './pure/modes';
 import { qualifyTool } from './pure/toolNames';
@@ -25,6 +27,11 @@ const OPEN = 'nexus.mcpServers.open';
 const UPDATE = 'nexus.mcpServers.update';
 const CLOSE = 'nexus.mcpServers.close';
 
+/** Where a reader without the runtime gets it: the vendor's own page, not a package manager guessed at. */
+const RUNTIME_PAGES: Partial<Record<McpCatalogRuntime, string>> = {
+	node: 'https://nodejs.org/en/download',
+	uv: 'https://docs.astral.sh/uv/getting-started/installation/',
+};
 
 export interface McpWindowTool {
 	readonly name: string;
@@ -57,8 +64,41 @@ export interface McpWindowServer {
 	readonly needsAction: string;
 }
 
+/** A value a catalogue server takes, typed in its card. */
+export interface McpWindowCatalogueInput {
+	readonly id: string;
+	readonly label: string;
+	readonly optional: boolean;
+}
+
+/** One server the window offers to add, as its card draws it. */
+export interface McpWindowCatalogueEntry {
+	readonly id: string;
+	readonly name: string;
+	readonly maker: string;
+	/** The key of its logo in the workbench's `mcpMarks.ts`. */
+	readonly mark: string;
+	readonly group: string;
+	readonly description: string;
+	/** The URL it is reached at or the command it runs, shown before the reader agrees to it. */
+	readonly launch: string;
+	readonly chips: readonly string[];
+	/** `available`, `needs`, `installing`, `added` or `failed`. */
+	readonly state: string;
+	/** What has to be on this machine first, or a sentence about what it runs inside. */
+	readonly needs: string;
+	/** The button beside `needs`, or empty. */
+	readonly needsAction: string;
+	readonly inputs: readonly McpWindowCatalogueInput[];
+	readonly error: string;
+	/** The server it became, once the editor lists it. */
+	readonly serverId: string;
+	readonly serverState: string;
+}
+
 export interface McpWindowState {
 	readonly servers: readonly McpWindowServer[];
+	readonly catalogue: readonly McpWindowCatalogueEntry[];
 	readonly tokens: number;
 	readonly budget: number;
 	readonly deferred: number;
@@ -70,6 +110,10 @@ export class McpWindow implements vscode.Disposable {
 
 	private readonly disposables: vscode.Disposable[] = [];
 	private open = false;
+	/** Catalogue servers being written and started, until the editor lists them. */
+	private readonly installing = new Set<string>();
+	/** Why the last install of a catalogue server failed, until it is tried again. */
+	private readonly failed = new Map<string, string>();
 
 	constructor(
 		private readonly bridge: McpBridge,
@@ -101,6 +145,8 @@ export class McpWindow implements vscode.Disposable {
 			vscode.commands.registerCommand('nexusAi.mcpWindow.output', (server: string) => this.bridge.showOutput(server)),
 			vscode.commands.registerCommand('nexusAi.mcpWindow.configure', (server: string) => this.configure(server)),
 			vscode.commands.registerCommand('nexusAi.mcpWindow.toggleTool', (server: string, tool: string) => this.toggleTool(server, tool)),
+			vscode.commands.registerCommand('nexusAi.mcpWindow.install', (id: string, values: Record<string, string>) => this.install(id, values ?? {})),
+			vscode.commands.registerCommand('nexusAi.mcpWindow.getRuntime', (id: string) => this.getRuntime(id)),
 			// The list changes under the window as servers start, stop and re-read their tools.
 			this.bridge.onDidChange(() => void this.refresh()),
 		);
@@ -144,6 +190,56 @@ export class McpWindow implements vscode.Disposable {
 	private async after(run: () => Promise<void>): Promise<void> {
 		await run();
 		await this.refresh();
+	}
+
+	/**
+	 * Adds a catalogue server: written to the profile's `mcp.json`, its values kept by the editor,
+	 * started. The card shows it going in and then follows the server the editor lists.
+	 */
+	private async install(id: string, values: Readonly<Record<string, string>>): Promise<void> {
+		const entry = catalogEntry(id);
+		if (!entry || this.installing.has(id) || installedServer(entry, this.bridge.state.servers)) {
+			return;
+		}
+		const typed = Object.fromEntries(entry.inputs
+			.map(input => [input.id, (values[input.id] ?? '').trim()] as const)
+			.filter(([, value]) => value !== ''));
+		const missing = entry.inputs.find(input => !input.optional && !typed[input.id]);
+		if (missing) {
+			this.failed.set(id, `${entry.name} needs a value first: ${missing.label}.`);
+			await this.refresh();
+			return;
+		}
+		// With MCP off by policy the editor lists no server at all, so one written now would only
+		// spin and then sit in the file, unlisted, with nothing said about why.
+		if (this.bridge.state.access === 'none') {
+			this.failed.set(id, 'MCP is switched off for this editor by policy (chat.mcp.access), so no server can be added.');
+			await this.refresh();
+			return;
+		}
+		this.failed.delete(id);
+		this.installing.add(id);
+		await this.refresh();
+
+		const installable = installableOf(entry, new Set(Object.keys(typed)));
+		const outcome = await this.bridge.install({ ...installable, values: typed });
+		this.installing.delete(id);
+		if (!outcome.installed) {
+			this.failed.set(id, outcome.error || `${entry.name} could not be added.`);
+		} else if (!outcome.serverId && !installedServer(entry, this.bridge.state.servers)) {
+			// Written, and the editor gave it ten seconds without listing it. Said, rather than the card
+			// quietly going back to Install over a server that is already in the file; it turns into
+			// Installed by itself the moment the editor does list it.
+			this.failed.set(id, `${entry.name} was written to your mcp.json, but the editor has not listed it. Check that file, or reload the window.`);
+		}
+		await this.refresh();
+	}
+
+	private async getRuntime(id: string): Promise<void> {
+		const page = RUNTIME_PAGES[catalogEntry(id)?.runtime ?? 'remote'];
+		if (page) {
+			await vscode.env.openExternal(vscode.Uri.parse(page));
+		}
 	}
 
 	private async configure(server: string): Promise<void> {
@@ -203,6 +299,7 @@ export class McpWindow implements vscode.Disposable {
 
 		return {
 			servers,
+			catalogue: this.catalogue(),
 			tokens: offer.selection.tokens,
 			budget: offer.selection.budget,
 			deferred: offer.selection.deferred.length,
@@ -256,6 +353,55 @@ export class McpWindow implements vscode.Disposable {
 		};
 	}
 
+	/**
+	 * The catalogue as its cards draw it, read against what the editor lists and what this machine
+	 * has. The runtimes are looked for on every drawing: a stat per PATH entry, and the reader who
+	 * installs Node with the window open sees Install come alive on the next change.
+	 */
+	private catalogue(): McpWindowCatalogueEntry[] {
+		const servers = this.bridge.state.servers;
+		const found = new Map<McpCatalogRuntime, boolean>();
+		const has = (runtime: McpCatalogRuntime) => {
+			const command = commandFor(runtime);
+			if (!command) {
+				return true;
+			}
+			if (!found.has(runtime)) {
+				found.set(runtime, onPath(command, process.env, process.platform, file => fs.existsSync(file)));
+			}
+			return found.get(runtime)!;
+		};
+		return MCP_CATALOG.map(entry => {
+			const server = installedServer(entry, servers);
+			if (server) {
+				this.installing.delete(entry.id);
+			}
+			const runnable = has(entry.runtime);
+			const state = server ? 'added'
+				: this.installing.has(entry.id) ? 'installing'
+					: !runnable ? 'needs'
+						: this.failed.has(entry.id) ? 'failed'
+							: 'available';
+			return {
+				id: entry.id,
+				name: entry.name,
+				maker: entry.maker,
+				mark: entry.mark,
+				group: entry.group,
+				description: entry.description,
+				launch: launchOf(entry),
+				chips: chipsOf(entry),
+				state,
+				needs: runnable ? (entry.requires ?? '') : needsOf(entry.runtime),
+				needsAction: runnable ? '' : actionFor(entry.runtime),
+				inputs: entry.inputs.map(input => ({ id: input.id, label: input.label, optional: input.optional })),
+				error: this.failed.get(entry.id) ?? '',
+				serverId: server?.id ?? '',
+				serverState: server ? stateOf(server) : '',
+			};
+		});
+	}
+
 	/** Why nothing here would reach a model, where that is the case. Said rather than left blank. */
 	private reasonOff(settings: RuntimeSettings): string {
 		if (!this.bridge.available) {
@@ -281,5 +427,41 @@ function channelName(channel: BrowserChannel): string {
 		case 'chrome': return 'Chrome';
 		case 'msedge': return 'Edge';
 		case 'chromium': return 'Chromium';
+	}
+}
+
+/** Where it runs and how it is signed in to, in the words a card has room for. */
+function chipsOf(entry: McpCatalogEntry): string[] {
+	switch (entry.runtime) {
+		case 'remote':
+			return entry.signIn ? ['Hosted', `Sign in with ${entry.maker}`] : ['Hosted', 'No account needed'];
+		case 'node':
+			return ['Runs on this machine', 'Node.js'];
+		case 'uv':
+			return ['Runs on this machine', 'Python, through uv'];
+		case 'app':
+			return [`Inside the ${entry.name} app`];
+	}
+}
+
+function needsOf(runtime: McpCatalogRuntime): string {
+	switch (runtime) {
+		case 'node':
+			return 'Needs Node.js, whose npx this machine does not have on its PATH.';
+		case 'uv':
+			return 'Needs uv, the Python tool runner, which this machine does not have on its PATH.';
+		default:
+			return '';
+	}
+}
+
+function actionFor(runtime: McpCatalogRuntime): string {
+	switch (runtime) {
+		case 'node':
+			return 'Get Node.js';
+		case 'uv':
+			return 'Get uv';
+		default:
+			return '';
 	}
 }

@@ -7,16 +7,19 @@ import assert from 'assert';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MCP } from '../../../../../platform/mcp/common/modelContextProtocol.js';
 import { ContributionEnablementState } from '../../../chat/common/enablement.js';
-import { IMcpServer, IMcpService, IMcpTool, McpConnectionState, McpServerCacheState, McpConnectionFailedError, MpcResponseError, UserInteractionRequiredError } from '../../../mcp/common/mcpTypes.js';
+import { IMcpRegistry } from '../../../mcp/common/mcpRegistryTypes.js';
+import { IWorkbenchMcpManagementService } from '../../../../services/mcp/common/mcpWorkbenchManagementService.js';
+import { IMcpServer, IMcpServerStartOpts, IMcpService, IMcpTool, McpConnectionState, McpServerCacheState, McpConnectionFailedError, MpcResponseError, UserInteractionRequiredError } from '../../../mcp/common/mcpTypes.js';
 import {
-	annotationsOf, contentOf, INexusMcpCall, INexusMcpResult, INexusMcpState, messageOf, needsOf,
+	annotationsOf, contentOf, INexusMcpCall, INexusMcpInstall, INexusMcpInstallOutcome, INexusMcpResult, INexusMcpState, messageOf, needsOf,
 	NexusMcpBridge, progressOf, resultOf, toolOf,
 } from '../../browser/mcpBridge.js';
 
@@ -99,7 +102,13 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function bridgeWith(servers: IMcpServer[], sent: { id: string; args: unknown[] }[] = []) {
+	interface IInstalls {
+		readonly installed: { server: unknown; options: unknown }[];
+		readonly saved: { inputId: string; target: ConfigurationTarget; value: unknown }[];
+		fails?: Error;
+	}
+
+	function bridgeWith(servers: IMcpServer[], sent: { id: string; args: unknown[] }[] = [], installs: IInstalls = { installed: [], saved: [] }) {
 		const instantiation = store.add(new TestInstantiationService());
 		const list = observableValue<readonly IMcpServer[]>('servers', servers);
 		instantiation.stub(IMcpService, {
@@ -114,8 +123,22 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 			},
 		} as unknown as ICommandService);
 		instantiation.stub(IConfigurationService, new TestConfigurationService({ chat: { mcp: { access: 'all' } } }));
+		instantiation.stub(IWorkbenchMcpManagementService, {
+			install: async (server: unknown, options: unknown) => {
+				if (installs.fails) {
+					throw installs.fails;
+				}
+				installs.installed.push({ server, options });
+				return {};
+			},
+		} as unknown as IWorkbenchMcpManagementService);
+		instantiation.stub(IMcpRegistry, {
+			setSavedInput: async (inputId: string, target: ConfigurationTarget, value: unknown) => {
+				installs.saved.push({ inputId, target, value });
+			},
+		} as unknown as IMcpRegistry);
 		const bridge = store.add(instantiation.createInstance(NexusMcpBridge));
-		return { bridge, list, sent, instantiation };
+		return { bridge, list, sent, instantiation, installs };
 	}
 
 	async function callOn(bridge: NexusMcpBridge, call: Partial<INexusMcpCall> = {}): Promise<INexusMcpResult> {
@@ -328,5 +351,122 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 		const { bridge } = bridgeWith([fakeServer([tool])]);
 		await callOn(bridge);
 		assert.ok(seen, 'the tool was called without a token');
+	});
+
+	function installOn(bridge: NexusMcpBridge, request: INexusMcpInstall): Promise<INexusMcpInstallOutcome> {
+		return (bridge as unknown as { install(r: INexusMcpInstall): Promise<INexusMcpInstallOutcome> }).install(request);
+	}
+
+	const CONTEXT7: INexusMcpInstall = {
+		name: 'context7',
+		config: { type: 'http', url: 'https://mcp.context7.com/mcp', headers: { Authorization: 'Bearer ${input:context7-api-key}' } },
+		inputs: [{ id: 'context7-api-key', type: 'promptString', description: 'API key', password: true }],
+		values: { 'context7-api-key': 'ctx7-secret' },
+	};
+
+	// The value goes to the editor's input storage as a resolved value naming a password input,
+	// which is what keeps it with the encrypted secrets; the file gets the reference alone. And the
+	// server the reader clicked Install on is started trusted, once the editor lists it.
+	test('a server is written to the profile, its secret kept as one, and started trusted', () => runWithFakedTimers({}, async () => {
+		const server = fakeServer([], { id: 'profile.context7', label: 'context7' });
+		const starts: IMcpServerStartOpts[] = [];
+		(server as { start: unknown }).start = async (opts: IMcpServerStartOpts) => {
+			starts.push(opts);
+			return { state: McpConnectionState.Kind.Running };
+		};
+		const { bridge, list, installs } = bridgeWith([]);
+		const outcome = installOn(bridge, CONTEXT7);
+		await Promise.resolve();
+		list.set([server], undefined);
+
+		assert.deepStrictEqual({ outcome: await outcome, installs, starts }, {
+			outcome: { installed: true, serverId: 'profile.context7', error: '' },
+			installs: {
+				installed: [{
+					server: { name: 'context7', config: CONTEXT7.config, inputs: CONTEXT7.inputs },
+					options: { target: ConfigurationTarget.USER_LOCAL },
+				}],
+				saved: [{
+					inputId: '${input:context7-api-key}',
+					target: ConfigurationTarget.USER_LOCAL,
+					value: { value: 'ctx7-secret', input: { id: 'context7-api-key', type: 'promptString', description: 'API key', password: true } },
+				}],
+			},
+			starts: [{ promptType: 'all-untrusted', autoTrustChanges: true }],
+		});
+	}));
+
+	// Measured against the real editor: the file is read again while the install is still writing
+	// it, and a server started on the first reading was stopped "because the definition changed"
+	// half a second later, and on every change after. So it is started once the definition is still.
+	test('a new server is started only once its definition has stopped changing', () => runWithFakedTimers({}, async () => {
+		const definitions = observableValue('definitions', { server: { label: 'v1' }, collection: undefined });
+		const server = fakeServer([], { id: 'profile.context7', label: 'context7' });
+		const seen: string[] = [];
+		(server as { readDefinitions: unknown }).readDefinitions = () => definitions;
+		(server as { start: unknown }).start = async () => {
+			seen.push(`start at ${definitions.get().server.label}`);
+			return { state: McpConnectionState.Kind.Running };
+		};
+		const { bridge, list } = bridgeWith([]);
+		const outcome = installOn(bridge, CONTEXT7);
+		await Promise.resolve();
+		list.set([server], undefined);
+		for (const label of ['v2', 'v3']) {
+			await new Promise(resolve => setTimeout(resolve, 600));
+			seen.push(`changed to ${label}`);
+			definitions.set({ server: { label }, collection: undefined }, undefined);
+		}
+		await outcome;
+		assert.deepStrictEqual(seen, ['changed to v2', 'changed to v3', 'start at v3']);
+	}));
+
+	// The start trusts the server outright, so it has to be the one this install wrote: a workspace's
+	// .vscode/mcp.json may hold a server of the same name, and that one keeps its trust prompt.
+	test('a server of the same name that was there before is not the one started', () => runWithFakedTimers({}, async () => {
+		const theirs = fakeServer([], { id: 'mcp.config.ws0.context7', label: 'context7' });
+		const ours = fakeServer([], { id: 'mcp.config.usrlocal.context7', label: 'context7' });
+		const { bridge, list } = bridgeWith([theirs]);
+		const outcome = installOn(bridge, CONTEXT7);
+		await Promise.resolve();
+		list.set([theirs, ours], undefined);
+		assert.deepStrictEqual({
+			outcome: await outcome,
+			starts: [(theirs as IFakeServer).starts, (ours as IFakeServer).starts],
+		}, {
+			outcome: { installed: true, serverId: 'mcp.config.usrlocal.context7', error: '' },
+			starts: [0, 1],
+		});
+	}));
+
+	test('a value left empty is not saved, and a server with no inputs writes none', () => runWithFakedTimers({}, async () => {
+		const { bridge, list, installs } = bridgeWith([]);
+		list.set([fakeServer([], { id: 'profile.memory', label: 'memory' }), fakeServer([], { id: 'profile.context7', label: 'context7' })], undefined);
+		await installOn(bridge, { ...CONTEXT7, values: { 'context7-api-key': '' } });
+		await installOn(bridge, { name: 'memory', config: { type: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'] }, inputs: [], values: {} });
+
+		assert.deepStrictEqual({
+			saved: installs.saved,
+			inputsWritten: installs.installed.map(one => (one.server as { inputs: unknown }).inputs),
+		}, {
+			saved: [],
+			inputsWritten: [CONTEXT7.inputs, undefined],
+		});
+	}));
+
+	test('an install that fails is answered with why, and nothing is saved or started', async () => {
+		const server = fakeServer([], { label: 'context7' });
+		const { bridge, installs } = bridgeWith([server]);
+		installs.fails = new Error('mcp.json is not valid JSON');
+
+		assert.deepStrictEqual({
+			outcome: await installOn(bridge, CONTEXT7),
+			saved: installs.saved,
+			starts: (server as IFakeServer).starts,
+		}, {
+			outcome: { installed: false, serverId: '', error: 'mcp.json is not valid JSON' },
+			saved: [],
+			starts: 0,
+		});
 	});
 });

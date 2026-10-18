@@ -91,6 +91,27 @@ export interface McpStartOutcome {
 	readonly error: string;
 }
 
+/** A server for the editor to add to the profile's `mcp.json`, and the values typed for its inputs. */
+export interface McpInstall {
+	readonly name: string;
+	readonly config: object;
+	readonly inputs: readonly McpInstallInput[];
+	readonly values: Readonly<Record<string, string>>;
+}
+
+export interface McpInstallInput {
+	readonly id: string;
+	readonly type: string;
+	readonly description: string;
+	readonly password: boolean;
+}
+
+export interface McpInstallOutcome {
+	readonly installed: boolean;
+	readonly serverId: string;
+	readonly error: string;
+}
+
 export const EMPTY_STATE: McpState = { access: 'all', servers: [] };
 
 /** The four words core has for a connection. A fifth added upstream lands in `unknown`. */

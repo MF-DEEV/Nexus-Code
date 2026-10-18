@@ -15,7 +15,7 @@ This extension is the AI panel and everything in the product that talks to a mod
 | `agent/{agentSession,toolRunner,commandRunner,problemWatch}.ts`, `pure/{tools,agentLoop,commandSafety,diagnostics}.ts`, `cliHandoff` in `pure/cloud.ts` | [`notes/agent.md`](notes/agent.md) |
 | `pure/testLoop.ts`, the end point and `runTests` in `agent/agentSession.ts`, `testsHook`/`askTestCommand` in `chatViewProvider.ts`, `testsFor` in `tasks/taskManager.ts`, `Read.tests`, `tests` on `Turn`, the line under the answer in `media/main.js` | [`notes/tests.md`](notes/tests.md) |
 | `pure/{modes,edits,safety,retry}.ts` | [`notes/modes-and-edits.md`](notes/modes-and-edits.md) |
-| `mcpBridge.ts`, `mcpServers.ts`, `mcpWindow.ts`, `toolRuntime.ts`, `pure/tool*.ts`, `pure/{mcpState,mcpAgentTools}.ts` | [`notes/tools-and-mcp.md`](notes/tools-and-mcp.md) |
+| `mcpBridge.ts`, `mcpServers.ts`, `mcpWindow.ts`, `toolRuntime.ts`, `pure/tool*.ts`, `pure/{mcpState,mcpAgentTools,mcpCatalog}.ts` | [`notes/tools-and-mcp.md`](notes/tools-and-mcp.md) |
 | `pure/{usage,prices}.ts`, `#usage` in `media/main.js` | [`notes/usage.md`](notes/usage.md) |
 | `media/*`, `chatViewProvider.ts`, `fileIcons.ts`, `pure/{markdown,highlight,mentions,icons,reasoning}.ts`, `MAKERS` in `pure/models.ts` | [`notes/panel.md`](notes/panel.md) |
 | `imageStore.ts`, `pure/images.ts`, and the image parts of `chatViewProvider.ts`, `pure/toolWire.ts` and `media/main.js` | [`notes/images.md`](notes/images.md) |

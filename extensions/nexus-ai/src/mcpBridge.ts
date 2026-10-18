@@ -17,7 +17,7 @@
 // disabled, and for the same reason: the failure has to be legible, not fatal.
 
 import * as vscode from 'vscode';
-import { EMPTY_STATE, McpCall, McpProgress, McpResult, McpStartOutcome, McpState } from './pure/mcpState';
+import { EMPTY_STATE, McpCall, McpInstall, McpInstallOutcome, McpProgress, McpResult, McpStartOutcome, McpState } from './pure/mcpState';
 
 const STATE = 'nexus.mcp.state';
 const CALL = 'nexus.mcp.call';
@@ -28,6 +28,7 @@ const RESTART = 'nexus.mcp.restart';
 const SHOW_OUTPUT = 'nexus.mcp.showOutput';
 const SHOW_CONFIGURATION = 'nexus.mcp.showConfiguration';
 const ADD_SERVER = 'nexus.mcp.addServer';
+const INSTALL = 'nexus.mcp.install';
 const REFRESH = 'nexus.mcp.refresh';
 
 export class McpBridge implements vscode.Disposable {
@@ -128,6 +129,12 @@ export class McpBridge implements vscode.Disposable {
 
 	async addServer(): Promise<void> {
 		await this.ask(ADD_SERVER);
+	}
+
+	/** Adds a server to the profile's `mcp.json`, saves what was typed for it and starts it. */
+	async install(request: McpInstall): Promise<McpInstallOutcome> {
+		return await this.ask<McpInstallOutcome>(INSTALL, request)
+			?? { installed: false, serverId: '', error: 'This editor has no MCP bridge, so nothing can be added from here.' };
 	}
 
 	async refresh(): Promise<void> {
