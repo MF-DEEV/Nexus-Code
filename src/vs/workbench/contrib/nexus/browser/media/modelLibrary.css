@@ -109,7 +109,15 @@
 	padding: 0 18px 12px;
 }
 
+.nexus-library-filters {
+	position: relative;
+}
+
+/* Over the mark that slides under the chosen chip, which wears the chip's colours; the chip gives up
+its own ground only while the mark is drawn, so the choice is never unmarked. */
 .nexus-library-filter {
+	position: relative;
+	z-index: 1;
 	padding: 3px 10px;
 	color: inherit;
 	background: transparent;
@@ -128,6 +136,16 @@
 	color: var(--vscode-button-foreground);
 	background-color: var(--vscode-button-background);
 	border-color: var(--vscode-button-background);
+}
+
+.nexus-library-filter-indicator {
+	border: 1px solid transparent;
+	border-radius: 999px;
+}
+
+.nexus-library-filters.nexus-motion-indicated > .nexus-library-filter.checked {
+	background-color: transparent;
+	border-color: transparent;
 }
 
 .nexus-library-filter:focus-visible,
@@ -461,6 +479,16 @@
 	.nexus-library-busy {
 		animation: none;
 	}
+}
+
+/* The workbench's own setting cannot be read as a media query, so both are honoured. */
+.monaco-workbench.monaco-reduce-motion .nexus-library-bar.indeterminate .nexus-library-bar-fill {
+	animation: none;
+	width: 100%;
+}
+
+.monaco-workbench.monaco-reduce-motion :is(.nexus-library-asking, .nexus-library-busy) {
+	animation: none;
 }
 
 /* --- the two halves ------------------------------------------------------------------------- */

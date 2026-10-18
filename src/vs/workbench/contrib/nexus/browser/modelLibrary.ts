@@ -150,16 +150,6 @@ export function percentOf(progress: INexusLibraryProgress): number | undefined {
 	return Math.max(0, Math.min(100, Math.round((progress.completed / progress.total) * 100)));
 }
 
-function childrenOf(host: HTMLElement | undefined): HTMLElement[] {
-	const found: HTMLElement[] = [];
-	for (const child of host?.children ?? []) {
-		if (isHTMLElement(child)) {
-			found.push(child);
-		}
-	}
-	return found;
-}
-
 function markFor(family: string, owner: Document): SVGElement {
 	const svg = owner.createElementNS('http://www.w3.org/2000/svg', 'svg');
 	svg.setAttribute('class', 'nexus-library-mark');
@@ -198,6 +188,8 @@ export class NexusModelLibrary extends Disposable {
 	/** Set by a switch of tab, so the list the new tab draws arrives the way a tab panel does. */
 	private tabChanged = false;
 	private filterBar: HTMLElement | undefined;
+	private filterChips: HTMLElement[] = [];
+	private filterIndicator: SlidingIndicator | undefined;
 	private busy: HTMLElement | undefined;
 	private readonly whileOpen = this._register(new DisposableStore());
 	/** Torn down and rebuilt with the list on every draw, unlike the listeners on the chrome. */
@@ -306,6 +298,9 @@ export class NexusModelLibrary extends Disposable {
 		this.tabBar.setAttribute('role', 'tablist');
 		this.tabIndicator = this.whileOpen.add(new SlidingIndicator(this.tabBar, 'nexus-library-tab-indicator'));
 		this.filterBar = box.appendChild($('.nexus-library-filters'));
+		// One of the chips is chosen at a time, so they are a segmented control: the chosen one's
+		// ground is one mark that slides to the next, wearing the colours the chip would have.
+		this.filterIndicator = this.whileOpen.add(new SlidingIndicator(this.filterBar, 'nexus-library-filter-indicator', { wearsItsColours: true }));
 		this.list = box.appendChild($('.nexus-library-list'));
 
 		const foot = box.appendChild($('.nexus-library-foot'));
@@ -340,29 +335,24 @@ export class NexusModelLibrary extends Disposable {
 		if (!host) {
 			return;
 		}
-		// The buttons only: the indicator stays, and remembers where it was, which is what lets it
-		// slide from the tab it left to one drawn afresh.
-		const active = host.ownerDocument.activeElement;
-		const hadFocus = this.tabButtons.some(old => old === active);
-		for (const old of this.tabButtons) {
-			old.remove();
+		// Built once and then only told which one is current: a tab replaced on every change is born
+		// with its new colour and never takes it over the 500ms the tabs do, and the one that was
+		// clicked would take the focus with it out of the window.
+		if (this.tabButtons.length === 0) {
+			this.tabButtons = TABS.map(one => {
+				const button = host.appendChild($('button.nexus-library-tab'));
+				button.textContent = one.label;
+				button.setAttribute('role', 'tab');
+				this.whileOpen.add(addDisposableListener(button, EventType.CLICK, () => this.chooseTab(one.id)));
+				return button;
+			});
 		}
-		this.tabButtons = TABS.map(one => {
-			const button = host.appendChild($('button.nexus-library-tab'));
-			button.textContent = one.label;
+		TABS.forEach((one, index) => {
+			const button = this.tabButtons[index];
 			button.classList.toggle('checked', one.id === this.tab);
-			button.setAttribute('role', 'tab');
 			button.setAttribute('aria-selected', String(one.id === this.tab));
-			this.whileOpen.add(addDisposableListener(button, EventType.CLICK, () => this.chooseTab(one.id)));
-			return button;
 		});
-		const current = this.tabButtons[TABS.findIndex(one => one.id === this.tab)];
-		this.tabIndicator?.moveTo(current);
-		// The tab that was clicked has just been replaced, and the focus would otherwise fall to the
-		// document behind the window, where Escape and Tab no longer reach it.
-		if (hadFocus) {
-			current?.focus();
-		}
+		this.tabIndicator?.moveTo(this.tabButtons[TABS.findIndex(one => one.id === this.tab)]);
 	}
 
 	/**
@@ -410,21 +400,35 @@ export class NexusModelLibrary extends Disposable {
 			return;
 		}
 		host.classList.toggle('is-hidden', this.tab !== 'local');
-		clearNode(host);
 		if (this.tab !== 'local') {
+			for (const chip of this.filterChips) {
+				chip.remove();
+			}
+			this.filterChips = [];
+			this.filterIndicator?.moveTo(undefined);
 			return;
 		}
-		for (const one of FILTERS) {
-			const button = host.appendChild($('button.nexus-library-filter'));
-			button.textContent = one.label;
-			button.classList.toggle('checked', one.id === this.filter);
-			button.setAttribute('aria-pressed', String(one.id === this.filter));
-			this.whileOpen.add(addDisposableListener(button, EventType.CLICK, () => {
-				this.filter = one.id;
-				this.drawFilters();
-				this.searchNow();
-			}));
+		// Built once per visit to the local tab and then only told which one is chosen, for the same
+		// two reasons as the tabs: the colour can only move on an element that stays, and so can the
+		// focus of the chip that was just clicked.
+		if (this.filterChips.length === 0) {
+			this.filterChips = FILTERS.map(one => {
+				const button = host.appendChild($('button.nexus-library-filter'));
+				button.textContent = one.label;
+				this.whileOpen.add(addDisposableListener(button, EventType.CLICK, () => {
+					this.filter = one.id;
+					this.drawFilters();
+					this.searchNow();
+				}));
+				return button;
+			});
 		}
+		FILTERS.forEach((one, index) => {
+			const chip = this.filterChips[index];
+			chip.classList.toggle('checked', one.id === this.filter);
+			chip.setAttribute('aria-pressed', String(one.id === this.filter));
+		});
+		this.filterIndicator?.moveTo(this.filterChips[FILTERS.findIndex(one => one.id === this.filter)]);
 	}
 
 	private searchSoon(): void {
@@ -479,7 +483,7 @@ export class NexusModelLibrary extends Disposable {
 	}
 
 	private filterButtons(): HTMLElement[] {
-		return childrenOf(this.filterBar);
+		return this.filterChips;
 	}
 
 	private onListClick(event: MouseEvent): void {
@@ -905,10 +909,24 @@ export class NexusModelLibrary extends Disposable {
 	}
 
 	private drawAction(side: HTMLElement, entry: INexusLibraryEntry, pulling: INexusLibraryProgress | undefined): void {
-		clearNode(side);
-
 		if (pulling) {
 			const percent = percentOf(pulling);
+			// A download already drawn is moved on, not drawn again: Animate UI's progress bar reaches
+			// each new figure on its spring, and a bar built afresh on every report is born at it.
+			const drawn = side.firstElementChild;
+			if (isHTMLElement(drawn) && drawn.classList.contains('nexus-library-bar')) {
+				const fill = drawn.firstElementChild;
+				drawn.classList.toggle('indeterminate', percent === undefined);
+				if (isHTMLElement(fill)) {
+					fill.style.width = percent === undefined ? '' : `${percent}%`;
+				}
+				const status = drawn.nextElementSibling;
+				if (status) {
+					status.textContent = percent === undefined ? pulling.status : `${pulling.status} ${percent}%`;
+				}
+				return;
+			}
+			clearNode(side);
 			const bar = side.appendChild($('.nexus-library-bar'));
 			const fill = bar.appendChild($('.nexus-library-bar-fill'));
 			bar.classList.toggle('indeterminate', percent === undefined);
@@ -924,6 +942,7 @@ export class NexusModelLibrary extends Disposable {
 			return;
 		}
 
+		clearNode(side);
 		const recommended = `${entry.name}:${entry.recommended}`;
 		const chosen = this.state?.chosen;
 		if (chosen && entry.installed.includes(chosen)) {
@@ -988,6 +1007,8 @@ export class NexusModelLibrary extends Disposable {
 		this.tabIndicator = undefined;
 		this.tabChanged = false;
 		this.filterBar = undefined;
+		this.filterChips = [];
+		this.filterIndicator = undefined;
 		this.state = undefined;
 		this.returnFocusTo?.focus();
 		this.returnFocusTo = undefined;

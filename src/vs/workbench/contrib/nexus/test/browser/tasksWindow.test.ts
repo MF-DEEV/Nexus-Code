@@ -7,6 +7,7 @@ import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
+import { nexusMotion } from '../../../../../base/common/nexusMotion.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -442,7 +443,8 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 		const leaving = container.querySelector<HTMLElement>('.nexus-tasks-row[data-nexus-task="t1"]');
 		const marked = leaving?.classList.contains('is-leaving');
 
-		await timeout(300);
+		// It collapses as an accordion closes, and is taken away once that is over.
+		await timeout(nexusMotion.durationMs.accordion + 100);
 
 		assert.deepStrictEqual({
 			marked,

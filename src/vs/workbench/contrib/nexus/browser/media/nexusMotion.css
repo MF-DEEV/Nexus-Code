@@ -26,7 +26,6 @@
 	.nexus-library-primary,
 	.nexus-library-secondary,
 	.nexus-library-reload,
-	.nexus-library-filter,
 	.nexus-library-size,
 	.nexus-library-more,
 	.nexus-library-close,
@@ -55,7 +54,6 @@
 	.nexus-library-primary,
 	.nexus-library-secondary,
 	.nexus-library-reload,
-	.nexus-library-filter,
 	.nexus-library-size,
 	.nexus-library-more,
 	.nexus-library-close,
@@ -78,7 +76,6 @@
 	.nexus-library-primary,
 	.nexus-library-secondary,
 	.nexus-library-reload,
-	.nexus-library-filter,
 	.nexus-library-size,
 	.nexus-library-more,
 	.nexus-library-close,
@@ -102,19 +99,28 @@
  * rows are separate cards, so the tint fades in place instead of sliding from one to the next.
  */
 
-.monaco-workbench.monaco-enable-motion :is(.nexus-tasks-main, .nexus-library-card, .nexus-mcp-card, .nexus-session-turn, .nexus-node-code) {
+.monaco-workbench.monaco-enable-motion :is(.nexus-tasks-main, .nexus-library-card, .nexus-node-code) {
 	transition:
 		color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight),
 		background-color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight),
 		border-color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight);
 }
 
+/* A task's row keeps its place between pushes, so what its state says - current, needs you - is a
+change on an element that stays, and fades with the colours. */
+.monaco-workbench.monaco-enable-motion .nexus-tasks-row {
+	transition:
+		border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+		opacity var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
 /* --- Tabs: `primitives-animate-tabs` ------------------------------------------------------------
  * The pill under the current tab is a `SlidingIndicator` and slides on its own; the label changes
- * colour the way the styled tabs do, over 500ms.
+ * colour the way the styled tabs do, over 500ms. The library's filter chips are one of a set too,
+ * a segmented control: their ground is one mark that slides, and they neither grow nor sink.
  */
 
-.monaco-workbench.monaco-enable-motion .nexus-library-tab {
+.monaco-workbench.monaco-enable-motion :is(.nexus-library-tab, .nexus-library-filter) {
 	transition: color var(--nexus-motion-duration-tab-text) var(--nexus-motion-ease-colors);
 }
 
@@ -180,6 +186,15 @@
 		scale var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out);
 }
 
+/* The prompt in a terminal sits on the terminal's bottom edge, the bar over a change at its top right. */
+.monaco-workbench.monaco-enable-motion .nexus-terminal-prompt {
+	transform-origin: bottom center;
+}
+
+.monaco-workbench.monaco-enable-motion .nexus-inline-actions {
+	transform-origin: top right;
+}
+
 @starting-style {
 	.monaco-workbench.monaco-enable-motion :is(.nexus-prompt, .nexus-terminal-prompt, .nexus-inline-actions) {
 		opacity: 0;
@@ -192,14 +207,15 @@
  * with the colours; the text fields Nexus draws take it too.
  */
 
-.monaco-workbench.monaco-enable-motion :is(.nexus-library-search, .nexus-library-field, .nexus-tasks-new-input, .nexus-prompt-input, .nexus-terminal-prompt-input, .nexus-node-code-rename) {
+.monaco-workbench.monaco-enable-motion :is(.nexus-library-search, .nexus-library-field, .nexus-tasks-new-input, .nexus-prompt-body, .nexus-terminal-prompt-body, .nexus-node-code-rename) {
 	transition:
 		border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
 		box-shadow var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
 		outline-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
 }
 
-:is(.nexus-library-search, .nexus-library-field, .nexus-tasks-new-input, .nexus-node-code-rename):focus {
+:is(.nexus-library-search, .nexus-library-field, .nexus-tasks-new-input, .nexus-node-code-rename):focus,
+:is(.nexus-prompt-body, .nexus-terminal-prompt-body):focus-within {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
 }
 
@@ -223,7 +239,8 @@
 	.nexus-tasks-main,
 	.nexus-prompt-button,
 	.nexus-terminal-prompt-button,
-	.nexus-inline-actions button
+	.nexus-inline-actions button,
+	.nexus-node-code-action
 ):focus-visible {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
 }

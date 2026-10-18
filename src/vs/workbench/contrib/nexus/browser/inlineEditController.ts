@@ -6,6 +6,7 @@
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { leaveWithExit, menuExit } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { ICodeEditor, IOverlayWidget, IViewZone } from '../../../../editor/browser/editorBrowser.js';
 import { IEditorContribution } from '../../../../editor/common/editorCommon.js';
@@ -518,7 +519,9 @@ export class NexusInlineEditController extends Disposable implements IEditorCont
 		const id = `nexus.inlineEdit.actions.${zoneCounter++}`;
 		const overlay: IOverlayWidget = { getId: () => id, getDomNode: () => element, getPosition: () => null };
 		this.editor.addOverlayWidget(overlay);
-		store.add(toDisposable(() => this.editor.removeOverlayWidget(overlay)));
+		// Answered or replaced, it leaves as it came, back to 0.95 on a copy, while the bar itself is
+		// gone at once.
+		store.add(toDisposable(() => leaveWithExit(element, () => this.editor.removeOverlayWidget(overlay), copy => [menuExit(copy)])));
 
 		// Pinned to the first line of the change and moved with it, rather than left where the
 		// change happened to start when it arrived.
