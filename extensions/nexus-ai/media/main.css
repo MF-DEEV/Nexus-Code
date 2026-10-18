@@ -4004,10 +4004,15 @@ never is: between two installed variants of one model the tag is the only part t
 
 	/* At the floor the tab labels are gone and the glyph is the tab: a screen and a cloud, which is
 	why they are two silhouettes rather than two variations on one. The count stays - it is the
-	reason to press the other one - and the label survives on the tooltip and in the accessible
-	name. */
+	reason to press the other one - and the label is hidden from sight only, so the tab is still
+	named for a screen reader. No tooltip: at any wider width it would repeat the label shown. */
 	.picker-tab-name {
-		display: none;
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 
 

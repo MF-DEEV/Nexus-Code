@@ -2347,8 +2347,6 @@
 				button.type = 'button';
 				button.setAttribute('role', 'tab');
 				button.dataset.tab = one.id;
-				// The title carries the label because at 170px the label itself is gone.
-				button.title = one.label;
 				button.append(glyph(one.glyph), text('picker-tab-name', one.label), text('picker-tab-count', ''));
 				button.addEventListener('click', () => showTab(one.id));
 				pickerTabs.append(button);
