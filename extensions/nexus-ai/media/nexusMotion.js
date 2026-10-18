@@ -294,27 +294,77 @@
 		return tip;
 	}
 
+	/** The element whose tooltip the host is drawing outside this page, through `outsideTip`. */
+	/** @type {HTMLElement | undefined} */
+	let outsideFor;
+
+	/** The narrowest a tooltip beside a menu may be squeezed to before it goes above or below it instead. */
+	const SIDE_MIN_WIDTH = 140;
+
 	/**
 	 * Shows `target`'s words above it, or below where there is no room above, growing from the
 	 * arrow on the tooltip spring.
+	 *
+	 * Inside an element marked `data-nexus-tip-around` - a menu - the words go beside that element
+	 * instead, level with the row: above or below a row of a menu they cover the rows next to it,
+	 * which are the ones the reader is choosing between. Where the panel has no room at either
+	 * side, they go above or below the whole menu, still clear of every row in it.
 	 * @param {HTMLElement} target
 	 * @param {string} words
 	 */
 	function showTip(target, words) {
+		// A page in a host that can draw past its own edge - the AI panel, in the workbench - hands a
+		// menu's tooltips to it (`nexusMotion.outsideTip`), and they open beside the panel.
+		const outside = /** @type {any} */ (window).nexusMotion?.outsideTip;
+		const host = target.parentElement?.closest('[data-nexus-tip-outside]');
+		if (outside && host) {
+			if (tip && !tip.hidden) {
+				tipAnimation?.cancel();
+				tip.hidden = true;
+			}
+			tipFor = target;
+			outsideFor = target;
+			outside.show(target.getBoundingClientRect(), words);
+			return;
+		}
+		if (outsideFor) {
+			outsideFor = undefined;
+			/** @type {any} */ (window).nexusMotion?.outsideTip?.hide();
+		}
 		const element = tipElement();
 		const said = /** @type {HTMLElement} */ (element.firstElementChild);
 		said.textContent = words;
 		tipFor = target;
 		tipAnimation?.cancel();
 		element.hidden = false;
-		element.classList.remove('is-below');
+		element.classList.remove('is-below', 'is-left', 'is-right');
+		element.style.maxWidth = '';
 		// Measured where it has the whole width to itself: left where the last tooltip was, near the
 		// right edge, it would wrap narrow and tall and be placed by that shape.
 		element.style.left = '0px';
 		element.style.top = '0px';
 		const anchor = target.getBoundingClientRect();
+		const around = target.parentElement?.closest('[data-nexus-tip-around]');
+		if (around instanceof HTMLElement && placedBeside(element, anchor, around.getBoundingClientRect())) {
+			tipAnimation = animate(element, [{ opacity: 0, scale: '0.5' }, { opacity: 1, scale: '1' }], 'tooltip');
+			return;
+		}
 		const box = element.getBoundingClientRect();
 		const gap = 6;
+		if (around instanceof HTMLElement) {
+			// No room at the sides: above the whole menu, or below it, and pointing at the row's middle.
+			const menu = around.getBoundingClientRect();
+			const below = menu.top - box.height - gap < 4;
+			element.classList.toggle('is-below', below);
+			const centre = anchor.left + anchor.width / 2;
+			const left = Math.max(4, Math.min(window.innerWidth - box.width - 4, centre - box.width / 2));
+			element.style.left = `${Math.round(left)}px`;
+			element.style.top = `${Math.round(below ? menu.bottom + gap : menu.top - box.height - gap)}px`;
+			element.style.setProperty('--nexus-motion-tooltip-arrow', `${Math.round(centre - left)}px`);
+			element.style.transformOrigin = `${Math.round(centre - left)}px ${below ? '0' : '100%'}`;
+			tipAnimation = animate(element, [{ opacity: 0, scale: '0.5' }, { opacity: 1, scale: '1' }], 'tooltip');
+			return;
+		}
 		const below = anchor.top - box.height - gap < 4;
 		element.classList.toggle('is-below', below);
 		const top = below ? anchor.bottom + gap : anchor.top - box.height - gap;
@@ -328,8 +378,45 @@
 		tipAnimation = animate(element, [{ opacity: 0, scale: '0.5' }, { opacity: 1, scale: '1' }], 'tooltip');
 	}
 
+	/**
+	 * Puts the tooltip beside `menu`, on the side with more room, level with the row it is for.
+	 * False where neither side has `SIDE_MIN_WIDTH` to spare, and nothing is moved.
+	 * @param {HTMLElement} element
+	 * @param {DOMRect} anchor
+	 * @param {DOMRect} menu
+	 */
+	function placedBeside(element, anchor, menu) {
+		const gap = 8;
+		const right = window.innerWidth - menu.right - gap - 4;
+		const left = menu.left - gap - 4;
+		const room = Math.max(right, left);
+		if (room < SIDE_MIN_WIDTH) {
+			return false;
+		}
+		const onRight = right >= left;
+		// Narrowed to the room there is, and measured again: it wraps to fit rather than running off.
+		element.style.maxWidth = `${Math.floor(Math.min(320, room))}px`;
+		const box = element.getBoundingClientRect();
+		const middle = anchor.top + anchor.height / 2;
+		const top = Math.max(4, Math.min(window.innerHeight - box.height - 4, middle - box.height / 2));
+		const x = onRight ? menu.right + gap : menu.left - gap - box.width;
+		element.classList.add(onRight ? 'is-right' : 'is-left');
+		element.style.left = `${Math.round(x)}px`;
+		element.style.top = `${Math.round(top)}px`;
+		// The arrow points at the row, wherever the box had to be pushed to stay in the window.
+		element.style.setProperty('--nexus-motion-tooltip-arrow', `${Math.round(middle - top)}px`);
+		element.style.transformOrigin = `${onRight ? '0' : '100%'} ${Math.round(middle - top)}px`;
+		return true;
+	}
+
 	/** @param {HTMLElement | undefined} [only] hides it only if it is showing for this one */
 	function hideTip(only) {
+		if (outsideFor && (!only || only === outsideFor)) {
+			outsideFor = undefined;
+			tipFor = undefined;
+			/** @type {any} */ (window).nexusMotion?.outsideTip?.hide();
+			return;
+		}
 		if (!tip || tip.hidden || (only && only !== tipFor)) {
 			return;
 		}

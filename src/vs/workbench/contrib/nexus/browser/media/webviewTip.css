@@ -1,0 +1,17 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* NEXUS PATCH */
+
+/* A menu row's tooltip beside the panel: a small block that wraps, not one line stretched across
+the editor. Balanced, so the last line is not a single word. */
+.monaco-hover.workbench-hover.nexus-webview-tip {
+	max-width: 220px;
+}
+
+.monaco-hover.workbench-hover.nexus-webview-tip .hover-contents {
+	white-space: normal;
+	text-wrap: balance;
+}

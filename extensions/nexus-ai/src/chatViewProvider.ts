@@ -213,6 +213,8 @@ type FromPanel =
 	| { type: 'showEditGraph'; index: number; block: number }
 	| { type: 'toolDecision'; call: string; decision: Decision }
 	| { type: 'mcp' }
+	| { type: 'sideTip'; top: number; bottom: number; text: string }
+	| { type: 'sideTipHide' }
 	| { type: 'acceptAll' }
 	| { type: 'rejectAll' }
 	| { type: 'openPending'; path: string }
@@ -1424,6 +1426,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'mcp':
 				await vscode.commands.executeCommand('nexusAi.mcpServers');
+				return;
+			// A menu row's tooltip, drawn by the workbench beside the panel (`contrib/nexus/browser/webviewTip.ts`),
+			// because the panel cannot paint past its own edge. Without that command, the panel places its own.
+			case 'sideTip': {
+				// Rejected only where nobody registered the command; a tip the workbench could not place
+				// this once (the view off screen) is simply not drawn.
+				const reachable = await vscode.commands.executeCommand<boolean>('nexus.webviewTip.show', { view: ChatViewProvider.viewType, top: message.top, bottom: message.bottom, text: message.text })
+					.then(() => true, () => false);
+				if (!reachable) {
+					this.post({ type: 'sideTipLocal' });
+				}
+				return;
+			}
+			case 'sideTipHide':
+				void vscode.commands.executeCommand('nexus.webviewTip.hide').then(undefined, () => { });
 				return;
 			case 'undoDiff': {
 				const asked = this.turns[message.index];

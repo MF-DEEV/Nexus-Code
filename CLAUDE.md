@@ -58,6 +58,7 @@ The full vision, phased plan, and MVP scope are in `docs/ROADMAP.md` and `docs/M
   - `browser/{modelLibrary,makerMarks}.ts` → [`extensions/nexus-ai/notes/cloud-and-models.md`](extensions/nexus-ai/notes/cloud-and-models.md)
   - `browser/tasksWindow.ts` → [`extensions/nexus-ai/notes/background-tasks.md`](extensions/nexus-ai/notes/background-tasks.md)
   - `browser/nodeCode*.ts`, `common/{nodeCode,nodeCodeApi}.ts` → Node-Code, above, and [`extensions/nexus-ai/notes/structure.md`](extensions/nexus-ai/notes/structure.md)
+  - `browser/webviewTip.ts`, a menu row's tooltip drawn beside the AI panel → [`extensions/nexus-ai/notes/panel.md`](extensions/nexus-ai/notes/panel.md)
   - `browser/profileTransfer.ts` → the "Moving a setup" line above
   - `browser/nexus.contribution.ts` registers all of the above; read the note of the feature whose registration you are changing (the terminal prompt's is discussed in [`terminal.md`](extensions/nexus-ai/notes/terminal.md), `useCtrlK` in [`inline-prompt.md`](extensions/nexus-ai/notes/inline-prompt.md)); a stylesheet in `browser/media/` goes with the widget it styles
 

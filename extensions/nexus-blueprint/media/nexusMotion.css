@@ -122,6 +122,24 @@ body.vscode-reduce-motion .nexus-motion-highlight {
 	transform: translate(-50%, -40%) rotate(45deg);
 }
 
+/* Beside a menu, level with its row: the arrow is on the edge that faces the menu, at the row's height. */
+.nexus-motion-tooltip.is-right .nexus-motion-tooltip-arrow,
+.nexus-motion-tooltip.is-left .nexus-motion-tooltip-arrow {
+	top: var(--nexus-motion-tooltip-arrow, 50%);
+	bottom: auto;
+}
+
+.nexus-motion-tooltip.is-right .nexus-motion-tooltip-arrow {
+	left: 0;
+	transform: translate(-40%, -50%) rotate(45deg);
+}
+
+.nexus-motion-tooltip.is-left .nexus-motion-tooltip-arrow {
+	left: auto;
+	right: 0;
+	transform: translate(40%, -50%) rotate(45deg);
+}
+
 body.vscode-high-contrast .nexus-motion-tooltip {
 	border: 1px solid var(--vscode-contrastBorder);
 }
