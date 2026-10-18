@@ -214,6 +214,12 @@
 	let pickerViews = null;
 	/** Which half is showing. Set from `opening` every time the picker is opened. */
 	let pickerTab = 'local';
+	/**
+	 * Animate UI's tabs (`primitives-animate-tabs`): the line under the chosen half slides to the
+	 * other one. Made with the other marks below, once the motion helper is known to be there.
+	 * @type {any}
+	 */
+	let pickerTabIndicator;
 	let current = saved.current || '';
 	/** @type {{ id: string, label: string, detail?: string, off?: boolean }[]} */
 	let attachments = [];
@@ -2345,6 +2351,9 @@
 			button.addEventListener('click', () => showTab(one.id));
 			pickerTabs.append(button);
 		}
+		// The strip is drawn afresh, so the mark is told where the chosen tab is now; it remembers
+		// where it was, which is what lets it slide from the old one.
+		pickerTabIndicator?.moveTo(pickerTabs.querySelector('.picker-tab.is-on'));
 	}
 
 	/**
@@ -2361,6 +2370,9 @@
 		pickerTab = tab;
 		pickerSearch.value = '';
 		drawPicker();
+		// The other half comes up out of a blur, as a panel of Animate UI's tabs does.
+		const blur = getComputedStyle(document.documentElement).getPropertyValue('--nexus-motion-blur').trim() || '4px';
+		/** @type {any} */ (window).nexusMotion?.animate(pickerList, [{ filter: `blur(${blur})` }, { filter: 'blur(0px)' }], 'tabs-panel');
 		pickerSearch.focus();
 	}
 
@@ -3506,6 +3518,7 @@
 		motion.highlight(filesList, { item: '.file-row', current: '.file-row.is-current', className: 'row-highlight is-selection' });
 		motion.highlight(modesList, { item: '.mode-row', className: 'row-highlight' });
 		motion.highlight(pickerList, { item: '.model-row', className: 'row-highlight' });
+		pickerTabIndicator = new motion.SlidingIndicator(pickerTabs, 'picker-tab-indicator', 'tabs');
 		motion.highlight(addMenu, { item: '.add-row', className: 'row-highlight' });
 		motion.highlight(sendMenu, { item: '.add-row', className: 'row-highlight' });
 		motion.highlight(historyList, { item: '.history-row', className: 'row-highlight' });

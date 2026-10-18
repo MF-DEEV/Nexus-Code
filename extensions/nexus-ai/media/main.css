@@ -2407,6 +2407,7 @@ list and can be compared by eye. */
 /* --- which machine answers ----------------------------------------------------------------------- */
 
 #picker-tabs {
+	position: relative;
 	display: flex;
 	flex: 0 0 auto;
 	padding: var(--s-2) var(--s-2) 0;
@@ -2415,6 +2416,8 @@ list and can be compared by eye. */
 }
 
 .picker-tab {
+	position: relative;
+	z-index: 1;
 	display: flex;
 	flex: 1 1 0;
 	align-items: center;
@@ -2440,6 +2443,16 @@ list and can be compared by eye. */
 .picker-tab.is-on {
 	color: var(--vscode-foreground);
 	border-bottom-color: var(--accent);
+}
+
+/* The line under the chosen half, as one mark that slides between the two (`SlidingIndicator` in
+main.js). The tab gives up its own line only while the mark is drawn, so the choice is never unmarked. */
+.picker-tab-indicator {
+	border-bottom: 2px solid var(--accent);
+}
+
+#picker-tabs:has(> .picker-tab-indicator:not([hidden])) .picker-tab.is-on {
+	border-bottom-color: transparent;
 }
 
 .picker-tab .glyph {
@@ -3136,6 +3149,11 @@ with no transition is a jump and not stillness. */
 			opacity: 0;
 			scale: var(--nexus-motion-scale-menu);
 		}
+	}
+
+	/* A tab's label takes its new colour as Animate UI's tabs do, over 500ms, while the line slides. */
+	body:not(.vscode-reduce-motion) .picker-tab {
+		transition: color var(--nexus-motion-duration-tab-text) var(--nexus-motion-ease-colors);
 	}
 
 	/* The rows of those lists are under one highlight that slides between them (`highlight()` in
