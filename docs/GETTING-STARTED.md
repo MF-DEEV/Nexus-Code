@@ -6,9 +6,11 @@
 
 Cały projekt — edytor **i** dokumentacja — żyje w jednym repozytorium:
 
-- **`DEV-industry/Nexus-Code`**, branch **`main`** (trunk) — samodzielne repo oparte na `microsoft/vscode` (baza: tag `1.126.0`). Kod edytora w standardowym layoucie VS Code (`src/`, `extensions/`, `build/`…), a plany i dokumentacja w `docs/`.
+- **`MF-DEEV/Nexus-Code`**, branch **`main`** (trunk) — samodzielne repo oparte na `microsoft/vscode` (baza: tag `1.126.0`). Kod edytora w standardowym layoucie VS Code (`src/`, `extensions/`, `build/`…), a plany i dokumentacja w `docs/`.
 
 > Historycznie dokumentacja była w osobnym repo `DEV-industry/Nexus-Code` — została scalona tutaj. Do rebase'ów na nowsze wersje VS Code dodaj remote `upstream` = `microsoft/vscode`.
+
+> W październiku 2026 konto `DEV-industry` zostało zawieszone i repo przeniesiono na `MF-DEEV/Nexus-Code` (wszystkie gałęzie i historia commitów przeszły bez zmian; issues, PR-y i historia CI sprzed przenosin przepadły razem z kontem). Numery issues w kodzie i notatkach (`#42`, `#43`…) odnoszą się do starego repo.
 
 ## 1. Prerequisity (jednorazowo na maszynę)
 
@@ -52,7 +54,7 @@ Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 
 ```powershell
 # Całość (edytor + docs), trunk = main:
-git clone --branch main https://github.com/DEV-industry/Nexus-Code.git nexus-code
+git clone --branch main https://github.com/MF-DEEV/Nexus-Code.git nexus-code
 cd nexus-code
 
 # (opcjonalnie, do rebase'ów na nowsze wersje VS Code)
@@ -111,7 +113,7 @@ pole **Install** albo **More models…**; na start polecany `qwen2.5-coder:1.5b`
 
 ## 6. Praca z gitem (źródła edytora)
 
-- Pracujemy na branchu **`main`**; push na `https://github.com/DEV-industry/Nexus-Code.git`.
+- Pracujemy na branchu **`main`**; push na `https://github.com/MF-DEEV/Nexus-Code.git`.
 - Wszystkie modyfikacje rdzenia VS Code oznaczamy komentarzem **`NEXUS PATCH`**
   (wyszukiwanie: `grep -r "NEXUS PATCH"`), żeby rebase na nowsze wersje był tani.
 - Pre-commit (husky + hygiene) wymusza: dokładny nagłówek copyright MS w nowych plikach
