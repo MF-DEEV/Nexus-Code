@@ -97,8 +97,10 @@ export function removeWithExit(element: HTMLElement, animate: (copy: HTMLElement
 export interface IExitOptions {
 	/**
 	 * Lays the copy over the workbench where the element was seen, rather than beside it. For an
-	 * element whose host empties or hides itself as it goes - a hover inside a context view - which
-	 * would take a copy beside it along.
+	 * element whose host empties or hides itself as it goes - a hover inside its context view, the
+	 * last toast in a stack that hides once it is empty - which would take a copy beside it along.
+	 * The copy is held in a bare copy of that host, so whatever the host's stylesheet says of its
+	 * children still holds for it.
 	 */
 	readonly lift?: boolean;
 }
@@ -121,17 +123,32 @@ export function leaveWithExit(element: HTMLElement, leave: () => void, animate: 
 	const workbench = options?.lift ? element.closest<HTMLElement>('.monaco-enable-motion') : null;
 	if (workbench) {
 		const seen = element.getBoundingClientRect();
-		copy.style.position = 'fixed';
-		copy.style.left = `${seen.left}px`;
-		copy.style.top = `${seen.top}px`;
-		copy.style.width = `${seen.width}px`;
-		copy.style.height = `${seen.height}px`;
-		copy.style.margin = '0';
-		copy.style.zIndex = '2600';
-		workbench.appendChild(copy);
-	} else {
-		parent.insertBefore(copy, element.nextSibling);
+		const around = parent.getBoundingClientRect();
+		const host = parent.cloneNode(false) as HTMLElement;
+		host.removeAttribute('id');
+		host.inert = true;
+		host.setAttribute('aria-hidden', 'true');
+		host.classList.add('nexus-motion-exiting');
+		place(host, 'fixed', around.left, around.top, around.width, around.height);
+		// One below the host it copies, so the next one of its kind - the tooltip that replaces this
+		// one - is drawn over it rather than under it.
+		const layer = parseInt(getWindow(parent).getComputedStyle(parent).zIndex, 10);
+		host.style.zIndex = String(Number.isNaN(layer) ? 0 : Math.max(0, layer - 1));
+		place(copy, 'absolute', seen.left - around.left, seen.top - around.top, seen.width, seen.height);
+		// Measured with its padding and border, and given the same box back.
+		copy.style.boxSizing = 'border-box';
+		host.appendChild(copy);
+		workbench.appendChild(host);
+		leave();
+		const lifted = animate(copy).filter((animation): animation is Animation => animation !== undefined);
+		if (lifted.length === 0) {
+			host.remove();
+		} else {
+			removeWhenSettled(host, lifted);
+		}
+		return;
 	}
+	parent.insertBefore(copy, element.nextSibling);
 	leave();
 
 	const animations = animate(copy).filter((animation): animation is Animation => animation !== undefined);
@@ -225,6 +242,18 @@ async function removeWhenSettled(copy: HTMLElement, animations: readonly Animati
 	]);
 	window.clearTimeout(timer);
 	copy.remove();
+}
+
+/** Pins `element` to a box of its own, whatever its stylesheet anchors it by. */
+function place(element: HTMLElement, position: 'fixed' | 'absolute', left: number, top: number, width: number, height: number): void {
+	element.style.position = position;
+	element.style.left = `${left}px`;
+	element.style.top = `${top}px`;
+	element.style.right = 'auto';
+	element.style.bottom = 'auto';
+	element.style.width = `${width}px`;
+	element.style.height = `${height}px`;
+	element.style.margin = '0';
 }
 
 /**

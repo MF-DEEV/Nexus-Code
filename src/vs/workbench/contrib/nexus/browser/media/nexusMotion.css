@@ -638,3 +638,24 @@ html .monaco-workbench.monaco-enable-motion .settings-editor > .settings-body .s
 	transition-duration: var(--nexus-motion-duration-accordion);
 	transition-timing-function: var(--nexus-motion-ease-in-out);
 }
+
+/* Its content fades and sinks 20px as it folds, and rises back in as it opens - only while the view is
+`animated`, which is exactly the length of a fold, so a section shown again with the side bar is
+simply there. */
+.monaco-workbench.monaco-enable-motion .monaco-pane-view.animated .pane > .pane-body {
+	transition:
+		opacity var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+		translate var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out);
+}
+
+.monaco-workbench.monaco-enable-motion .monaco-pane-view.animated .pane:not(.expanded) > .pane-body {
+	opacity: 0;
+	translate: 0 var(--nexus-motion-accordion-rise);
+}
+
+@starting-style {
+	.monaco-workbench.monaco-enable-motion .monaco-pane-view.animated .pane.expanded > .pane-body {
+		opacity: 0;
+		translate: 0 var(--nexus-motion-accordion-rise);
+	}
+}

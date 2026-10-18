@@ -609,8 +609,9 @@ export class Dialog extends Disposable {
 		// and blurs out - on a copy taken before anything inside it is disposed; the dialog itself is
 		// gone at once, as it was
 		if (this.modalElement) {
-			// The box is the ground's shadow's only child, in the dialog and in its copy alike.
-			removeWithDialogExit(this.modalElement, ground => ground.firstElementChild?.firstElementChild ?? null);
+			// The box goes with the shadow it is drawn in, the ground's first child in the dialog and in
+			// its copy alike, or the shadow would stay drawn until the very end.
+			removeWithDialogExit(this.modalElement, ground => ground.firstElementChild);
 			this.modalElement = undefined;
 		}
 

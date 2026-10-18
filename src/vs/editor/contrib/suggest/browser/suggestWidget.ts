@@ -519,8 +519,10 @@ export class SuggestWidget implements IDisposable {
 
 		// NEXUS PATCH: it opens as a popover does, out of 0.95, when it comes up - not again as it goes
 		// from loading to its list, which is the same widget already on screen
+		// The docs beside it are placed from where the list is drawn, which is 0.95 of itself at the
+		// start, so they are placed again once it has arrived or they would sit over the list
 		if (arriving && state !== State.Hidden) {
-			popoverEnter(this.element.domNode);
+			popoverEnter(this.element.domNode)?.finished.then(() => this._positionDetails(), () => { });
 		}
 	}
 

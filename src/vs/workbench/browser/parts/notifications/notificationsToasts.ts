@@ -407,22 +407,16 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 
 			this.mapNotificationToToast.delete(item);
 
-			// NEXUS PATCH: a closed toast slides back off the edge it came in from, on the sheet spring.
-			// The copy is taken before its list is disposed, which empties it, and is laid where the
-			// toast was rather than in the stack, so the toasts left close up at once instead of after it
+			// NEXUS PATCH: a closed toast slides back off the edge it came in from, on the sheet spring:
+			// down, or right where toasts sit at the top. The copy is taken before its list is disposed,
+			// which empties it, and lifted out of the stack, so the toasts left close up at once and the
+			// last one is still seen going when the emptied stack hides itself
 			if (this.isToastInDOM(notificationToast)) {
-				const container = notificationToast.container;
-				const at = { top: container.offsetTop, left: container.offsetLeft, width: container.offsetWidth };
-				removeWithExit(container, copy => {
-					copy.style.position = 'absolute';
-					copy.style.top = `${at.top}px`;
-					copy.style.left = `${at.left}px`;
-					copy.style.width = `${at.width}px`;
-					return [springAnimate(copy, [
-						{ opacity: 1, transform: 'translateY(0)' },
-						{ opacity: 0, transform: 'translateY(100%)' },
-					], nexusSprings.sheet, { fill: 'forwards' })];
-				});
+				const away = this.notificationsToastsContainer?.classList.contains('top-right') ? 'translateX(100%)' : 'translateY(100%)';
+				removeWithExit(notificationToast.container, copy => [springAnimate(copy, [
+					{ opacity: 1, transform: 'translate(0, 0)' },
+					{ opacity: 0, transform: away },
+				], nexusSprings.sheet, { fill: 'forwards' })], { lift: true });
 				// What taking it out of the document used to tell the model, since the disposal below now
 				// finds it already out and says nothing
 				notificationToast.item.updateVisibility(false);

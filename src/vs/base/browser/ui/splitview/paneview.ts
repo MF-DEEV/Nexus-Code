@@ -221,9 +221,10 @@ export abstract class Pane extends Disposable implements IView {
 			}
 			append(this.element, this.body);
 		} else {
+			// NEXUS PATCH: the body stays until the section has folded over the accordion's 350ms
 			this.animationTimer = getWindow(this.element).setTimeout(() => {
 				this.body.remove();
-			}, 200);
+			}, nexusMotion.durationMs.accordion + 50);
 		}
 
 		this._onDidChangeExpansionState.fire(expanded);

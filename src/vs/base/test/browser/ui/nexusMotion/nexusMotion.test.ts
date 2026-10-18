@@ -316,6 +316,48 @@ suite('Nexus Motion (browser)', () => {
 		});
 	});
 
+	test('a lifted copy is laid over the workbench where it was seen, in a bare copy of its host, so a host that hides cannot take it along', async () => {
+		root.classList.add('monaco-enable-motion');
+		const host = append(root, $('div.stack.visible#stack'));
+		host.style.position = 'absolute';
+		host.style.left = '30px';
+		host.style.top = '40px';
+		const toast = append(host, $('div.toast'));
+		toast.style.height = '20px';
+		toast.style.width = '50px';
+		toast.style.marginTop = '5px';
+		toast.textContent = 'Saved';
+		const where = toast.getBoundingClientRect();
+
+		removeWithExit(toast, copy => [copy.animate([{ opacity: 1 }, { opacity: 0 }], 10_000)], { lift: true });
+		host.classList.remove('visible');
+		host.style.display = 'none';
+
+		const lifted = root.lastElementChild as HTMLElement;
+		const copy = lifted.firstElementChild as HTMLElement;
+		const box = (element: HTMLElement) => { const r = element.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); };
+		const seen = {
+			toastGone: !toast.isConnected,
+			hostKeptItsClasses: [...lifted.classList],
+			hostHasNoId: !lifted.id,
+			copy: copy.textContent,
+			copyAt: box(copy),
+		};
+		for (const animation of copy.getAnimations()) {
+			animation.finish();
+		}
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual({ ...seen, liftedGone: !lifted.isConnected }, {
+			toastGone: true,
+			hostKeptItsClasses: ['stack', 'visible', 'nexus-motion-exiting'],
+			hostHasNoId: true,
+			copy: 'Saved',
+			copyAt: [where.left, where.top, where.width, where.height].map(Math.round),
+			liftedGone: true,
+		});
+	});
+
 	test('removeWithExit is safe on an element that is not attached', () => {
 		const element = $('div');
 		removeWithExit(element, () => []);
