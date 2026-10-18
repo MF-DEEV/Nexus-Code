@@ -879,3 +879,115 @@ could be hidden - so it is read as written rather than trimmed to a line. */
 	color: var(--vscode-descriptionForeground);
 	font-size: 0.9em;
 }
+
+/* --- the MCP catalogue ------------------------------------------------------------------------
+ *
+ * The model library's cards, because a server to add is the same kind of thing as a model to
+ * download: a mark, a name, two lines on what it is, and one action on the right. What a server card
+ * adds is what it will run, written out, and the values it takes.
+ */
+
+.nexus-mcp-list.is-catalogue {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+	gap: 10px;
+	align-content: start;
+	align-items: stretch;
+}
+
+.nexus-mcp-preamble {
+	margin-bottom: 2px;
+}
+
+.nexus-mcp-entry .nexus-library-mark-box {
+	padding-top: 1px;
+}
+
+.nexus-mcp-entry .nexus-library-mark {
+	width: 24px;
+	height: 24px;
+}
+
+.nexus-mcp-maker {
+	margin-top: -4px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+}
+
+.nexus-mcp-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.nexus-mcp-chip {
+	padding: 1px 7px;
+	color: var(--vscode-descriptionForeground);
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	border-radius: 999px;
+	font-size: 11px;
+	white-space: nowrap;
+}
+
+/* What will run, as it goes into mcp.json. On the floor of the card, so a row of cards lines up. */
+.nexus-mcp-launch {
+	margin-top: auto;
+	padding: 3px 6px;
+	color: var(--vscode-descriptionForeground);
+	background-color: color-mix(in srgb, var(--vscode-foreground) 6%, transparent);
+	border-radius: 4px;
+	font-family: var(--monaco-monospace-font);
+	font-size: 11px;
+	overflow-wrap: anywhere;
+}
+
+.nexus-mcp-form {
+	flex-direction: column;
+	flex-wrap: nowrap;
+	gap: 4px;
+}
+
+.nexus-mcp-field-label {
+	font-size: 11px;
+	opacity: 0.85;
+}
+
+.nexus-mcp-form .nexus-library-field {
+	flex: 0 0 auto;
+}
+
+.nexus-mcp-entry .nexus-mcp-needs {
+	margin-top: 0;
+	font-size: 11px;
+}
+
+.nexus-mcp-entry-state {
+	text-align: center;
+	font-size: 12px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.nexus-mcp-entry-state.is-running {
+	color: var(--vscode-charts-green);
+}
+
+.nexus-mcp-entry-state.is-error {
+	color: var(--vscode-errorForeground);
+}
+
+.nexus-mcp-entry.is-added {
+	border-color: color-mix(in srgb, var(--vscode-charts-green) 45%, var(--vscode-editorWidget-border, transparent));
+}
+
+.nexus-mcp-empty > p {
+	margin: 0 0 12px;
+}
+
+.nexus-mcp-empty > .nexus-library-primary {
+	width: auto;
+}
+
+.hc-black .nexus-mcp-chip,
+.hc-light .nexus-mcp-chip {
+	border-color: var(--vscode-contrastBorder);
+}

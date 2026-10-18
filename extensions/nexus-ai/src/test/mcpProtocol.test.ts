@@ -175,10 +175,14 @@ suite('Nexus AI - the panel speaks to the editor about MCP', () => {
 			state: fieldsOf(core, 'INexusMcpWindowState'),
 			server: fieldsOf(core, 'INexusMcpWindowServer'),
 			tool: fieldsOf(core, 'INexusMcpWindowTool'),
+			entry: fieldsOf(core, 'INexusMcpWindowCatalogueEntry'),
+			input: fieldsOf(core, 'INexusMcpWindowCatalogueInput'),
 		}, {
 			state: fieldsOf(panel, 'McpWindowState'),
 			server: fieldsOf(panel, 'McpWindowServer'),
 			tool: fieldsOf(panel, 'McpWindowTool'),
+			entry: fieldsOf(panel, 'McpWindowCatalogueEntry'),
+			input: fieldsOf(panel, 'McpWindowCatalogueInput'),
 		});
 	});
 
