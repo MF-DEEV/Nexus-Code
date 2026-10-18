@@ -33,7 +33,7 @@ Dla toolchaina C++ najpewniejszym testem jest udany `npm install` na źródłach
 
 ## Kroki uruchomienia projektu
 
-Pełny, zweryfikowany runbook (klonowanie z naszego forka `DEV-industry/Nexus-Code`,
+Pełny, zweryfikowany runbook (klonowanie z naszego forka `MF-DEEV/Nexus-Code`,
 branch `main`, build, uruchamianie, smoke-test): **`GETTING-STARTED.md`**.
 Ten dokument opisuje tylko przygotowanie samego środowiska Windows.
 

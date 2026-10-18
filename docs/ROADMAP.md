@@ -58,7 +58,7 @@
 
 **Uwaga o Visual Debuggingu:** VS Code domyślnie **nie** zatrzymuje się na nieobsłużonych wyjątkach (filtr „Uncaught Exceptions" jest odznaczony), a bez zatrzymania adapter nie wysyła zdarzenia `stopped` i podświetlenie nigdy się nie odpala. Nexus Code włącza filtry typu „uncaught" domyślnie (`NEXUS PATCH` w `debugModel.ts`); filtry łapiące *obsłużone* wyjątki (`all`, `caught`, `raised`) zostają wyłączone, a własny wybór użytkownika jest zapisywany per workspace i ma pierwszeństwo.
 
-**Gdzie żyje kod:** samodzielne repo `https://github.com/DEV-industry/Nexus-Code`, trunk **`main`** (kod + dokumentacja razem; wywodzi się z `microsoft/vscode` tag 1.126.0 — commity: `06a222cd` rebrand+AI, `ba9eea86` wycinka czatu Copilota, `c2c949eb` graf). Praca idzie na gałęziach `feat/*` mergowanych do `main`. Modyfikacje rdzenia oznaczone `NEXUS PATCH` (grep).
+**Gdzie żyje kod:** samodzielne repo `https://github.com/MF-DEEV/Nexus-Code`, trunk **`main`** (kod + dokumentacja razem; wywodzi się z `microsoft/vscode` tag 1.126.0 — commity: `06a222cd` rebrand+AI, `ba9eea86` wycinka czatu Copilota, `c2c949eb` graf). Praca idzie na gałęziach `feat/*` mergowanych do `main`. Modyfikacje rdzenia oznaczone `NEXUS PATCH` (grep).
 
 ## Zasady nadrzędne
 
