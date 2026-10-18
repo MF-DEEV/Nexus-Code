@@ -1883,20 +1883,6 @@ message visible: a list that covers what you are typing is a list you cannot typ
 	opacity: 0.8;
 }
 
-/* The list rises out of the composer it belongs to, decelerating as it arrives, and the highlight
-follows the keys rather than jumping. Shown again, it rises again: `hidden` takes it out of the
-box tree, so the animation starts over each time the list opens and not on every keystroke. */
-#files:not([hidden]) {
-	animation: rise var(--quick) var(--ease);
-}
-
-@keyframes rise {
-	from {
-		opacity: 0;
-		transform: translateY(4px);
-	}
-}
-
 .file-row {
 	transition: background-color var(--quick) var(--ease), color var(--quick) var(--ease);
 }
@@ -2042,13 +2028,13 @@ slash in the accent, the same mark as its row in the list. */
 
 /* Settles into the sentence where the typed words were, rather than blinking into it. */
 .mention.is-new {
-	animation: settle-in var(--settle) var(--ease);
+	animation: settle-in var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out);
 }
 
 @keyframes settle-in {
 	from {
 		opacity: 0;
-		transform: scale(0.92);
+		transform: scale(var(--nexus-motion-scale-menu));
 	}
 }
 
@@ -2196,11 +2182,6 @@ like the mode list beside it, and matches the column at the 170px floor rather t
 #send-menu {
 	left: auto;
 	right: 0;
-}
-
-#add-menu:not([hidden]),
-#send-menu:not([hidden]) {
-	animation: rise var(--quick) var(--ease);
 }
 
 .add-row {
@@ -2770,7 +2751,9 @@ only the way to it. */
 	inset: 0 auto 0 0;
 	width: 0;
 	background: var(--vscode-progressBar-background);
-	transition: width var(--settle) var(--ease);
+	/* Animate UI's progress bar: each new figure is reached on its spring, so a download that reports
+	in jumps still fills smoothly. */
+	transition: width var(--nexus-motion-spring-progress-duration) var(--nexus-motion-spring-progress);
 }
 
 /* A download whose total nobody knows yet: a stripe that travels, rather than a bar pretending to
@@ -2905,7 +2888,6 @@ one number somebody watching a bill is watching. `pure/usage.ts` writes both. */
 turns rather than two that swap, so the one moving part on this row can actually move. */
 #usage-more .glyph {
 	transform: rotate(180deg);
-	transition: transform var(--quick) var(--ease);
 }
 
 #usage.is-open #usage-more .glyph {
@@ -3010,7 +2992,6 @@ button pinned to the bottom of the window would end up behind it. */
 	nobody can see, focus ring included. */
 	visibility: hidden;
 	opacity: 0;
-	transition: opacity var(--quick) var(--ease);
 }
 
 body.is-adrift #to-bottom {
@@ -3086,7 +3067,7 @@ with no transition is a jump and not stillness. */
 			opacity var(--quick) var(--ease);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make):hover:not([disabled]) {
+	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make):hover:not([disabled]):not(#connect-service) {
 		scale: var(--nexus-motion-scale-hover);
 	}
 
@@ -3113,10 +3094,6 @@ with no transition is a jump and not stillness. */
 		transform-origin: top right;
 	}
 
-	body:not(.vscode-reduce-motion) :is(#picker, #modes, #files, #add-menu, #send-menu, #history-panel):not([hidden]) {
-		animation: none;
-	}
-
 	body:not(.vscode-reduce-motion) :is(#picker, #modes, #files, #add-menu, #send-menu, #history-panel)[hidden] {
 		opacity: 0;
 		scale: var(--nexus-motion-scale-menu);
@@ -3129,9 +3106,40 @@ with no transition is a jump and not stillness. */
 		}
 	}
 
+	/* Send and its caret are one split button, so it presses as one piece whichever half was
+	pressed, as the workbench's split buttons do. Alone, the caret presses as itself. */
+	body.is-agent:not(.vscode-reduce-motion) #send-group:has(> #send:not([hidden]) + #background:not([hidden])) {
+		transition: scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press);
+	}
+
+	body.is-agent:not(.vscode-reduce-motion) #send-group:has(> #send:not([hidden]) + #background:not([hidden])):hover:not(:has(> [disabled])) {
+		scale: var(--nexus-motion-scale-hover);
+	}
+
+	body.is-agent:not(.vscode-reduce-motion) #send-group:has(> #send:not([hidden]) + #background:not([hidden])):active:not(:has(> [disabled])) {
+		scale: var(--nexus-motion-scale-tap);
+	}
+
+	body.is-agent:not(.vscode-reduce-motion) #send-group:has(> #send:not([hidden]) + #background:not([hidden])) > button {
+		scale: none;
+	}
+
+	/* Jump to the newest message comes and goes as a popover does, out of the composer it hangs over. */
+	body:not(.vscode-reduce-motion) #to-bottom {
+		transform-origin: bottom center;
+		transition:
+			opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			visibility var(--nexus-motion-duration-menu) allow-discrete,
+			scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press);
+	}
+
+	body:not(.vscode-reduce-motion):not(.is-adrift) #to-bottom {
+		scale: var(--nexus-motion-scale-menu);
+	}
+
 	/* The strip saying this conversation is a background task arrives the same way, out of the
-	composer it sits on. */
-	body:not(.vscode-reduce-motion) #task-strip {
+	composer it sits on, and so do the changes waiting for an answer and what the conversation used. */
+	body:not(.vscode-reduce-motion) :is(#task-strip, #pending, #usage) {
 		transform-origin: bottom center;
 		transition:
 			opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
@@ -3139,13 +3147,13 @@ with no transition is a jump and not stillness. */
 			display var(--nexus-motion-duration-menu) allow-discrete;
 	}
 
-	body:not(.vscode-reduce-motion) #task-strip[hidden] {
+	body:not(.vscode-reduce-motion) :is(#task-strip, #pending, #usage)[hidden] {
 		opacity: 0;
 		scale: var(--nexus-motion-scale-menu);
 	}
 
 	@starting-style {
-		body:not(.vscode-reduce-motion) #task-strip:not([hidden]) {
+		body:not(.vscode-reduce-motion) :is(#task-strip, #pending, #usage):not([hidden]) {
 			opacity: 0;
 			scale: var(--nexus-motion-scale-menu);
 		}
@@ -3158,12 +3166,12 @@ with no transition is a jump and not stillness. */
 
 	/* The rows of those lists are under one highlight that slides between them (`highlight()` in
 	nexusMotion.js); their own hover colour stands down while it does, and they sit above it. */
-	body:not(.vscode-reduce-motion) .nexus-motion-highlighting :is(.file-row, .mode-row, .model-row, .add-row, .history-row) {
+	body:not(.vscode-reduce-motion) .nexus-motion-highlighting :is(.file-row, .mode-row, .model-row, .add-row, .history-row, .pending-file) {
 		position: relative;
 		z-index: 1;
 	}
 
-	body:not(.vscode-reduce-motion) .nexus-motion-highlighting :is(.file-row, .mode-row, .model-row, .add-row, .history-row):is(:hover, :focus-visible),
+	body:not(.vscode-reduce-motion) .nexus-motion-highlighting :is(.file-row, .mode-row, .model-row, .add-row, .history-row, .pending-file):is(:hover, :focus-visible),
 	body:not(.vscode-reduce-motion) #files-list.nexus-motion-highlighting .file-row.is-current {
 		background: transparent;
 	}
@@ -3208,7 +3216,7 @@ with no transition is a jump and not stillness. */
 
 	/* A step of the reasoning trail, and a tool's output, open as Animate UI's accordion: to their own
 	height, fading in as they rise 20px, over 350ms. The chevron turns in 200ms. */
-	body:not(.vscode-reduce-motion) .step-detail {
+	body:not(.vscode-reduce-motion) :is(.step-detail, #pending-files, #usage-rows, #usage-warning) {
 		transition:
 			height var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
 			opacity var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
@@ -3218,7 +3226,7 @@ with no transition is a jump and not stillness. */
 			display var(--nexus-motion-duration-accordion) allow-discrete;
 	}
 
-	body:not(.vscode-reduce-motion) .step-detail[hidden] {
+	body:not(.vscode-reduce-motion) :is(.step-detail, #pending-files, #usage-rows, #usage-warning)[hidden] {
 		height: 0;
 		margin-block: 0;
 		padding-block: 0;
@@ -3228,7 +3236,7 @@ with no transition is a jump and not stillness. */
 	}
 
 	@starting-style {
-		body:not(.vscode-reduce-motion) .step-detail:not([hidden]) {
+		body:not(.vscode-reduce-motion) :is(.step-detail, #pending-files, #usage-rows, #usage-warning):not([hidden]) {
 			height: 0;
 			margin-block: 0;
 			padding-block: 0;
@@ -3252,7 +3260,7 @@ with no transition is a jump and not stillness. */
 		opacity: 1;
 	}
 
-	body:not(.vscode-reduce-motion) .step-chevron {
+	body:not(.vscode-reduce-motion) :is(.step-chevron, #usage-more .glyph, #pending-more .glyph) {
 		transition: transform var(--nexus-motion-duration-menu) var(--ease);
 	}
 
@@ -3626,7 +3634,7 @@ body.is-task #mode[disabled] {
 	margin-bottom: var(--s-1);
 	background: var(--raised);
 	border: 1px solid var(--hairline);
-	border-radius: var(--radius-2);
+	border-radius: var(--r-medium);
 	font-size: 11px;
 	color: var(--muted);
 }
@@ -3680,13 +3688,14 @@ the only thing here that should look like the send button. */
 	padding: 1px 4px;
 }
 
-#pending-more .glyph-up {
+#pending-more .glyph.is-up {
 	transform: rotate(180deg);
 }
 
 /* Scrolls rather than growing without limit: this pushes the transcript up, and a long list would
 push the answer off the top of the panel. */
 #pending-files {
+	position: relative;
 	display: flex;
 	flex-direction: column;
 	max-height: 168px;
@@ -3779,7 +3788,7 @@ anything, and the whole point of asking is to show which files it is about. */
 	padding: var(--s-3);
 	background: var(--vscode-editorWidget-background, var(--raised));
 	border: 1px solid var(--vscode-editorWidget-border, var(--hairline));
-	border-radius: var(--radius-2);
+	border-radius: var(--r-medium);
 	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
 }
 

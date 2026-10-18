@@ -1811,7 +1811,9 @@
 	toBottom.addEventListener('click', () => {
 		atBottom = true;
 		document.body.classList.remove('is-adrift');
-		transcript.scrollTo({ top: transcript.scrollHeight, behavior: 'smooth' });
+		// The browser's own smooth scroll hears neither reduce-motion switch, so it is asked for only
+		// where things may move.
+		transcript.scrollTo({ top: transcript.scrollHeight, behavior: /** @type {any} */ (window).nexusMotion?.enabled() ? 'smooth' : 'auto' });
 	});
 
 	// --- attachments -------------------------------------------------------------------------------------
@@ -2870,11 +2872,28 @@
 		}
 	}
 
+	/**
+	 * A menu grows out of the control that opened it (`primitives-radix-dropdown-menu`), and these
+	 * two span the composer while their buttons sit along its bottom row. Measured by offsets, which
+	 * the 0.95 the menu arrives from does not change.
+	 * @param {HTMLElement} menu @param {HTMLElement} button
+	 */
+	function growFrom(menu, button) {
+		const parent = menu.offsetParent;
+		if (!(parent instanceof HTMLElement)) {
+			return;
+		}
+		const left = parent.getBoundingClientRect().left + menu.offsetLeft;
+		const at = button.getBoundingClientRect();
+		menu.style.transformOrigin = `${Math.round(at.left + at.width / 2 - left)}px 100%`;
+	}
+
 	function openModes() {
 		closePicker();
 		closeAddMenu();
 		closeSendMenu();
 		modesPanel.hidden = false;
+		growFrom(modesPanel, modeButton);
 		modeButton.setAttribute('aria-expanded', 'true');
 		drawModes();
 		const current = modesList.querySelector('.is-current');
@@ -2985,7 +3004,12 @@
 		$('pending-accept').textContent = pending.accept;
 		$('pending-mark').replaceChildren(glyph('file'));
 		const more = $('pending-more');
-		more.replaceChildren(glyph('chevron', pendingOpen ? 'glyph-down' : 'glyph-up'));
+		// One chevron that turns, made once: a glyph replaced in the DOM is born where it ends up and
+		// never turns.
+		if (!more.firstElementChild) {
+			more.replaceChildren(glyph('chevron'));
+		}
+		more.firstElementChild?.classList.toggle('is-up', !pendingOpen);
 		more.setAttribute('aria-expanded', String(pendingOpen));
 		more.title = pendingOpen ? 'Hide the files' : 'Show the files';
 		more.setAttribute('aria-label', more.title);
@@ -3080,7 +3104,9 @@
 		// One chevron that turns, rather than two that swap. The trail's own steps do it this way and
 		// the queue above does not; turning is the better of the two, because a glyph replaced in the
 		// DOM cannot animate and this one is the only thing on the row that moves.
-		$('usage-more').replaceChildren(glyph('chevron'));
+		if (!$('usage-more').firstElementChild) {
+			$('usage-more').replaceChildren(glyph('chevron'));
+		}
 
 		rows.replaceChildren(...(usage.rows || []).map(usageRow));
 		rows.hidden = !usageOpen || (usage.rows || []).length === 0;
@@ -3447,6 +3473,7 @@
 		closeAddMenu();
 		closeSendMenu();
 		picker.hidden = false;
+		growFrom(picker, modelButton);
 		modelButton.setAttribute('aria-expanded', 'true');
 		pickerSearch.value = '';
 		// On the half that holds the model about to answer, so opening the picker always shows the
@@ -3522,6 +3549,7 @@
 		motion.highlight(addMenu, { item: '.add-row', className: 'row-highlight' });
 		motion.highlight(sendMenu, { item: '.add-row', className: 'row-highlight' });
 		motion.highlight(historyList, { item: '.history-row', className: 'row-highlight' });
+		motion.highlight($('pending-files'), { item: '.pending-file', className: 'row-highlight' });
 	}
 
 	/** How long ago, in the terms a person would use rather than a date nobody reads. */
