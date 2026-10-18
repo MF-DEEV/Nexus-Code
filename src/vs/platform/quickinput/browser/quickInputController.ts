@@ -33,6 +33,7 @@ import { IConfigurationService } from '../../configuration/common/configuration.
 import { Platform, platform, setTimeout0 } from '../../../base/common/platform.js';
 import { getWindowControlsStyle, WindowControlsStyle } from '../../window/common/window.js';
 import { getZoomFactor } from '../../../base/browser/browser.js';
+import { leaveWithExit, menuExit } from '../../../base/browser/ui/nexusMotion/nexusMotion.js'; // NEXUS PATCH
 import { TriStateCheckbox, createToggleActionViewItemProvider } from '../../../base/browser/ui/toggle/toggle.js';
 import { defaultCheckboxStyles } from '../../theme/browser/defaultStyles.js';
 import { QuickInputTreeController } from './tree/quickInputTreeController.js';
@@ -812,7 +813,9 @@ export class QuickInputController extends Disposable {
 		this.controller = null;
 		this.onHideEmitter.fire();
 		if (container) {
-			container.style.display = 'none';
+			// NEXUS PATCH: it leaves as it arrived, a popover going back to 0.95, on a copy; the widget
+			// itself is hidden at once, so focus and everything asking whether it is open behave as before
+			leaveWithExit(container, () => { container.style.display = 'none'; }, copy => [menuExit(copy)]);
 		}
 		if (!focusChanged) {
 			let currentElement = this.previousFocusElement;
