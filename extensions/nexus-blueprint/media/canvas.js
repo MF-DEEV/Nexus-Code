@@ -1487,8 +1487,7 @@
 		drawPalette();
 		// Its laid-out size, not its drawn one: it arrives from 0.95, and would be placed as if smaller.
 		const rect = { width: palette.offsetWidth, height: palette.offsetHeight };
-		palette.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
-		palette.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
+		placeAtPointer(palette, clientX, clientY, Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8)), Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8)));
 		paletteSearch.focus();
 	}
 
@@ -1523,8 +1522,7 @@
 		paletteSearch.value = suggested;
 		// Its laid-out size, not its drawn one: it arrives from 0.95, and would be placed as if smaller.
 		const rect = { width: palette.offsetWidth, height: palette.offsetHeight };
-		palette.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
-		palette.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
+		placeAtPointer(palette, clientX, clientY, Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8)), Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8)));
 		paletteSearch.focus();
 		paletteSearch.select();
 		naming = run;
@@ -1759,8 +1757,20 @@
 		menu.classList.add('is-open');
 		// Its laid-out size, not its drawn one: it arrives from 0.95, and would be placed as if smaller.
 		const rect = { width: menu.offsetWidth, height: menu.offsetHeight };
-		menu.style.left = `${Math.min(clientX, window.innerWidth - rect.width - 8)}px`;
-		menu.style.top = `${Math.min(clientY, window.innerHeight - rect.height - 8)}px`;
+		placeAtPointer(menu, clientX, clientY, Math.min(clientX, window.innerWidth - rect.width - 8), Math.min(clientY, window.innerHeight - rect.height - 8));
+	}
+
+	/**
+	 * Puts a menu at `left`/`top` and grows it out of the point that was clicked, which is its top
+	 * left corner only until it is pushed back from an edge of the panel. A dropdown grows out of
+	 * what opened it (`primitives-radix-dropdown-menu`).
+	 * @param {HTMLElement} element
+	 * @param {number} clientX @param {number} clientY @param {number} left @param {number} top
+	 */
+	function placeAtPointer(element, clientX, clientY, left, top) {
+		element.style.left = `${left}px`;
+		element.style.top = `${top}px`;
+		element.style.transformOrigin = `${clientX - left}px ${clientY - top}px`;
 	}
 
 	function closeMenu() {
@@ -2014,6 +2024,7 @@
 		motion.highlight(menu, { item: 'button', className: 'menu-highlight' });
 		motion.highlight(paletteList, { item: '.palette-row', current: '.palette-row.is-picked', className: 'pick-highlight' });
 		motion.highlight(find.list, { item: '.find-hit', current: '.find-hit.is-current', className: 'pick-highlight' });
+		motion.highlight(diffChrome.list, { item: '.diff-row-button', className: 'row-highlight' });
 	}
 
 	/**
@@ -2075,6 +2086,7 @@
 		places = new Map();
 		document.body.classList.remove('is-empty');
 		document.body.classList.add('is-diffing');
+		diffChrome.panel.classList.remove('is-unfolding');
 		current = drawingOf('both');
 		// The chrome first. It is what switches the answer back on, and a drawing that threw would
 		// otherwise leave both buttons dead over a comparison this side is still holding - which the
@@ -2458,6 +2470,8 @@
 	diffChrome.reject.addEventListener('click', () => answerDiff(false));
 	diffChrome.fold.addEventListener('click', () => {
 		const folded = diffChrome.panel.classList.toggle('is-folded');
+		// Opened by the reader, so it opens as an accordion; see `is-unfolding` in canvas.css.
+		diffChrome.panel.classList.toggle('is-unfolding', !folded);
 		diffChrome.fold.textContent = folded ? '+' : '-';
 		diffChrome.fold.title = folded ? 'Show the changes' : 'Hide the changes';
 	});
@@ -2574,11 +2588,13 @@
 		/** Where the reader dragged it last, so a new set does not jump back across the canvas. */
 		at: undefined,
 	};
+	// The proposals are rows of a list like any menu's, under the same one highlight.
+	motion?.highlight(review.list, { item: '.review-item', className: 'row-highlight' });
 
 	function showReview(label, items) {
 		// Somebody asked for something concrete; the introduction can wait for another opening.
 		document.body.classList.remove('is-touring');
-		review.panel.classList.remove('is-folded');
+		review.panel.classList.remove('is-folded', 'is-unfolding');
 		review.fold.textContent = '-';
 		if (review.at) {
 			review.panel.style.left = `${review.at.left}px`;
@@ -2686,6 +2702,8 @@
 	// dragged wherever it is not in the way. Where it was put is kept for the next set.
 	review.fold.addEventListener('click', () => {
 		const folded = review.panel.classList.toggle('is-folded');
+		// Opened by the reader, so it opens as an accordion; see `is-unfolding` in canvas.css.
+		review.panel.classList.toggle('is-unfolding', !folded);
 		review.fold.textContent = folded ? '+' : '-';
 		review.fold.title = folded ? 'Expand' : 'Collapse';
 	});
