@@ -197,7 +197,7 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 		await this._updateStorageWithExpressionInputs(storage, expr);
 	}
 
-	public async setSavedInput(inputId: string, target: ConfigurationTarget, value: string): Promise<void> {
+	public async setSavedInput(inputId: string, target: ConfigurationTarget, value: string | IResolvedValue /* NEXUS PATCH */): Promise<void> {
 		const storage = this._getInputStorageInConfigTarget(target);
 		const expr = ConfigurationResolverExpression.parse(inputId);
 		for (const unresolved of expr.unresolved()) {

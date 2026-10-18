@@ -91,8 +91,11 @@ export interface IMcpRegistry {
 	clearSavedInputs(scope: StorageScope, inputId?: string): Promise<void>;
 	/** Edits a previously-saved input. */
 	editSavedInput(inputId: string, folderData: IWorkspaceFolderData | undefined, configSection: string, target: ConfigurationTarget): Promise<void>;
-	/** Updates a saved input. */
-	setSavedInput(inputId: string, target: ConfigurationTarget, value: string): Promise<void>;
+	/**
+	 * Updates a saved input. NEXUS PATCH: a resolved value that names its input is accepted too, so
+	 * a `promptString` with `password` is kept with the secrets rather than in plain text.
+	 */
+	setSavedInput(inputId: string, target: ConfigurationTarget, value: string | IResolvedValue): Promise<void>;
 	/** Gets saved inputs from storage. */
 	getSavedInputs(scope: StorageScope): Promise<{ [id: string]: IResolvedValue }>;
 	/** Creates a connection for the collection and definition. */
