@@ -62,8 +62,6 @@
 	const installPanel = $('install');
 	const installSuggestions = $('install-suggestions');
 	const connectPanel = $('connect');
-	const installName = /** @type {HTMLInputElement} */ ($('install-name'));
-	const installStart = $('install-start');
 	const installCancel = $('install-cancel');
 	const installProgress = $('install-progress');
 	const installBar = $('install-bar');
@@ -3515,9 +3513,7 @@
 		// opened, is otherwise invisible until the view is reloaded - which is what a Refresh button
 		// in the title bar was for, and nobody should have to know that.
 		vscode.postMessage({ type: 'refresh' });
-		// With nothing installed there is nothing to filter; the field that matters is the one that
-		// installs something. Only on the tab where installing is a thing that can be done.
-		(pickerTab === 'local' && !models.some(model => !model.remote) ? installName : pickerSearch).focus();
+		pickerSearch.focus();
 	}
 
 	function closePicker() {
@@ -3779,30 +3775,26 @@
 					prompt.focus();
 					return;
 				}
-				installName.value = one.model;
-				installStart.click();
+				install(one.model);
 			});
 			host.append(button);
 		}
 	}
 
-	installStart.addEventListener('click', () => {
-		const model = installName.value.trim();
-		// installStart is hidden exactly while a download is running. Starting a second one would
-		// replace the first without saying so, and the first one's completion would then take the
-		// Cancel button away from the one still going.
-		if (!model || installStart.hidden) {
-			installName.focus();
+	function install(model) {
+		// Cancel is shown exactly while a download is running. Starting a second one would replace
+		// the first without saying so, and the first one's completion would then take the Cancel
+		// button away from the one still going.
+		if (!installCancel.hidden) {
 			return;
 		}
 		installProgress.hidden = false;
 		installCancel.hidden = false;
-		installStart.hidden = true;
 		installBar.classList.add('is-indeterminate');
 		installBarFill.style.width = '';
-		installStatus.textContent = 'starting';
+		installStatus.textContent = `${model} starting`;
 		vscode.postMessage({ type: 'pull', model });
-	});
+	}
 
 	installCancel.addEventListener('click', () => vscode.postMessage({ type: 'cancelPull' }));
 	$('browse-models').addEventListener('click', () => {
@@ -3814,12 +3806,6 @@
 	$('connect-service').addEventListener('click', () => {
 		closePicker();
 		vscode.postMessage({ type: 'browse', tab: 'cloud' });
-	});
-	installName.addEventListener('keydown', event => {
-		if (event.key === 'Enter') {
-			event.preventDefault();
-			installStart.click();
-		}
 	});
 
 	// --- the chrome ---------------------------------------------------------------------------------------
@@ -4381,11 +4367,9 @@
 				setWorking(!!message.working);
 				// A download does not stop because the panel was put away.
 				if (message.pulling) {
-					installStart.hidden = true;
 					installCancel.hidden = false;
 					installProgress.hidden = false;
-					installName.value = message.pulling;
-					installStatus.textContent = 'downloading';
+					installStatus.textContent = `${message.pulling} downloading`;
 					say(`Downloading ${message.pulling}`, false);
 				}
 				save();
@@ -4539,12 +4523,12 @@
 				if (known) {
 					const percent = Math.round((message.completed || 0) / message.total * 100);
 					installBarFill.style.width = `${percent}%`;
-					installStatus.textContent = `${message.status} ${percent}%`;
+					installStatus.textContent = `${message.model} ${message.status} ${percent}%`;
 					// The picker can be closed while this runs, so the one line that is always
 					// visible carries it too.
 					say(`${message.model} ${percent}%`, false);
 				} else {
-					installStatus.textContent = message.status;
+					installStatus.textContent = `${message.model} ${message.status}`;
 					say(`${message.model} ${message.status}`, false);
 				}
 				installStatus.title = installStatus.textContent;
@@ -4553,10 +4537,9 @@
 
 			case 'pullDone':
 				installCancel.hidden = true;
-				installStart.hidden = false;
 				installBar.classList.remove('is-indeterminate');
 				installBarFill.style.width = message.error || message.cancelled ? '0' : '100%';
-				installStatus.textContent = message.error ? message.error : message.cancelled ? 'Cancelled' : 'Installed';
+				installStatus.textContent = message.error ? message.error : message.cancelled ? 'Cancelled' : `${message.model} installed`;
 				installStatus.title = installStatus.textContent;
 				// The picker is where a download lives, and a download is worth hearing about even
 				// if you have looked away from it.

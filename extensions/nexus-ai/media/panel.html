@@ -251,18 +251,15 @@
 		answers on somebody else's machine. The cloud tab gets the one thing that is worth doing
 		there instead. -->
 		<div id="install">
-			<div id="install-row">
-				<input id="install-name" placeholder="Install a model, e.g. qwen2.5-coder:7b" aria-label="Model to install" spellcheck="false">
-				<button id="install-start" class="filled">Install</button>
-				<button id="install-cancel" class="ghost" hidden>Cancel</button>
-			</div>
 			<!-- Only while nothing is installed. With a list to choose from they are a second, worse
-			copy of it under the one the reader is already looking at. -->
+			copy of it under the one the reader is already looking at. There is no field to type a
+			name into: a model is found and installed in the library, which More models opens. -->
 			<div id="install-suggestions"></div>
 			<button id="browse-models" class="ghost" type="button">More models…</button>
 			<div id="install-progress" hidden>
 				<div id="install-bar"><div id="install-bar-fill"></div></div>
 				<span id="install-status"></span>
+				<button id="install-cancel" class="ghost" type="button" hidden>Cancel</button>
 			</div>
 		</div>
 		<div id="connect" hidden>

@@ -2455,15 +2455,16 @@ main.js). The tab gives up its own line only while the mark is drawn, so the cho
 	font-variant-numeric: tabular-nums;
 }
 
+/* On the list's grid: the field's edges are where a row's hover starts and ends, and its text starts
+where the names' marks do, a pixel of border in. */
 #picker-search-row {
-	padding: var(--s-3) var(--s-3) var(--s-2);
+	padding: var(--s-4) var(--s-2) var(--s-3);
 }
 
-#picker-search,
-#install-name {
+#picker-search {
 	width: 100%;
-	height: 24px;
-	padding: 0 var(--s-3);
+	height: 26px;
+	padding: 0 calc(var(--s-3) - 1px);
 	background: var(--vscode-input-background);
 	color: var(--vscode-input-foreground);
 	border: 1px solid var(--vscode-input-border, var(--hairline));
@@ -2475,11 +2476,12 @@ main.js). The tab gives up its own line only while the mark is drawn, so the cho
 
 /* A border colour alone is not an indicator: WCAG 2.2 wants two pixels at 3:1, and in a monochrome
 theme the focus token and the field's own border are close enough that a reader can miss it. */
-#picker-search:focus-visible,
-#install-name:focus-visible {
+#picker-search:focus-visible {
 	border-color: var(--accent);
 	outline: 2px solid var(--accent);
-	outline-offset: 1px;
+	/* Over the border rather than outside it, or the ring runs into the picker's own edge, four
+	pixels away, and is clipped there. */
+	outline-offset: -1px;
 }
 
 /* --- the list ------------------------------------------------------------------------------------ */
@@ -2663,11 +2665,12 @@ worth something, but it never looks like a choice. */
 
 /* --- connecting a service -------------------------------------------------------------------------- */
 
-/* What the local tab's install row is, for the half where there is nothing to install. It is one
+/* What the local tab's More models is, for the half where there is nothing to install. It is one
 line rather than a panel: connecting is done on the service's own card in the library, and this is
 only the way to it. */
 #connect {
 	flex: 0 0 auto;
+	padding: var(--s-2);
 	border-top: 1px solid var(--hairline);
 }
 
@@ -2675,17 +2678,22 @@ only the way to it. */
 	display: none;
 }
 
-#connect-service {
+/* The two ways out of the picker, drawn as one more row of it: inset and rounded as a row is, the
+text where the names start, the same hover. */
+#connect-service,
+#browse-models {
 	width: 100%;
+	height: auto;
 	/* .ghost centres what is in it, which is right for a round icon button and wrong for a line of
 	text sitting under a list of left-aligned names. */
 	justify-content: flex-start;
-	padding: var(--s-3);
+	padding: var(--s-2) calc(var(--s-3) - 1px);
 	text-align: left;
 	color: var(--muted);
 }
 
-#connect-service:hover {
+#connect-service:hover,
+#browse-models:hover {
 	color: var(--vscode-foreground);
 	background: var(--vscode-list-hoverBackground);
 }
@@ -2694,7 +2702,7 @@ only the way to it. */
 
 #install {
 	flex: 0 0 auto;
-	padding: var(--s-3);
+	padding: var(--s-2);
 	border-top: 1px solid var(--hairline);
 }
 
@@ -2703,16 +2711,11 @@ only the way to it. */
 	display: none;
 }
 
-#install-row {
-	display: flex;
-	gap: var(--s-2);
-}
-
 #install-suggestions {
 	display: flex;
 	flex-wrap: wrap;
 	gap: var(--s-2);
-	margin-top: var(--s-3);
+	padding: var(--s-2) var(--s-3) var(--s-3);
 }
 
 .suggestion {
@@ -2743,7 +2746,7 @@ only the way to it. */
 	display: flex;
 	align-items: center;
 	gap: var(--s-3);
-	margin-top: var(--s-3);
+	padding: var(--s-2) 0 0 var(--s-3);
 }
 
 #install-progress[hidden] {
@@ -3300,7 +3303,7 @@ with no transition is a jump and not stillness. */
 }
 
 /* Animate UI's focus: a 3px ring in the focus colour, at the strength the workbench's own inputs use. */
-:is(.filled, .ghost, .chooser, .chip, .chip-drop, .starter, .history-forget, .suggestion, .files-make, #picker-search, #install-name):focus-visible {
+:is(.filled, .ghost, .chooser, .chip, .chip-drop, .starter, .history-forget, .suggestion, .files-make, #picker-search):focus-visible {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
 }
 
