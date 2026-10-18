@@ -1744,11 +1744,11 @@ itself from left to right once the box has settled. */
 			opacity var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .trail-step, .node-add, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']):hover:not(:disabled) {
+	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .trail-step, .node-add, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold):hover:not(:disabled) {
 		scale: var(--nexus-motion-scale-hover);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .trail-step, .diff-row-button, .review-item, .node-add, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']):active:not(:disabled) {
+	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .trail-step, .diff-row-button, .review-item, .node-add, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold):active:not(:disabled) {
 		scale: var(--nexus-motion-scale-tap);
 	}
 

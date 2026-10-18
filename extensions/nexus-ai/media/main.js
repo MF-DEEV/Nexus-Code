@@ -2461,7 +2461,7 @@
 		pickerEmpty.hidden = shown > 0;
 		pickerEmpty.textContent = shown > 0
 			? ''
-			: typed ? `Nothing matches "${typed}".` : (view ? view.empty : '');
+			: typed ? `Nothing matches "${typed}".` : (view ? view.empty : 'No models are installed on this machine yet. Install one below.');
 	}
 
 	function modelRow(row) {
@@ -3507,7 +3507,7 @@
 		vscode.postMessage({ type: 'refresh' });
 		// With nothing installed there is nothing to filter; the field that matters is the one that
 		// installs something. Only on the tab where installing is a thing that can be done.
-		(pickerTab === 'local' && models.length === 0 ? installName : pickerSearch).focus();
+		(pickerTab === 'local' && !models.some(model => !model.remote) ? installName : pickerSearch).focus();
 	}
 
 	function closePicker() {
@@ -3738,7 +3738,7 @@
 		// Only while there is nothing to choose from. With a list above them they are a second,
 		// worse copy of it - four models under a hundred - and they are most of the reason the
 		// footer used to be taller than the list it sat under.
-		host.hidden = models.length > 0;
+		host.hidden = models.some(model => !model.remote);
 		if (host.hidden) {
 			return;
 		}

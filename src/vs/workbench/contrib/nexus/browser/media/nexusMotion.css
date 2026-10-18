@@ -582,20 +582,9 @@ upstream's 200ms linear. */
 	transition: transform var(--nexus-motion-spring-sheet-duration) var(--nexus-motion-spring-sheet);
 }
 
-/* A peek or any other zone in the editor rises in as an accordion's content does; the room it opens
-is the editor's to size. Nexus's own prompt bar is a zone too and arrives as a popover instead. */
-.monaco-workbench.monaco-enable-motion .monaco-editor .zone-widget:not(:has(.nexus-prompt)) {
-	transition:
-		opacity var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
-		translate var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out);
-}
-
-@starting-style {
-	.monaco-workbench.monaco-enable-motion .monaco-editor .zone-widget:not(:has(.nexus-prompt)) {
-		opacity: 0;
-		translate: 0 var(--nexus-motion-accordion-rise);
-	}
-}
+/* No entrance for a peek or any other zone in the editor: `ZoneWidget` takes its box out of the
+document and puts it back on every show, F8 to the next problem included, so one would replay each
+time the zone moves on. */
 
 /* The words of a tab change colour as Animate UI's tabs' do, over 500ms: the editor's tabs, a
 panel's, the extension editor's and the settings editor's. Their hover ground fades with the colours,

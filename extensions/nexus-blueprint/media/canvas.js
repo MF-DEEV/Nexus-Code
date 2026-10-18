@@ -2086,7 +2086,9 @@
 		places = new Map();
 		document.body.classList.remove('is-empty');
 		document.body.classList.add('is-diffing');
+		// The review is hidden while comparing and comes back already open, which is not a fold.
 		diffChrome.panel.classList.remove('is-unfolding');
+		review.panel.classList.remove('is-unfolding');
 		current = drawingOf('both');
 		// The chrome first. It is what switches the answer back on, and a drawing that threw would
 		// otherwise leave both buttons dead over a comparison this side is still holding - which the
