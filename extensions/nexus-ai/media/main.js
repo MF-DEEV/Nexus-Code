@@ -220,6 +220,8 @@
 	 * @type {any}
 	 */
 	let pickerTabIndicator;
+	/** The picker moving from one half's height to the other's, while it is. @type {Animation | undefined} */
+	let pickerHeight;
 	let current = saved.current || '';
 	/** @type {{ id: string, label: string, detail?: string, off?: boolean }[]} */
 	let attachments = [];
@@ -2385,7 +2387,14 @@
 		}
 		pickerTab = tab;
 		pickerSearch.value = '';
+		// The two halves are not the same height, and the picker would jump to the new one: it moves
+		// there on the tab-panel spring instead, from wherever it is drawn now - mid-way through the
+		// last switch included - as the content of Animate UI's tabs does.
+		const from = picker.offsetHeight;
+		pickerHeight?.cancel();
 		drawPicker();
+		const to = picker.offsetHeight;
+		pickerHeight = from === to ? undefined : /** @type {any} */ (window).nexusMotion?.animate(picker, [{ height: `${from}px` }, { height: `${to}px` }], 'tabs-panel');
 		// The other half comes up out of a blur, as a panel of Animate UI's tabs does.
 		// The whole of it - the heads, the list or what stands for an empty one, and the footer.
 		const blur = getComputedStyle(document.documentElement).getPropertyValue('--nexus-motion-blur').trim() || '4px';
