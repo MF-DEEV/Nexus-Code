@@ -85,6 +85,31 @@ suite('Nexus AI - the model library speaks to the editor', () => {
 		});
 	});
 
+	// The picker's two halves are built in src/pure/picker.ts and pushed over; the panel draws what
+	// it is handed and decides nothing about a model on its own. Which half it opens on is worked
+	// out from the chosen model, so it goes stale the moment somebody picks - from the panel or from
+	// the library's Use button - unless it is sent again. Left stale, a reader answering with a
+	// hosted model reopens the picker on the local half every time, with their own choice nowhere.
+	test('the halves are re-sent every time the chosen model changes', () => {
+		const view = read('extensions/nexus-ai/src/chatViewProvider.ts');
+		const panel = read('extensions/nexus-ai/media/main.js');
+
+		assert.deepStrictEqual({
+			builtWhereItCanBeTested: view.includes(`from './pure/picker'`),
+			sentWithTheList: view.includes('picker: pickerViews(faces, this.model)'),
+			// Both ways the choice can change, and the one place that answers them.
+			rebuiltOnEveryPick: (view.match(/this\.sendPicker\(\);/g) ?? []).length,
+			panelTakesIt: panel.includes(`case 'picker':`),
+			panelDrawsWhatItIsHanded: panel.includes('pickerViews[pickerTab]'),
+		}, {
+			builtWhereItCanBeTested: true,
+			sentWithTheList: true,
+			rebuiltOnEveryPick: 2,
+			panelTakesIt: true,
+			panelDrawsWhatItIsHanded: true,
+		});
+	});
+
 	test('the panel asks the editor to open the library, and the extension declares that command', () => {
 		const manifest: { contributes: { commands: { command: string; title: string }[] } } = JSON.parse(read('extensions/nexus-ai/package.json'));
 
@@ -93,10 +118,17 @@ suite('Nexus AI - the model library speaks to the editor', () => {
 			panelHasTheButton: read('extensions/nexus-ai/media/panel.html').includes('id="browse-models"'),
 			viewHandlesIt: read('extensions/nexus-ai/src/chatViewProvider.ts').includes(`case 'browse':`),
 			declared: manifest.contributes.commands.filter(one => one.command === 'nexusAi.browseModels').map(one => one.title),
+			// And the cloud half asks for the cloud half of the library, since the only thing worth
+			// doing there is connecting a service. The library opens local unless it is told.
+			cloudAsksForCloud: read('extensions/nexus-ai/media/main.js').includes(`type: 'browse', tab: 'cloud'`),
+			libraryOpensWhereItIsTold: read('extensions/nexus-ai/src/modelLibrary.ts').includes('this.tab = this.opensOn;')
+				&& read(CORE).includes('this.applyTab(state.tab);'),
 		}, {
 			panelAsks: true,
 			panelHasTheButton: true,
 			viewHandlesIt: true,
+			cloudAsksForCloud: true,
+			libraryOpensWhereItIsTold: true,
 			declared: ['Browse Models…'],
 		});
 	});

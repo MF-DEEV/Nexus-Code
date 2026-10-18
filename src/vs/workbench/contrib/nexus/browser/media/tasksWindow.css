@@ -502,9 +502,9 @@
 /*
  * Motion. A row that arrives fades in on the spring Animate UI's tab panels use, staggered by its
  * place in the list (the delay is written on the row itself, 30ms a place); a row whose state
- * changed has its mark and its word fade in again; a row that is gone collapses. The last two keep
- * their own quick timings, since the row is taken away (300ms) and the change marked off (300ms)
- * by timers that a 500ms spring would outlast. The running mark breathes at the trail's own rate,
+ * changed has its mark and its word fade in again, as a popover arrives (200ms, inside the 300ms
+ * timer that marks the change off); a row that is gone collapses as Animate UI's accordion closes
+ * (350ms, and the timer that removes it waits for that). The running mark breathes at the trail's own rate,
  * so the two surfaces pulse together.
  */
 .nexus-tasks-row.is-arriving {
@@ -513,13 +513,13 @@
 
 .nexus-tasks-row.is-changed .nexus-tasks-mark,
 .nexus-tasks-row.is-changed .nexus-tasks-word {
-	animation: nexus-tasks-arrive 220ms cubic-bezier(0.2, 0, 0, 1);
+	animation: nexus-tasks-arrive var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out);
 }
 
 .nexus-tasks-row.is-leaving {
 	overflow: hidden;
 	pointer-events: none;
-	animation: nexus-tasks-collapse 180ms cubic-bezier(0.2, 0, 0, 1) forwards;
+	animation: nexus-tasks-collapse var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out) forwards;
 }
 
 @keyframes nexus-tasks-pulse {

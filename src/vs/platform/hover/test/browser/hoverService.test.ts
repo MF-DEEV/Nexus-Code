@@ -305,6 +305,38 @@ suite('HoverService', () => {
 			assert.strictEqual(hover.isDisposed, true, 'Locked hover should be disposed with force=true');
 			assertNotInDOM(hover, 'Locked hover should be removed from DOM with force');
 		});
+
+		// NEXUS PATCH: the context view holding a hover hides with it, so its exit is played on a copy
+		// lifted over the workbench, in a bare copy of that host, where the hover was seen.
+		test('a hidden hover leaves on a copy laid where it was seen, only where motion is on', () => {
+			fixture.classList.add('monaco-enable-motion');
+			const hover = showHover('Test');
+			const seen = asHoverWidget(hover).domNode.getBoundingClientRect();
+
+			hoverService.hideHover();
+
+			const host = fixture.querySelector<HTMLElement>(':scope > .nexus-motion-exiting');
+			const copy = host?.firstElementChild as HTMLElement | undefined;
+			const at = copy?.getBoundingClientRect();
+			const result = {
+				disposed: hover.isDisposed,
+				inDOM: isInDOM(hover),
+				seenDrawn: seen.width > 0 && seen.height > 0,
+				host: host ? { inert: host.inert, position: host.style.position } : undefined,
+				copy: copy && at ? { inert: copy.inert, position: copy.style.position, at: [at.left, at.top, at.width].map(Math.round), moving: copy.getAnimations().length } : undefined,
+			};
+			for (const animation of copy?.getAnimations() ?? []) {
+				animation.cancel();
+			}
+			host?.remove();
+			assert.deepStrictEqual(result, {
+				disposed: true,
+				inDOM: false,
+				seenDrawn: true,
+				host: { inert: true, position: 'fixed' },
+				copy: { inert: true, position: 'absolute', at: [seen.left, seen.top, seen.width].map(Math.round), moving: 1 },
+			});
+		});
 	});
 
 	suite('nested hovers', () => {

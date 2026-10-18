@@ -290,4 +290,42 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		assert.strictEqual(isKeyModified({ ctrlCmd: false, alt: false, shift: true }), true);
 		assert.strictEqual(isKeyModified({ ctrlCmd: true, alt: true, shift: true }), true);
 	});
+
+	// NEXUS PATCH: hiding is instant for everything that asks whether the widget is open; where the
+	// workbench allows motion, what the reader sees leave is an inert copy, which goes once it has.
+	test('hide - the widget goes at once, and with motion on only an inert copy plays the exit', async () => {
+		const wait = setupWaitTilShownListener(controller);
+		const pickPromise = controller.pick([{ label: 'foo' }]);
+		await wait;
+		const widget = mainWindow.document.querySelector<HTMLElement>('.quick-input-widget:not(.nexus-motion-exiting)')!;
+		const fixture = widget.parentElement!;
+		fixture.classList.add('monaco-enable-motion');
+		controller.hide();
+		const picked = await raceTimeout(pickPromise, 2000);
+
+		const copies = () => [...fixture.querySelectorAll<HTMLElement>('.quick-input-widget.nexus-motion-exiting')];
+		const copy = copies()[0];
+		const before = {
+			picked,
+			display: widget.style.display,
+			copies: copies().length,
+			inert: copy?.inert,
+			hidden: copy?.getAttribute('aria-hidden'),
+			ids: copy?.querySelectorAll('[id]').length,
+		};
+		for (const animation of copy?.getAnimations() ?? []) {
+			animation.finish();
+		}
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual({ ...before, copiesAfterExit: copies().length }, {
+			picked: undefined,
+			display: 'none',
+			copies: 1,
+			inert: true,
+			hidden: 'true',
+			ids: 0,
+			copiesAfterExit: 0,
+		});
+	});
 });

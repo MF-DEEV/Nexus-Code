@@ -1269,8 +1269,6 @@ body.is-mapless #minimap {
 	width: calc(100% - 18px);
 }
 
-/* --- motion ---------------------------------------------------------------------------------- */
-
 /* --- a change, as a difference between two drawings ------------------------------------------ */
 
 /* Every state says what it is twice: once in the shape of its border and the mark in its corner,
@@ -1658,8 +1656,21 @@ up their own ground only while the pill is drawn, so the choice never goes unmar
 /* One highlight under the rows of the menu, the palette and the find list (`highlight()` in
 nexusMotion.js), in the colour the rows chose themselves. */
 #palette-list,
-#find-list {
+#find-list,
+#review-list,
+#diff-list {
 	position: relative;
+}
+
+/* An accordion opens to the height its content has, which a transition can only reach from a
+keyword where keywords are allowed to interpolate. */
+:root {
+	interpolate-size: allow-keywords;
+}
+
+.row-highlight {
+	border-radius: 4px;
+	background: var(--vscode-list-hoverBackground);
 }
 
 .menu-highlight {
@@ -1720,23 +1731,35 @@ itself from left to right once the box has settled. */
 @media (prefers-reduced-motion: no-preference) {
 
 	/* Button (`primitives-buttons-button`): 1.05 under the pointer, 0.95 pressed, on Motion's spring.
-	A row of the changes list is as wide as its panel, so it only answers the press; the inputs only
-	take their focus ring in. */
-	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, .trail-step, .diff-row-button, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox'], #functions, #find-input, #palette-search) {
+	A row of the changes list and of the review is as wide as its panel, so it only answers the press;
+	the inputs only take their focus ring in. Before/Both/After is Animate UI's tabs, whose triggers
+	neither grow nor sink: the pill slides and the label takes its colour over 500ms. */
+	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .trail-step, .diff-row-button, .review-item, .node-add, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox'], #functions, #find-input, #palette-search) {
 		transition:
 			scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
 			color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
 			background var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
 			border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
-			box-shadow var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+			box-shadow var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
+			opacity var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, .trail-step, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']):hover:not(:disabled) {
+	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .trail-step, .node-add, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold):hover:not(:disabled) {
 		scale: var(--nexus-motion-scale-hover);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .diff-state, .trail-step, .diff-row-button, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold, .review-item input[type='checkbox']):active:not(:disabled) {
+	body:not(.vscode-reduce-motion) :is(.bar-button, .find-button, .trail-step, .diff-row-button, .review-item, .node-add, #tour-buttons button, #review .primary, #review-fold, #diff-changes-fold):active:not(:disabled) {
 		scale: var(--nexus-motion-scale-tap);
+	}
+
+	body:not(.vscode-reduce-motion) .diff-state {
+		transition:
+			color var(--nexus-motion-duration-tab-text) var(--nexus-motion-ease-colors),
+			background var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+	}
+
+	body:not(.vscode-reduce-motion) #minimap {
+		transition: opacity var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
 	}
 
 	/* The check draws itself 200ms after the box, over 200ms. */
@@ -1745,12 +1768,12 @@ itself from left to right once the box has settled. */
 	}
 
 	/* While the highlight is drawn, the rows under it give up their own ground and sit above it. */
-	body:not(.vscode-reduce-motion) :is(#menu.nexus-motion-highlighting > button, #palette-list.nexus-motion-highlighting .palette-row, #find-list.nexus-motion-highlighting .find-hit) {
+	body:not(.vscode-reduce-motion) :is(#menu.nexus-motion-highlighting > button, #palette-list.nexus-motion-highlighting .palette-row, #find-list.nexus-motion-highlighting .find-hit, #review-list.nexus-motion-highlighting .review-item, #diff-list.nexus-motion-highlighting .diff-row-button) {
 		position: relative;
 		z-index: 1;
 	}
 
-	body:not(.vscode-reduce-motion) :is(#menu.nexus-motion-highlighting > button:hover, #palette-list.nexus-motion-highlighting .palette-row:is(:hover, .is-picked), #find-list.nexus-motion-highlighting .find-hit:is(:hover, .is-current)) {
+	body:not(.vscode-reduce-motion) :is(#menu.nexus-motion-highlighting > button:hover, #palette-list.nexus-motion-highlighting .palette-row:is(:hover, .is-picked), #find-list.nexus-motion-highlighting .find-hit:is(:hover, .is-current), #review-list.nexus-motion-highlighting .review-item:hover, #diff-list.nexus-motion-highlighting .diff-row-button:hover) {
 		background: transparent;
 	}
 
@@ -1774,7 +1797,7 @@ itself from left to right once the box has settled. */
 
 	body:not(.vscode-reduce-motion) :is(#menu:not(.is-open), #palette:not(.is-open)),
 	body:not(.vscode-reduce-motion):not(.is-finding) #find,
-	body:not(.vscode-reduce-motion):not(.is-reviewing):not(.is-diffing) #review,
+	body:not(.vscode-reduce-motion):is(:not(.is-reviewing), .is-diffing) #review,
 	body:not(.vscode-reduce-motion):not(.is-diffing) #diff-changes {
 		opacity: 0;
 		scale: var(--nexus-motion-scale-menu);
@@ -1783,10 +1806,75 @@ itself from left to right once the box has settled. */
 	@starting-style {
 		body:not(.vscode-reduce-motion) :is(#menu.is-open, #palette.is-open),
 		body.is-finding:not(.vscode-reduce-motion) #find,
-		body:is(.is-reviewing, .is-diffing):not(.vscode-reduce-motion) #review,
+		body.is-reviewing:not(.is-diffing):not(.vscode-reduce-motion) #review,
 		body.is-diffing:not(.vscode-reduce-motion) #diff-changes {
 			opacity: 0;
 			scale: var(--nexus-motion-scale-menu);
+		}
+	}
+
+	/* The review's list and the changes list fold away as Animate UI's accordion: to nothing and back
+	to their own height, fading as they sink 20px, over 350ms. Only a fold the reader asked for opens
+	this way (`is-unfolding`); a panel arriving already open arrives as a menu and nothing more. */
+	body:not(.vscode-reduce-motion) :is(#review-list, #review footer, #diff-list) {
+		transition:
+			height var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+			opacity var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+			translate var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+			padding var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
+			display var(--nexus-motion-duration-accordion) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion) :is(#review.is-folded #review-list, #review.is-folded footer, #diff-changes.is-folded #diff-list) {
+		height: 0;
+		padding-block: 0;
+		opacity: 0;
+		translate: 0 var(--nexus-motion-accordion-rise);
+		overflow: hidden;
+	}
+
+	@starting-style {
+		body:not(.vscode-reduce-motion) :is(#review.is-unfolding:not(.is-folded) #review-list, #review.is-unfolding:not(.is-folded) footer, #diff-changes.is-unfolding:not(.is-folded) #diff-list) {
+			height: 0;
+			padding-block: 0;
+			opacity: 0;
+			translate: 0 var(--nexus-motion-accordion-rise);
+		}
+	}
+
+	/* The comparison's own bar comes down out of the top edge as a menu does, and the note saying
+	there is nothing to draw fades in and out on Motion's default tween. */
+	body:not(.vscode-reduce-motion) #diff-bar {
+		transform-origin: top center;
+		transition:
+			opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			scale var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			display var(--nexus-motion-duration-menu) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion):not(.is-diffing) #diff-bar {
+		opacity: 0;
+		scale: var(--nexus-motion-scale-menu);
+	}
+
+	body:not(.vscode-reduce-motion) #empty {
+		transition:
+			opacity var(--nexus-motion-duration-tween) var(--nexus-motion-ease-tween),
+			display var(--nexus-motion-duration-tween) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion):not(.is-empty) #empty {
+		opacity: 0;
+	}
+
+	@starting-style {
+		body.is-diffing:not(.vscode-reduce-motion) #diff-bar {
+			opacity: 0;
+			scale: var(--nexus-motion-scale-menu);
+		}
+
+		body.is-empty:not(.vscode-reduce-motion) #empty {
+			opacity: 0;
 		}
 	}
 }

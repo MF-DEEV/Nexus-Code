@@ -156,7 +156,7 @@ body {
 	cursor: pointer;
 	color: var(--vscode-foreground);
 	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
-	transition: background var(--nexus-motion) ease, border-color var(--nexus-motion) ease;
+	transition: background var(--nexus-motion) var(--nexus-motion-ease-colors), border-color var(--nexus-motion) var(--nexus-motion-ease-colors);
 }
 
 .chip:hover,
@@ -353,7 +353,7 @@ body {
 	padding: 2px;
 	gap: 1px;
 	opacity: 0.55;
-	transition: opacity var(--nexus-motion) ease;
+	transition: opacity var(--nexus-motion) var(--nexus-motion-ease-colors);
 }
 
 #stage:hover #zoom,
@@ -715,11 +715,24 @@ sit above it and give up their own ground only while it is drawn, so the choice 
 	background: var(--vscode-button-background, var(--nexus-accent));
 }
 
+/* One highlight under the rows of the legend and of the sheet's file list (`highlight()` in
+nexusMotion.js), in the colour the rows chose for their own hover. */
+#sheetBody {
+	position: relative;
+}
+
+.row-highlight {
+	border-radius: 3px;
+	background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.16));
+}
+
 @media (prefers-reduced-motion: no-preference) {
 
 	/* Button (`primitives-buttons-button`): 1.05 under the pointer, 0.95 pressed, on Motion's spring.
-	The legend's and the sheet's rows are as wide as their panel, so they only answer the press. */
-	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button, .legend-summary, .sheet-action, #legendPanel .row, #sheetBody button) {
+	The legend's and the sheet's rows are as wide as their panel, so they only answer the press. The
+	Modules/Files strip is Animate UI's tabs, whose triggers neither grow nor sink: the pill slides,
+	and the label takes its colour over 500ms. */
+	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .legend-summary, .sheet-action, #legendPanel .row, #sheetBody button) {
 		transition:
 			scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press),
 			color var(--nexus-motion) var(--nexus-motion-ease-colors),
@@ -727,12 +740,46 @@ sit above it and give up their own ground only while it is drawn, so the choice 
 			border-color var(--nexus-motion) var(--nexus-motion-ease-colors);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button, .sheet-action):hover:not(:disabled) {
+	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button):hover:not(:disabled) {
 		scale: var(--nexus-motion-scale-hover);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .segmented button, .legend-summary, .sheet-action, #legendPanel .row, #sheetBody button):active:not(:disabled) {
+	body:not(.vscode-reduce-motion) :is(.chip:not(.stepper), .stepper button, .icon-button, #zoom button, #status button, .legend-summary, .sheet-action, #legendPanel .row, #sheetBody button):active:not(:disabled) {
 		scale: var(--nexus-motion-scale-tap);
+	}
+
+	body:not(.vscode-reduce-motion) .segmented button {
+		transition:
+			color var(--nexus-motion-duration-tab-text) var(--nexus-motion-ease-colors),
+			background var(--nexus-motion) var(--nexus-motion-ease-colors);
+	}
+
+	/* The rows under a highlight give up their own hover ground while it is drawn, and sit above it. */
+	body:not(.vscode-reduce-motion) :is(#legendPanel.nexus-motion-highlighting .row, #sheetBody.nexus-motion-highlighting .file-list button) {
+		position: relative;
+		z-index: 1;
+	}
+
+	body:not(.vscode-reduce-motion) :is(#legendPanel.nexus-motion-highlighting .row:not([aria-pressed='true']), #sheetBody.nexus-motion-highlighting .file-list button):hover {
+		background: transparent;
+	}
+
+	/* What the drawing is waiting for, or why there is none, fades in and out on Motion's default
+	tween; `hidden` stays the switch. */
+	body:not(.vscode-reduce-motion) #overlay {
+		transition:
+			opacity var(--nexus-motion-duration-tween) var(--nexus-motion-ease-tween),
+			display var(--nexus-motion-duration-tween) allow-discrete;
+	}
+
+	body:not(.vscode-reduce-motion) #overlay.hidden {
+		opacity: 0;
+	}
+
+	@starting-style {
+		body:not(.vscode-reduce-motion) #overlay:not(.hidden) {
+			opacity: 0;
+		}
 	}
 
 	/* The file's sheet (`primitives-radix-sheet`) comes up from the bottom edge on the sheet spring
@@ -756,7 +803,16 @@ sit above it and give up their own ground only while it is drawn, so the choice 
 		}
 	}
 
-	/* The legend and the banner arrive as a menu does (`primitives-radix-dropdown-menu`). */
+	/* The legend and the banner arrive as a menu does (`primitives-radix-dropdown-menu`), each out of
+	the edge it sits on. */
+	body:not(.vscode-reduce-motion) #legendPanel {
+		transform-origin: bottom right;
+	}
+
+	body:not(.vscode-reduce-motion) #banner {
+		transform-origin: top center;
+	}
+
 	body:not(.vscode-reduce-motion) :is(#legendPanel, #banner) {
 		transition:
 			opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),

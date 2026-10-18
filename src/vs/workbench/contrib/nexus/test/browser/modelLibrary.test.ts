@@ -236,6 +236,34 @@ suite('Nexus - the model library', () => {
 		}, { status: 'pulling manifest', indeterminate: true });
 	});
 
+	// The bar reaches each new figure on a spring, which it can only do if it is the same bar: one
+	// built afresh on every report is born at the figure and never moves.
+	test('a download reported again moves the bar it drew, rather than drawing another', async () => {
+		await library.show();
+		library.progress({ model: 'qwen2.5-coder:7b', status: 'pulling manifest' });
+		const bar = cards()[0].querySelector('.nexus-library-bar');
+		const cancel = cards()[0].querySelector('[data-nexus-cancel]');
+		library.progress({ model: 'qwen2.5-coder:7b', status: 'pulling', completed: 30, total: 120 });
+		library.progress({ model: 'qwen2.5-coder:7b', status: 'pulling', completed: 60, total: 120 });
+		const card = cards()[0];
+
+		assert.deepStrictEqual({
+			theSameBar: card.querySelector('.nexus-library-bar') === bar,
+			theSameCancel: card.querySelector('[data-nexus-cancel]') === cancel,
+			bars: card.querySelectorAll('.nexus-library-bar').length,
+			indeterminate: !!bar?.classList.contains('indeterminate'),
+			width: card.querySelector<HTMLElement>('.nexus-library-bar-fill')?.style.width,
+			status: card.querySelector('.nexus-library-status')?.textContent,
+		}, {
+			theSameBar: true,
+			theSameCancel: true,
+			bars: 1,
+			indeterminate: false,
+			width: '50%',
+			status: 'pulling 50%',
+		});
+	});
+
 	test('cancelling asks the extension to stop, and nothing else', async () => {
 		await library.show();
 		library.progress({ model: 'qwen2.5-coder:7b', status: 'pulling', completed: 1, total: 2 });
@@ -427,8 +455,9 @@ suite('Nexus - the model library', () => {
 		});
 	});
 
-	// Choosing a tab draws the tabs afresh, and the one that was clicked went with the old drawing:
-	// the focus fell to the page behind the window, where Escape and Tab never reached it again.
+	// When choosing a tab drew the tabs afresh, the one that was clicked went with the old drawing:
+	// the focus fell to the page behind the window, where Escape and Tab never reached it again. The
+	// tabs are kept now, so their label can take its colour over time, and so the focus stays put.
 	test('the focus stays on the tab that was chosen, where Escape still reaches the window', async () => {
 		await library.show();
 		const clicked = tab('Cloud')!;
@@ -439,8 +468,47 @@ suite('Nexus - the model library', () => {
 		assert.deepStrictEqual({
 			label: active?.textContent,
 			isTheCurrentTab: !!active?.matches('.nexus-library-tab.checked'),
-			drawnAfresh: active !== clicked,
-		}, { label: 'Cloud', isTheCurrentTab: true, drawnAfresh: true });
+			theSameButton: active === clicked,
+		}, { label: 'Cloud', isTheCurrentTab: true, theSameButton: true });
+	});
+
+	// The filter chips were drawn afresh on every pick in the same way, with the same loss of focus.
+	test('the chosen filter keeps the focus, and is the one the mark sits under', async () => {
+		await library.show();
+		const code = [...container.querySelectorAll<HTMLElement>('.nexus-library-filter')].find(one => one.textContent === 'Code')!;
+		code.focus();
+		code.click();
+		const active = container.ownerDocument.activeElement;
+
+		assert.deepStrictEqual({
+			theSameChip: active === code,
+			pressed: code.getAttribute('aria-pressed'),
+			chips: container.querySelectorAll('.nexus-library-filter').length,
+			marks: container.querySelectorAll('.nexus-library-filters > .nexus-library-filter-indicator').length,
+		}, { theSameChip: true, pressed: 'true', chips: 6, marks: 1 });
+	});
+
+	// NEXUS PATCH: the panel's model picker has the same two halves, and its cloud half offers one
+	// thing - connecting a service - which lands here. Opening on the local tab and making somebody
+	// press Cloud themselves is the one place that offer could go wrong, so which half the window
+	// opens on is the extension's to say and is read off the state it answers with.
+	test('it opens on the half the extension names, and does not tell it what it just said', async () => {
+		commands.answer = state({ tab: 'cloud' });
+		await library.show();
+
+		assert.deepStrictEqual({
+			checked: container.querySelector('.nexus-library-tab.checked')?.textContent,
+			services: container.querySelectorAll('.nexus-library-service').length,
+			downloadCards: [...container.querySelectorAll<HTMLElement>('.nexus-library-card')].filter(one => one.hasAttribute('data-nexus-model')).length,
+			filtersHidden: container.querySelector('.nexus-library-filters')?.classList.contains('is-hidden'),
+			told: commands.calls.filter(one => one.id === 'nexusAi.library.tab').length,
+		}, {
+			checked: 'Cloud',
+			services: 2,
+			downloadCards: 0,
+			filtersHidden: true,
+			told: 0,
+		});
 	});
 
 	test('the Cloud tab draws one card per service and tells the extension where it is', async () => {

@@ -62,6 +62,12 @@
 	const motion = /** @type {any} */ (window).nexusMotion;
 	const segmentedEl = /** @type {HTMLElement | null} */ (controlsEl.querySelector('.segmented'));
 	const modeIndicator = motion && segmentedEl ? new motion.SlidingIndicator(segmentedEl, 'segmented-indicator', 'tabs') : undefined;
+	// One highlight under the hovered row of the legend and of the sheet's file list, as under the
+	// rows of every list a menu holds (`primitives-effects-highlight`).
+	if (motion) {
+		motion.highlight(legendPanelEl, { item: '.row', className: 'row-highlight' });
+		motion.highlight(sheetBodyEl, { item: '.file-list button', className: 'row-highlight' });
+	}
 	/** @param {number} ms */
 	const moving = ms => (motion && !motion.enabled() ? 0 : ms);
 
@@ -333,6 +339,9 @@
 			return;
 		}
 		let moving = false;
+		// The neighbours trail the dragged node on a spring of their own; where the reader asked for
+		// less motion they are simply where the spring would have taken them.
+		const still = !!motion && !motion.enabled();
 		cy.batch(() => {
 			for (const id of Object.keys(pull.weights)) {
 				const node = cy.getElementById(id);
@@ -343,6 +352,10 @@
 				const weight = pull.weights[id];
 				const targetX = origin.x + pull.delta.x * weight;
 				const targetY = origin.y + pull.delta.y * weight;
+				if (still) {
+					node.position({ x: targetX, y: targetY });
+					continue;
+				}
 				const at = node.position();
 				const motion = pull.motion[id] || (pull.motion[id] = { vx: 0, vy: 0 });
 				motion.vx = (motion.vx + (targetX - at.x) * PULL_STIFFNESS) * PULL_DAMPING;

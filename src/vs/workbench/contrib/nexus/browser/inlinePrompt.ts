@@ -5,6 +5,7 @@
 
 import { toAction } from '../../../../base/common/actions.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { leaveWithExit, menuExit } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { IEditorContribution } from '../../../../editor/common/editorCommon.js';
 import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
@@ -527,7 +528,12 @@ export class NexusInlinePromptController extends Disposable implements IEditorCo
 			NexusInlineEditController.get(this.editor)?.showToolbar(session.model);
 			this.writing = false;
 		}
-		this.widget?.dispose();
+		// Gone at once, so the focus and everything asking whether the bar is open answer as before;
+		// what fades back to 0.95 is a copy, as the terminal's bar does.
+		const widget = this.widget;
+		if (widget) {
+			leaveWithExit(widget.domNode, () => widget.dispose(), copy => [menuExit(copy)]);
+		}
 		this.widget = undefined;
 		this.session = undefined;
 	}

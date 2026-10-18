@@ -7,6 +7,7 @@ import './dialog.css';
 import { localize } from '../../../../nls.js';
 import { $, addDisposableListener, addStandardDisposableListener, clearNode, EventHelper, EventType, getWindow, hide, isActiveElement, isAncestor, show } from '../../dom.js';
 import { StandardKeyboardEvent } from '../../keyboardEvent.js';
+import { removeWithDialogExit } from '../nexusMotion/nexusMotion.js'; // NEXUS PATCH
 import { ActionBar } from '../actionbar/actionbar.js';
 import { ButtonBar, ButtonBarAlignment, ButtonWithDescription, ButtonWithDropdown, IButton, IButtonStyles, IButtonWithDropdownOptions } from '../button/button.js';
 import { ICheckboxStyles, Checkbox } from '../toggle/toggle.js';
@@ -604,12 +605,17 @@ export class Dialog extends Disposable {
 	}
 
 	override dispose(): void {
-		super.dispose();
-
+		// NEXUS PATCH: the dialog leaves as Animate UI's does - the ground clears as the box tips back
+		// and blurs out - on a copy taken before anything inside it is disposed; the dialog itself is
+		// gone at once, as it was
 		if (this.modalElement) {
-			this.modalElement.remove();
+			// The box goes with the shadow it is drawn in, the ground's first child in the dialog and in
+			// its copy alike, or the shadow would stay drawn until the very end.
+			removeWithDialogExit(this.modalElement, ground => ground.firstElementChild);
 			this.modalElement = undefined;
 		}
+
+		super.dispose();
 
 		if (this.focusToReturn && isAncestor(this.focusToReturn, this.container.ownerDocument.body)) {
 			this.focusToReturn.focus();

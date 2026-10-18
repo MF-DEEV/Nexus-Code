@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { $, append } from '../../../../browser/dom.js';
 import { mainWindow } from '../../../../browser/window.js';
-import { markArriving, markLeaving, removeWithExit, springAnimate } from '../../../../browser/ui/nexusMotion/nexusMotion.js';
+import { markArriving, markLeaving, popoverEnter, removeWithDialogExit, removeWithExit, springAnimate, tooltipExit } from '../../../../browser/ui/nexusMotion/nexusMotion.js';
 import { SlidingIndicator } from '../../../../browser/ui/nexusMotion/slidingIndicator.js';
 import { Radio } from '../../../../browser/ui/radio/radio.js';
 import { nexusSprings } from '../../../../common/nexusMotion.js';
@@ -253,6 +253,109 @@ suite('Nexus Motion (browser)', () => {
 		finish();
 		await new Promise(resolve => setTimeout(resolve, 0));
 		assert.strictEqual(copy.isConnected, false);
+	});
+
+	test('a tooltip leaves to half its size on its spring, and a popover arrives from 0.95, only where motion is on', () => {
+		const element = append(root, $('div'));
+		const still = { tooltip: tooltipExit(element), popover: popoverEnter(element) };
+		root.classList.add('monaco-enable-motion');
+		const tooltip = tooltipExit(element)!;
+		const popover = popoverEnter(element, 'bottom right')!;
+		const frames = (animation: Animation) => (animation.effect as KeyframeEffect).getKeyframes().map(one => ({ opacity: one.opacity, scale: one.scale, origin: one.transformOrigin }));
+
+		assert.deepStrictEqual({
+			still,
+			tooltip: { frames: frames(tooltip), duration: tooltip.effect?.getTiming().duration, fill: tooltip.effect?.getTiming().fill },
+			popover: { frames: frames(popover), duration: popover.effect?.getTiming().duration },
+		}, {
+			still: { tooltip: undefined, popover: undefined },
+			tooltip: {
+				frames: [{ opacity: '1', scale: '1', origin: undefined }, { opacity: '0', scale: '0.5', origin: undefined }],
+				duration: 500,
+				fill: 'forwards',
+			},
+			popover: {
+				frames: [{ opacity: '0', scale: '0.95', origin: 'right bottom' }, { opacity: '1', scale: '1', origin: 'right bottom' }],
+				duration: 200,
+			},
+		});
+		tooltip.cancel();
+		popover.cancel();
+	});
+
+	test('a dialog leaves on a copy, and its box is found where the dialog keeps it, in the copy too', async () => {
+		root.classList.add('monaco-enable-motion');
+		const ground = append(root, $('div.ground'));
+		const box = append(append(ground, $('div.shadow')), $('div.box'));
+		box.textContent = 'Save changes?';
+
+		removeWithDialogExit(ground, one => one.firstElementChild?.firstElementChild ?? null);
+
+		const copy = root.firstElementChild as HTMLElement;
+		const copyBox = copy.firstElementChild?.firstElementChild as HTMLElement;
+		const moving = (element: HTMLElement) => element.getAnimations().length;
+		const seen = {
+			goneAtOnce: !ground.isConnected,
+			copy: [...copy.classList],
+			groundClears: moving(copy),
+			boxLeaves: moving(copyBox),
+			stillSays: copyBox.textContent,
+		};
+		for (const animation of [...copy.getAnimations(), ...copyBox.getAnimations()]) {
+			animation.finish();
+		}
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual({ ...seen, copyGone: !copy.isConnected }, {
+			goneAtOnce: true,
+			copy: ['ground', 'nexus-motion-exiting'],
+			groundClears: 1,
+			boxLeaves: 1,
+			stillSays: 'Save changes?',
+			copyGone: true,
+		});
+	});
+
+	test('a lifted copy is laid over the workbench where it was seen, in a bare copy of its host, so a host that hides cannot take it along', async () => {
+		root.classList.add('monaco-enable-motion');
+		const host = append(root, $('div.stack.visible#stack'));
+		host.style.position = 'absolute';
+		host.style.left = '30px';
+		host.style.top = '40px';
+		const toast = append(host, $('div.toast'));
+		toast.style.height = '20px';
+		toast.style.width = '50px';
+		toast.style.marginTop = '5px';
+		toast.textContent = 'Saved';
+		const where = toast.getBoundingClientRect();
+
+		removeWithExit(toast, copy => [copy.animate([{ opacity: 1 }, { opacity: 0 }], 10_000)], { lift: true });
+		host.classList.remove('visible');
+		host.style.display = 'none';
+
+		const lifted = root.lastElementChild as HTMLElement;
+		const copy = lifted.firstElementChild as HTMLElement;
+		const box = (element: HTMLElement) => { const r = element.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); };
+		const seen = {
+			toastGone: !toast.isConnected,
+			hostKeptItsClasses: [...lifted.classList],
+			hostHasNoId: !lifted.id,
+			copy: copy.textContent,
+			copyAt: box(copy),
+		};
+		for (const animation of copy.getAnimations()) {
+			animation.finish();
+		}
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual({ ...seen, liftedGone: !lifted.isConnected }, {
+			toastGone: true,
+			hostKeptItsClasses: ['stack', 'visible', 'nexus-motion-exiting'],
+			hostHasNoId: true,
+			copy: 'Saved',
+			copyAt: [where.left, where.top, where.width, where.height].map(Math.round),
+			liftedGone: true,
+		});
 	});
 
 	test('removeWithExit is safe on an element that is not attached', () => {

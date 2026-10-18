@@ -8,6 +8,8 @@ import { localize } from '../../../../nls.js';
 import { INotificationsModel, NotificationChangeType, INotificationChangeEvent, INotificationViewItem, NotificationViewItemContentChangeKind, NotificationsSettings, NotificationsPosition, getNotificationsPosition } from '../../../common/notifications.js';
 import { IDisposable, dispose, toDisposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { addDisposableListener, EventType, Dimension, scheduleAtNextAnimationFrame, isAncestorOfActiveElement, getWindow, $, isHTMLElement, isEditableElement, getActiveElement, getDomNodePagePosition, getClientArea } from '../../../../base/browser/dom.js';
+import { removeWithExit, springAnimate } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js'; // NEXUS PATCH
+import { nexusSprings } from '../../../../base/common/nexusMotion.js'; // NEXUS PATCH
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { NotificationsList } from './notificationsList.js';
 import { Event, Emitter } from '../../../../base/common/event.js';
@@ -404,6 +406,21 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 			}
 
 			this.mapNotificationToToast.delete(item);
+
+			// NEXUS PATCH: a closed toast slides back off the edge it came in from, on the sheet spring:
+			// down, or right where toasts sit at the top. The copy is taken before its list is disposed,
+			// which empties it, and lifted out of the stack, so the toasts left close up at once and the
+			// last one is still seen going when the emptied stack hides itself
+			if (this.isToastInDOM(notificationToast)) {
+				const away = this.notificationsToastsContainer?.classList.contains('top-right') ? 'translateX(100%)' : 'translateY(100%)';
+				removeWithExit(notificationToast.container, copy => [springAnimate(copy, [
+					{ opacity: 1, transform: 'translate(0, 0)' },
+					{ opacity: 0, transform: away },
+				], nexusSprings.sheet, { fill: 'forwards' })], { lift: true });
+				// What taking it out of the document used to tell the model, since the disposal below now
+				// finds it already out and says nothing
+				notificationToast.item.updateVisibility(false);
+			}
 		}
 
 		// Disposables

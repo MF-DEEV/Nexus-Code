@@ -10,6 +10,7 @@ import { disposableTimeout } from '../../../../base/common/async.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
+import { nexusMotion } from '../../../../base/common/nexusMotion.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
@@ -518,7 +519,7 @@ export class NexusTasks extends NexusOverlay {
 		const timer = disposableTimeout(() => {
 			root.remove();
 			this.leaving.delete(id);
-		}, 220, this.whileOpen);
+		}, nexusMotion.durationMs.accordion + 30, this.whileOpen);
 		this.leaving.set(id, { root, timer });
 	}
 

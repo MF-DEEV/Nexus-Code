@@ -1883,20 +1883,6 @@ message visible: a list that covers what you are typing is a list you cannot typ
 	opacity: 0.8;
 }
 
-/* The list rises out of the composer it belongs to, decelerating as it arrives, and the highlight
-follows the keys rather than jumping. Shown again, it rises again: `hidden` takes it out of the
-box tree, so the animation starts over each time the list opens and not on every keystroke. */
-#files:not([hidden]) {
-	animation: rise var(--quick) var(--ease);
-}
-
-@keyframes rise {
-	from {
-		opacity: 0;
-		transform: translateY(4px);
-	}
-}
-
 .file-row {
 	transition: background-color var(--quick) var(--ease), color var(--quick) var(--ease);
 }
@@ -2042,13 +2028,13 @@ slash in the accent, the same mark as its row in the list. */
 
 /* Settles into the sentence where the typed words were, rather than blinking into it. */
 .mention.is-new {
-	animation: settle-in var(--settle) var(--ease);
+	animation: settle-in var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out);
 }
 
 @keyframes settle-in {
 	from {
 		opacity: 0;
-		transform: scale(0.92);
+		transform: scale(var(--nexus-motion-scale-menu));
 	}
 }
 
@@ -2196,11 +2182,6 @@ like the mode list beside it, and matches the column at the 170px floor rather t
 #send-menu {
 	left: auto;
 	right: 0;
-}
-
-#add-menu:not([hidden]),
-#send-menu:not([hidden]) {
-	animation: rise var(--quick) var(--ease);
 }
 
 .add-row {
@@ -2364,7 +2345,13 @@ than nothing, and they are what the button is recognised by once the words have 
 }
 
 /* Flush with the composer it rises from. The column is already inside the composer area's gutter,
-so insetting again would leave the popup visibly narrower than the box beneath it. */
+so insetting again would leave the popup visibly narrower than the box beneath it.
+
+The two tabs, and the columns under them, are the answer to what this popup used to be: one flat
+list in which every model said where it answered, what it was for, how big it was, how it was
+quantised and how much it could hold, all in one grey sentence that the panel's width then cut off.
+Where a question is answered is now a tab, said once; the rest is columns, which line up down the
+list and can be compared by eye. */
 #picker {
 	position: absolute;
 	left: 0;
@@ -2379,10 +2366,93 @@ so insetting again would leave the popup visibly narrower than the box beneath i
 	border-radius: var(--r-medium);
 	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
 	overflow: hidden;
+
+	/* One answer for both the column heads and the cells under them. They are separate elements in
+	separate rows, and a header that disagrees with its column by ten pixels is worse than none.
+
+	The widths are the wider of the head and what goes under it, measured rather than guessed: the
+	second column holds `32k` and `1M` and would take 36px, but the word above it needs 46, and a
+	flex item cannot shrink below its own text - so the head silently grew and pushed the first
+	column ten pixels out of line with the numbers beneath it. */
+	--cell-a: 44px;
+	--cell-b: 46px;
+	/* Where the name starts: the row's own padding, the maker's mark, and the gap after it. The
+	heading row has no mark, so it borrows this to line up with the names below. */
+	--row-indent: calc(var(--s-3) + 16px + var(--s-3));
 }
 
 #picker[hidden] {
 	display: none;
+}
+
+/* --- which machine answers ----------------------------------------------------------------------- */
+
+#picker-tabs {
+	position: relative;
+	display: flex;
+	flex: 0 0 auto;
+	padding: var(--s-2) var(--s-2) 0;
+	gap: var(--s-1);
+	border-bottom: 1px solid var(--hairline);
+}
+
+.picker-tab {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	flex: 1 1 0;
+	align-items: center;
+	justify-content: center;
+	gap: var(--s-2);
+	min-width: 0;
+	height: 26px;
+	padding: 0 var(--s-2);
+	background: transparent;
+	border: none;
+	/* Under the border of the bar, so the chosen tab's own line replaces it rather than sitting
+	above it. */
+	margin-bottom: -1px;
+	border-bottom: 2px solid transparent;
+	color: var(--muted);
+	font-size: 0.9em;
+}
+
+.picker-tab:hover {
+	color: var(--vscode-foreground);
+}
+
+.picker-tab.is-on {
+	color: var(--vscode-foreground);
+	border-bottom-color: var(--accent);
+}
+
+/* The line under the chosen half, as one mark that slides between the two (`SlidingIndicator` in
+main.js). The tab gives up its own line only while the mark is drawn, so the choice is never unmarked. */
+.picker-tab-indicator {
+	border-bottom: 2px solid var(--accent);
+}
+
+#picker-tabs:has(> .picker-tab-indicator:not([hidden])) .picker-tab.is-on {
+	border-bottom-color: transparent;
+}
+
+.picker-tab .glyph {
+	width: 13px;
+	height: 13px;
+}
+
+.picker-tab-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* How many are on the other side, which is the only reason the other tab is worth pressing. */
+.picker-tab-count {
+	flex: 0 0 auto;
+	font-size: 0.85em;
+	opacity: 0.65;
+	font-variant-numeric: tabular-nums;
 }
 
 #picker-search-row {
@@ -2412,12 +2482,78 @@ theme the focus token and the field's own border are close enough that a reader 
 	outline-offset: 1px;
 }
 
+/* --- the list ------------------------------------------------------------------------------------ */
+
+/* Drawn once above the list rather than repeated in every row, which is the whole point: the fact
+is in the cell and what the fact means is up here. Hidden from a screen reader, because a heading
+inside a listbox is not an option; every row says in words what its own cells mean. */
+#picker-columns {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	gap: var(--s-3);
+	padding: 0 var(--s-5) var(--s-1) calc(var(--s-2) + var(--row-indent));
+	font-size: 0.75em;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--muted);
+	opacity: 0.8;
+}
+
+#picker-columns[hidden] {
+	display: none;
+}
+
+.picker-column-name {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.picker-column {
+	flex: 0 0 var(--cell-a);
+	text-align: right;
+}
+
+.picker-column ~ .picker-column {
+	flex: 0 0 var(--cell-b);
+}
+
 #picker-list {
 	flex: 1 1 auto;
 	margin: 0;
 	padding: 0 var(--s-2) var(--s-2);
 	list-style: none;
 	overflow-y: auto;
+}
+
+/* Which service these are reached through, on the cloud tab only. `Claude Code` does not fit in a
+column at this width, and shortening it to `CLI` answers a question nobody asked - two connected
+services can both be CLIs. What that shortening was really carrying, whether answering here costs a
+second invoice, is said in full beside it. */
+.model-group {
+	display: flex;
+	align-items: baseline;
+	gap: var(--s-2);
+	padding: var(--s-3) var(--s-3) var(--s-1);
+	font-size: 0.78em;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--muted);
+}
+
+.model-group-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--vscode-foreground);
+	opacity: 0.75;
+}
+
+.model-group-note {
+	flex: 0 0 auto;
+	opacity: 0.7;
+	text-transform: none;
+	letter-spacing: 0;
 }
 
 .model-row {
@@ -2432,46 +2568,77 @@ theme the focus token and the field's own border are close enough that a reader 
 	text-align: left;
 }
 
+/* The mark is 16px whether it is a maker's logo or the fallback shape, so every name in the list
+starts at the same place and the columns to the right of them line up. */
+.model-row > .glyph {
+	width: 16px;
+	height: 16px;
+}
+
 .model-row:hover {
 	background: var(--vscode-list-hoverBackground);
 }
 
+/* A rail and a wash, not a filled selection band. The band is list.activeSelectionBackground, and
+the maker's mark drawn on it comes back at about 1.7:1 - which is why the old rule had to repaint
+the glyph. An inset shadow also costs no width, so the cells stay where the header says they are. */
 .model-row.is-current {
-	background: var(--vscode-list-activeSelectionBackground, var(--raised-hover));
-	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
-}
-
-/* Load-bearing, not tidying: the mark is pinned to the panel foreground, and on a selection band
-painted list.activeSelectionBackground that is around 1.7:1. Taking the row's own colour puts it
-back over 6:1. Applies equally to the shape a model whose maker we cannot name falls back to. */
-.model-row.is-current .glyph {
-	color: inherit;
-}
-
-.model-main {
-	flex: 1 1 auto;
-	min-width: 0;
+	background: var(--raised-hover);
+	box-shadow: inset 2px 0 0 var(--accent);
+	color: var(--vscode-foreground);
 }
 
 .model-title {
-	display: block;
+	flex: 1 1 auto;
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.model-meta {
-	display: block;
-	font-size: 0.82em;
+/* The release an alias stands for (`opus 5.5`), set right after the name; the name then gives up
+the room it would have taken, which the version takes instead, so the columns stay where they are. */
+.model-row:has(.model-version) .model-title {
+	flex: 0 1 auto;
+}
+
+.model-version {
+	flex: 1 0 auto;
+	margin-left: var(--s-2);
 	color: var(--muted);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
 }
 
-.model-row.is-current .model-meta {
+/* What the model is for, where that is not what you would assume. There is no chip for a
+general-purpose one: `general` on two rows in three is a column of noise. */
+.model-chip {
+	flex: 0 0 auto;
+	padding: 0 var(--s-2);
+	border: 1px solid var(--hairline);
+	border-radius: var(--r-small);
+	font-size: 0.72em;
+	line-height: 15px;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--muted);
+}
+
+.model-cell {
+	flex: 0 0 var(--cell-a);
+	text-align: right;
+	font-size: 0.85em;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.model-cell ~ .model-cell {
+	flex: 0 0 var(--cell-b);
+}
+
+.model-row.is-current .model-cell,
+.model-row.is-current .model-chip {
 	color: inherit;
-	opacity: 0.75;
+	opacity: 0.8;
 }
 
 /* A model that cannot answer a question stays in the list, because knowing it is installed is
@@ -2494,12 +2661,46 @@ worth something, but it never looks like a choice. */
 	color: var(--muted);
 }
 
+/* --- connecting a service -------------------------------------------------------------------------- */
+
+/* What the local tab's install row is, for the half where there is nothing to install. It is one
+line rather than a panel: connecting is done on the service's own card in the library, and this is
+only the way to it. */
+#connect {
+	flex: 0 0 auto;
+	border-top: 1px solid var(--hairline);
+}
+
+#connect[hidden] {
+	display: none;
+}
+
+#connect-service {
+	width: 100%;
+	/* .ghost centres what is in it, which is right for a round icon button and wrong for a line of
+	text sitting under a list of left-aligned names. */
+	justify-content: flex-start;
+	padding: var(--s-3);
+	text-align: left;
+	color: var(--muted);
+}
+
+#connect-service:hover {
+	color: var(--vscode-foreground);
+	background: var(--vscode-list-hoverBackground);
+}
+
 /* --- installing a model -------------------------------------------------------------------------- */
 
 #install {
 	flex: 0 0 auto;
 	padding: var(--s-3);
 	border-top: 1px solid var(--hairline);
+}
+
+#install[hidden],
+#install-suggestions[hidden] {
+	display: none;
 }
 
 #install-row {
@@ -2563,7 +2764,9 @@ worth something, but it never looks like a choice. */
 	inset: 0 auto 0 0;
 	width: 0;
 	background: var(--vscode-progressBar-background);
-	transition: width var(--settle) var(--ease);
+	/* Animate UI's progress bar: each new figure is reached on its spring, so a download that reports
+	in jumps still fills smoothly. */
+	transition: width var(--nexus-motion-spring-progress-duration) var(--nexus-motion-spring-progress);
 }
 
 /* A download whose total nobody knows yet: a stripe that travels, rather than a bar pretending to
@@ -2698,7 +2901,6 @@ one number somebody watching a bill is watching. `pure/usage.ts` writes both. */
 turns rather than two that swap, so the one moving part on this row can actually move. */
 #usage-more .glyph {
 	transform: rotate(180deg);
-	transition: transform var(--quick) var(--ease);
 }
 
 #usage.is-open #usage-more .glyph {
@@ -2803,7 +3005,6 @@ button pinned to the bottom of the window would end up behind it. */
 	nobody can see, focus ring included. */
 	visibility: hidden;
 	opacity: 0;
-	transition: opacity var(--quick) var(--ease);
 }
 
 body.is-adrift #to-bottom {
@@ -2879,7 +3080,7 @@ with no transition is a jump and not stillness. */
 			opacity var(--quick) var(--ease);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make):hover:not([disabled]) {
+	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make):hover:not([disabled]):not([id='connect-service']) {
 		scale: var(--nexus-motion-scale-hover);
 	}
 
@@ -2906,10 +3107,6 @@ with no transition is a jump and not stillness. */
 		transform-origin: top right;
 	}
 
-	body:not(.vscode-reduce-motion) :is(#picker, #modes, #files, #add-menu, #send-menu, #history-panel):not([hidden]) {
-		animation: none;
-	}
-
 	body:not(.vscode-reduce-motion) :is(#picker, #modes, #files, #add-menu, #send-menu, #history-panel)[hidden] {
 		opacity: 0;
 		scale: var(--nexus-motion-scale-menu);
@@ -2922,9 +3119,40 @@ with no transition is a jump and not stillness. */
 		}
 	}
 
+	/* Send and its caret are one split button, so it presses as one piece whichever half was
+	pressed, as the workbench's split buttons do. Alone, the caret presses as itself. */
+	body.is-agent:not(.vscode-reduce-motion) #send-group:has(> #send:not([hidden]) + #background:not([hidden])) {
+		transition: scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press);
+	}
+
+	body.is-agent:not(.vscode-reduce-motion) #send-group:has(> #send:not([hidden]) + #background:not([hidden])):hover:not(:has(> [disabled])) {
+		scale: var(--nexus-motion-scale-hover);
+	}
+
+	body.is-agent:not(.vscode-reduce-motion) #send-group:has(> #send:not([hidden]) + #background:not([hidden])):active:not(:has(> [disabled])) {
+		scale: var(--nexus-motion-scale-tap);
+	}
+
+	body.is-agent:not(.vscode-reduce-motion) #send-group:has(> #send:not([hidden]) + #background:not([hidden])) > button {
+		scale: none;
+	}
+
+	/* Jump to the newest message comes and goes as a popover does, out of the composer it hangs over. */
+	body:not(.vscode-reduce-motion) #to-bottom {
+		transform-origin: bottom center;
+		transition:
+			opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
+			visibility var(--nexus-motion-duration-menu) allow-discrete,
+			scale var(--nexus-motion-spring-press-duration) var(--nexus-motion-spring-press);
+	}
+
+	body:not(.vscode-reduce-motion):not(.is-adrift) #to-bottom {
+		scale: var(--nexus-motion-scale-menu);
+	}
+
 	/* The strip saying this conversation is a background task arrives the same way, out of the
-	composer it sits on. */
-	body:not(.vscode-reduce-motion) #task-strip {
+	composer it sits on, and so do the changes waiting for an answer and what the conversation used. */
+	body:not(.vscode-reduce-motion) :is(#task-strip, #pending, #usage) {
 		transform-origin: bottom center;
 		transition:
 			opacity var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out),
@@ -2932,26 +3160,31 @@ with no transition is a jump and not stillness. */
 			display var(--nexus-motion-duration-menu) allow-discrete;
 	}
 
-	body:not(.vscode-reduce-motion) #task-strip[hidden] {
+	body:not(.vscode-reduce-motion) :is(#task-strip, #pending, #usage)[hidden] {
 		opacity: 0;
 		scale: var(--nexus-motion-scale-menu);
 	}
 
 	@starting-style {
-		body:not(.vscode-reduce-motion) #task-strip:not([hidden]) {
+		body:not(.vscode-reduce-motion) :is(#task-strip, #pending, #usage):not([hidden]) {
 			opacity: 0;
 			scale: var(--nexus-motion-scale-menu);
 		}
 	}
 
+	/* A tab's label takes its new colour as Animate UI's tabs do, over 500ms, while the line slides. */
+	body:not(.vscode-reduce-motion) .picker-tab {
+		transition: color var(--nexus-motion-duration-tab-text) var(--nexus-motion-ease-colors);
+	}
+
 	/* The rows of those lists are under one highlight that slides between them (`highlight()` in
 	nexusMotion.js); their own hover colour stands down while it does, and they sit above it. */
-	body:not(.vscode-reduce-motion) .nexus-motion-highlighting :is(.file-row, .mode-row, .model-row, .add-row, .history-row) {
+	body:not(.vscode-reduce-motion) .nexus-motion-highlighting :is(.file-row, .mode-row, .model-row, .add-row, .history-row, .pending-file) {
 		position: relative;
 		z-index: 1;
 	}
 
-	body:not(.vscode-reduce-motion) .nexus-motion-highlighting :is(.file-row, .mode-row, .model-row, .add-row, .history-row):is(:hover, :focus-visible),
+	body:not(.vscode-reduce-motion) .nexus-motion-highlighting :is(.file-row, .mode-row, .model-row, .add-row, .history-row, .pending-file):is(:hover, :focus-visible),
 	body:not(.vscode-reduce-motion) #files-list.nexus-motion-highlighting .file-row.is-current {
 		background: transparent;
 	}
@@ -2996,7 +3229,7 @@ with no transition is a jump and not stillness. */
 
 	/* A step of the reasoning trail, and a tool's output, open as Animate UI's accordion: to their own
 	height, fading in as they rise 20px, over 350ms. The chevron turns in 200ms. */
-	body:not(.vscode-reduce-motion) .step-detail {
+	body:not(.vscode-reduce-motion) :is(.step-detail, #pending-files, #usage-rows, #usage-warning) {
 		transition:
 			height var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
 			opacity var(--nexus-motion-duration-accordion) var(--nexus-motion-ease-in-out),
@@ -3006,7 +3239,7 @@ with no transition is a jump and not stillness. */
 			display var(--nexus-motion-duration-accordion) allow-discrete;
 	}
 
-	body:not(.vscode-reduce-motion) .step-detail[hidden] {
+	body:not(.vscode-reduce-motion) :is(.step-detail, #pending-files, #usage-rows, #usage-warning)[hidden] {
 		height: 0;
 		margin-block: 0;
 		padding-block: 0;
@@ -3016,7 +3249,7 @@ with no transition is a jump and not stillness. */
 	}
 
 	@starting-style {
-		body:not(.vscode-reduce-motion) .step-detail:not([hidden]) {
+		body:not(.vscode-reduce-motion) :is(.step-detail, #pending-files, #usage-rows, #usage-warning):not([hidden]) {
 			height: 0;
 			margin-block: 0;
 			padding-block: 0;
@@ -3040,7 +3273,7 @@ with no transition is a jump and not stillness. */
 		opacity: 1;
 	}
 
-	body:not(.vscode-reduce-motion) .step-chevron {
+	body:not(.vscode-reduce-motion) :is(.step-chevron, #usage-more .glyph, #pending-more .glyph) {
 		transition: transform var(--nexus-motion-duration-menu) var(--ease);
 	}
 
@@ -3414,7 +3647,7 @@ body.is-task #mode[disabled] {
 	margin-bottom: var(--s-1);
 	background: var(--raised);
 	border: 1px solid var(--hairline);
-	border-radius: var(--radius-2);
+	border-radius: var(--r-medium);
 	font-size: 11px;
 	color: var(--muted);
 }
@@ -3468,13 +3701,14 @@ the only thing here that should look like the send button. */
 	padding: 1px 4px;
 }
 
-#pending-more .glyph-up {
+#pending-more .glyph.is-up {
 	transform: rotate(180deg);
 }
 
 /* Scrolls rather than growing without limit: this pushes the transcript up, and a long list would
 push the answer off the top of the panel. */
 #pending-files {
+	position: relative;
 	display: flex;
 	flex-direction: column;
 	max-height: 168px;
@@ -3567,7 +3801,7 @@ anything, and the whole point of asking is to show which files it is about. */
 	padding: var(--s-3);
 	background: var(--vscode-editorWidget-background, var(--raised));
 	border: 1px solid var(--vscode-editorWidget-border, var(--hairline));
-	border-radius: var(--radius-2);
+	border-radius: var(--r-medium);
 	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
 }
 
@@ -3679,6 +3913,16 @@ body.vscode-high-contrast #to-bottom {
 
 /* --- narrow -------------------------------------------------------------------------------------------- */
 
+/* What a row gives up, in the order it can afford to, measured on a real sidebar rather than
+guessed at: at 245px a row with its chip has 35px left for the name and reads `deepsee...`, and
+without it 81px. So the chip goes first - what a model is for is in its own name far more often
+than not - then the second column, and only at the floor the tab labels. */
+@container panel (max-width: 300px) {
+	.model-chip {
+		display: none;
+	}
+}
+
 /* The floor is 170px, which is AuxiliaryBarPart.minimumWidth. At that width the model's name is
 the first thing to go: what it is doing is worth more room than what it is called. */
 @container panel (max-width: 260px) {
@@ -3714,6 +3958,13 @@ the first thing to go: what it is doing is worth more room than what it is calle
 	.message-stats {
 		font-size: 0.8em;
 	}
+
+	/* The second column goes first. Between two models on this machine the size on disk is what
+	tells them apart; the window is the same for both far more often than not. */
+	.model-cell ~ .model-cell,
+	.picker-column ~ .picker-column {
+		display: none;
+	}
 }
 
 /* Not the model's name. A view whose container holds one view has its pane header merged away, so
@@ -3732,6 +3983,15 @@ never is: between two installed variants of one model the tag is the only part t
 	.chooser .model-name {
 		max-width: 84px;
 	}
+
+	/* At the floor the tab labels are gone and the glyph is the tab: a screen and a cloud, which is
+	why they are two silhouettes rather than two variations on one. The count stays - it is the
+	reason to press the other one - and the label survives on the tooltip and in the accessible
+	name. */
+	.picker-tab-name {
+		display: none;
+	}
+
 
 	#watermark {
 		display: none;

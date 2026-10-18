@@ -182,11 +182,11 @@
 
 /* The workbench's own setting cannot be read from here as a media query, so both are honoured. */
 @media (prefers-reduced-motion: reduce) {
-	.monaco-workbench .nexus-terminal-prompt-icon.codicon-modifier-spin::before {
+	.monaco-workbench .nexus-terminal-prompt-icon.codicon-modifier-spin {
 		animation: none;
 	}
 }
 
-.monaco-workbench.monaco-reduce-motion .nexus-terminal-prompt-icon.codicon-modifier-spin::before {
+.monaco-workbench.monaco-reduce-motion .nexus-terminal-prompt-icon.codicon-modifier-spin {
 	animation: none;
 }

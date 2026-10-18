@@ -24,9 +24,20 @@ import { ModelInfo, ModelProvider } from './providers/modelProvider';
 import { ModelPrice } from './pure/prices';
 import { OpenAiProvider } from './providers/openAiProvider';
 import { CloudBackends } from './providers/modelRouter';
+import { CLAUDE_PROBE_ENV, initModelOf, probeArgs, versionLabel } from './pure/claudeVersions';
 
 /** Where the connections themselves are remembered. The keys are not here; only that there are keys. */
 const CONNECTIONS = 'nexusAi.cloud.connections';
+/** `Claude Opus (1M context)` and `5.5` make `Claude Opus 5.5 (1M context)`. */
+function withVersion(title: string, version: string): string {
+	const aside = title.indexOf(' (');
+	return aside >= 0 ? `${title.slice(0, aside)} ${version}${title.slice(aside)}` : `${title} ${version}`;
+}
+
+/** What Claude Code's aliases stood for, and which version of Claude Code said so. */
+const CLAUDE_VERSIONS = 'nexusAi.cloud.claudeVersions';
+/** A probe that has not named its model by now is not going to; it is stopped and the row goes without. */
+const PROBE_MS = 20_000;
 
 /** One secret per service, under its own name, so disconnecting one cannot take another's with it. */
 function secretKey(service: string): string {
@@ -54,7 +65,7 @@ interface StoredConnection {
 }
 
 /** Runs a command and reports its output a line at a time. The one place a process is started. */
-export const runCommand: RunCommand = (command, args, stdin, signal, onLine) => {
+export const runCommand: RunCommand = (command, args, stdin, signal, onLine, env) => {
 	return new Promise<CliOutcome>(resolve => {
 		if (!spawnable(command) || args.some(one => !spawnable(one))) {
 			resolve({ code: null, failed: 'that command was refused for containing something that is not part of a command' });
@@ -68,6 +79,7 @@ export const runCommand: RunCommand = (command, args, stdin, signal, onLine) => 
 				shell: process.platform === 'win32',
 				windowsHide: true,
 				signal,
+				...(env ? { env: { ...process.env, ...env } } : {}),
 			});
 		} catch (error) {
 			resolve({ code: null, failed: error instanceof Error ? error.message : String(error) });
@@ -130,6 +142,8 @@ export class CloudConnections implements CloudBackends {
 	private readonly errors = new Map<string, string>();
 	private readonly details = new Map<string, string>();
 	private readonly working = new Set<string>();
+	/** `claude-cli/opus` to `5.5`: the release each of Claude Code's aliases stands for today. */
+	private readonly versions = new Map<string, string>();
 	private readonly changed = new vscode.EventEmitter<void>();
 	/** Settles once `restore` has finished. Awaited by anything that asks what can answer. */
 	private restored: Promise<void> = Promise.resolve();
@@ -176,8 +190,61 @@ export class CloudConnections implements CloudBackends {
 				this.priced.set(service, { prices: connection.prices, readOn: connection.pricesReadOn });
 			}
 			this.providers.set(service, this.build(definition, connection.baseUrl));
+			void this.readVersions(definition);
 		}
 		if (this.providers.size > 0) {
+			this.changed.fire();
+		}
+	}
+
+	/**
+	 * Which release each of Claude Code's aliases stands for (`pure/claudeVersions.ts`), so the
+	 * picker can say `opus 5.5` and not just `opus`. Asked of the tool once per version of it, offline,
+	 * and kept: an alias moves when Claude Code is updated, and a new version is a new question.
+	 */
+	private async readVersions(service: CloudService): Promise<void> {
+		if (service.wire !== 'claudeCli' || !service.command) {
+			return;
+		}
+		const command = service.command;
+		let cli = '';
+		await this.run(command, ['--version'], '', new AbortController().signal, line => {
+			cli ||= line.stream === 'out' ? line.line.trim() : '';
+		});
+		if (!cli) {
+			return;
+		}
+		const kept = this.context.globalState.get<{ readonly cli: string; readonly labels: Record<string, string> }>(CLAUDE_VERSIONS);
+		const labels: Record<string, string> = kept?.cli === cli ? { ...kept.labels } : {};
+		const missing = service.models.map(one => one.id).filter(alias => !labels[alias]);
+		await Promise.all(missing.map(async alias => {
+			const controller = new AbortController();
+			const timer = setTimeout(() => controller.abort(), PROBE_MS);
+			let model: string | undefined;
+			await this.run(command, probeArgs(alias), 'x', controller.signal, line => {
+				model ??= initModelOf(line.line);
+				if (model) {
+					controller.abort();
+				}
+			}, CLAUDE_PROBE_ENV);
+			clearTimeout(timer);
+			const label = model ? versionLabel(model) : undefined;
+			if (label) {
+				labels[alias] = label;
+			}
+		}));
+		if (missing.length > 0) {
+			await this.context.globalState.update(CLAUDE_VERSIONS, { cli, labels });
+		}
+		let changed = false;
+		for (const [alias, label] of Object.entries(labels)) {
+			const key = qualify(service.id, alias);
+			if (this.versions.get(key) !== label) {
+				this.versions.set(key, label);
+				changed = true;
+			}
+		}
+		if (changed) {
 			this.changed.fire();
 		}
 	}
@@ -231,6 +298,7 @@ export class CloudConnections implements CloudBackends {
 			this.providers.set(service, provider);
 			this.details.set(service, status.version ?? status.baseUrl);
 			await this.remember(service, { baseUrl, models: live, prices, pricesReadOn: today() });
+			void this.readVersions(definition);
 		} catch (error) {
 			this.keys.delete(service);
 			this.errors.set(service, error instanceof Error ? error.message : String(error));
@@ -283,6 +351,8 @@ export class CloudConnections implements CloudBackends {
 					remote: true,
 					via: service.title,
 					...(price ? { price, priceReadOn: priced!.readOn } : {}),
+					kind: service.kind,
+					...(this.versions.has(qualify(service.id, model.id)) ? { version: this.versions.get(qualify(service.id, model.id)) } : {}),
 				});
 			}
 		}
@@ -306,7 +376,12 @@ export class CloudConnections implements CloudBackends {
 					?? (on ? (service.kind === 'cli' ? service.command : baseUrlFor(service, stored[service.id]?.baseUrl)) : ''),
 				error: this.errors.get(service.id) ?? '',
 				baseUrl: baseUrlFor(service, stored[service.id]?.baseUrl),
-				models: on ? this.modelsOf(service) : service.models,
+				// A card names its models by title, `Claude Opus`; where the alias behind it is known to
+				// stand for a release, the title says which, as the picker does.
+				models: (on ? this.modelsOf(service) : service.models).map(model => {
+					const version = this.versions.get(qualify(service.id, model.id));
+					return version ? { ...model, title: withVersion(model.title, version) } : model;
+				}),
 			};
 		});
 	}

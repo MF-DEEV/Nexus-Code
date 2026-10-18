@@ -33,6 +33,12 @@ export class ModelLibrary {
 	private query = '';
 	private filter: CatalogFilter = 'all';
 	private tab: LibraryTab = 'local';
+	/**
+	 * Which half the next opening lands on. Local unless somebody asked for the other one - the
+	 * panel's cloud tab does, because the only thing to do there is connect a service - and back to
+	 * local as soon as that opening has happened, so the next one is not still honouring it.
+	 */
+	private opensOn: LibraryTab = 'local';
 	private pulling: InstallProgress | undefined;
 	private settled: InstallSettled | undefined;
 	private progressAt = 0;
@@ -48,7 +54,7 @@ export class ModelLibrary {
 
 	register(): vscode.Disposable[] {
 		return [
-			vscode.commands.registerCommand('nexusAi.browseModels', () => this.browse()),
+			vscode.commands.registerCommand('nexusAi.browseModels', (tab?: LibraryTab) => this.browse(tab)),
 			vscode.commands.registerCommand('nexusAi.library.opened', () => this.opened()),
 			vscode.commands.registerCommand('nexusAi.library.closed', () => { this.showing = false; }),
 			vscode.commands.registerCommand('nexusAi.library.search', (query: string, filter: CatalogFilter) => this.search(query, filter)),
@@ -68,7 +74,11 @@ export class ModelLibrary {
 		];
 	}
 
-	async browse(): Promise<void> {
+	async browse(tab?: LibraryTab): Promise<void> {
+		// Read by the next `opened`, and only that one. With the window already up there is no next
+		// `opened` for it - the workbench just brings the window forward - so it is not set at all,
+		// rather than left waiting to put an opening from somewhere else on the wrong tab.
+		this.opensOn = !this.showing && tab === 'cloud' ? 'cloud' : 'local';
 		await vscode.commands.executeCommand(OPEN_IN_EDITOR);
 	}
 
@@ -76,7 +86,8 @@ export class ModelLibrary {
 		this.showing = true;
 		this.query = '';
 		this.filter = 'all';
-		this.tab = 'local';
+		this.tab = this.opensOn;
+		this.opensOn = 'local';
 		this.settled = undefined;
 		this.pulling = this.installer.pulling ? { model: this.installer.pulling, status: 'downloading' } : undefined;
 		if (this.answer.entries.length === 0) {

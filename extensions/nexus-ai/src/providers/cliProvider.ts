@@ -48,6 +48,8 @@ export type RunCommand = (
 	stdin: string,
 	signal: AbortSignal,
 	onLine: (line: CliLine) => void,
+	/** Set on top of the environment the editor itself runs in, for this one run. */
+	env?: Readonly<Record<string, string>>,
 ) => Promise<CliOutcome>;
 
 /** How long a `--version` may take before the tool is treated as not there. */

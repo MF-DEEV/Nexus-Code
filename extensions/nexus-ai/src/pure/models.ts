@@ -43,6 +43,10 @@ export interface ModelFace {
 	readonly remote: boolean;
 	/** Who answers it, where that is not this machine: `Anthropic`, `Claude Code CLI`. */
 	readonly via?: string;
+	/** Whether that service is a signed-in CLI or an API key, where it said. */
+	readonly kind?: 'cli' | 'key';
+	/** `5.5`: the release an alias such as `opus` stands for today, where the service said. */
+	readonly version?: string;
 }
 
 const PURPOSE_MARKERS: readonly { readonly purpose: ModelPurpose; readonly pattern: RegExp }[] = [
@@ -200,6 +204,8 @@ export function faceOf(model: ModelInfo): ModelFace {
 		chats: purpose !== 'embedding',
 		remote: model.remote === true,
 		via: model.via,
+		kind: model.kind,
+		...(model.version ? { version: model.version } : {}),
 	};
 }
 

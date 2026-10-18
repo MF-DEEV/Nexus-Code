@@ -15,6 +15,7 @@ import { INotificationsCenterController, NotificationActionRunner } from './noti
 import { NotificationsList } from './notificationsList.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { $, Dimension, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
+import { leaveWithExit, menuExit } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js'; // NEXUS PATCH
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { localize } from '../../../../nls.js';
 import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
@@ -369,7 +370,10 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 
 		// Hide
 		this._isVisible = false;
-		this.notificationsCenterContainer.classList.remove('visible');
+		// NEXUS PATCH: it goes back into its corner as a popover does, on a copy taken while the list
+		// still holds what it showed; the centre itself is hidden and emptied at once, as it was
+		const container = this.notificationsCenterContainer;
+		leaveWithExit(container, () => container.classList.remove('visible'), copy => [menuExit(copy)]);
 		this.notificationsList.hide();
 
 		// Mark as hidden
