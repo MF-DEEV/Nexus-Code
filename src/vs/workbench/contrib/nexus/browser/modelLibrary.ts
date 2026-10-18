@@ -589,6 +589,9 @@ export class NexusModelLibrary extends Disposable {
 		// redraws every card, so without this, one service finishing connecting takes the focus out
 		// of the field somebody is still typing a key into - and they carry on typing into nothing.
 		const wasFocused = this.focusedField(owner);
+		// The same for a model's button: choosing one redraws the list, and a button thrown away
+		// while focused leaves the focus on the body, outside the window's Escape and Tab trap.
+		const wasAction = this.focusedAction(owner);
 
 		// Everything hung off the previous drawing goes with it. A card carries listeners of its own
 		// - a key field is not a button and cannot be read off a data attribute - and a redraw that
@@ -608,6 +611,7 @@ export class NexusModelLibrary extends Disposable {
 		if (this.tab === 'cloud') {
 			this.drawServices(state, owner);
 			this.restoreField(wasFocused);
+			this.restoreAction(wasAction);
 			return;
 		}
 
@@ -618,12 +622,14 @@ export class NexusModelLibrary extends Disposable {
 				: state.query
 					? localize('nexus.library.nothing', "Nothing here matches \"{0}\".", state.query)
 					: localize('nexus.library.none', "No models to show.");
+			this.restoreAction(wasAction);
 			return;
 		}
 
 		for (const entry of state.entries) {
 			list.appendChild(this.card(entry, state, owner));
 		}
+		this.restoreAction(wasAction);
 	}
 
 	private drawServices(state: INexusLibraryState, owner: Document): void {
@@ -840,6 +846,28 @@ export class NexusModelLibrary extends Disposable {
 			}
 		}
 		return undefined;
+	}
+
+	/** The model a focused button in the list acts on, whether it installs that model or uses it. */
+	private focusedAction(owner: Document): string | undefined {
+		const active = owner.activeElement;
+		if (!isHTMLElement(active) || !this.list?.contains(active)) {
+			return undefined;
+		}
+		return active.getAttribute('data-nexus-use') ?? active.getAttribute('data-nexus-install') ?? undefined;
+	}
+
+	/**
+	 * Focuses the button for the same model in the new drawing. An install that finished turns its
+	 * button into a use, so either is looked for; with neither drawn, the search box keeps the
+	 * focus inside the window.
+	 */
+	private restoreAction(model: string | undefined): void {
+		if (model === undefined) {
+			return;
+		}
+		const found = this.inList.find(element => element.getAttribute('data-nexus-use') === model || element.getAttribute('data-nexus-install') === model);
+		(found ?? this.search)?.focus();
 	}
 
 	private restoreField(was: { which: string; caret: number } | undefined): void {

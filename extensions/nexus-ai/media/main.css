@@ -2455,15 +2455,16 @@ main.js). The tab gives up its own line only while the mark is drawn, so the cho
 	font-variant-numeric: tabular-nums;
 }
 
+/* On the list's grid: the field's edges are where a row's hover starts and ends, and its text starts
+where the names' marks do, a pixel of border in. */
 #picker-search-row {
-	padding: var(--s-3) var(--s-3) var(--s-2);
+	padding: var(--s-4) var(--s-2);
 }
 
-#picker-search,
-#install-name {
+#picker-search {
 	width: 100%;
-	height: 24px;
-	padding: 0 var(--s-3);
+	height: 26px;
+	padding: 0 calc(var(--s-3) - 1px);
 	background: var(--vscode-input-background);
 	color: var(--vscode-input-foreground);
 	border: 1px solid var(--vscode-input-border, var(--hairline));
@@ -2475,11 +2476,12 @@ main.js). The tab gives up its own line only while the mark is drawn, so the cho
 
 /* A border colour alone is not an indicator: WCAG 2.2 wants two pixels at 3:1, and in a monochrome
 theme the focus token and the field's own border are close enough that a reader can miss it. */
-#picker-search:focus-visible,
-#install-name:focus-visible {
+#picker-search:focus-visible {
 	border-color: var(--accent);
 	outline: 2px solid var(--accent);
-	outline-offset: 1px;
+	/* Over the border rather than outside it, or the ring runs into the picker's own edge, four
+	pixels away, and is clipped there. */
+	outline-offset: -1px;
 }
 
 /* --- the list ------------------------------------------------------------------------------------ */
@@ -2492,12 +2494,19 @@ inside a listbox is not an option; every row says in words what its own cells me
 	flex: 0 0 auto;
 	align-items: center;
 	gap: var(--s-3);
-	padding: 0 var(--s-5) var(--s-1) calc(var(--s-2) + var(--row-indent));
-	font-size: 0.75em;
-	letter-spacing: 0.06em;
+	/* A band of its own between the search and the list, the way a table's head sits apart from
+	its body: without one the heads read as a stray line of the list, crowded against the field
+	above and the first group below. */
+	padding: var(--s-3) var(--s-5) var(--s-3) calc(var(--s-2) + var(--row-indent));
+	background: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
+	border-top: 1px solid var(--hairline);
+	border-bottom: 1px solid var(--hairline);
+	font-size: 0.7em;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	line-height: 1.4;
 	text-transform: uppercase;
 	color: var(--muted);
-	opacity: 0.8;
 }
 
 #picker-columns[hidden] {
@@ -2521,7 +2530,7 @@ inside a listbox is not an option; every row says in words what its own cells me
 #picker-list {
 	flex: 1 1 auto;
 	margin: 0;
-	padding: 0 var(--s-2) var(--s-2);
+	padding: var(--s-2);
 	list-style: none;
 	overflow-y: auto;
 }
@@ -2534,8 +2543,8 @@ second invoice, is said in full beside it. */
 	display: flex;
 	align-items: baseline;
 	gap: var(--s-2);
-	padding: var(--s-3) var(--s-3) var(--s-1);
-	font-size: 0.78em;
+	padding: var(--s-4) var(--s-3) var(--s-2);
+	font-size: 0.72em;
 	letter-spacing: 0.06em;
 	text-transform: uppercase;
 	color: var(--muted);
@@ -2546,7 +2555,15 @@ second invoice, is said in full beside it. */
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	color: var(--vscode-foreground);
-	opacity: 0.75;
+	font-weight: 600;
+	opacity: 0.85;
+}
+
+/* A second service starts below a line, so where one group ends is never a matter of reading
+the labels. */
+.model-group ~ .model-group {
+	margin-top: var(--s-3);
+	border-top: 1px solid var(--hairline);
 }
 
 .model-group-note {
@@ -2663,11 +2680,12 @@ worth something, but it never looks like a choice. */
 
 /* --- connecting a service -------------------------------------------------------------------------- */
 
-/* What the local tab's install row is, for the half where there is nothing to install. It is one
+/* What the local tab's More models is, for the half where there is nothing to install. It is one
 line rather than a panel: connecting is done on the service's own card in the library, and this is
 only the way to it. */
 #connect {
 	flex: 0 0 auto;
+	padding: var(--s-2);
 	border-top: 1px solid var(--hairline);
 }
 
@@ -2675,17 +2693,22 @@ only the way to it. */
 	display: none;
 }
 
-#connect-service {
+/* The two ways out of the picker, drawn as one more row of it: inset and rounded as a row is, the
+text where the names start, the same hover. */
+#connect-service,
+#browse-models {
 	width: 100%;
+	height: auto;
 	/* .ghost centres what is in it, which is right for a round icon button and wrong for a line of
 	text sitting under a list of left-aligned names. */
 	justify-content: flex-start;
-	padding: var(--s-3);
+	padding: var(--s-2) calc(var(--s-3) - 1px);
 	text-align: left;
 	color: var(--muted);
 }
 
-#connect-service:hover {
+#connect-service:hover,
+#browse-models:hover {
 	color: var(--vscode-foreground);
 	background: var(--vscode-list-hoverBackground);
 }
@@ -2694,7 +2717,7 @@ only the way to it. */
 
 #install {
 	flex: 0 0 auto;
-	padding: var(--s-3);
+	padding: var(--s-2);
 	border-top: 1px solid var(--hairline);
 }
 
@@ -2703,16 +2726,11 @@ only the way to it. */
 	display: none;
 }
 
-#install-row {
-	display: flex;
-	gap: var(--s-2);
-}
-
 #install-suggestions {
 	display: flex;
 	flex-wrap: wrap;
 	gap: var(--s-2);
-	margin-top: var(--s-3);
+	padding: var(--s-2) var(--s-3) var(--s-3);
 }
 
 .suggestion {
@@ -2743,7 +2761,7 @@ only the way to it. */
 	display: flex;
 	align-items: center;
 	gap: var(--s-3);
-	margin-top: var(--s-3);
+	padding: var(--s-2) 0 0 var(--s-3);
 }
 
 #install-progress[hidden] {
@@ -3080,7 +3098,7 @@ with no transition is a jump and not stillness. */
 			opacity var(--quick) var(--ease);
 	}
 
-	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make):hover:not([disabled]):not([id='connect-service']) {
+	body:not(.vscode-reduce-motion) :is(.filled, .ghost, .chooser, .chip, .chip-drop, .history-forget, .suggestion, .step-figure-open, .files-make):hover:not([disabled]):not([id='connect-service'], [id='browse-models']) {
 		scale: var(--nexus-motion-scale-hover);
 	}
 
@@ -3300,7 +3318,7 @@ with no transition is a jump and not stillness. */
 }
 
 /* Animate UI's focus: a 3px ring in the focus colour, at the strength the workbench's own inputs use. */
-:is(.filled, .ghost, .chooser, .chip, .chip-drop, .starter, .history-forget, .suggestion, .files-make, #picker-search, #install-name):focus-visible {
+:is(.filled, .ghost, .chooser, .chip, .chip-drop, .starter, .history-forget, .suggestion, .files-make, #picker-search):focus-visible {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
 }
 
@@ -3986,10 +4004,15 @@ never is: between two installed variants of one model the tag is the only part t
 
 	/* At the floor the tab labels are gone and the glyph is the tab: a screen and a cloud, which is
 	why they are two silhouettes rather than two variations on one. The count stays - it is the
-	reason to press the other one - and the label survives on the tooltip and in the accessible
-	name. */
+	reason to press the other one - and the label is hidden from sight only, so the tab is still
+	named for a screen reader. No tooltip: at any wider width it would repeat the label shown. */
 	.picker-tab-name {
-		display: none;
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 
 
