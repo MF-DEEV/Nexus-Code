@@ -275,6 +275,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private history: ChatMessage[] = [];
 	private readonly disposables: vscode.Disposable[] = [];
 	private model = '';
+	/**
+	 * The chosen model changing, wherever it was chosen: the picker, the library, or a default when
+	 * the one chosen is gone. The library's window marks the chosen model too, and redraws on it.
+	 * Not in `disposables`: those go with the view, and the library outlives it.
+	 */
+	private readonly chosenChange = new vscode.EventEmitter<string>();
+	readonly onDidChooseModel = this.chosenChange.event;
 	/** Set while a reply is arriving, so the panel is told about it at a steady rate. */
 	private stream: {
 		raw: string;
@@ -1350,6 +1357,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// it rides the `/api/show` cache and costs nothing after the first time.
 				void this.sendDraftImages();
 				this.sendPicker();
+				this.chosenChange.fire(this.model);
 				return;
 			case 'insert':
 				await this.insert(message.text);
@@ -2571,7 +2579,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		try {
 			this.installed = await this.provider.listModels();
 			const faces = facesOf(this.installed);
+			const was = this.model;
 			this.model = defaultModel(faces, this.model) ?? '';
+			if (this.model !== was) {
+				this.chosenChange.fire(this.model);
+			}
 			void this.context.globalState.update(CHOSEN_MODEL, this.model);
 			this.describeView();
 			this.post({ type: 'models', models: faces, picker: pickerViews(faces, this.model), current: this.model, popular: this.popular() });
@@ -2620,6 +2632,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.describeView();
 		this.post({ type: 'picked', model });
 		this.sendPicker();
+		this.chosenChange.fire(model);
 	}
 
 	/**

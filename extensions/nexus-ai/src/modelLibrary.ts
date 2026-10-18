@@ -18,6 +18,7 @@ const PROGRESS_INTERVAL_MS = 100;
 
 export interface ChatSurface {
 	readonly chosen: string;
+	readonly onChosen: vscode.Event<string>;
 	choose(model: string): void;
 	refresh(): Promise<void>;
 }
@@ -69,6 +70,9 @@ export class ModelLibrary {
 			// A connection turning on or off changes what the panel can answer with, not just what
 			// this window draws, so the card and the picker are refreshed from the one event.
 			this.connections.onChanged(() => { this.push(); void this.chat.refresh(); }),
+			// Which model is chosen is marked on its card, so a choice made here or in the panel's
+			// picker is redrawn rather than left on the one chosen before.
+			this.chat.onChosen(() => this.push()),
 			this.installer.onProgress(progress => this.progressed(progress)),
 			this.installer.onSettled(settled => void this.installSettled(settled)),
 		];

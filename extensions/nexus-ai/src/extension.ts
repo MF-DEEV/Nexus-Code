@@ -180,6 +180,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode, browser);
 	const library = new ModelLibrary(catalog, installer, local, connections, {
 		get chosen() { return chatView.chosenModel; },
+		onChosen: chatView.onDidChooseModel,
 		choose: model => chatView.chooseModel(model),
 		refresh: () => chatView.refreshModels(),
 	});
