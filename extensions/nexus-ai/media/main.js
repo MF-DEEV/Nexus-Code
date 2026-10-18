@@ -2309,7 +2309,7 @@
 			// The name is allowed to be cut; what comes after it never is. Between two installed
 			// variants of one model that is the only part that tells them apart.
 			modelButton.append(familyGlyph(face), text('model-name', face.title));
-			const tag = face.tag && face.tag !== 'latest' ? face.tag : face.parameters;
+			const tag = face.tag && face.tag !== 'latest' ? face.tag : (face.parameters ?? face.version);
 			if (tag) {
 				modelButton.append(text('model-tag', tag));
 			}
@@ -2489,6 +2489,10 @@
 		button.title = row.spoken;
 		button.append(familyGlyph(face));
 		button.append(text('model-title', face.title + (face.tag && face.tag !== 'latest' ? `:${face.tag}` : '')));
+		// Which release an alias such as `opus` stands for today, right beside it.
+		if (face.version) {
+			button.append(text('model-version', face.version));
+		}
 		if (row.chip) {
 			button.append(text('model-chip', row.chip));
 		}

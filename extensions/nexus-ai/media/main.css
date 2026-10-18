@@ -2596,6 +2596,19 @@ the glyph. An inset shadow also costs no width, so the cells stay where the head
 	white-space: nowrap;
 }
 
+/* The release an alias stands for (`opus 5.5`), set right after the name; the name then gives up
+the room it would have taken, which the version takes instead, so the columns stay where they are. */
+.model-row:has(.model-version) .model-title {
+	flex: 0 1 auto;
+}
+
+.model-version {
+	flex: 1 0 auto;
+	margin-left: var(--s-2);
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
 /* What the model is for, where that is not what you would assume. There is no chip for a
 general-purpose one: `general` on two rows in three is a column of noise. */
 .model-chip {

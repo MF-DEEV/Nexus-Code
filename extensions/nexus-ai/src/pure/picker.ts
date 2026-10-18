@@ -203,7 +203,7 @@ function rowOf(face: ModelFace, tab: PickerTab): PickerRow {
 		cells,
 		// A model that cannot answer says so in words. It stays in the list because knowing it is
 		// installed is worth something, but a row that is only dimmed tells a screen reader nothing.
-		spoken: [face.name, ...said.filter(Boolean), face.chats ? '' : 'cannot answer questions'].filter(Boolean).join(', '),
+		spoken: [face.name, face.version && `version ${face.version}`, ...said.filter(Boolean), face.chats ? '' : 'cannot answer questions'].filter(Boolean).join(', '),
 	};
 }
 

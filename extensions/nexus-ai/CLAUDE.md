@@ -4,7 +4,7 @@ This extension is the AI panel and everything in the product that talks to a mod
 
 | If you are changing… | Read |
 |---|---|
-| `providers/*`, `cloudConnections.ts`, `pure/cloud.ts`, `modelCatalog.ts`, `modelInstaller.ts`, `modelLibrary.ts`, `pure/{catalog,library,models,picker}.ts`, `media/logos.js` | [`notes/cloud-and-models.md`](notes/cloud-and-models.md) |
+| `providers/*`, `cloudConnections.ts`, `pure/cloud.ts`, `modelCatalog.ts`, `modelInstaller.ts`, `modelLibrary.ts`, `pure/{catalog,library,models,picker,claudeVersions}.ts`, `media/logos.js` | [`notes/cloud-and-models.md`](notes/cloud-and-models.md) |
 | `inlineCompletionProvider.ts`, `inlineModel.ts`, `completionContext.ts`, `inlineStatus.ts`, `pure/{fim,fimFamilies,completionShape,completionCache}.ts` | [`notes/tab-completion.md`](notes/tab-completion.md) |
 | `nextEditWatch.ts`, `pure/nextEdit.ts`, the next-edit half of `inlineCompletionProvider.ts` and `inlineStatus.ts` | [`notes/next-edit.md`](notes/next-edit.md) |
 | `inlinePrompt.ts`, `pure/inlinePrompt.ts` | [`notes/inline-prompt.md`](notes/inline-prompt.md) |

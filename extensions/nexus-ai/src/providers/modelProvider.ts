@@ -85,6 +85,11 @@ export interface ModelInfo {
 	 * between the two is a second invoice and no name in the list says it.
 	 */
 	readonly kind?: 'cli' | 'key';
+	/**
+	 * Which release of the model this name stands for, where the name is an alias that moves:
+	 * Claude Code's `opus` is `5.5` today. Read out of the tool, never written down here.
+	 */
+	readonly version?: string;
 }
 
 export interface PullProgress {
