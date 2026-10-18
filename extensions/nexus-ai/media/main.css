@@ -2596,12 +2596,11 @@ starts at the same place and the columns to the right of them line up. */
 	background: var(--vscode-list-hoverBackground);
 }
 
-/* A rail and a wash, not a filled selection band. The band is list.activeSelectionBackground, and
-the maker's mark drawn on it comes back at about 1.7:1 - which is why the old rule had to repaint
-the glyph. An inset shadow also costs no width, so the cells stay where the header says they are. */
+/* A wash, not a filled selection band. The band is list.activeSelectionBackground, and the maker's
+mark drawn on it comes back at about 1.7:1 - which is why the old rule had to repaint the glyph. No
+rail on the left either: on the row's rounded corners it bent into a bracket round the mark. */
 .model-row.is-current {
 	background: var(--raised-hover);
-	box-shadow: inset 2px 0 0 var(--accent);
 	color: var(--vscode-foreground);
 }
 
