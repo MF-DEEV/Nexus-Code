@@ -33,7 +33,7 @@ const NAMED_ENTITIES: Record<string, string> = {
 	amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: ' ', mdash: '\u2014', ndash: '\u2013', hellip: '\u2026',
 };
 
-function decodeEntities(text: string): string {
+export function decodeEntities(text: string): string {
 	return text.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (whole, code: string) => {
 		if (code.startsWith('#')) {
 			const point = code[1] === 'x' || code[1] === 'X' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
@@ -43,7 +43,7 @@ function decodeEntities(text: string): string {
 	});
 }
 
-function textOf(html: string): string {
+export function textOf(html: string): string {
 	return decodeEntities(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
 }
 

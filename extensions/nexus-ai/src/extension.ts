@@ -142,7 +142,9 @@ export function activate(context: vscode.ExtensionContext): void {
 	const chatView = new ChatViewProvider(
 		context,
 		new GatedProvider(provider, gate, { id: 'panel', title: 'the panel', first: true }),
-		installer, () => catalog.popular(STARTING_POINTS), checkpoints, tools, index, terminals, browser, nextEdit, docs, repositories);
+		installer, () => catalog.popular(STARTING_POINTS), checkpoints, tools, index, terminals, browser, nextEdit, docs, repositories,
+		// Only what was connected by hand in the Cloud tab: with nothing there, `@web` and `web_search` send nothing.
+		() => connections.searcher());
 
 	// Tasks in the background, each in a git worktree of its own.
 	// The two know about each other: the review reads the worktrees the manager owns, and the

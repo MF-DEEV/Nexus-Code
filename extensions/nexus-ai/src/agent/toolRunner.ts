@@ -33,6 +33,8 @@ import { citationOf, describeSearchResult, Hit, Passage, Rung, withinPath } from
 import { couldNotLook, countOf, describeProblems, nothingFound, onlyErrors, Problem } from '../pure/diagnostics';
 import { ProblemProbe, ProblemWatch } from './problemWatch';
 import { BrowserTools, PageCaused } from './browserTools';
+import { WEB_SEARCH_TOOL, webBlock } from '../pure/webSearch';
+import { WebSearcher } from '../webSearch';
 
 /** What the reader answered about a command they were shown. */
 export type Approval = 'run' | 'skip' | 'always';
@@ -164,6 +166,12 @@ export class ToolRunner implements ToolExecutor {
 		 * falls through to the servers as before.
 		 */
 		private readonly browser?: BrowserTools,
+		/**
+		 * The search engine behind `web_search`, asked at the moment of the call: it exists only
+		 * while one is connected in the Cloud tab. The tool is taught only then, so with none a call
+		 * by that name is somebody else's and falls through to the servers.
+		 */
+		private readonly web: () => WebSearcher | undefined = () => undefined,
 	) { }
 
 	async run(call: ToolCall, signal: AbortSignal, note?: (label: string) => void): Promise<ToolOutcome> {
@@ -185,6 +193,10 @@ export class ToolRunner implements ToolExecutor {
 			case 'run_command': return await this.runCommand(call, signal);
 			case 'edit_file': return await this.editFile(call, signal);
 			case 'write_file': return await this.writeFile(call, signal);
+		}
+		const searcher = call.name === WEB_SEARCH_TOOL.name ? this.web() : undefined;
+		if (searcher) {
+			return await this.searchWeb(searcher, call, signal);
 		}
 		if (this.browser?.handles(call.name)) {
 			// Saved first, as before a command: the browser reads the app from disk through its
@@ -337,6 +349,37 @@ export class ToolRunner implements ToolExecutor {
 			label: `Searched for ${query} — ${hits.length} hit${hits.length === 1 ? '' : 's'}`,
 			detail: hits.join('\n'),
 		};
+	}
+
+	/**
+	 * A web search through the engine the reader connected, answered with its hits numbered and the
+	 * first pages' text, inside the one result cap every tool shares.
+	 *
+	 * Like `search_codebase` it never asks the reader anything: the reader asked once, by connecting
+	 * the engine, and every query it is sent is shown on the trail as it runs.
+	 */
+	private async searchWeb(searcher: WebSearcher, call: ToolCall, signal: AbortSignal): Promise<ToolOutcome> {
+		const query = (call.args['query'] ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+		if (query.length === 0) {
+			return { ok: false, body: 'The query was empty. Write what to look for, as you would type it into a search engine.', label: 'Empty web search' };
+		}
+		try {
+			const found = await searcher.search(query, signal);
+			return {
+				ok: true,
+				body: webBlock(found, MOST_RESULT_CHARS),
+				label: found.results.length ? `Searched the web for "${query}" — ${found.results.length} ${found.results.length === 1 ? 'result' : 'results'}` : `Searched the web for "${query}" — nothing`,
+			};
+		} catch (error) {
+			if (signal.aborted) {
+				return { ok: false, body: 'The search was stopped.', label: 'Stopped' };
+			}
+			return {
+				ok: false,
+				body: `The web search did not answer (${error instanceof Error ? error.message : String(error)}). Carry on with what this project and its installed packages say.`,
+				label: 'The web search did not answer',
+			};
+		}
 	}
 
 	/**

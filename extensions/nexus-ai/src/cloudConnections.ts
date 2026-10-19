@@ -17,7 +17,7 @@
 
 import * as vscode from 'vscode';
 import { spawn } from 'child_process';
-import { baseUrlFor, CLOUD_SERVICES, CloudConnectionState, CloudModel, CloudService, mergeModels, qualify, serviceOf, spawnable } from './pure/cloud';
+import { baseUrlFor, checkCredential, CLOUD_SERVICES, CloudConnectionState, CloudModel, CloudService, mergeModels, qualify, serviceOf, spawnable } from './pure/cloud';
 import { AnthropicProvider } from './providers/anthropicProvider';
 import { CliOutcome, CliProvider, RunCommand } from './providers/cliProvider';
 import { ModelInfo, ModelProvider } from './providers/modelProvider';
@@ -25,6 +25,7 @@ import { ModelPrice } from './pure/prices';
 import { OpenAiProvider } from './providers/openAiProvider';
 import { CloudBackends } from './providers/modelRouter';
 import { CLAUDE_PROBE_ENV, initModelOf, probeArgs, versionLabel } from './pure/claudeVersions';
+import { SearxngSearch, WebSearcher, WebSearchSettings } from './webSearch';
 
 /** Where the connections themselves are remembered. The keys are not here; only that there are keys. */
 const CONNECTIONS = 'nexusAi.cloud.connections';
@@ -135,6 +136,12 @@ export const runCommand: RunCommand = (command, args, stdin, signal, onLine, env
 export class CloudConnections implements CloudBackends {
 
 	private readonly providers = new Map<string, ModelProvider>();
+	/**
+	 * The search engines connected, apart from the models: nothing a question is answered by can be
+	 * found in here, and nothing in `providers` can search. `@web` and `web_search` ask `searcher()`,
+	 * which reads only this.
+	 */
+	private readonly searchers = new Map<string, SearxngSearch>();
 	private readonly keys = new Map<string, string>();
 	private readonly listed = new Map<string, readonly string[]>();
 	/** What each service published its models cost, and when it said so. Empty for most of them. */
@@ -182,6 +189,10 @@ export class CloudConnections implements CloudBackends {
 			if (!definition) {
 				continue;
 			}
+			if (definition.kind === 'search') {
+				this.searchers.set(service, this.buildSearch(connection.baseUrl));
+				continue;
+			}
 			if (definition.kind === 'key') {
 				this.keys.set(service, await this.context.secrets.get(secretKey(service)) ?? '');
 			}
@@ -192,7 +203,7 @@ export class CloudConnections implements CloudBackends {
 			this.providers.set(service, this.build(definition, connection.baseUrl));
 			void this.readVersions(definition);
 		}
-		if (this.providers.size > 0) {
+		if (this.providers.size > 0 || this.searchers.size > 0) {
 			this.changed.fire();
 		}
 	}
@@ -266,6 +277,10 @@ export class CloudConnections implements CloudBackends {
 		this.changed.fire();
 
 		try {
+			if (definition.kind === 'search') {
+				await this.connectSearch(service, baseUrl);
+				return;
+			}
 			if (definition.kind === 'key') {
 				this.keys.set(service, key);
 			}
@@ -308,8 +323,39 @@ export class CloudConnections implements CloudBackends {
 		}
 	}
 
+	/**
+	 * A search engine is connected the way a model is - nothing is kept until it has answered - and
+	 * proved with the request it will actually be sent, because the usual way for a SearXNG to be
+	 * wrong is to be up and refuse JSON.
+	 */
+	private async connectSearch(service: string, baseUrl: string | undefined): Promise<void> {
+		const wrong = checkCredential(serviceOf(service)!, '', baseUrl ?? '');
+		if (wrong) {
+			this.errors.set(service, wrong);
+			return;
+		}
+		const searcher = this.buildSearch(baseUrl);
+		const status = await searcher.status();
+		if (!status.available) {
+			this.errors.set(service, status.error ?? 'It did not answer.');
+			return;
+		}
+		this.searchers.set(service, searcher);
+		this.details.set(service, baseUrlFor(serviceOf(service)!, baseUrl));
+		await this.remember(service, { baseUrl });
+	}
+
+	/**
+	 * The web search `@web` and `web_search` go through, or nothing where none is connected - which
+	 * is the default, and then neither of them makes a request of any kind.
+	 */
+	searcher(): WebSearcher | undefined {
+		return this.searchers.values().next().value;
+	}
+
 	/** Turns one off and forgets its key. The other connections are untouched. */
 	async disconnect(service: string): Promise<void> {
+		this.searchers.delete(service);
 		this.providers.delete(service);
 		this.keys.delete(service);
 		this.listed.delete(service);
@@ -351,7 +397,7 @@ export class CloudConnections implements CloudBackends {
 					remote: true,
 					via: service.title,
 					...(price ? { price, priceReadOn: priced!.readOn } : {}),
-					kind: service.kind,
+					kind: service.kind === 'cli' ? 'cli' : 'key',
 					...(this.versions.has(qualify(service.id, model.id)) ? { version: this.versions.get(qualify(service.id, model.id)) } : {}),
 				});
 			}
@@ -363,7 +409,7 @@ export class CloudConnections implements CloudBackends {
 	states(): readonly CloudConnectionState[] {
 		const stored = this.stored();
 		return CLOUD_SERVICES.map(service => {
-			const on = this.providers.has(service.id);
+			const on = this.providers.has(service.id) || this.searchers.has(service.id);
 			return {
 				service: service.id,
 				connected: on,
@@ -398,6 +444,10 @@ export class CloudConnections implements CloudBackends {
 		await this.context.globalState.update(CONNECTIONS, { ...this.stored(), [service]: connection });
 	}
 
+	private buildSearch(baseUrl: string | undefined): SearxngSearch {
+		return new SearxngSearch(baseUrlFor(serviceOf('searxng')!, baseUrl), webSearchSettings, this.fetchImpl);
+	}
+
 	private build(service: CloudService, baseUrl: string | undefined): ModelProvider {
 		const url = baseUrlFor(service, baseUrl);
 		switch (service.wire) {
@@ -409,6 +459,12 @@ export class CloudConnections implements CloudBackends {
 				return new CliProvider(service.id, service.title, service.wire, service.command, this.run);
 		}
 	}
+}
+
+/** How much of the web one search brings back, read at the moment of searching. */
+function webSearchSettings(): WebSearchSettings {
+	const settings = vscode.workspace.getConfiguration('nexusAi');
+	return { results: settings.get<number>('web.results', 5), readPages: settings.get<number>('web.readPages', 3) };
 }
 
 /** Today, as `YYYY-MM-DD`. Stamped on a price so the panel can say when it was read. */

@@ -120,7 +120,7 @@ suite('Nexus AI - the reader\'s changes, wired through', () => {
 			offered: /\bgit: \{\n\t\t\ticon: 'git',/.test(panel) && panel.includes(`git: 'M4 1.9a1.3`),
 			// `@diff` and `@changes` find it too, since those are the words the issue asked for.
 			otherWords: panel.includes(`also: ['diff', 'changes'],`) && panel.includes('(SCOPES[scope].also || []).some(word => word.startsWith(asked))'),
-			onTheMessage: provider.includes('problems?: boolean; docs?: boolean; git?: boolean }'),
+			onTheMessage: provider.includes('problems?: boolean; docs?: boolean; git?: boolean; web?: boolean }'),
 			onTheTurn: read('extensions/nexus-ai/src/turn.ts').includes('git?: boolean;'),
 			readOnAsk: provider.includes('const fromGit = scopes.git ? await this.gitBlock(budget) : undefined;'),
 			fitted: block.includes('Math.floor(budget * GIT_SHARE)'),

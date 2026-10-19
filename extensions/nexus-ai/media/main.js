@@ -142,6 +142,8 @@
 		// A branch: two commits on one line and a third that left it. What `@git` reads is what has
 		// happened since the last commit, and this is the shape every git tool draws that with.
 		git: 'M4 1.9a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6zM4 9.5a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6zM10 3.3a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6zM4 4.5v5M10 5.9c0 2.3-6 1.3-6 3.6',
+		// A globe: an outline, the equator and one meridian. What `@web` searches is somewhere else.
+		web: 'M7 1.9a5.1 5.1 0 1 0 0 10.2 5.1 5.1 0 0 0 0-10.2zM1.9 7h10.2M7 1.9C5.4 3.5 4.8 5.2 4.8 7s.6 3.5 2.2 5.1M7 1.9c1.6 1.6 2.2 3.3 2.2 5.1s-.6 3.5-2.2 5.1',
 		slash: 'M9.2 2.2L4.8 11.8',
 		plus: 'M7 2.6v8.8M2.6 7h8.8',
 		// A picture: a frame with a horizon and a sun in it. Told apart from `file` next to it at
@@ -497,6 +499,16 @@
 			reads: 'the changes since the last commit',
 			// Other words somebody reaches for with the same thing in mind. The pill is still `@git`.
 			also: ['diff', 'changes'],
+		},
+		web: {
+			icon: 'web',
+			label: 'Web',
+			// Said on the row itself, because it is the one pill whose words leave this machine, and
+			// the one that does nothing until something is connected for it.
+			title: 'Search the web through the search engine connected in the Cloud tab',
+			detail: 'search the web, through Cloud',
+			reads: 'the web',
+			also: ['internet', 'online'],
 		},
 	};
 

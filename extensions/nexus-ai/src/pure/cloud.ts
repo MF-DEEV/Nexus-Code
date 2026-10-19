@@ -24,10 +24,14 @@
 // it is the three providers next to that.
 
 /** How a service is talked to. Each maps to exactly one provider implementation. */
-export type CloudWire = 'anthropic' | 'openai' | 'claudeCli' | 'codexCli' | 'geminiCli';
+export type CloudWire = 'anthropic' | 'openai' | 'claudeCli' | 'codexCli' | 'geminiCli' | 'searxng';
 
-/** How a service is paid for, which is the whole of the difference the reader has to understand. */
-export type CloudKind = 'key' | 'cli';
+/**
+ * How a service is paid for, which is the whole of the difference the reader has to understand - and,
+ * for `search`, that it is not a model at all: a search engine `@web` and the agent's `web_search`
+ * ask, which no question is ever answered by and no model name ever routes to.
+ */
+export type CloudKind = 'key' | 'cli' | 'search';
 
 export interface CloudModel {
 	/** Exactly what the backend calls it. Never prettified: this string goes on the wire. */
@@ -316,6 +320,23 @@ export const CLOUD_SERVICES: readonly CloudService[] = [
 		command: '',
 		models: [],
 	},
+	{
+		// The web, for `@web` and `web_search`, through a SearXNG instance the reader runs or trusts.
+		// No key: SearXNG has none, and the address is the whole of the choice. Last on the tab
+		// because it is the one card that is not a model.
+		id: 'searxng',
+		title: 'SearXNG',
+		family: '',
+		kind: 'search',
+		wire: 'searxng',
+		blurb: 'Web search for @web and the agent, through a SearXNG instance at an address you give — your own, or one you trust. Your question goes to that instance, and the first few pages it finds are read from this machine. JSON has to be on in its settings.yml.',
+		baseUrl: '',
+		openBaseUrl: true,
+		keyHint: '',
+		keyUrl: '',
+		command: '',
+		models: [],
+	},
 ];
 
 /**
@@ -423,6 +444,11 @@ export function serviceOf(id: string): CloudService | undefined {
 	return CLOUD_SERVICES.find(one => one.id === id);
 }
 
+/** Whether a service answers questions, which every one does but a search engine. */
+export function isModelService(service: CloudService | undefined): service is CloudService {
+	return service !== undefined && service.kind !== 'search';
+}
+
 /**
  * A model as it is named everywhere outside the provider that answers it: `anthropic/claude-opus-5`,
  * `claude-cli/sonnet`. The prefix is a service id and never anything else, which is what makes this
@@ -440,7 +466,8 @@ export function splitModel(name: string): { readonly service: string; readonly m
 	}
 	const service = name.slice(0, slash);
 	const model = name.slice(slash + 1);
-	return model.length > 0 && serviceOf(service) ? { service, model } : undefined;
+	// A search engine is never a model, so `searxng/anything` is a local name like any other.
+	return model.length > 0 && isModelService(serviceOf(service)) ? { service, model } : undefined;
 }
 
 /**
@@ -483,8 +510,12 @@ export function checkCredential(service: CloudService, key: string, baseUrl: str
 	if (baseUrl.trim() !== '' && !/^https?:\/\/\S+$/.test(baseUrl.trim())) {
 		return 'That address does not look like a URL.';
 	}
-	// `custom` is the one service where no key at all is a real answer: a proxy on this machine, or
-	// a company gateway that authenticates some other way, wants the field left empty.
+	// `custom` is the one model service where no key at all is a real answer: a proxy on this
+	// machine, or a company gateway that authenticates some other way, wants the field left empty.
+	// A search engine takes none at all.
+	if (service.kind === 'search') {
+		return '';
+	}
 	if (key.trim() === '') {
 		return service.id === 'custom' ? '' : 'Paste a key.';
 	}

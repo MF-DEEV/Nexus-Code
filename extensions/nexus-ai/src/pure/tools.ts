@@ -701,6 +701,15 @@ export function toolProtocol(available: readonly ToolSpec[] = TOOLS, tellsAboutP
 	} else {
 		lines.push('- Find the file before you change it: search_files or list_files, then read_file.');
 	}
+	if (available.some(one => one.name === 'web_search')) {
+		// Only where it is taught, which is only where the reader connected a search engine. The
+		// order is the point: the project first, the web for what the project cannot say.
+		lines.push(
+			'- web_search is for what is not in this project: a library\'s current documentation, an error',
+			'  message nobody here has written. Look in the project first. Never put code or names from',
+			'  this project in a query - it leaves this machine - and say which page an answer came from.',
+		);
+	}
 	lines.push(
 		'- edit_file may only quote lines you have actually read. A search that is not in the file is refused.',
 		// Conditional, because it is a promise about what will happen. Said while

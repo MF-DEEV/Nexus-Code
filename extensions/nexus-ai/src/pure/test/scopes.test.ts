@@ -31,6 +31,6 @@ suite('Nexus AI - the things a question asks to have read that are not files', (
 	// The list the composer offers is `SCOPES` in `media/main.js`; this is the list the extension
 	// reads. Held against each other in `trail.test.ts`, which reads both.
 	test('the order is the order the list offers them', () => {
-		assert.deepStrictEqual([...SCOPE_IDS], ['codebase', 'terminal', 'problems', 'docs', 'git']);
+		assert.deepStrictEqual([...SCOPE_IDS], ['codebase', 'terminal', 'problems', 'docs', 'git', 'web']);
 	});
 });

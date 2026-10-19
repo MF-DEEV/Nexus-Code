@@ -7,7 +7,8 @@ import * as assert from 'assert';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { BUNDLED_CATALOG, CatalogVariant, parseCatalog, parseVariants } from '../catalog';
-import { installedTagsOf, libraryState, LibraryInput, noteFor } from '../library';
+import { cloudNote, installedTagsOf, libraryState, LibraryInput, noteFor } from '../library';
+import { CLOUD_SERVICES, CloudConnectionState } from '../cloud';
 
 const FIXTURES = join(__dirname, '../../../src/pure/test/fixtures');
 
@@ -154,5 +155,20 @@ suite('Nexus AI - what the model library is told to draw', () => {
 			starting: 'Asking ollama.com what it has…',
 			one: '1 model from ollama.com',
 		});
+	});
+	// A search engine connected is not a question leaving this machine, so the line that says every
+	// question is answered here stays true - and the count is of the services that answer.
+	test('the Cloud tab counts the services that answer, and a connected search engine apart', () => {
+		const state = (service: string): CloudConnectionState => ({ service, connected: true, busy: false, detail: '', error: '', baseUrl: '', models: [] });
+		const answering = CLOUD_SERVICES.filter(one => one.kind !== 'search').length;
+		assert.deepStrictEqual([
+			cloudNote([]),
+			cloudNote([state('searxng')]),
+			cloudNote([state('anthropic'), state('searxng')]),
+		], [
+			`Nothing connected — every question is answered on this machine. ${answering} services can be connected.`,
+			`Nothing connected — every question is answered on this machine. ${answering} services can be connected. Web search is connected, for @web and the agent.`,
+			`1 of ${answering} services connected. Web search is connected, for @web and the agent.`,
+		]);
 	});
 });

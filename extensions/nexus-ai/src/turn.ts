@@ -78,6 +78,11 @@ export interface Turn {
 	 */
 	git?: boolean;
 	/**
+	 * Whether the reader put `@web` in the message. Kept so a retry searches again - the web as it is
+	 * then, through whatever search engine is connected then, and with none connected, not at all.
+	 */
+	web?: boolean;
+	/**
 	 * What did not fit in the budget. A file left out of an edit request is the whole difference
 	 * between a change that lands and one that quotes lines from nowhere, so it is not left silent.
 	 */
