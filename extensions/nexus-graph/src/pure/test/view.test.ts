@@ -365,7 +365,7 @@ suite('Nexus Graph - view model', () => {
 			imports: ['b.ts', 'c.ts'],
 			importedBy: ['b.ts', 'd.ts'],
 			cycleWith: ['b.ts'],
-			typeOnly: [],
+			typeOnly: { imports: [], importedBy: [] },
 		});
 	});
 
@@ -389,7 +389,7 @@ suite('Nexus Graph - view model', () => {
 			edges: ['a.ts -> b.ts', 'b.ts -> a.ts (types)', 'b.ts -> c.ts (types)'],
 			cycles: [],
 			describedCycle: [],
-			describedTypes: ['a.ts', 'c.ts'],
+			describedTypes: { imports: ['a.ts', 'c.ts'], importedBy: [] },
 		});
 	});
 

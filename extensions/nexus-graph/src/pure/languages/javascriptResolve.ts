@@ -133,11 +133,18 @@ export function pnpmWorkspacePackages(text: string): string[] {
 	const globs: string[] = [];
 	let inPackages = false;
 	for (const line of text.split(/\r?\n/)) {
-		if (/^packages\s*:/.test(line)) {
+		const header = /^packages\s*:\s*(.*)$/.exec(line);
+		if (header) {
+			const flow = /^\[(.*)\]/.exec(header[1].trim());
+			if (flow) {
+				// `packages: ['apps/*', "libs/*"]`
+				return flow[1].split(',').map(item => item.trim().replace(/^['"]|['"]$/g, '')).filter(item => item !== '');
+			}
 			inPackages = true;
 			continue;
 		}
-		if (inPackages && /^\S/.test(line)) {
+		// the list may sit at column 0 (`- packages/*`), which YAML allows; any other key ends it
+		if (inPackages && /^[^\s-#]/.test(line)) {
 			break;
 		}
 		const item = /^\s*-\s*['"]?([^'"#]+?)['"]?\s*(?:#.*)?$/.exec(line);

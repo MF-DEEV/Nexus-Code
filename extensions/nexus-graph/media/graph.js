@@ -1305,9 +1305,9 @@
 		importsTitle.textContent = 'Imports';
 		sheetBodyEl.append(
 			importedByTitle,
-			fileList(description.importedBy, 'Nothing imports this file.', description.typeOnly),
+			fileList(description.importedBy, 'Nothing imports this file.', description.typeOnly.importedBy),
 			importsTitle,
-			fileList(description.imports, 'This file imports nothing.', description.typeOnly),
+			fileList(description.imports, 'This file imports nothing.', description.typeOnly.imports),
 		);
 
 		sheetOpenEl.classList.remove('hidden');

@@ -117,4 +117,39 @@ suite('Nexus Graph - JavaScript and TypeScript imports', () => {
 
 		assert.deepStrictEqual(specifiers(source), ['import ./before', 'import ./after']);
 	});
+
+	test('import() where a type is written is a type, and where a value is, a dynamic import', () => {
+		const source = [
+			`type Api = typeof import('./typeof');`,
+			`let b: import('./annotation').B;`,
+			`export type Lazy = import('./alias').Lazy;`,
+			`type U = string | import('./union').U;`,
+			`const routes = { home: import('./value-in-object') };`,
+			`const page = cached || import('./after-or');`,
+			`const ready = flag ? one : import('./ternary').then(m => m);`,
+		].join('\n');
+
+		assert.deepStrictEqual(specifiers(source), [
+			'dynamic type ./typeof',
+			'dynamic type ./annotation',
+			'dynamic type ./alias',
+			'dynamic type ./union',
+			'dynamic ./value-in-object',
+			'dynamic ./after-or',
+			'dynamic ./ternary',
+		]);
+	});
+
+	test('what only looked like a regex, a comment or a template costs its own line, not the next or the rest', () => {
+		const source = [
+			`const Title = () => <h1>Hi</h1>`,
+			`import('./after-jsx-close')`,
+			`const hint = <p>Matches src/*.ts files</p>;`,
+			`import b from './after-unclosed-comment';`,
+			`if (s) /\`/.test(s)`,
+			`const c = require('./after-lone-backtick');`,
+		].join('\r\n');
+
+		assert.deepStrictEqual(specifiers(source), ['dynamic ./after-jsx-close', 'import ./after-unclosed-comment', 'require ./after-lone-backtick']);
+	});
 });

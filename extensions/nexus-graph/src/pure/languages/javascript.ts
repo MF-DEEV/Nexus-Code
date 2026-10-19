@@ -61,8 +61,8 @@ export function tokenize(source: string): Token[] {
 	};
 
 	// Reads a template literal's text from `index` (just past a backtick or a closing `}`) up to its
-	// end or its next `${`. Returns true when it stopped at `${`.
-	const readTemplateChunk = (): boolean => {
+	// end, its next `${`, or the end of the source.
+	const readTemplateChunk = (): 'closed' | 'substitution' | 'unclosed' => {
 		while (index < length) {
 			const char = source[index];
 			if (char === '\\') {
@@ -71,15 +71,15 @@ export function tokenize(source: string): Token[] {
 			}
 			if (char === '`') {
 				index++;
-				return false;
+				return 'closed';
 			}
 			if (char === '$' && source[index + 1] === '{') {
 				index += 2;
-				return true;
+				return 'substitution';
 			}
 			index++;
 		}
-		return false;
+		return 'unclosed';
 	};
 
 	while (index < length) {
@@ -96,8 +96,10 @@ export function tokenize(source: string): Token[] {
 			continue;
 		}
 		if (char === '/' && source[index + 1] === '*') {
+			// One that never closes was not a comment (`src/*.ts` in JSX text): it costs its line only.
 			const end = source.indexOf('*/', index + 2);
-			index = end < 0 ? length : end + 2;
+			const lineEnd = source.indexOf('\n', index);
+			index = end >= 0 ? end + 2 : lineEnd < 0 ? length : lineEnd;
 			continue;
 		}
 		if (char === '\'' || char === '"') {
@@ -117,8 +119,16 @@ export function tokenize(source: string): Token[] {
 			continue;
 		}
 		if (char === '`') {
+			const start = index;
 			index++;
-			if (readTemplateChunk()) {
+			const chunk = readTemplateChunk();
+			if (chunk === 'unclosed') {
+				// A backtick no other one closes was not a template (a regex read as division):
+				// it is skipped alone rather than taking the rest of the file with it.
+				index = start + 1;
+				continue;
+			}
+			if (chunk === 'substitution') {
 				templateDepths.push(braceDepth);
 				braceDepth++;
 			}
@@ -143,10 +153,12 @@ export function tokenize(source: string): Token[] {
 				}
 				end++;
 			}
-			end++;
-			while (end < length && isIdentifierPart(source.charCodeAt(end))) {
-				end++; // flags
-			}
+			if (source[end] === '/') {
+				end++;
+				while (end < length && isIdentifierPart(source.charCodeAt(end))) {
+					end++; // flags
+				}
+			} // else it ran into the end of its line unclosed (`</h1>` in JSX), and the next line is untouched
 			tokens.push({ type: 'punct', value: 'regex' });
 			index = end;
 			continue;
@@ -180,7 +192,7 @@ export function tokenize(source: string): Token[] {
 			if (templateDepths.length > 0 && templateDepths[templateDepths.length - 1] === braceDepth) {
 				templateDepths.pop();
 				index++;
-				if (readTemplateChunk()) {
+				if (readTemplateChunk() === 'substitution') {
 					templateDepths.push(braceDepth);
 					braceDepth++;
 				}
@@ -294,6 +306,52 @@ function readClause(tokens: readonly Token[], start: number, isExport: boolean):
 	return { fromIndex: -1, typeOnly: false };
 }
 
+/** Words after which `import('x')` is a type (`typeof import('./api')`, `T extends import('./b').B`). */
+const TYPE_WORDS = new Set(['typeof', 'keyof', 'extends', 'implements', 'is']);
+
+const PROMISE_METHODS = new Set(['then', 'catch', 'finally']);
+
+/**
+ * Whether the `import(...)` at `index` is TypeScript's import type rather than a dynamic import: after
+ * `typeof` and the like, after a `:` annotation, inside `<...>`, or on the right of `type X =`.
+ */
+function inTypePosition(tokens: readonly Token[], index: number): boolean {
+	const previous = tokens[index - 1];
+	if (!previous) {
+		return false;
+	}
+	if (previous.type === 'name') {
+		return TYPE_WORDS.has(previous.value);
+	}
+	if (isPunct(previous, '<')) {
+		return true;
+	}
+	if (isPunct(previous, ':')) {
+		// `x: import('./b').B` is an annotation; `{ home: import('./home') }` and `c ? a : import(...)`
+		// are values, told apart by what follows: a type is reached through a name off the module
+		const close = index + 3; // import ( 'x' )
+		const member = tokens[close + 2];
+		return isPunct(tokens[close], ')') && isPunct(tokens[close + 1], '.') && member?.type === 'name' && !PROMISE_METHODS.has(member.value);
+	}
+	if (isPunct(previous, '|') || isPunct(previous, '&')) {
+		// a union or intersection of types, not `||` or `&&`
+		return !isPunct(tokens[index - 2], previous.value);
+	}
+	if (isPunct(previous, '=')) {
+		// back to the start of the statement: `type X<T> = import(...)`, `export type X = ...`
+		for (let back = index - 2; back >= 0; back--) {
+			const token = tokens[back];
+			if (isPunct(token, ';') || isPunct(token, '{') || isPunct(token, '}')) {
+				return isName(tokens[back + 1], 'type') || (isName(tokens[back + 1], 'export') && isName(tokens[back + 2], 'type'));
+			}
+			if (back === 0) {
+				return isName(token, 'type') || (isName(token, 'export') && isName(tokens[1], 'type'));
+			}
+		}
+	}
+	return false;
+}
+
 /** Every module specifier in the source, relative or not, in source order. Resolution decides which are edges. */
 export function extractJavaScript(source: string): ExtractedFile {
 	const tokens = tokenize(source);
@@ -308,7 +366,7 @@ export function extractJavaScript(source: string): ExtractedFile {
 			if (isPunct(next, '(')) {
 				const argument = tokens[index + 2];
 				if (argument?.type === 'string' && (isPunct(tokens[index + 3], ')') || isPunct(tokens[index + 3], ','))) {
-					imports.push({ specifier: argument.value, kind: 'dynamic', typeOnly: false });
+					imports.push({ specifier: argument.value, kind: 'dynamic', typeOnly: inTypePosition(tokens, index) });
 				}
 				continue;
 			}

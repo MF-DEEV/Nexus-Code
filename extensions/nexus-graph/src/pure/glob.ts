@@ -29,12 +29,12 @@ function globSource(glob: string): string {
 		} else if (char === '?') {
 			source += '[^/]';
 		} else if (char === '{') {
-			const close = glob.indexOf('}', index);
-			if (close < 0) {
+			const alternatives = splitBraces(glob, index);
+			if (!alternatives) {
 				source += '\\{';
 			} else {
-				source += `(?:${glob.slice(index + 1, close).split(',').map(globSource).join('|')})`;
-				index = close + 1;
+				source += `(?:${alternatives.parts.map(globSource).join('|')})`;
+				index = alternatives.end + 1;
 				continue;
 			}
 		} else {
@@ -43,4 +43,26 @@ function globSource(glob: string): string {
 		index++;
 	}
 	return source;
+}
+
+/** The comma-separated alternatives of the `{` at `open`, braces nested inside kept whole; undefined when it never closes. */
+function splitBraces(glob: string, open: number): { parts: string[]; end: number } | undefined {
+	const parts: string[] = [];
+	let depth = 0;
+	let start = open + 1;
+	for (let index = open + 1; index < glob.length; index++) {
+		const char = glob[index];
+		if (char === '{') {
+			depth++;
+		} else if (char === '}' && depth > 0) {
+			depth--;
+		} else if (char === '}') {
+			parts.push(glob.slice(start, index));
+			return { parts, end: index };
+		} else if (char === ',' && depth === 0) {
+			parts.push(glob.slice(start, index));
+			start = index + 1;
+		}
+	}
+	return undefined;
 }

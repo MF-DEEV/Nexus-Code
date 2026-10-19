@@ -53,6 +53,7 @@ suite('Nexus Graph - Rust modules and uses', () => {
 			'[dependencies]',
 			'name = "not this"',
 		].join('\n')), { name: 'my-tool', libName: 'mytool', targetPaths: ['cli/main.rs'] });
+		assert.deepStrictEqual(readCargoToml(`[package]\nname = 'literal-name'\n`), { name: 'literal-name', targetPaths: [] });
 	});
 
 	test('use paths walk the module tree to the deepest module they name, across the workspace\'s crates', () => {

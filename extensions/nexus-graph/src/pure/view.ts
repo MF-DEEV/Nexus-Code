@@ -502,11 +502,21 @@ function buildSurface(graph: DependencyGraph, mode: ViewMode, groupDepth: number
 	const inScope = idsUnderScope(graph.nodes, scope);
 	// Collapsed, a file deeper than the scope's own level is drawn as the subfolder it is in.
 	const insideDepth = (scope === ROOT_GROUP ? 0 : scope.split('/').length) + 1;
-	const insideOf = (id: string): string => collapseScope && id.split('/').length > insideDepth ? id.split('/').slice(0, insideDepth).join('/') : id;
+	const boxes = new Set<string>();
+	if (collapseScope) {
+		for (const id of inScope) {
+			if (id.split('/').length > insideDepth) {
+				boxes.add(id.split('/').slice(0, insideDepth).join('/'));
+			}
+		}
+	}
+	// A node whose id is a subfolder's (a Go package with packages below it) goes into that folder's
+	// box: two elements of one id cannot be drawn, and Cytoscape would silently drop the second.
+	const insideOf = (id: string): string => boxes.has(id) ? id : collapseScope && id.split('/').length > insideDepth ? id.split('/').slice(0, insideDepth).join('/') : id;
 	const insideFiles = new Map<string, number>();
 	for (const id of inScope) {
 		const box = insideOf(id);
-		if (box !== id) {
+		if (box !== id || boxes.has(id)) {
 			insideFiles.set(box, (insideFiles.get(box) ?? 0) + 1);
 		}
 	}
@@ -535,7 +545,7 @@ function buildSurface(graph: DependencyGraph, mode: ViewMode, groupDepth: number
 	}
 
 	const candidates: Candidate[] = graph.nodes
-		.filter(node => inScope.has(node.id) && insideOf(node.id) === node.id)
+		.filter(node => inScope.has(node.id) && insideOf(node.id) === node.id && !boxes.has(node.id))
 		.map(node => ({
 			id: node.id,
 			rawLabel: node.label,
@@ -602,8 +612,8 @@ export interface NodeDescription {
 	readonly imports: string[];
 	readonly importedBy: string[];
 	readonly cycleWith: string[];
-	/** Of `imports` and `importedBy`, those reached through imports of types alone. */
-	readonly typeOnly: string[];
+	/** Of `imports` and of `importedBy`, those the edge to which carries types alone. */
+	readonly typeOnly: { readonly imports: string[]; readonly importedBy: string[] };
 }
 
 export function describeNode(graph: DependencyGraph, id: string): NodeDescription | undefined {
@@ -613,7 +623,10 @@ export function describeNode(graph: DependencyGraph, id: string): NodeDescriptio
 	}
 	const imports = graph.edges.filter(edge => edge.source === id).map(edge => edge.target).sort();
 	const importedBy = graph.edges.filter(edge => edge.target === id).map(edge => edge.source).sort();
-	const typeOnly = graph.edges.filter(edge => edge.typeOnly && (edge.source === id || edge.target === id)).map(edge => edge.source === id ? edge.target : edge.source).sort();
+	const typeOnly = {
+		imports: graph.edges.filter(edge => edge.typeOnly && edge.source === id).map(edge => edge.target).sort(),
+		importedBy: graph.edges.filter(edge => edge.typeOnly && edge.target === id).map(edge => edge.source).sort(),
+	};
 	const cycle = findCycles({ nodes: graph.nodes, edges: graph.edges.filter(edge => !edge.typeOnly) }).find(members => members.includes(id));
 	return {
 		id,

@@ -98,6 +98,7 @@ suite('Nexus Graph - building the graph', () => {
 	test('the exclude glob drops what the default setting names, at any depth, and keeps the rest', () => {
 		const excluded = globMatcher('**/{node_modules,out,dist,.git}/**');
 		const typed = globMatcher('src/**/*.d.ts');
+		const nested = globMatcher('{**/{node_modules,dist}/**,**/*.gen.ts}');
 
 		assert.deepStrictEqual({
 			topLevel: excluded('node_modules/react/index.js'),
@@ -106,6 +107,9 @@ suite('Nexus Graph - building the graph', () => {
 			source: excluded('src/a.ts'),
 			star: typed('src/deep/x.d.ts'),
 			starMisses: typed('lib/x.d.ts'),
+			nestedFirst: nested('node_modules/a.ts'),
+			nestedSecond: nested('src/x.gen.ts'),
+			nestedNeither: nested('src/x.ts'),
 		}, {
 			topLevel: true,
 			nested: true,
@@ -113,6 +117,9 @@ suite('Nexus Graph - building the graph', () => {
 			source: false,
 			star: true,
 			starMisses: false,
+			nestedFirst: true,
+			nestedSecond: true,
+			nestedNeither: false,
 		});
 	});
 });

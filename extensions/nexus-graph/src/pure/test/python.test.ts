@@ -25,6 +25,8 @@ suite('Nexus Graph - Python imports', () => {
 			'import a; import b',
 			'from x \\',
 			'    import y',
+			'from.sibling import z',
+			'fromage = 1',
 			'# import commented',
 			's = "import in_string"',
 			'doc = """',
@@ -43,6 +45,7 @@ suite('Nexus Graph - Python imports', () => {
 			'a',
 			'b',
 			'x [y]',
+			'.sibling [z]',
 			'inside_function',
 		]);
 	});
@@ -110,6 +113,26 @@ suite('Nexus Graph - Python imports', () => {
 			scriptSibling: ['scripts/helpers.py'],
 			standardLibrary: [],
 			tooManyDots: [],
+		});
+	});
+
+	test('a star import is an edge to the module it empties', () => {
+		const project: Project = {
+			files: new Set(['app/__init__.py', 'app/main.py', 'app/models.py', 'pkg/__init__.py', 'pkg/util.py', 'main.py']),
+			configs: new Map(),
+			extracted: new Map(),
+		};
+		const resolve = createPythonResolver(project);
+		const targets = (from: string, source: string) => extractPython(source).imports.flatMap(raw => resolve(from, raw));
+
+		assert.deepStrictEqual({
+			relative: targets('app/main.py', 'from .models import *'),
+			absolute: targets('main.py', 'from pkg.util import *'),
+			package: targets('app/main.py', 'from . import *'),
+		}, {
+			relative: ['app/models.py'],
+			absolute: ['pkg/util.py'],
+			package: ['app/__init__.py'],
 		});
 	});
 });

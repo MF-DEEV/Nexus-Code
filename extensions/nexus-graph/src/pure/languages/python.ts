@@ -102,7 +102,7 @@ function logicalLines(source: string): LogicalLine[] {
 }
 
 const IMPORT = /^import\s+(.+)$/;
-const FROM_IMPORT = /^from\s+(\.*[\w.]*)\s+import\s+(.+)$/;
+const FROM_IMPORT = /^from(?:\s+|(?=\.))(\.*[\w.]*)\s+import\s+(.+)$/; // `from.x import y` needs no space
 const TYPE_CHECKING = /^if\s+(?:[\w.]+\.)?TYPE_CHECKING\s*:/;
 
 /** Every import statement in the source, in order. Inside `if TYPE_CHECKING:` they are for types alone. */
@@ -214,7 +214,7 @@ export function createPythonResolver(project: Project): Resolver {
 					found.push(submodule);
 				}
 			}
-			if (found.length < (raw.names?.length ?? 0) || !raw.names) {
+			if (!raw.names || raw.names.length === 0 || found.length < raw.names.length) {
 				const module = moduleFile(files, base, segments);
 				if (module) {
 					found.push(module);
@@ -228,8 +228,8 @@ export function createPythonResolver(project: Project): Resolver {
 				found.push(submodule);
 			}
 		}
-		// A name that is not a submodule is something the module itself defines.
-		if (found.length < (raw.names?.length ?? 0) || !raw.names) {
+		// A name that is not a submodule is something the module itself defines; `*` names none, and is the module.
+		if (!raw.names || raw.names.length === 0 || found.length < raw.names.length) {
 			const module = absolute(fromPath, dotted);
 			if (module) {
 				found.push(module);

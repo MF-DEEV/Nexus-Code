@@ -238,18 +238,19 @@ export function readCargoToml(text: string): CargoToml {
 			section = header[1].trim();
 			continue;
 		}
-		const entry = /^\s*(name|path)\s*=\s*"([^"]*)"/.exec(line);
+		const entry = /^\s*(name|path)\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(line);
 		if (!entry) {
 			continue;
 		}
+		const value = entry[2] ?? entry[3]; // a basic string or a literal one
 		if (section === 'package' && entry[1] === 'name') {
-			result.name = entry[2];
+			result.name = value;
 		} else if (section === 'lib' && entry[1] === 'name') {
-			result.libName = entry[2];
+			result.libName = value;
 		} else if (section === 'lib' && entry[1] === 'path') {
-			result.libPath = entry[2];
+			result.libPath = value;
 		} else if (TARGET_SECTIONS.has(section) && entry[1] === 'path') {
-			result.targetPaths.push(entry[2]);
+			result.targetPaths.push(value);
 		}
 	}
 	return result;

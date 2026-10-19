@@ -5,7 +5,7 @@
 
 import * as assert from 'assert';
 import { parseJsonc } from '../jsonc';
-import { createJavaScriptResolver } from '../languages/javascriptResolve';
+import { createJavaScriptResolver, pnpmWorkspacePackages } from '../languages/javascriptResolve';
 import { Project, RawImport } from '../languages/types';
 
 function project(files: string[], configs: Record<string, unknown>): Project {
@@ -185,5 +185,17 @@ suite('Nexus Graph - resolving JavaScript and TypeScript imports', () => {
 			"c": "\\"//not a comment",
 		}`), { a: 'http://x', b: [1, 2], c: '"//not a comment' });
 		assert.strictEqual(parseJsonc('not json'), undefined);
+	});
+
+	test('pnpm-workspace.yaml lists its members indented, at column 0, or in flow style', () => {
+		assert.deepStrictEqual({
+			indented: pnpmWorkspacePackages(`packages:\n  - 'apps/*'\n  - libs/*\ncatalog:\n  react: ^19`),
+			columnZero: pnpmWorkspacePackages(`packages:\n- packages/*\n- apps/*\n# done\nonlyBuiltDependencies: []`),
+			flow: pnpmWorkspacePackages(`packages: ['packages/*', "apps/*"]`),
+		}, {
+			indented: ['apps/*', 'libs/*'],
+			columnZero: ['packages/*', 'apps/*'],
+			flow: ['packages/*', 'apps/*'],
+		});
 	});
 });

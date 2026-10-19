@@ -8,6 +8,7 @@ import { buildGraph } from '../buildGraph';
 import { extractGo, goModulePath } from '../languages/go';
 import { languageOf } from '../languages';
 import { ExtractedFile } from '../languages/types';
+import { buildViewModel, DEFAULT_VIEW_REQUEST } from '../view';
 
 suite('Nexus Graph - Go imports', () => {
 
@@ -76,5 +77,19 @@ suite('Nexus Graph - Go imports', () => {
 				'tools/gen -> tools/lib',
 			],
 		});
+	});
+
+	test('a folder of too many packages collapses a package with packages below it into one box, not two of one id', () => {
+		const sources: Record<string, string> = {
+			'pkg/api/api.go': 'package api\nimport "example.com/m/pkg/auth"',
+			'pkg/auth/auth.go': 'package auth\nimport "example.com/m/pkg/auth/jwt"',
+			'pkg/auth/jwt/jwt.go': 'package jwt\nimport "example.com/m/pkg/db"',
+			'pkg/db/db.go': 'package db',
+		};
+		const extracted = new Map<string, ExtractedFile>(Object.entries(sources).map(([path, content]) => [path, languageOf(path)!.extract(content, path)]));
+		const graph = buildGraph({ files: new Set(Object.keys(sources)), configs: new Map([['go.mod', 'module example.com/m\n']]), extracted }, { truncated: false, skippedFiles: 0 });
+		const model = buildViewModel(graph, { ...DEFAULT_VIEW_REQUEST, scope: 'pkg', maxDrawn: 2 });
+
+		assert.deepStrictEqual(model.nodes.map(node => `${node.id}${node.kind === 'module' ? ` (${node.fileCount})` : ''}`).sort(), ['pkg/api', 'pkg/auth (2)', 'pkg/db']);
 	});
 });
