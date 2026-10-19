@@ -9,7 +9,7 @@
 | **0 — Fundament** | ✅ zrobione | Build ze źródeł działa na Windows (tag 1.126.0); runbook: `GETTING-STARTED.md` |
 | **1 — Rebranding** | ✅ zrobione* | Tożsamość „Nexus Code", Open VSX działa, telemetria wycięta z product.json, ikony placeholder. *Instalator `.exe` odłożony (niepotrzebny do rozwoju; pierwszy build był uruchomiony — patrz uwagi niżej) |
 | **2 — Panel AI + Ollama** | ✅ zrobione | `extensions/nexus-ai`; E2E potwierdzone: instalacja modelu z panelu + czat streaming (qwen2.5-coder:1.5b); prawy sidebar wyczyszczony z UI Copilota |
-| **3 — Graf architektury** | ✅ v1 zrobione | `extensions/nexus-graph`; analiza importów JS/TS, Cytoscape, sync graf↔edytor potwierdzony E2E. Polish otwarty: aliasy tsconfig, wydajność na dużych repo |
+| **3 — Graf architektury** | ✅ v1 zrobione | `extensions/nexus-graph`; analiza importów JS/TS, Python, Go, Rust, Java (aliasy tsconfig, pakiety workspace), watcher plików, Cytoscape, sync graf↔edytor potwierdzony E2E |
 | **3a — Zakładki Drzewo/Architektura** | ✅ zrobione | Zakładki w Sidebarze zamiast osobnych paneli; zwijanie do ikon przy wąskim pasku. E2E: etykiety przy 294 px, ikony przy 224/189 px, powrót bez zacięcia |
 | **3b — Visual Debugging** | ✅ v1 zrobione | Crash przy nieobsłużonym wyjątku maluje ścieżkę stosu na czerwono na grafie (`nexusGraph.highlightExceptions`). Działa od pierwszego uruchomienia — filtr „Uncaught Exceptions" włączony domyślnie łatką w rdzeniu. E2E na czystym profilu: `index.js → service.js → repo.js → db.js` |
 | **4 — Node-Code** | ✅ v1 zrobione | `src/vs/workbench/contrib/nexus/`. `Ctrl+Alt+N` zwija zaznaczenie w blok, `Ctrl+Alt+M` przełącza Node pod kursorem; we/wy wykrywane heurystycznie i edytowalne; klik pokazuje relacje. Node'y zapisywane per plik w storage workspace. E2E potwierdzone, 8 testów jednostkowych |
@@ -115,11 +115,11 @@
 **Cel:** nawigacja po projekcie przez graf zależności, zsynchronizowana z drzewem plików.
 
 **Zakres:**
-- **Analiza zależności** — start od JS/TS (parsowanie `import`/`require` przez TS Compiler API lub Tree-sitter). Architektura otwarta na kolejne języki.
+- **Analiza zależności** — start od JS/TS (parsowanie `import`/`require`; ostatecznie własnym lekserem, nie TS Compiler API ani Tree-sitter). Architektura otwarta na kolejne języki (dziś także Python, Go, Rust, Java).
 - **Widok grafu** (webview: Cytoscape.js / elkjs do layoutu) w Sidebarze.
 - **Przełącznik** „Drzewo plików ↔ Graf architektury".
 - **Dwukierunkowa synchronizacja:** klik w pliku → centrowanie węzła; klik w węźle → otwarcie pliku w edytorze.
-- Odświeżanie grafu po zapisie pliku (near-real-time).
+- Odświeżanie grafu po każdej zmianie na dysku (watcher plików, near-real-time).
 
 **Definition of Done:** dla projektu JS/TS graf pokazuje realne zależności; przełącznik działa; klik w obie strony (drzewo↔graf↔edytor) nawiguje poprawnie.
 

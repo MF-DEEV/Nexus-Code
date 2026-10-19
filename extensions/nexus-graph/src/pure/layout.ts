@@ -47,6 +47,12 @@ const ORDERING_SWEEPS = 6;
 const TRANSPOSE_PASSES = 3;
 const COORDINATE_PASSES = 8;
 const TRANSPOSE_NODE_LIMIT = 1500;
+/**
+ * How many channel-reserving virtual nodes a component may have. Wrapped ranks stretch a long edge
+ * over many rows and each row is one more node: `src/vs/editor` (857 files) asked for 456,000 and
+ * took fourteen seconds to lay out. Past this, a long edge is ordered as if it were short.
+ */
+const MAX_VIRTUAL_NODES = 50000;
 
 const VIRTUAL_ID_PREFIX = '\u0000v';
 
@@ -263,12 +269,25 @@ function buildOrderingGraph(nodes: readonly LayoutNode[], edges: readonly Layout
 		addToLayer(rank.get(node.id) ?? 0, node.id);
 	}
 
+	const isLong = (edge: LayoutEdge): boolean => {
+		const from = rank.get(edge.source) ?? 0;
+		const to = rank.get(edge.target) ?? 0;
+		const baseSpan = (baseRank.get(edge.target) ?? 0) - (baseRank.get(edge.source) ?? 0);
+		return to - from > 1 && baseSpan > 1;
+	};
+	let needed = 0;
+	for (const edge of edges) {
+		if (isLong(edge)) {
+			needed += (rank.get(edge.target) ?? 0) - (rank.get(edge.source) ?? 0) - 1;
+		}
+	}
+	const channels = needed <= MAX_VIRTUAL_NODES;
+
 	let virtualCount = 0;
 	for (const edge of edges) {
 		const from = rank.get(edge.source) ?? 0;
 		const to = rank.get(edge.target) ?? 0;
-		const baseSpan = (baseRank.get(edge.target) ?? 0) - (baseRank.get(edge.source) ?? 0);
-		if (to - from <= 1 || baseSpan <= 1) {
+		if (!channels || !isLong(edge)) {
 			push(lower, edge.source, edge.target);
 			push(upper, edge.target, edge.source);
 			continue;
@@ -380,6 +399,9 @@ function reorderLayer(layer: string[], adjacent: Map<string, string[]>, fixedInd
 }
 
 function transposeLayers(layers: string[][], upper: Map<string, string[]>, lower: Map<string, string[]>): void {
+	// Each layer's positions, made once and kept true through every swap: rebuilding a neighbour
+	// layer's index for every pair compared made a dense graph of 250 files take twenty seconds.
+	const indexes = layers.map(positionIndex);
 	for (let pass = 0; pass < TRANSPOSE_PASSES; pass++) {
 		let improved = false;
 		for (let level = 0; level < layers.length; level++) {
@@ -387,9 +409,11 @@ function transposeLayers(layers: string[][], upper: Map<string, string[]>, lower
 			for (let i = 0; i + 1 < layer.length; i++) {
 				const left = layer[i];
 				const right = layer[i + 1];
-				if (crossingsBetween(left, right, layers, level, upper, lower) > crossingsBetween(right, left, layers, level, upper, lower)) {
+				if (crossingsBetween(left, right, indexes, level, upper, lower) > crossingsBetween(right, left, indexes, level, upper, lower)) {
 					layer[i] = right;
 					layer[i + 1] = left;
+					indexes[level].set(right, i);
+					indexes[level].set(left, i + 1);
 					improved = true;
 				}
 			}
@@ -400,19 +424,25 @@ function transposeLayers(layers: string[][], upper: Map<string, string[]>, lower
 	}
 }
 
-function crossingsBetween(left: string, right: string, layers: readonly string[][], level: number, upper: Map<string, string[]>, lower: Map<string, string[]>): number {
+function crossingsBetween(left: string, right: string, indexes: readonly Map<string, number>[], level: number, upper: Map<string, string[]>, lower: Map<string, string[]>): number {
 	let crossings = 0;
 	for (const [adjacent, offset] of [[upper, -1], [lower, 1]] as const) {
-		const neighbourLayer = layers[level + offset];
-		if (!neighbourLayer) {
+		const index = indexes[level + offset];
+		if (!index) {
 			continue;
 		}
-		const index = positionIndex(neighbourLayer);
-		const leftPositions = (adjacent.get(left) ?? []).map(id => index.get(id)).filter((value): value is number => value !== undefined);
-		const rightPositions = (adjacent.get(right) ?? []).map(id => index.get(id)).filter((value): value is number => value !== undefined);
-		for (const leftPosition of leftPositions) {
-			for (const rightPosition of rightPositions) {
-				if (leftPosition > rightPosition) {
+		const rightNeighbours = adjacent.get(right);
+		if (!rightNeighbours) {
+			continue;
+		}
+		for (const leftId of adjacent.get(left) ?? []) {
+			const leftPosition = index.get(leftId);
+			if (leftPosition === undefined) {
+				continue;
+			}
+			for (const rightId of rightNeighbours) {
+				const rightPosition = index.get(rightId);
+				if (rightPosition !== undefined && leftPosition > rightPosition) {
 					crossings++;
 				}
 			}

@@ -6,6 +6,7 @@
 import { aggregateByFolder, availableGroupDepth, groupOf, ROOT_GROUP } from './aggregate';
 import { computeMetrics, findCycles, idsInCycles, importanceTier, isolatedIds, neighbourhood, SimpleEdge, SimpleGraph } from './analysis';
 import { DependencyGraph } from './graph';
+import { LANGUAGE_NAMES } from './languages';
 import { DEFAULT_LAYOUT_OPTIONS, edgeKey, layeredLayout, LayoutNode } from './layout';
 import { assignFolderSlots, NEUTRAL_SLOT, tallyFolders } from './palette';
 
@@ -26,6 +27,13 @@ export function clampSurfaceWidth(surfaceWidth: number | undefined): number {
 export const MAX_FOCUS_DEPTH = 4;
 export const MAX_GROUP_DEPTH = 3;
 
+/**
+ * How many boxes the panel draws at most. Past it the layout's transpose pass is already skipped
+ * (`TRANSPOSE_NODE_LIMIT`) and a drag's shove runs over every box each frame, so a bigger view is
+ * drawn a level up: folders instead of files.
+ */
+export const DEFAULT_MAX_DRAWN_NODES = 1500;
+
 const TIER_FONT_SIZE = [11, 12, 13];
 const TIER_HEIGHT = [24, 28, 32];
 const TIER_PADDING = [10, 11, 13];
@@ -43,6 +51,8 @@ export interface ViewRequest {
 	readonly showDetached: boolean;
 	readonly scope?: string;
 	readonly surfaceWidth?: number;
+	/** The most boxes to draw; `DEFAULT_MAX_DRAWN_NODES` when absent. */
+	readonly maxDrawn?: number;
 }
 
 export const PLACES_VERSION = 1;
@@ -113,6 +123,8 @@ export interface ViewEdge {
 	readonly weight: number;
 	readonly inCycle: boolean;
 	readonly backward: boolean;
+	/** Only types cross it: nothing of it is there at run time. */
+	readonly typeOnly: boolean;
 }
 
 export interface DetachedNode {
@@ -154,6 +166,15 @@ export interface ViewModel {
 	readonly cycles: string[][];
 	readonly stats: ViewStats;
 	readonly truncated: boolean;
+	/** Source files the analysis's safety limit left out. */
+	readonly skippedFiles: number;
+	/**
+	 * Set when the view asked for had more boxes than are drawn at once and is shown a level up:
+	 * `files` is how many it would have drawn. `collapsed` names the scope whose subfolders became boxes.
+	 */
+	readonly overflow?: { readonly files: number; readonly limit: number; readonly collapsed?: string };
+	/** The languages the graph reads, for saying what an empty workspace lacks. */
+	readonly languages: readonly string[];
 	readonly width: number;
 	readonly height: number;
 }
@@ -235,21 +256,27 @@ function moduleCandidate(id: string, fileCount: number): Candidate {
 	};
 }
 
-export function buildViewModel(graph: DependencyGraph, request: ViewRequest): ViewModel {
+/**
+ * Everything the panel draws for one view. `overflowing` is the second pass of a view that had too
+ * many boxes (see `overflow`): a scope's subfolders are drawn whole, and nothing is tried again.
+ */
+export function buildViewModel(graph: DependencyGraph, request: ViewRequest, overflowing = false): ViewModel {
 	const mode = request.mode;
 	const groupDepth = clampGroupDepth(request.groupDepth);
 	const focusDepth = clampFocusDepth(request.focusDepth);
 	const search = request.search.trim();
 
 	const scope = resolveScope(request.scope, mode, graph);
-	const surface = buildSurface(graph, mode, groupDepth, scope);
+	const maxDrawn = request.maxDrawn !== undefined && request.maxDrawn >= 1 ? Math.floor(request.maxDrawn) : DEFAULT_MAX_DRAWN_NODES;
+	const surface = buildSurface(graph, mode, groupDepth, scope, overflowing);
 	const candidates = surface.candidates;
 	let edges: SimpleEdge[] = surface.edges;
 	const weightByEdge = surface.weights;
 	const inScope = surface.inScope;
 
 	const universe: SimpleGraph = { nodes: candidates, edges };
-	const cycles = findCycles(universe);
+	// A cycle of imports of types alone breaks nothing at run time, so it is not one.
+	const cycles = findCycles({ nodes: candidates, edges: edges.filter(edge => surface.runtime.has(edgeKey(edge.source, edge.target))) });
 	const cycleIds = idsInCycles(cycles);
 	const cycleEdgeKeys = buildCycleEdgeKeys(cycles, edges);
 
@@ -269,6 +296,17 @@ export function buildViewModel(graph: DependencyGraph, request: ViewRequest): Vi
 	const keepDetachedOnCanvas = request.showDetached || connectedCount === 0;
 
 	const drawnIds = new Set([...visible].filter(id => keepDetachedOnCanvas || !detachedAll.has(id)));
+	if (mode === 'files' && drawnIds.size > maxDrawn && !(focusId && focusDepth > 0) && !overflowing) {
+		// Too many files to draw: the whole workspace goes up to folders; a folder of too many keeps
+		// the files directly in it and draws each of its subfolders as one box.
+		const next: ViewRequest = scope === undefined ? { ...request, mode: 'modules', scope: undefined } : request;
+		const model = buildViewModel(graph, next, true);
+		if (scope !== undefined && !model.nodes.some(node => node.kind === 'module' && !node.external)) {
+			return model; // nothing below the scope to fold: its files are drawn, all of them
+		}
+		const files = candidates.filter(candidate => candidate.kind === 'file' && drawnIds.has(candidate.id)).length;
+		return { ...model, overflow: { files, limit: maxDrawn, collapsed: scope } };
+	}
 	const drawnCandidates = candidates.filter(candidate => drawnIds.has(candidate.id));
 	edges = edges.filter(edge => drawnIds.has(edge.source) && drawnIds.has(edge.target));
 
@@ -312,7 +350,8 @@ export function buildViewModel(graph: DependencyGraph, request: ViewRequest): Vi
 			inCycle: cycleIds.has(candidate.id),
 			isFocus: candidate.id === focusId,
 			kind: candidate.kind,
-			external: inScope !== undefined && candidate.kind === 'module',
+			// a subfolder of the scope drawn whole is inside it; only folders beyond the scope are outside
+			external: inScope !== undefined && candidate.kind === 'module' && !(scope !== undefined && scope !== ROOT_GROUP && candidate.id.startsWith(`${scope}/`)),
 			matched: matches(candidate.id),
 			x: Math.round(point.x),
 			y: Math.round(point.y),
@@ -331,6 +370,7 @@ export function buildViewModel(graph: DependencyGraph, request: ViewRequest): Vi
 			weight: weightByEdge.get(key) ?? 1,
 			inCycle: cycleEdgeKeys.has(key),
 			backward: layout.reversed.has(key),
+			typeOnly: !surface.runtime.has(key),
 		};
 	});
 
@@ -373,6 +413,8 @@ export function buildViewModel(graph: DependencyGraph, request: ViewRequest): Vi
 			matchCount,
 		},
 		truncated: graph.truncated,
+		skippedFiles: graph.skippedFiles ?? 0,
+		languages: LANGUAGE_NAMES,
 		width: Math.max(1, Math.round(layout.width)),
 		height: Math.max(1, Math.round(layout.height)),
 	};
@@ -407,17 +449,27 @@ interface Surface {
 	readonly candidates: Candidate[];
 	readonly edges: SimpleEdge[];
 	readonly weights: Map<string, number>;
+	/** Keys of the edges at least one import crosses at run time; the rest carry only types. */
+	readonly runtime: Set<string>;
 	readonly inScope?: Set<string>;
 }
 
-function buildSurface(graph: DependencyGraph, mode: ViewMode, groupDepth: number, scope: string | undefined): Surface {
+/**
+ * The boxes and wires of a view before layout. `collapseScope` draws the scope's subfolders as one
+ * box each instead of their files, for a folder with more files than are drawn at once.
+ */
+function buildSurface(graph: DependencyGraph, mode: ViewMode, groupDepth: number, scope: string | undefined, collapseScope: boolean): Surface {
 	const weights = new Map<string, number>();
 	const edges: SimpleEdge[] = [];
-	const addEdge = (source: string, target: string, weight: number): void => {
+	const runtime = new Set<string>();
+	const addEdge = (source: string, target: string, weight: number, typeOnly: boolean | undefined): void => {
 		if (source === target) {
 			return;
 		}
 		const key = edgeKey(source, target);
+		if (!typeOnly) {
+			runtime.add(key);
+		}
 		if (weights.has(key)) {
 			weights.set(key, weights.get(key)! + weight);
 			return;
@@ -430,9 +482,9 @@ function buildSurface(graph: DependencyGraph, mode: ViewMode, groupDepth: number
 		const modules = aggregateByFolder(graph, groupDepth);
 		const candidates = modules.nodes.map(node => moduleCandidate(node.id, node.fileCount));
 		for (const edge of modules.edges) {
-			addEdge(edge.source, edge.target, edge.weight);
+			addEdge(edge.source, edge.target, edge.weight, edge.typeOnly);
 		}
-		return { candidates, edges, weights };
+		return { candidates, edges, weights, runtime };
 	}
 
 	if (!scope) {
@@ -445,14 +497,46 @@ function buildSurface(graph: DependencyGraph, mode: ViewMode, groupDepth: number
 			kind: 'file' as const,
 		}));
 		for (const edge of graph.edges) {
-			addEdge(edge.source, edge.target, 1);
+			addEdge(edge.source, edge.target, 1, edge.typeOnly);
 		}
-		return { candidates, edges, weights };
+		return { candidates, edges, weights, runtime };
 	}
 
 	const inScope = idsUnderScope(graph.nodes, scope);
 	const outsideDepth = scope === ROOT_GROUP ? 1 : scope.split('/').length;
-	const outsideOf = (id: string): string => groupOf(id, outsideDepth);
+	// In the root scope a node can carry a top-level folder's name (a Go package at the root with
+	// packages below it): it joins that folder's chip rather than be drawn twice under one id.
+	const folded = new Set<string>();
+	for (const node of graph.nodes) {
+		const group = inScope.has(node.id) ? undefined : groupOf(node.id, outsideDepth);
+		if (group !== undefined && inScope.has(group)) {
+			folded.add(group);
+		}
+	}
+	for (const id of folded) {
+		inScope.delete(id);
+	}
+	const outsideOf = (id: string): string => folded.has(id) ? id : groupOf(id, outsideDepth);
+	// Collapsed, a file deeper than the scope's own level is drawn as the subfolder it is in.
+	const insideDepth = (scope === ROOT_GROUP ? 0 : scope.split('/').length) + 1;
+	const boxes = new Set<string>();
+	if (collapseScope) {
+		for (const id of inScope) {
+			if (id.split('/').length > insideDepth) {
+				boxes.add(id.split('/').slice(0, insideDepth).join('/'));
+			}
+		}
+	}
+	// A node whose id is a subfolder's (a Go package with packages below it) goes into that folder's
+	// box: two elements of one id cannot be drawn, and Cytoscape would silently drop the second.
+	const insideOf = (id: string): string => boxes.has(id) ? id : collapseScope && id.split('/').length > insideDepth ? id.split('/').slice(0, insideDepth).join('/') : id;
+	const insideFiles = new Map<string, number>();
+	for (const id of inScope) {
+		const box = insideOf(id);
+		if (box !== id || boxes.has(id)) {
+			insideFiles.set(box, (insideFiles.get(box) ?? 0) + 1);
+		}
+	}
 	const outsideFiles = new Map<string, number>();
 	for (const node of graph.nodes) {
 		if (!inScope.has(node.id)) {
@@ -468,15 +552,15 @@ function buildSurface(graph: DependencyGraph, mode: ViewMode, groupDepth: number
 		if (!sourceIn && !targetIn) {
 			continue;
 		}
-		const source = sourceIn ? edge.source : outsideOf(edge.source);
-		const target = targetIn ? edge.target : outsideOf(edge.target);
+		const source = sourceIn ? insideOf(edge.source) : outsideOf(edge.source);
+		const target = targetIn ? insideOf(edge.target) : outsideOf(edge.target);
 		if (!sourceIn) { usedOutside.add(source); }
 		if (!targetIn) { usedOutside.add(target); }
-		addEdge(source, target, 1);
+		addEdge(source, target, 1, edge.typeOnly);
 	}
 
 	const candidates: Candidate[] = graph.nodes
-		.filter(node => inScope.has(node.id))
+		.filter(node => inScope.has(node.id) && insideOf(node.id) === node.id && !boxes.has(node.id))
 		.map(node => ({
 			id: node.id,
 			rawLabel: node.label,
@@ -485,11 +569,14 @@ function buildSurface(graph: DependencyGraph, mode: ViewMode, groupDepth: number
 			fileCount: 1,
 			kind: 'file' as const,
 		}));
+	for (const [box, count] of [...insideFiles].sort((a, b) => a[0].localeCompare(b[0]))) {
+		candidates.push({ ...moduleCandidate(box, count), folder: groupOf(`${box}/x`, groupDepth) });
+	}
 	for (const group of [...usedOutside].sort()) {
 		candidates.push(moduleCandidate(group, outsideFiles.get(group) ?? 0));
 	}
 
-	return { candidates, edges, weights, inScope };
+	return { candidates, edges, weights, runtime, inScope };
 }
 
 function resolveFocus(focusId: string | undefined, candidates: readonly Candidate[], mode: ViewMode, groupDepth: number): string | undefined {
@@ -540,6 +627,8 @@ export interface NodeDescription {
 	readonly imports: string[];
 	readonly importedBy: string[];
 	readonly cycleWith: string[];
+	/** Of `imports` and of `importedBy`, those the edge to which carries types alone. */
+	readonly typeOnly: { readonly imports: string[]; readonly importedBy: string[] };
 }
 
 export function describeNode(graph: DependencyGraph, id: string): NodeDescription | undefined {
@@ -549,7 +638,11 @@ export function describeNode(graph: DependencyGraph, id: string): NodeDescriptio
 	}
 	const imports = graph.edges.filter(edge => edge.source === id).map(edge => edge.target).sort();
 	const importedBy = graph.edges.filter(edge => edge.target === id).map(edge => edge.source).sort();
-	const cycle = findCycles(graph).find(members => members.includes(id));
+	const typeOnly = {
+		imports: graph.edges.filter(edge => edge.typeOnly && edge.source === id).map(edge => edge.target).sort(),
+		importedBy: graph.edges.filter(edge => edge.typeOnly && edge.target === id).map(edge => edge.source).sort(),
+	};
+	const cycle = findCycles({ nodes: graph.nodes, edges: graph.edges.filter(edge => !edge.typeOnly) }).find(members => members.includes(id));
 	return {
 		id,
 		label: node.label,
@@ -559,5 +652,6 @@ export function describeNode(graph: DependencyGraph, id: string): NodeDescriptio
 		imports,
 		importedBy,
 		cycleWith: cycle ? cycle.filter(member => member !== id) : [],
+		typeOnly,
 	};
 }

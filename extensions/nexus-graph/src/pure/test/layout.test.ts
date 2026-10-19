@@ -168,6 +168,26 @@ suite('Nexus Graph - layered layout', () => {
 		);
 	});
 
+	test('a graph whose long edges would need more channels than the budget still lays out, downward and apart', () => {
+		// a chain of 300 and three files importing every one of them: ~135,000 channel nodes if each
+		// long edge got its own, which is what made a dense folder take seconds to draw
+		const ids = Array.from({ length: 300 }, (_, index) => `f${String(index).padStart(3, '0')}.ts`);
+		const pairs: [string, string][] = [];
+		for (let index = 0; index + 1 < ids.length; index++) {
+			pairs.push([ids[index], ids[index + 1]]);
+		}
+		for (const hub of ids.slice(0, 3)) {
+			for (const target of ids.slice(3)) {
+				pairs.push([hub, target]);
+			}
+		}
+		const all = nodes(ids);
+		const layout = layeredLayout(all, edges(pairs));
+
+		const downward = pairs.slice(0, ids.length - 1).every(([source, target]) => layout.positions.get(source)!.y < layout.positions.get(target)!.y);
+		assert.deepStrictEqual({ placed: layout.positions.size, downward, overlaps: overlaps(layout, all, 0) }, { placed: 300, downward: true, overlaps: [] });
+	});
+
 	test('a rank too wide for the surface wraps into rows instead of running off the side', () => {
 		const all = nodes(['root', ...Array.from({ length: 12 }, (_, index) => `leaf${index}`)], 100, 24);
 		const fanPairs = Array.from({ length: 12 }, (_, index) => ['root', `leaf${index}`] as [string, string]);

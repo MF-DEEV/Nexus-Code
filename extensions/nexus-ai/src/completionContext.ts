@@ -49,6 +49,8 @@ export class CompletionContext {
 	 * active editor changes and never on the path of a keystroke - see `refresh`.
 	 */
 	private neighboursByFile = new Map<string, string[]>();
+	/** The graph that named them, kept to tell which open document each neighbour is. */
+	private graph: NexusGraphApi | undefined;
 
 	register(): vscode.Disposable[] {
 		return [
@@ -87,8 +89,13 @@ export class CompletionContext {
 			return;
 		}
 		try {
-			const graph = await extension.exports.getAPI(1).getGraph();
-			const id = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+			const api = extension.exports.getAPI(1);
+			this.graph = api;
+			const graph = await api.getGraph();
+			const id = api.nodeIdOf(uri);
+			if (id === undefined) {
+				return;
+			}
 			const related = graph.edges
 				.filter(edge => edge.source === id || edge.target === id)
 				.map(edge => (edge.source === id ? edge.target : edge.source));
@@ -115,11 +122,17 @@ export class CompletionContext {
 		const ordered: vscode.TextDocument[] = [];
 		const seen = new Set<string>([currentKey]);
 
-		for (const relative of this.neighboursByFile.get(currentKey) ?? []) {
-			for (const [key, document] of open) {
-				if (!seen.has(key) && key.endsWith(relative)) {
-					seen.add(key);
-					ordered.push(document);
+		// A neighbour is a graph node, which is not always one file (a Go package is its directory),
+		// so each open document is asked which node it is rather than matched by its path.
+		const neighbourIds = this.neighboursByFile.get(currentKey) ?? [];
+		if (neighbourIds.length > 0 && this.graph) {
+			const nodeOf = new Map([...open].map(([key, document]) => [key, this.graph!.nodeIdOf(document.uri)]));
+			for (const id of neighbourIds) {
+				for (const [key, document] of open) {
+					if (!seen.has(key) && nodeOf.get(key) === id) {
+						seen.add(key);
+						ordered.push(document);
+					}
 				}
 			}
 		}

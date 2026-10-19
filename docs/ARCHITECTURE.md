@@ -56,13 +56,13 @@ ModelProvider (interfejs)      ← cała reszta kodu rozmawia TYLKO z tym
 
 ## 4. Warstwa grafu
 
-- **Analiza zależności:** start od JS/TS. Opcje: TS Compiler API (dokładne dla TS) lub **Tree-sitter** (szybkie, wielojęzyczne w przyszłości). Rekomendacja: zacząć od TS Compiler API dla JS/TS, z warstwą abstrakcji `DependencyAnalyzer`, by dołożyć Tree-sitter/LSP dla innych języków później.
-- **Model danych:** węzeł = plik/moduł; krawędź = zależność (`import`/`require`). Trzymany w extension host, serializowany do webview.
+- **Analiza zależności:** własny lekki lekser na język (JS/TS, Python, Go, Rust, Java) zamiast TS Compiler API czy Tree-sitter: pomija komentarze i stringi, rozpoznaje `import type`, a resolver każdego języka zamienia import na plik (aliasy tsconfig, pakiety workspace, `#imports`, go.mod, drzewo modułów Rusta, pakiety Javy). Za interfejsem `DependencyAnalyzer`; szczegóły w `extensions/nexus-graph/CLAUDE.md`.
+- **Model danych:** węzeł = plik (w Go: pakiet, czyli katalog); krawędź = zależność (`import`/`require`, `mod`/`use` w Ruście), oznaczona jako `typeOnly`, gdy przechodzą nią same typy. Trzymany w extension host, serializowany do webview.
 - **Rendering:** webview z biblioteką grafową (**Cytoscape.js** + layout **elkjs**/dagre). Wszystko lokalnie (CSP webview, brak zewnętrznych zasobów).
 - **Synchronizacja (dwukierunkowa):**
   - Drzewo/edytor → graf: nasłuch `onDidChangeActiveTextEditor` → wyślij „center on node" do webview.
   - Graf → edytor: klik węzła w webview → `postMessage` → `vscode.window.showTextDocument(uri)`.
-- **Aktualizacja:** przeliczanie po `onDidSaveTextDocument` (inkrementalnie), z myślą o wydajności na dużych repo.
+- **Aktualizacja:** repo czytane raz, potem watcher plików (`**/*`) wskazuje, co się zmieniło, i czytane są tylko te pliki; zapis, nowy plik, usunięcie, `git checkout` i zapis agenta działają tak samo. Rysowanie ograniczone do `nexusGraph.maxDrawnNodes` (ponad to widok przechodzi do folderów).
 
 ## 5. Node-Code (najtrudniejsze — dlaczego core)
 

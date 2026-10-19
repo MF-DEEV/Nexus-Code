@@ -365,7 +365,67 @@ suite('Nexus Graph - view model', () => {
 			imports: ['b.ts', 'c.ts'],
 			importedBy: ['b.ts', 'd.ts'],
 			cycleWith: ['b.ts'],
+			typeOnly: { imports: [], importedBy: [] },
 		});
+	});
+
+	test('imports of types alone are marked, and a cycle made of them is no cycle', () => {
+		const typed: DependencyGraph = {
+			...graph([['a.ts', 'b.ts'], ['b.ts', 'a.ts'], ['b.ts', 'c.ts']]),
+			edges: [
+				{ source: 'a.ts', target: 'b.ts', kind: 'import', specifier: './b' },
+				{ source: 'b.ts', target: 'a.ts', kind: 'import', specifier: './a', typeOnly: true },
+				{ source: 'b.ts', target: 'c.ts', kind: 'import', specifier: './c', typeOnly: true },
+			],
+		};
+		const model = buildViewModel(typed, request());
+
+		assert.deepStrictEqual({
+			edges: model.edges.map(edge => `${edge.source} -> ${edge.target}${edge.typeOnly ? ' (types)' : ''}`),
+			cycles: model.cycles,
+			describedCycle: describeNode(typed, 'b.ts')?.cycleWith,
+			describedTypes: describeNode(typed, 'b.ts')?.typeOnly,
+		}, {
+			edges: ['a.ts -> b.ts', 'b.ts -> a.ts (types)', 'b.ts -> c.ts (types)'],
+			cycles: [],
+			describedCycle: [],
+			describedTypes: { imports: ['a.ts', 'c.ts'], importedBy: [] },
+		});
+	});
+
+	test('more files than are drawn at once go up to folders, and say how many there were', () => {
+		const model = buildViewModel(APP, request({ maxDrawn: 4 }));
+
+		assert.deepStrictEqual({
+			mode: model.mode,
+			nodes: model.nodes.map(node => node.id).sort(),
+			overflow: model.overflow,
+		}, {
+			mode: 'modules',
+			nodes: ['src', 'test'],
+			overflow: { files: 6, limit: 4, collapsed: undefined },
+		});
+	});
+
+	test('a folder of too many files keeps its own files and draws each subfolder as one box', () => {
+		const model = buildViewModel(APP, request({ scope: 'src', maxDrawn: 3 }));
+
+		assert.deepStrictEqual({
+			mode: model.mode,
+			nodes: model.nodes.map(node => `${node.id}${node.kind === 'module' ? ` (${node.fileCount}${node.external ? ', outside' : ''})` : ''}`).sort(),
+			edges: model.edges.map(edge => `${edge.source} -> ${edge.target}`).sort(),
+			overflow: model.overflow,
+		}, {
+			mode: 'files',
+			nodes: ['src/components (2)', 'src/lib (2)', 'src/main.tsx', 'test (1, outside)'],
+			edges: ['src/components -> src/lib', 'src/main.tsx -> src/components', 'test -> src/lib'],
+			overflow: { files: 5, limit: 3, collapsed: 'src' },
+		});
+	});
+
+	test('a focused view is not taken up to folders, since focus is already the way to narrow it', () => {
+		const model = buildViewModel(APP, request({ maxDrawn: 2, focusId: 'src/lib/http.ts', focusDepth: 1 }));
+		assert.deepStrictEqual({ mode: model.mode, overflow: model.overflow }, { mode: 'files', overflow: undefined });
 	});
 
 	test('moved nodes are remembered per view, and a stale stamp is ignored rather than half applied', () => {
@@ -403,5 +463,10 @@ suite('Nexus Graph - view model', () => {
 
 	test('describing a file the graph does not have returns nothing', () => {
 		assert.strictEqual(describeNode(APP, 'src/missing.ts'), undefined);
+	});
+
+	test('a folder of too many files with no subfolders to fold draws them all, and claims no folding', () => {
+		const model = buildViewModel(APP, request({ scope: 'src/components', maxDrawn: 1 }));
+		assert.deepStrictEqual({ mode: model.mode, overflow: model.overflow, files: model.nodes.filter(node => node.kind === 'file').length }, { mode: 'files', overflow: undefined, files: 2 });
 	});
 });
