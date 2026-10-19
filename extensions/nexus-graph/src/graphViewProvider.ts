@@ -413,6 +413,8 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	private renderHtml(webview: vscode.Webview): string {
 		const cytoscapeUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'cytoscape.min.js'));
 		const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'graph.js'));
+		const chalkUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'chalk.js'));
+		const physicsUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'graphPhysics.js'));
 		const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'graph.css'));
 		// Animate UI's values and helpers, the same files in every webview in the product.
 		const motionStyleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'nexusMotion.css'));
@@ -422,7 +424,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 <html lang="en">
 <head>
 	<meta charset="UTF-8">
-	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<link href="${motionStyleUri}" rel="stylesheet">
 	<link href="${styleUri}" rel="stylesheet">
@@ -509,6 +511,8 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	</div>
 	<script nonce="${nonce}" src="${motionScriptUri}"></script>
 	<script nonce="${nonce}" src="${cytoscapeUri}"></script>
+	<script nonce="${nonce}" src="${chalkUri}"></script>
+	<script nonce="${nonce}" src="${physicsUri}"></script>
 	<script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;

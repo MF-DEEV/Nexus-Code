@@ -158,29 +158,85 @@
 		bannerEl.classList.add('hidden');
 	}
 
+	// Chalk (media/chalk.js): every box is drawn by hand, as on the Nexus Code site, so a node's
+	// border is an image over it rather than Cytoscape's ruled one. Which colour and weight the hand
+	// uses is decided here from the node's state, strongest state first, and every selector that
+	// changes the state names the image again: Cytoscape only recomputes the properties of the
+	// selectors that started or stopped matching, so a state that left the image out would keep the
+	// old stroke.
+	const chalk = /** @type {any} */ (window).nexusChalk;
+	const CHALK_PAD = chalk ? chalk.PAD : 0;
+
 	function graphStyle() {
 		const foreground = themeColor('--vscode-foreground', '#cccccc');
 		const surface = themeColor('--vscode-editorWidget-background', '#252526');
-		const line = themeColor('--vscode-editorIndentGuide-background', '#484848');
+		const line = themeColor('--vscode-foreground', '#cccccc');
 		const accent = themeColor('--vscode-focusBorder', '#007fd4');
 		const warn = themeColor('--vscode-editorWarning-foreground', '#cca700');
 		const danger = themeColor('--vscode-editorError-foreground', '#f14c4c');
 		const highlight = themeColor('--vscode-list-highlightForeground', accent);
-		const fontFamily = themeColor('--vscode-font-family', 'sans-serif');
+		const fontFamily = themeColor('--vscode-editor-font-family', themeColor('--vscode-font-family', 'monospace'));
+
+		/** The stroke a node's hand takes, from the strongest state it is in. */
+		function stroke(ele) {
+			const base = ele.data('important') ? 1.3 : 1;
+			if (ele.hasClass('crash')) {
+				return { color: danger, weight: 2 };
+			}
+			if (ele.grabbed()) {
+				return { color: foreground, weight: 1.8 };
+			}
+			if (ele.hasClass('selected')) {
+				return { color: foreground, weight: 1.6 };
+			}
+			if (ele.hasClass('cycle-active')) {
+				return { color: warn, weight: 1.8 };
+			}
+			if (ele.hasClass('match')) {
+				return { color: highlight, weight: 1.5 };
+			}
+			if (ele.hasClass('upstream')) {
+				return { color: accent, weight: 1.4 };
+			}
+			if (ele.hasClass('downstream')) {
+				return { color: highlight, weight: 1.4 };
+			}
+			if (ele.data('isFocus')) {
+				return { color: accent, weight: 1.5 };
+			}
+			if (ele.data('inCycle')) {
+				return { color: warn, weight: 1.4 };
+			}
+			return { color: ele.data('accent'), weight: base };
+		}
+
+		function border(ele) {
+			if (!chalk) {
+				return 'none';
+			}
+			const { color, weight } = stroke(ele);
+			return chalk.boxImage({ id: ele.id(), width: ele.data('width'), height: ele.data('height'), color, weight, dashed: !!ele.data('external') });
+		}
+		const hand = { 'background-image': border };
 
 		return [
 			{
 				selector: 'node',
 				style: {
 					'shape': 'round-rectangle',
-					'corner-radius': 5,
+					'corner-radius': 4,
 					'width': 'data(width)',
 					'height': 'data(height)',
 					'background-color': surface,
 					'background-opacity': 1,
-					'border-width': 1,
-					'border-color': 'data(accent)',
-					'border-opacity': 0.85,
+					'border-width': 0,
+					'background-image': border,
+					'background-width': ele => ele.data('width') + CHALK_PAD * 2,
+					'background-height': ele => ele.data('height') + CHALK_PAD * 2,
+					'background-clip': 'none',
+					'background-image-containment': 'over',
+					'background-image-smoothing': 'yes',
+					'bounds-expansion': CHALK_PAD,
 					'label': 'data(label)',
 					'color': foreground,
 					'font-size': 'data(fontSize)',
@@ -193,33 +249,26 @@
 			},
 			{
 				selector: 'node[?important]',
-				style: { 'font-weight': 'bold', 'border-width': 2 },
+				style: { 'font-weight': 'bold' },
 			},
 			{
 				selector: 'node[?external]',
-				style: { 'border-style': 'dashed', 'background-opacity': 0.35 },
-			},
-			{
-				selector: 'node[?inCycle]',
-				style: { 'border-color': warn, 'border-width': 2 },
-			},
-			{
-				selector: 'node[?isFocus]',
-				style: { 'border-color': accent, 'border-width': 2 },
+				style: { 'background-opacity': 0.35 },
 			},
 			{
 				selector: 'edge',
 				style: {
 					'width': 'data(width)',
 					'line-color': line,
+					'line-cap': 'round',
 					'target-arrow-color': line,
-					'target-arrow-shape': 'triangle',
-					'arrow-scale': 0.6,
+					'target-arrow-shape': 'chevron',
+					'arrow-scale': 0.55,
 					'curve-style': 'bezier',
 					'control-point-step-size': 26,
 					'source-endpoint': '0% 50%',
 					'target-endpoint': '0% -50%',
-					'opacity': 0.5,
+					'opacity': 0.34,
 				},
 			},
 			{
@@ -228,14 +277,15 @@
 					'source-endpoint': '0% -50%',
 					'target-endpoint': '0% 50%',
 					'line-style': 'dashed',
+					'line-dash-pattern': [4, 3],
 					'line-color': warn,
 					'target-arrow-color': warn,
-					'opacity': 0.75,
+					'opacity': 0.85,
 				},
 			},
 			{
 				selector: 'node.dim',
-				style: { 'opacity': 0.18 },
+				style: { 'opacity': 0.16 },
 			},
 			{
 				selector: 'edge.dim',
@@ -243,31 +293,31 @@
 			},
 			{
 				selector: 'node.match',
-				style: { 'border-color': highlight, 'border-width': 2, 'color': highlight, 'font-weight': 'bold' },
+				style: Object.assign({ 'color': highlight, 'font-weight': 'bold' }, hand),
 			},
 			{
 				selector: 'node.selected',
-				style: { 'border-color': accent, 'border-width': 3, 'z-index': 40 },
+				style: Object.assign({ 'z-index': 40 }, hand),
 			},
 			{
 				selector: 'node.upstream',
-				style: { 'border-color': accent, 'border-width': 2, 'z-index': 30 },
+				style: Object.assign({ 'z-index': 30 }, hand),
 			},
 			{
 				selector: 'node.downstream',
-				style: { 'border-color': highlight, 'border-width': 2, 'z-index': 30 },
+				style: Object.assign({ 'z-index': 30 }, hand),
 			},
 			{
 				selector: 'edge.upstream',
-				style: { 'line-color': accent, 'target-arrow-color': accent, 'opacity': 0.95, 'width': 2, 'z-index': 30 },
+				style: { 'line-color': accent, 'target-arrow-color': accent, 'opacity': 0.9, 'width': 1.6, 'z-index': 30 },
 			},
 			{
 				selector: 'edge.downstream',
-				style: { 'line-color': highlight, 'target-arrow-color': highlight, 'opacity': 0.95, 'width': 2, 'z-index': 30 },
+				style: { 'line-color': highlight, 'target-arrow-color': highlight, 'opacity': 0.9, 'width': 1.6, 'z-index': 30 },
 			},
 			{
 				selector: 'node.crash',
-				style: { 'border-color': danger, 'border-width': 3, 'color': danger, 'z-index': 60 },
+				style: Object.assign({ 'color': danger, 'z-index': 60 }, hand),
 			},
 			{
 				selector: 'edge.crash',
@@ -275,100 +325,184 @@
 			},
 			{
 				selector: 'node:grabbed',
-				style: { 'border-width': 3, 'border-color': accent, 'z-index': 70 },
+				style: Object.assign({ 'z-index': 70 }, hand),
 			},
 			{
 				selector: 'node.cycle-active',
-				style: { 'border-color': warn, 'border-width': 3, 'z-index': 50 },
+				style: Object.assign({ 'z-index': 50 }, hand),
 			},
 		];
 	}
 
-	// --- what a dragged node pulls with it -------------------------------------------------------
+	// --- how a dragged node moves, and what it moves --------------------------------------------
 	//
-	// The neighbours are not welded to the pointer, they are sprung to where the drag has taken
-	// them: each one is pulled towards its own place plus the drag, and arrives a moment late.
-	// Which nodes follow and by how much is decided in src/pure/physics.ts and asked for when the
-	// drag starts - only the integration is here, because a spring is stepped every frame and no
-	// round trip survives that.
+	// A box is handled as a thing with weight (media/graphPhysics.js). While it is held it is where
+	// the pointer is. Let go while moving, it carries on and slows as Motion's dragged things do, and
+	// is caught by a spring at the edge of the surface rather than thrown out of sight; let go still,
+	// it stays put. Its neighbours are not welded to it, they are sprung to where the drag has taken
+	// them - each pulled towards its own place plus the drag, by how much src/pure/physics.ts says,
+	// asked for when the drag starts because only the integration can be here: a spring is stepped
+	// every frame and no round trip survives that. Whatever it runs into is shoved out of the way and
+	// stays where it was shoved. Bigger boxes are heavier.
 
-	/** Fraction of the remaining distance turned into speed each frame, and how much speed is kept. */
-	const PULL_STIFFNESS = 0.16;
-	const PULL_DAMPING = 0.75;
-	/** Below this, in graph units, a node has arrived and the loop can stop. */
-	const PULL_REST = 0.06;
+	const physics = /** @type {any} */ (window).nexusGraphPhysics;
+	/** Below this, in graph units and units per second, a node has arrived and the loop can stop. */
+	const PULL_REST = 0.1;
+	const PULL_REST_SPEED = 2;
+	/** How much of the drag's last moments is kept to measure the speed it is let go at, in ms. */
+	const PULL_SAMPLE_SPAN = 200;
 
-	/** @type {{ id: string, origin: {x:number,y:number}, origins: Record<string,{x:number,y:number}>, weights: Record<string,number> | undefined, motion: Record<string,{vx:number,vy:number}>, delta: {x:number,y:number}, dragging: boolean } | undefined} */
+	/**
+	 * @typedef {{ x: { x: number, v: number }, y: { x: number, v: number } }} Body
+	 * @type {{ id: string, origin: {x:number,y:number}, origins: Record<string,{x:number,y:number}>, weights: Record<string,number> | undefined, bodies: Record<string, Body>, shift: Record<string,{x:number,y:number}>, delta: {x:number,y:number}, dragging: boolean, samples: {x:number,y:number,t:number}[], glide: any, last: number | undefined } | undefined}
+	 */
 	let pull;
 	let pullFrame;
 
+	function schedulePull() {
+		if (pullFrame === undefined) {
+			pullFrame = requestAnimationFrame(stepPull);
+		}
+	}
+
 	function beginPull(node) {
-		// A grab while the last drag is still settling: that one is finished where it stands rather
-		// than abandoned, or its nodes would keep the positions and lose the record of them.
+		// A grab while the last drag is still settling - or while the box is still gliding - is a
+		// catch: that one is finished where it stands rather than abandoned, or its nodes would keep
+		// the positions and lose the record of them.
 		settlePull();
 		const origins = {};
 		for (const one of cy.nodes()) {
 			const at = one.position();
 			origins[one.id()] = { x: at.x, y: at.y };
 		}
-		pull = { id: node.id(), origin: origins[node.id()], origins, weights: undefined, motion: {}, delta: { x: 0, y: 0 }, dragging: true };
+		pull = {
+			id: node.id(), origin: origins[node.id()], origins, weights: undefined, bodies: {}, shift: {},
+			delta: { x: 0, y: 0 }, dragging: true, samples: [], glide: undefined, last: undefined,
+		};
 		post({ type: 'pull', id: node.id() });
 	}
 
 	function receivePull(id, weights) {
 		if (pull && pull.id === id) {
 			pull.weights = weights;
-			aimPull(cy.getElementById(id));
+			schedulePull();
 		}
 	}
 
 	function aimPull(node) {
-		if (!pull || !pull.weights || node.id() !== pull.id) {
+		if (!pull || node.id() !== pull.id) {
 			return;
 		}
 		const at = node.position();
-		pull.delta = { x: at.x - pull.origin.x, y: at.y - pull.origin.y };
-		if (pullFrame === undefined) {
-			pullFrame = requestAnimationFrame(stepPull);
+		const now = performance.now();
+		pull.samples.push({ x: at.x, y: at.y, t: now });
+		while (pull.samples.length > 2 && now - pull.samples[0].t > PULL_SAMPLE_SPAN) {
+			pull.samples.shift();
 		}
+		schedulePull();
 	}
 
-	function stepPull() {
+	/** Where a node is headed: its own place, plus its share of the drag, plus whatever shoved it. */
+	function restingPlace(id) {
+		const origin = pull.origins[id];
+		const weight = (pull.weights && pull.weights[id]) || 0;
+		const shift = pull.shift[id];
+		return {
+			x: origin.x + pull.delta.x * weight + (shift ? shift.x : 0),
+			y: origin.y + pull.delta.y * weight + (shift ? shift.y : 0),
+		};
+	}
+
+	/** The part of the drawing the reader can see, as the range a node's centre may glide over. */
+	function glideBounds(node) {
+		const extent = cy.extent();
+		const insetX = node.data('width') / 2 + 4;
+		const insetY = node.data('height') / 2 + 4;
+		const x1 = extent.x1 + insetX;
+		const x2 = extent.x2 - insetX;
+		const y1 = extent.y1 + insetY;
+		const y2 = extent.y2 - insetY;
+		// A surface narrower than the box: its middle is the only place it can be caught.
+		return {
+			x1: x1 <= x2 ? x1 : (extent.x1 + extent.x2) / 2,
+			x2: x1 <= x2 ? x2 : (extent.x1 + extent.x2) / 2,
+			y1: y1 <= y2 ? y1 : (extent.y1 + extent.y2) / 2,
+			y2: y1 <= y2 ? y2 : (extent.y1 + extent.y2) / 2,
+		};
+	}
+
+	function stepPull(now) {
 		pullFrame = undefined;
-		if (!pull || !pull.weights) {
+		if (!pull) {
 			return;
 		}
-		let moving = false;
-		// The neighbours trail the dragged node on a spring of their own; where the reader asked for
-		// less motion they are simply where the spring would have taken them.
+		const dragged = cy.getElementById(pull.id);
+		if (!dragged || dragged.length === 0) {
+			settlePull();
+			return;
+		}
+		const seconds = pull.last === undefined ? 1 / 60 : Math.min(0.05, Math.max(0, (now - pull.last) / 1000));
+		pull.last = now;
+		// Where the reader asked for less motion nothing glides or trails: every node is simply where
+		// the physics would have left it.
 		const still = !!motion && !motion.enabled();
+		let moving = pull.dragging;
+
+		if (!pull.dragging && pull.glide) {
+			const at = physics.stepGlide(pull.glide, seconds * 1000);
+			dragged.position({ x: at.x, y: at.y });
+			if (at.done) {
+				pull.glide = undefined;
+			} else {
+				moving = true;
+			}
+		}
+
+		const at = dragged.position();
+		pull.delta = { x: at.x - pull.origin.x, y: at.y - pull.origin.y };
+		const mover = { x: at.x, y: at.y, w: dragged.data('width'), h: dragged.data('height') };
+
 		cy.batch(() => {
-			for (const id of Object.keys(pull.weights)) {
+			for (const node of cy.nodes()) {
+				const id = node.id();
+				if (id === pull.id || !pull.origins[id]) {
+					continue;
+				}
+				const place = restingPlace(id);
+				const push = physics.shove(mover, { x: place.x, y: place.y, w: node.data('width'), h: node.data('height') });
+				if (push.x !== 0 || push.y !== 0) {
+					const shift = pull.shift[id] || (pull.shift[id] = { x: 0, y: 0 });
+					shift.x += push.x;
+					shift.y += push.y;
+				}
+			}
+
+			const ids = new Set(Object.keys(pull.weights || {}).concat(Object.keys(pull.shift)));
+			for (const id of ids) {
 				const node = cy.getElementById(id);
-				const origin = pull.origins[id];
-				if (!node || node.length === 0 || !origin) {
+				if (!node || node.length === 0 || !pull.origins[id]) {
 					continue;
 				}
-				const weight = pull.weights[id];
-				const targetX = origin.x + pull.delta.x * weight;
-				const targetY = origin.y + pull.delta.y * weight;
+				const place = restingPlace(id);
 				if (still) {
-					node.position({ x: targetX, y: targetY });
+					node.position(place);
 					continue;
 				}
-				const at = node.position();
-				const motion = pull.motion[id] || (pull.motion[id] = { vx: 0, vy: 0 });
-				motion.vx = (motion.vx + (targetX - at.x) * PULL_STIFFNESS) * PULL_DAMPING;
-				motion.vy = (motion.vy + (targetY - at.y) * PULL_STIFFNESS) * PULL_DAMPING;
-				node.position({ x: at.x + motion.vx, y: at.y + motion.vy });
-				if (Math.abs(motion.vx) > PULL_REST || Math.abs(motion.vy) > PULL_REST
-					|| Math.abs(targetX - at.x) > PULL_REST || Math.abs(targetY - at.y) > PULL_REST) {
+				const current = node.position();
+				const body = pull.bodies[id] || (pull.bodies[id] = { x: { x: current.x, v: 0 }, y: { x: current.y, v: 0 } });
+				const mass = physics.massOf(node.data('width'), node.data('height'));
+				physics.springStep(body.x, place.x, seconds, physics.MOVE, mass);
+				physics.springStep(body.y, place.y, seconds, physics.MOVE, mass);
+				node.position({ x: body.x.x, y: body.y.x });
+				if (Math.abs(place.x - body.x.x) > PULL_REST || Math.abs(place.y - body.y.x) > PULL_REST
+					|| Math.abs(body.x.v) > PULL_REST_SPEED || Math.abs(body.y.v) > PULL_REST_SPEED) {
 					moving = true;
 				}
 			}
 		});
-		if (moving || pull.dragging) {
-			pullFrame = requestAnimationFrame(stepPull);
+
+		if (moving) {
+			schedulePull();
 		} else {
 			settlePull();
 		}
@@ -380,15 +514,14 @@
 		}
 		pull.dragging = false;
 		const node = cy.getElementById(pull.id);
-		if (node && node.length > 0) {
-			const at = node.position();
-			pull.delta = { x: at.x - pull.origin.x, y: at.y - pull.origin.y };
+		const still = !!motion && !motion.enabled();
+		if (!still && node && node.length > 0) {
+			const velocity = physics.releaseVelocity(pull.samples, performance.now());
+			if (velocity.x !== 0 || velocity.y !== 0) {
+				pull.glide = physics.glide(node.position(), velocity, glideBounds(node));
+			}
 		}
-		if (pull.weights && pullFrame === undefined) {
-			pullFrame = requestAnimationFrame(stepPull);
-		} else if (!pull.weights) {
-			settlePull();
-		}
+		schedulePull();
 	}
 
 	/** Writes down where everything this drag touched ended up, and only what actually moved. */
@@ -399,7 +532,8 @@
 		const settling = pull;
 		pull = undefined;
 		const moved = [];
-		for (const id of [settling.id, ...Object.keys(settling.weights || {})]) {
+		const touched = new Set([settling.id, ...Object.keys(settling.weights || {}), ...Object.keys(settling.shift)]);
+		for (const id of touched) {
 			const node = cy.getElementById(id);
 			const origin = settling.origins[id];
 			if (!node || node.length === 0 || !origin) {
