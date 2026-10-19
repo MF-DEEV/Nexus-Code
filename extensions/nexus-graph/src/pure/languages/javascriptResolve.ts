@@ -11,7 +11,7 @@
 import { globMatcher } from '../glob';
 import { parseJsonc } from '../jsonc';
 import { normalizePath, probeFile, resolveRelative } from '../resolve';
-import { ancestors, baseOf, dirOf, joinPath, Project, RawImport, Resolver } from './types';
+import { ancestors, baseOf, closest, dirOf, joinPath, Project, RawImport, Resolver } from './types';
 
 const TSCONFIG_NAME = /^(?:tsconfig(?:\..+)?|jsconfig)\.json$/;
 
@@ -126,23 +126,6 @@ function targetsOf(value: unknown): string[] {
 	}
 	const ordered = [...CONDITIONS.filter(condition => Object.hasOwn(value, condition)), ...Object.keys(value).filter(key => !CONDITIONS.includes(key))];
 	return ordered.flatMap(condition => targetsOf(value[condition]));
-}
-
-/** Of the folders a name is declared in, the one sharing the longest path with the importer. */
-function closest(dirs: readonly string[] | undefined, fromPath: string): string | undefined {
-	if (!dirs || dirs.length <= 1) {
-		return dirs?.[0];
-	}
-	const shared = (dir: string) => {
-		const a = dir.split('/');
-		const b = fromPath.split('/');
-		let count = 0;
-		while (count < a.length && count < b.length && a[count] === b[count]) {
-			count++;
-		}
-		return count;
-	};
-	return [...dirs].sort((x, y) => shared(y) - shared(x))[0];
 }
 
 /** The member globs of a pnpm-workspace.yaml: the items of its `packages:` list. */

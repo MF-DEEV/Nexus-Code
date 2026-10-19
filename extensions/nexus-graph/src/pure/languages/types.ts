@@ -77,3 +77,20 @@ export function ancestors(dir: string): string[] {
 	result.push('');
 	return result;
 }
+
+/** Of several paths a name could mean, the one sharing the most folders with the importer. */
+export function closest(paths: readonly string[] | undefined, fromPath: string): string | undefined {
+	if (!paths || paths.length <= 1) {
+		return paths?.[0];
+	}
+	const shared = (path: string) => {
+		const a = path.split('/');
+		const b = fromPath.split('/');
+		let count = 0;
+		while (count < a.length && count < b.length && a[count] === b[count]) {
+			count++;
+		}
+		return count;
+	};
+	return [...paths].sort((x, y) => shared(y) - shared(x))[0];
+}

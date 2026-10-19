@@ -9,6 +9,7 @@ import { globMatcher } from '../glob';
 import { extractJavaScript } from './javascript';
 import { createJavaScriptResolver } from './javascriptResolve';
 import { createGoResolver, extractGo, goPackageOf } from './go';
+import { createJavaResolver, extractJava } from './java';
 import { createPythonResolver, extractPython } from './python';
 import { createRustResolver, extractRust } from './rust';
 import { baseOf, LanguageSupport } from './types';
@@ -46,7 +47,15 @@ const rust: LanguageSupport = {
 	createResolver: createRustResolver,
 };
 
-export const LANGUAGES: readonly LanguageSupport[] = [javascript, python, go, rust];
+const java: LanguageSupport = {
+	id: 'java',
+	extensions: ['.java'],
+	configFiles: [],
+	extract: content => extractJava(content),
+	createResolver: createJavaResolver,
+};
+
+export const LANGUAGES: readonly LanguageSupport[] = [javascript, python, go, rust, java];
 
 const languageByExtension = new Map<string, LanguageSupport>();
 for (const language of LANGUAGES) {
@@ -63,7 +72,7 @@ export function languageOf(path: string): LanguageSupport | undefined {
 }
 
 /** The names of every language the graph reads, for telling the reader what an empty graph means. */
-export const LANGUAGE_NAMES: readonly string[] = ['JavaScript', 'TypeScript', 'Python', 'Go', 'Rust'];
+export const LANGUAGE_NAMES: readonly string[] = ['JavaScript', 'TypeScript', 'Python', 'Go', 'Rust', 'Java'];
 
 /** One glob for every source file of every language. */
 export const SOURCE_GLOB = `**/*.{${[...languageByExtension.keys()].map(extension => extension.slice(1)).join(',')}}`;
