@@ -184,6 +184,42 @@ body {
 	color: var(--nexus-warn);
 }
 
+/* Chalk: the controls are framed by hand, as the boxes on the canvas and the buttons on the Nexus
+Code site are (media/chalk.js draws the frame; graph.js lays it on as --chalk-frame). The ruled
+border gives way to it, and the frame comes up to full strength under the pointer, on focus and
+when the control is on. */
+.chalked {
+	border-color: transparent !important;
+}
+
+/* A floating panel is already placed, and its frame is laid against it the same. */
+.chalked:not(.floating) {
+	position: relative;
+}
+
+.chalked::before {
+	content: '';
+	position: absolute;
+	inset: var(--chalk-inset, -4px);
+	pointer-events: none;
+	background: var(--chalk-frame) no-repeat center / 100% 100%;
+	opacity: 0.55;
+	transition: opacity var(--nexus-motion) var(--nexus-motion-ease-colors);
+}
+
+/* Drawn round, an idle control needs no ground of its own; it takes one under the pointer and
+when it is on, as before. */
+.chip.chalked:not(:hover):not([aria-pressed='true']),
+.segmented.chalked {
+	background: transparent;
+}
+
+.chalked:hover::before,
+.chalked:focus-within::before,
+.chalked[aria-pressed='true']::before {
+	opacity: 1;
+}
+
 .chip .glyph {
 	flex: 0 0 auto;
 }

@@ -175,7 +175,10 @@
 		const warn = themeColor('--vscode-editorWarning-foreground', '#cca700');
 		const danger = themeColor('--vscode-editorError-foreground', '#f14c4c');
 		const highlight = themeColor('--vscode-list-highlightForeground', accent);
-		const fontFamily = themeColor('--vscode-editor-font-family', themeColor('--vscode-font-family', 'monospace'));
+		// The site letters its boxes in a monospace; the editor's own is the one the reader chose. Cytoscape
+		// rejects a font-family holding single quotes (and quietly falls back to its default), so a
+		// name quoted that way is requoted.
+		const fontFamily = themeColor('--vscode-editor-font-family', 'monospace').replace(/'/g, '"');
 
 		/** The stroke a node's hand takes, from the strongest state it is in. */
 		function stroke(ele) {
@@ -268,7 +271,7 @@
 					'control-point-step-size': 26,
 					'source-endpoint': '0% 50%',
 					'target-endpoint': '0% -50%',
-					'opacity': 0.34,
+					'opacity': 0.24,
 				},
 			},
 			{
@@ -342,8 +345,11 @@
 	// it stays put. Its neighbours are not welded to it, they are sprung to where the drag has taken
 	// them - each pulled towards its own place plus the drag, by how much src/pure/physics.ts says,
 	// asked for when the drag starts because only the integration can be here: a spring is stepped
-	// every frame and no round trip survives that. Whatever it runs into is shoved out of the way and
-	// stays where it was shoved. Bigger boxes are heavier.
+	// every frame and no round trip survives that. Whatever it passes over steps aside, and whatever
+	// that one is pushed into steps aside in turn, and each springs back to its place once the way is
+	// clear - so a box can be carried across the drawing without leaving a pile behind it, and only
+	// what it is put down on stays moved. Thrown, it stops at the first box it hits: an inelastic
+	// knock, rather than a plough through every row below it. Bigger boxes are heavier.
 
 	const physics = /** @type {any} */ (window).nexusGraphPhysics;
 	/** Below this, in graph units and units per second, a node has arrived and the loop can stop. */
@@ -354,7 +360,7 @@
 
 	/**
 	 * @typedef {{ x: { x: number, v: number }, y: { x: number, v: number } }} Body
-	 * @type {{ id: string, origin: {x:number,y:number}, origins: Record<string,{x:number,y:number}>, weights: Record<string,number> | undefined, bodies: Record<string, Body>, shift: Record<string,{x:number,y:number}>, delta: {x:number,y:number}, dragging: boolean, samples: {x:number,y:number,t:number}[], glide: any, last: number | undefined } | undefined}
+	 * @type {{ id: string, origin: {x:number,y:number}, origins: Record<string,{x:number,y:number}>, weights: Record<string,number> | undefined, bodies: Record<string, Body>, touching: Map<string, boolean>, delta: {x:number,y:number}, dragging: boolean, samples: {x:number,y:number,t:number}[], glide: any, last: number | undefined } | undefined}
 	 */
 	let pull;
 	let pullFrame;
@@ -376,7 +382,7 @@
 			origins[one.id()] = { x: at.x, y: at.y };
 		}
 		pull = {
-			id: node.id(), origin: origins[node.id()], origins, weights: undefined, bodies: {}, shift: {},
+			id: node.id(), origin: origins[node.id()], origins, weights: undefined, bodies: {}, touching: new Map(),
 			delta: { x: 0, y: 0 }, dragging: true, samples: [], glide: undefined, last: undefined,
 		};
 		post({ type: 'pull', id: node.id() });
@@ -402,15 +408,82 @@
 		schedulePull();
 	}
 
-	/** Where a node is headed: its own place, plus its share of the drag, plus whatever shoved it. */
+	/** Where a node is headed before anything is in its way: its own place plus its share of the drag. */
 	function restingPlace(id) {
 		const origin = pull.origins[id];
 		const weight = (pull.weights && pull.weights[id]) || 0;
-		const shift = pull.shift[id];
-		return {
-			x: origin.x + pull.delta.x * weight + (shift ? shift.x : 0),
-			y: origin.y + pull.delta.y * weight + (shift ? shift.y : 0),
-		};
+		return { x: origin.x + pull.delta.x * weight, y: origin.y + pull.delta.y * weight };
+	}
+
+	/**
+	 * Whether two boxes were already closer than the shove keeps them before anything moved - a
+	 * crowded row the layout packed tight. Those are left as the layout drew them, or grabbing a box
+	 * would push its neighbours apart before it had been moved at all.
+	 */
+	function touchingAtRest(a, b) {
+		const key = a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+		let touching = pull.touching.get(key);
+		if (touching === undefined) {
+			const first = cy.getElementById(a);
+			const second = cy.getElementById(b);
+			const at = pull.origins[a];
+			const other = pull.origins[b];
+			const push = physics.shove(
+				{ x: at.x, y: at.y, w: first.data('width'), h: first.data('height') },
+				{ x: other.x, y: other.y, w: second.data('width'), h: second.data('height') },
+			);
+			touching = push.x !== 0 || push.y !== 0;
+			pull.touching.set(key, touching);
+		}
+		return touching;
+	}
+
+	/** How many times a box that stepped aside may push the next one: enough for a crowded row. */
+	const SHOVE_ROUNDS = 3;
+
+	/**
+	 * Where every node is headed this frame: its resting place, moved out of the way of the dragged
+	 * box and of whatever that box pushed. Worked out afresh every frame from the resting places, so a
+	 * box that the drag has moved on from is headed home again. `hit` says whether the dragged box
+	 * itself touched anything.
+	 */
+	function placesClearOf(mover) {
+		/** @type {Map<string, {x:number,y:number,w:number,h:number}>} */
+		const boxes = new Map();
+		for (const node of cy.nodes()) {
+			const id = node.id();
+			if (id !== pull.id && pull.origins[id]) {
+				const place = restingPlace(id);
+				boxes.set(id, { id, x: place.x, y: place.y, w: node.data('width'), h: node.data('height') });
+			}
+		}
+		let hit = false;
+		// The neighbours the drag carries are solid too, the nearest first: a box pulled along does not
+		// slide over the row it is pulled into any more than the dragged one does.
+		const carried = Object.keys(pull.weights || {})
+			.filter(id => boxes.has(id))
+			.sort((a, b) => pull.weights[b] - pull.weights[a])
+			.map(id => boxes.get(id));
+		let pushers = [mover, ...carried];
+		for (let round = 0; round < SHOVE_ROUNDS && pushers.length > 0; round++) {
+			const pushed = [];
+			for (const pusher of pushers) {
+				for (const box of boxes.values()) {
+					if (box === pusher || touchingAtRest(pusher.id, box.id)) {
+						continue;
+					}
+					const push = physics.shove(pusher, box);
+					if (push.x !== 0 || push.y !== 0) {
+						box.x += push.x;
+						box.y += push.y;
+						pushed.push(box);
+						hit = hit || pusher === mover;
+					}
+				}
+			}
+			pushers = pushed;
+		}
+		return { boxes, hit };
 	}
 
 	/** The part of the drawing the reader can see, as the range a node's centre may glide over. */
@@ -460,42 +533,36 @@
 
 		const at = dragged.position();
 		pull.delta = { x: at.x - pull.origin.x, y: at.y - pull.origin.y };
-		const mover = { x: at.x, y: at.y, w: dragged.data('width'), h: dragged.data('height') };
+		const mover = { id: pull.id, x: at.x, y: at.y, w: dragged.data('width'), h: dragged.data('height') };
+		const { boxes, hit } = placesClearOf(mover);
+		if (hit && pull.glide) {
+			pull.glide = undefined;
+		}
 
 		cy.batch(() => {
-			for (const node of cy.nodes()) {
-				const id = node.id();
-				if (id === pull.id || !pull.origins[id]) {
-					continue;
-				}
-				const place = restingPlace(id);
-				const push = physics.shove(mover, { x: place.x, y: place.y, w: node.data('width'), h: node.data('height') });
-				if (push.x !== 0 || push.y !== 0) {
-					const shift = pull.shift[id] || (pull.shift[id] = { x: 0, y: 0 });
-					shift.x += push.x;
-					shift.y += push.y;
-				}
-			}
-
-			const ids = new Set(Object.keys(pull.weights || {}).concat(Object.keys(pull.shift)));
-			for (const id of ids) {
+			for (const [id, box] of boxes) {
 				const node = cy.getElementById(id);
-				if (!node || node.length === 0 || !pull.origins[id]) {
+				const body = pull.bodies[id];
+				const resting = restingPlace(id);
+				const displaced = box.x !== resting.x || box.y !== resting.y || (pull.weights && pull.weights[id]);
+				// Only what the drag reaches is stepped; the rest of the drawing is not touched at all.
+				if (!body && !displaced) {
 					continue;
 				}
-				const place = restingPlace(id);
 				if (still) {
-					node.position(place);
+					// Remembered all the same, so a box that stepped aside is put back once the way is clear.
+					pull.bodies[id] = body || { x: { x: box.x, v: 0 }, y: { x: box.y, v: 0 } };
+					node.position({ x: box.x, y: box.y });
 					continue;
 				}
 				const current = node.position();
-				const body = pull.bodies[id] || (pull.bodies[id] = { x: { x: current.x, v: 0 }, y: { x: current.y, v: 0 } });
-				const mass = physics.massOf(node.data('width'), node.data('height'));
-				physics.springStep(body.x, place.x, seconds, physics.MOVE, mass);
-				physics.springStep(body.y, place.y, seconds, physics.MOVE, mass);
-				node.position({ x: body.x.x, y: body.y.x });
-				if (Math.abs(place.x - body.x.x) > PULL_REST || Math.abs(place.y - body.y.x) > PULL_REST
-					|| Math.abs(body.x.v) > PULL_REST_SPEED || Math.abs(body.y.v) > PULL_REST_SPEED) {
+				const state = body || (pull.bodies[id] = { x: { x: current.x, v: 0 }, y: { x: current.y, v: 0 } });
+				const mass = physics.massOf(box.w, box.h);
+				physics.springStep(state.x, box.x, seconds, physics.MOVE, mass);
+				physics.springStep(state.y, box.y, seconds, physics.MOVE, mass);
+				node.position({ x: state.x.x, y: state.y.x });
+				if (Math.abs(box.x - state.x.x) > PULL_REST || Math.abs(box.y - state.y.x) > PULL_REST
+					|| Math.abs(state.x.v) > PULL_REST_SPEED || Math.abs(state.y.v) > PULL_REST_SPEED) {
 					moving = true;
 				}
 			}
@@ -532,7 +599,7 @@
 		const settling = pull;
 		pull = undefined;
 		const moved = [];
-		const touched = new Set([settling.id, ...Object.keys(settling.weights || {}), ...Object.keys(settling.shift)]);
+		const touched = new Set([settling.id, ...Object.keys(settling.weights || {}), ...Object.keys(settling.bodies)]);
 		for (const id of touched) {
 			const node = cy.getElementById(id);
 			const origin = settling.origins[id];
@@ -1306,10 +1373,44 @@
 		}
 	});
 
+	// The chrome's controls are framed by the same hand as the boxes on the canvas: an image laid
+	// over each one's edge (`.chalked::before` in graph.css), redrawn when the control changes size,
+	// so a chip that grows a count is drawn round again rather than stretched. Not the legend: it
+	// scrolls, and a frame laid over a scrolling panel's edge is cut off by it and scrolls away.
+	const CHALK_FRAMED = '.search, .segmented, #controls > .chip, #zoom';
+
+	function frameInChalk(el) {
+		const width = el.offsetWidth;
+		const height = el.offsetHeight;
+		if (!chalk || width === 0 || height === 0) {
+			return;
+		}
+		const color = el.classList.contains('warn')
+			? themeColor('--vscode-editorWarning-foreground', '#cca700')
+			: themeColor('--vscode-foreground', '#cccccc');
+		// Named before it is marked, so the hand is decided by the control and not by the class it gains.
+		const name = el.dataset.chalk || (el.dataset.chalk = el.id || el.classList[0]);
+		el.classList.add('chalked');
+		el.style.setProperty('--chalk-frame', `url("${chalk.boxImage({ id: name, width, height, color, weight: 1 })}")`);
+		el.style.setProperty('--chalk-inset', `${-(chalk.PAD + el.clientLeft)}px`);
+	}
+
+	const chalkFrames = new ResizeObserver(entries => {
+		for (const entry of entries) {
+			frameInChalk(entry.target);
+		}
+	});
+	for (const el of document.querySelectorAll(CHALK_FRAMED)) {
+		chalkFrames.observe(el);
+	}
+
 	new MutationObserver(() => {
 		if (cy) {
 			cy.style(graphStyle());
 			cy.nodes().forEach(node => node.data('accent', slotColor(node.data('slot'))));
+		}
+		for (const el of document.querySelectorAll(CHALK_FRAMED)) {
+			frameInChalk(el);
 		}
 	}).observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
 
