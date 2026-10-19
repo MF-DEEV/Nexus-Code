@@ -25,6 +25,7 @@ suite('Nexus Graph - Rust modules and uses', () => {
 			'/* outer /* nested */ use crate::still_comment; */',
 			'const S: &str = "use crate::in_string;";',
 			'const R: &str = r#"mod in_raw; "quoted" "#;',
+			'use crate::r#type::Kind;',
 		].join('\n');
 
 		assert.deepStrictEqual(extractRust(source).imports.map(raw => `${raw.kind} ${raw.specifier}`), [
@@ -38,6 +39,7 @@ suite('Nexus Graph - Rust modules and uses', () => {
 			'use super::shared',
 			'use serde',
 			'use crate::report::emit',
+			'use crate::type::Kind',
 		]);
 	});
 

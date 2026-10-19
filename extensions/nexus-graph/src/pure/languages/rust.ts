@@ -75,6 +75,16 @@ function tokenize(source: string): Token[] {
 			}
 			continue;
 		}
+		if (char === 'r' && source[index + 1] === '#' && /[A-Za-z_]/.test(source[index + 2] ?? '') && (index === 0 || !/\w/.test(source[index - 1]))) {
+			// a raw identifier, `r#type`: the name is `type`
+			let end = index + 3;
+			while (end < length && /\w/.test(source[end])) {
+				end++;
+			}
+			tokens.push({ type: 'name', value: source.slice(index + 2, end) });
+			index = end;
+			continue;
+		}
 		if (/[A-Za-z_]/.test(char)) {
 			let end = index + 1;
 			while (end < length && /\w/.test(source[end])) {

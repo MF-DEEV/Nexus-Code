@@ -812,7 +812,9 @@
 	function applyModel(next) {
 		model = next;
 		request = Object.assign({}, request, {
-			mode: next.mode,
+			// Files that overflowed to folders are still what was asked for: Focus and the steppers
+			// go on asking for files, which is what the banner tells the reader to try.
+			mode: next.overflow && !next.overflow.collapsed ? request.mode : next.mode,
 			groupDepth: next.groupDepth,
 			focusDepth: next.focusDepth,
 			scope: next.scope,

@@ -92,4 +92,20 @@ suite('Nexus Graph - Go imports', () => {
 
 		assert.deepStrictEqual(model.nodes.map(node => `${node.id}${node.kind === 'module' ? ` (${node.fileCount})` : ''}`).sort(), ['pkg/api', 'pkg/auth (2)', 'pkg/db']);
 	});
+
+	test('in the root scope a package named like a top-level folder joins that folder\'s chip', () => {
+		const sources: Record<string, string> = {
+			'main.go': 'package main\nimport "example.com/m/a"',
+			'a/a.go': 'package a\nimport "example.com/m/a/b"',
+			'a/b/b.go': 'package b',
+		};
+		const extracted = new Map<string, ExtractedFile>(Object.entries(sources).map(([path, content]) => [path, languageOf(path)!.extract(content, path)]));
+		const graph = buildGraph({ files: new Set(Object.keys(sources)), configs: new Map([['go.mod', 'module example.com/m\n']]), extracted }, { truncated: false, skippedFiles: 0 });
+		const model = buildViewModel(graph, { ...DEFAULT_VIEW_REQUEST, scope: '.', showDetached: true });
+
+		assert.deepStrictEqual({
+			nodes: model.nodes.map(node => `${node.id}${node.kind === 'module' ? ` (${node.fileCount})` : ''}`).sort(),
+			edges: model.edges.map(edge => `${edge.source} -> ${edge.target}`),
+		}, { nodes: ['(root)', 'a (2)'], edges: ['(root) -> a'] });
+	});
 });

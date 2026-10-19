@@ -75,6 +75,8 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	private view: vscode.WebviewView | undefined;
 	private panel: vscode.WebviewPanel | undefined;
 	private analysisCts: vscode.CancellationTokenSource | undefined;
+	/** The newest analysis asked for, which an older, cancelled one waits on. */
+	private latestAnalysis: Promise<DependencyGraph> | undefined;
 	private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 	private knownNodeIds = new Set<string>();
 	/** The workspace changed since `lastGraph` was made. */
@@ -155,6 +157,11 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			{ enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media')] },
 		);
 		panel.onDidDispose(() => { this.panel = undefined; });
+		panel.onDidChangeViewState(() => {
+			if (panel.visible && this.stale) {
+				this.scheduleRefresh(); // changed on disk while another tab was in front of it
+			}
+		});
 		this.panel = panel;
 		this.attach(panel.webview);
 	}
@@ -177,10 +184,30 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			return this.lastGraph;
 		}
 		this.analysisCts?.cancel();
-		this.analysisCts = new vscode.CancellationTokenSource();
+		const cts = new vscode.CancellationTokenSource();
+		this.analysisCts = cts;
 		// Cleared before, not after: a change reported while this runs makes the result stale again.
 		this.stale = false;
-		const graph = await this.analyzer.analyze(this.analysisCts.token, { full: options?.full });
+		const run = this.analyze(cts, options?.full === true);
+		this.latestAnalysis = run;
+		return run;
+	}
+
+	/**
+	 * One analysis. One that a newer one cancelled stopped reading part way, so what it built is not
+	 * the workspace: it hands back whatever the newest gives instead of drawing or publishing its own.
+	 */
+	private async analyze(cts: vscode.CancellationTokenSource, full: boolean): Promise<DependencyGraph> {
+		let graph: DependencyGraph;
+		try {
+			graph = await this.analyzer.analyze(cts.token, { full });
+		} catch (error) {
+			this.stale = true; // nothing new was read, so whoever asks next tries again
+			throw error;
+		}
+		if (cts.token.isCancellationRequested && this.latestAnalysis) {
+			return this.latestAnalysis;
+		}
 		this.lastGraph = graph;
 		this.knownNodeIds = new Set(graph.nodes.map(node => node.id));
 		this.onDidChangeGraphEmitter.fire();

@@ -301,6 +301,9 @@ export function buildViewModel(graph: DependencyGraph, request: ViewRequest, ove
 		// the files directly in it and draws each of its subfolders as one box.
 		const next: ViewRequest = scope === undefined ? { ...request, mode: 'modules', scope: undefined } : request;
 		const model = buildViewModel(graph, next, true);
+		if (scope !== undefined && !model.nodes.some(node => node.kind === 'module' && !node.external)) {
+			return model; // nothing below the scope to fold: its files are drawn, all of them
+		}
 		const files = candidates.filter(candidate => candidate.kind === 'file' && drawnIds.has(candidate.id)).length;
 		return { ...model, overflow: { files, limit: maxDrawn, collapsed: scope } };
 	}
@@ -500,6 +503,20 @@ function buildSurface(graph: DependencyGraph, mode: ViewMode, groupDepth: number
 	}
 
 	const inScope = idsUnderScope(graph.nodes, scope);
+	const outsideDepth = scope === ROOT_GROUP ? 1 : scope.split('/').length;
+	// In the root scope a node can carry a top-level folder's name (a Go package at the root with
+	// packages below it): it joins that folder's chip rather than be drawn twice under one id.
+	const folded = new Set<string>();
+	for (const node of graph.nodes) {
+		const group = inScope.has(node.id) ? undefined : groupOf(node.id, outsideDepth);
+		if (group !== undefined && inScope.has(group)) {
+			folded.add(group);
+		}
+	}
+	for (const id of folded) {
+		inScope.delete(id);
+	}
+	const outsideOf = (id: string): string => folded.has(id) ? id : groupOf(id, outsideDepth);
 	// Collapsed, a file deeper than the scope's own level is drawn as the subfolder it is in.
 	const insideDepth = (scope === ROOT_GROUP ? 0 : scope.split('/').length) + 1;
 	const boxes = new Set<string>();
@@ -520,8 +537,6 @@ function buildSurface(graph: DependencyGraph, mode: ViewMode, groupDepth: number
 			insideFiles.set(box, (insideFiles.get(box) ?? 0) + 1);
 		}
 	}
-	const outsideDepth = scope === ROOT_GROUP ? 1 : scope.split('/').length;
-	const outsideOf = (id: string): string => groupOf(id, outsideDepth);
 	const outsideFiles = new Map<string, number>();
 	for (const node of graph.nodes) {
 		if (!inScope.has(node.id)) {

@@ -45,7 +45,7 @@ export type Resolver = (fromPath: string, raw: RawImport) => readonly string[];
 
 export interface LanguageSupport {
 	readonly id: string;
-	/** Lower-case, with the dot. */
+	/** Lower-case, with the dot; matched case-sensitively, as the scan's glob is. */
 	readonly extensions: readonly string[];
 	/** Basename globs of the files that configure how this language resolves (`tsconfig*.json`, `go.mod`). */
 	readonly configFiles: readonly string[];

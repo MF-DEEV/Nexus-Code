@@ -68,7 +68,7 @@ for (const language of LANGUAGES) {
 export function languageOf(path: string): LanguageSupport | undefined {
 	const base = baseOf(path);
 	const dot = base.lastIndexOf('.');
-	return dot <= 0 ? undefined : languageByExtension.get(base.slice(dot).toLowerCase());
+	return dot <= 0 ? undefined : languageByExtension.get(base.slice(dot)); // as case-sensitive as the scan's glob
 }
 
 /** The names of every language the graph reads, for telling the reader what an empty graph means. */

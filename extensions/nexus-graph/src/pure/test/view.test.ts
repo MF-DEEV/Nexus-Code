@@ -464,4 +464,9 @@ suite('Nexus Graph - view model', () => {
 	test('describing a file the graph does not have returns nothing', () => {
 		assert.strictEqual(describeNode(APP, 'src/missing.ts'), undefined);
 	});
+
+	test('a folder of too many files with no subfolders to fold draws them all, and claims no folding', () => {
+		const model = buildViewModel(APP, request({ scope: 'src/components', maxDrawn: 1 }));
+		assert.deepStrictEqual({ mode: model.mode, overflow: model.overflow, files: model.nodes.filter(node => node.kind === 'file').length }, { mode: 'files', overflow: undefined, files: 2 });
+	});
 });
