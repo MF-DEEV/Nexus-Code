@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { asksAModel, contextLinesFor, CURRENT, SEPARATOR, UPDATED, frameNextEdit, frameSweep, historyDiff, narrowTo, nextEditFormatOf, parseNextEdit, parseSweep, sweepMaxTokens } from '../nextEditPrompt';
+import { asksAModel, contextLinesFor, CURRENT, installedNextEditModel, isNextEditModel, NEXT_EDIT_MODEL, nextEditModelFor, SEPARATOR, UPDATED, frameNextEdit, frameSweep, historyDiff, narrowTo, nextEditFormatOf, parseNextEdit, parseSweep, sweepMaxTokens } from '../nextEditPrompt';
 
 const EVENT = { path: 'src/tax.ts', line: 11, was: '\tconst total = sum(items);', now: '\tconst total = sum(items, rate);' };
 const SITE = {
@@ -188,6 +188,30 @@ suite('Nexus AI - asking a model what goes at the next place', () => {
 			sweepNamed: asksAModel(false, ' hf.co/sweepai/sweep-next-edit-1.5B '),
 			windows: [contextLinesFor(undefined, ''), contextLinesFor(undefined, 'hf.co/sweepai/sweep-next-edit-1.5B'), contextLinesFor(6, 'hf.co/sweepai/sweep-next-edit-1.5B'), contextLinesFor(-1, '')],
 		}, { nothing: false, tabModelNamed: false, switch: true, sweepNamed: true, windows: [8, 4, 6, 0] });
+	});
+
+	// Installed is enough: pressing Install on a model whose whole job is this is the yes. Named
+	// beats installed, and the switch turns the installed one off without uninstalling it.
+	test('the model answering is the one named, else the next-edit model installed unless turned off', () => {
+		const installed = installedNextEditModel(['qwen2.5-coder:7b', 'hf.co/sweepai/sweep-next-edit-1.5B:latest', 'llama3.2:1b']);
+		assert.deepStrictEqual({
+			installed,
+			none: installedNextEditModel(['qwen2.5-coder:7b']),
+			recognised: [NEXT_EDIT_MODEL, 'qwen2.5-coder:7b'].map(isNextEditModel),
+			chosen: [
+				nextEditModelFor('', installed, true),
+				nextEditModelFor('', installed, false),
+				nextEditModelFor(' qwen2.5-coder:7b ', installed, true),
+				nextEditModelFor('', undefined, true),
+			],
+			asks: [asksAModel(false, nextEditModelFor('', installed, true)), asksAModel(false, nextEditModelFor('', installed, false))],
+		}, {
+			installed: 'hf.co/sweepai/sweep-next-edit-1.5B:latest',
+			none: undefined,
+			recognised: [true, false],
+			chosen: ['hf.co/sweepai/sweep-next-edit-1.5B:latest', '', 'qwen2.5-coder:7b', ''],
+			asks: [true, false],
+		});
 	});
 
 	test('Sweep\'s budget is the window it writes back, with a ceiling', () => {

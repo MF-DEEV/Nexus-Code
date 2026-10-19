@@ -25,7 +25,7 @@
 import * as vscode from 'vscode';
 import { InlineModelChooser } from './inlineModel';
 import { cacheKeyOf, ChangePattern, NextEditCache } from './pure/nextEdit';
-import { asksAModel, contextLinesFor, EditEvent, frameNextEdit, frameSweep, narrowTo, nextEditFormatOf, NextEditReply, parseNextEdit, parseSweep, Site, SWEEP_STOPS, sweepMaxTokens } from './pure/nextEditPrompt';
+import { asksAModel, contextLinesFor, EditEvent, installedNextEditModel, isNextEditModel, nextEditModelFor, frameNextEdit, frameSweep, narrowTo, nextEditFormatOf, NextEditReply, parseNextEdit, parseSweep, Site, SWEEP_STOPS, sweepMaxTokens } from './pure/nextEditPrompt';
 import { fimFamilyOf, stopTokensFor } from './pure/fimFamilies';
 import { tokensFor } from './pure/fim';
 import { ModelRouter } from './providers/modelRouter';
@@ -40,7 +40,6 @@ const CONTEXT_MARGIN_TOKENS = 256;
  */
 const OWN_MODEL_CONTEXT_TOKENS = 8192;
 
-
 /** What a next-edit answer is worth showing as: the part of the line that changed. */
 export interface Narrowed {
 	readonly column: number;
@@ -52,6 +51,14 @@ export class NextEditModel {
 
 	private readonly cache = new NextEditCache();
 	private inFlight: AbortController | undefined;
+	/** The next-edit model installed on this machine, as last listed; undefined until listed or where none is. */
+	private installed: string | undefined;
+	private listed = false;
+	private looking: Promise<void> | undefined;
+	private readonly changed = new vscode.EventEmitter<void>();
+
+	/** Fires when what is installed, or what answers, may have changed. */
+	readonly onDidChange = this.changed.event;
 
 	constructor(
 		private readonly provider: ModelRouter,
@@ -64,16 +71,50 @@ export class NextEditModel {
 		private readonly rewarm: () => void,
 	) { }
 
-	/** Anything in flight is not worth finishing: whatever it was about has changed. */
 	/**
-	 * Whether there is a model to ask: switched on by `useModel`, or by naming a model trained for
-	 * this in `nextEdit.model`. Naming one is the act of installing it and pointing at it, which is
-	 * a clearer "yes" than any switch; borrowing the Tab model still waits for the switch, because
-	 * that is the case measured as an interruption (`docs/MEASUREMENTS.md`).
+	 * Lists what is installed, once at a time, and says so when the answer changed anything. Never
+	 * on the path a keystroke takes: `enabled()` reads what this last found, and this runs at start,
+	 * after an install and on a settings change.
+	 */
+	refresh(): Promise<void> {
+		this.looking ??= (async () => {
+			try {
+				const local = (await this.provider.listModels()).filter(one => !one.remote).map(one => one.name);
+				const found = installedNextEditModel(local);
+				const before = [this.listed, this.installed];
+				this.installed = found;
+				this.listed = true;
+				if (before[0] !== this.listed || before[1] !== this.installed) {
+					this.changed.fire();
+				}
+			} catch {
+				// Ollama is not running. Nothing is known, and nothing is offered on a guess.
+			} finally {
+				this.looking = undefined;
+			}
+		})();
+		return this.looking;
+	}
+
+	/** The model answering next-edit questions now, or empty for the Tab model. See `nextEditModelFor`. */
+	model(): string {
+		const settings = vscode.workspace.getConfiguration('nexusAi');
+		return nextEditModelFor(settings.get<string>('nextEdit.model', ''), this.installed, settings.get<boolean>('nextEdit.useInstalledModel', true));
+	}
+
+	/** Where the library and the Setup walkthrough read what to show: installed, and answering. */
+	state(): { readonly installed: boolean; readonly listed: boolean; readonly on: boolean } {
+		return { installed: this.installed !== undefined, listed: this.listed, on: this.installed !== undefined && isNextEditModel(this.model()) };
+	}
+
+	/**
+	 * Whether there is a model to ask: switched on by `useModel`, or a model trained for this - named
+	 * in `nextEdit.model`, or simply installed. Installing one is a clearer "yes" than any switch;
+	 * borrowing the Tab model still waits for the switch, because that is the case measured as an
+	 * interruption (`docs/MEASUREMENTS.md`).
 	 */
 	enabled(): boolean {
-		const settings = vscode.workspace.getConfiguration('nexusAi');
-		return asksAModel(settings.get<boolean>('nextEdit.useModel', false), settings.get<string>('nextEdit.model', ''));
+		return asksAModel(vscode.workspace.getConfiguration('nexusAi').get<boolean>('nextEdit.useModel', false), this.model());
 	}
 
 	/**
@@ -82,22 +123,26 @@ export class NextEditModel {
 	 * commit wrote them, and from 1.8 s to 1.0 s at the median, refusing just as often.
 	 */
 	contextLines(): number {
-		const settings = vscode.workspace.getConfiguration('nexusAi');
-		const set = settings.inspect<number>('nextEdit.contextLines');
-		return contextLinesFor(set?.workspaceFolderValue ?? set?.workspaceValue ?? set?.globalValue, settings.get<string>('nextEdit.model', ''));
+		const set = vscode.workspace.getConfiguration('nexusAi').inspect<number>('nextEdit.contextLines');
+		return contextLinesFor(set?.workspaceFolderValue ?? set?.workspaceValue ?? set?.globalValue, this.model());
 	}
 
+	/** Anything in flight is not worth finishing: whatever it was about has changed. */
 	abort(): void {
 		this.inFlight?.abort();
 		this.inFlight = undefined;
 	}
 
+	/** Settings or the server changed: answers are stale, and so is what is installed. */
 	forget(): void {
 		this.cache.clear();
+		void this.refresh();
+		this.changed.fire();
 	}
 
 	dispose(): void {
 		this.abort();
+		this.changed.dispose();
 	}
 
 	/**
@@ -117,10 +162,10 @@ export class NextEditModel {
 		}
 
 		const chosen = await this.models.chosen();
-		const named = vscode.workspace.getConfiguration('nexusAi').get<string>('nextEdit.model', '').trim();
+		const named = this.model();
 		// Offline is offline for every model on the server. No completion model that can fill a hole
-		// is only the end of it where this would have borrowed that model: one named here answers
-		// whatever Tab is using.
+		// is only the end of it where this would have borrowed that model: one named or installed
+		// for this answers whatever Tab is using.
 		if (chosen === 'offline' || (chosen === 'none-capable' && named.length === 0)) {
 			return undefined;
 		}

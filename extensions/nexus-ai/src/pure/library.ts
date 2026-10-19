@@ -84,6 +84,18 @@ export interface LibraryState {
 	readonly chosen: string;
 	readonly pulling?: LibraryProgress;
 	readonly settled?: LibrarySettled;
+	/** The card at the top of On This Machine: the model next edit runs on, and what has become of it. */
+	readonly nextEdit?: LibraryNextEdit;
+}
+
+/** What the next-edit card shows. Absent where nothing is known yet about what is installed. */
+export interface LibraryNextEdit {
+	/** Exactly what Install pulls. */
+	readonly model: string;
+	readonly size: string;
+	readonly installed: boolean;
+	/** Installed and answering: not switched off with `nexusAi.nextEdit.useInstalledModel`. */
+	readonly on: boolean;
 }
 
 export interface LibraryInput {
@@ -100,6 +112,7 @@ export interface LibraryInput {
 	readonly chosen: string;
 	readonly pulling?: LibraryProgress;
 	readonly settled?: LibrarySettled;
+	readonly nextEdit?: LibraryNextEdit;
 }
 
 export function installedTagsOf(name: string, installed: readonly string[]): string[] {
@@ -198,6 +211,7 @@ export function libraryState(input: LibraryInput): LibraryState {
 		chosen: input.chosen,
 		pulling: input.pulling,
 		settled: input.settled,
+		nextEdit: input.nextEdit,
 		entries: ordered.map(entry => ({
 			name: entry.name,
 			description: entry.description,

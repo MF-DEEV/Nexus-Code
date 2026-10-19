@@ -90,6 +90,15 @@ export interface INexusLibraryState {
 	readonly chosen: string;
 	readonly pulling?: INexusLibraryProgress;
 	readonly settled?: INexusLibrarySettled;
+	readonly nextEdit?: INexusLibraryNextEdit;
+}
+
+/** The card at the top of On This Machine: the model Tab's next-edit predictions run on. */
+export interface INexusLibraryNextEdit {
+	readonly model: string;
+	readonly size: string;
+	readonly installed: boolean;
+	readonly on: boolean;
 }
 
 /**
@@ -150,6 +159,24 @@ export function percentOf(progress: INexusLibraryProgress): number | undefined {
 		return undefined;
 	}
 	return Math.max(0, Math.min(100, Math.round((progress.completed / progress.total) * 100)));
+}
+
+/** The Tab key's own glyph, an arrow to a bar: what the next-edit card is about, drawn as the marks are. */
+function nextEditMark(owner: Document): SVGElement {
+	const svg = owner.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	svg.setAttribute('class', 'nexus-library-mark');
+	svg.setAttribute('viewBox', '0 0 24 24');
+	svg.setAttribute('aria-hidden', 'true');
+	const path = owner.createElementNS('http://www.w3.org/2000/svg', 'path');
+	path.setAttribute('d', 'M3.5 12h13M12.5 7.5l4.5 4.5-4.5 4.5M20.5 6v12');
+	// Line work in the text colour, as the shape a model with no maker's mark gets.
+	path.setAttribute('fill', 'none');
+	path.setAttribute('stroke', 'currentColor');
+	path.setAttribute('stroke-width', '1.6');
+	path.setAttribute('stroke-linecap', 'round');
+	path.setAttribute('stroke-linejoin', 'round');
+	svg.appendChild(path);
+	return svg;
 }
 
 function markFor(family: string, owner: Document): SVGElement {
@@ -273,6 +300,14 @@ export class NexusModelLibrary extends Disposable {
 			return;
 		}
 		this.state = { ...this.state, pulling: progress };
+		const nextEdit = this.state.nextEdit;
+		if (nextEdit && progress.model === nextEdit.model) {
+			const side = this.sides.get(nextEdit.model);
+			if (side) {
+				this.drawNextEditAction(side, nextEdit, progress);
+			}
+			return;
+		}
 		const name = modelNameOf(progress.model);
 		const entry = this.state.entries.find(one => one.name === name);
 		const side = this.sides.get(name);
@@ -500,13 +535,16 @@ export class NexusModelLibrary extends Disposable {
 		if (!isHTMLElement(target)) {
 			return;
 		}
-		const acting = target.closest<HTMLElement>('[data-nexus-install], [data-nexus-use], [data-nexus-cancel]');
+		const acting = target.closest<HTMLElement>('[data-nexus-install], [data-nexus-use], [data-nexus-cancel], [data-nexus-next-edit]');
 		if (!acting) {
 			return;
 		}
 		const install = acting.getAttribute('data-nexus-install');
 		const use = acting.getAttribute('data-nexus-use');
-		if (install) {
+		const nextEdit = acting.getAttribute('data-nexus-next-edit');
+		if (nextEdit === 'on' || nextEdit === 'off') {
+			void this.commandService.executeCommand(nextEdit === 'on' ? 'nexusAi.nextEdit.turnOn' : 'nexusAi.nextEdit.turnOff');
+		} else if (install) {
 			void this.commandService.executeCommand('nexusAi.library.install', install);
 		} else if (use) {
 			void this.commandService.executeCommand('nexusAi.library.use', use);
@@ -614,6 +652,13 @@ export class NexusModelLibrary extends Disposable {
 			this.restoreField(wasFocused);
 			this.restoreAction(wasAction);
 			return;
+		}
+
+		// NEXUS PATCH: the one model here that is not for chat, first, and only on the unfiltered list:
+		// it is what Tab's next-edit predictions run on, and somebody looking for it should not have
+		// to know its name - nobody types `hf.co/sweepai/sweep-next-edit-1.5B` into a search box.
+		if (state.nextEdit && !state.query && state.filter === 'all') {
+			list.appendChild(this.nextEditCard(state.nextEdit, state, owner));
 		}
 
 		if (state.entries.length === 0) {
@@ -954,37 +999,105 @@ export class NexusModelLibrary extends Disposable {
 		return card;
 	}
 
+	/**
+	 * The next-edit model: what it does in a sentence, what it costs to download, and one button.
+	 * Built from the same parts as a model's card, so it moves and reads like one; framed like the
+	 * recommended ones, because it is the one a newcomer would not find on their own.
+	 */
+	private nextEditCard(nextEdit: INexusLibraryNextEdit, state: INexusLibraryState, owner: Document): HTMLElement {
+		const card = $('.nexus-library-card.is-suggested.nexus-library-next-edit');
+		card.setAttribute('data-nexus-model', nextEdit.model);
+		const label = card.appendChild($('span.nexus-library-suggested'));
+		label.textContent = localize('nexus.library.nextEditLabel', "For Tab");
+
+		const markBox = card.appendChild($('.nexus-library-mark-box'));
+		markBox.appendChild(nextEditMark(owner));
+
+		const main = card.appendChild($('.nexus-library-main'));
+		const heading = main.appendChild($('.nexus-library-name-row'));
+		const name = heading.appendChild($('span.nexus-library-name'));
+		name.textContent = localize('nexus.library.nextEditTitle', "Next Edit Predictions");
+		if (nextEdit.installed) {
+			const held = heading.appendChild($('span.nexus-library-held'));
+			held.textContent = localize('nexus.library.installed', "Installed");
+		}
+
+		const description = main.appendChild($('p.nexus-library-description'));
+		description.textContent = localize('nexus.library.nextEditWhat', "Change one call, and Tab carries the change to the others.");
+
+		const meta = main.appendChild($('.nexus-library-meta'));
+		meta.textContent = localize('nexus.library.nextEditMeta', "Sweep Next-Edit 1.5B · {0} download · runs on this machine", nextEdit.size);
+
+		const side = card.appendChild($('.nexus-library-side'));
+		this.sides.set(nextEdit.model, side);
+		this.drawNextEditAction(side, nextEdit, state.pulling?.model === nextEdit.model ? state.pulling : undefined);
+		return card;
+	}
+
+	private drawNextEditAction(side: HTMLElement, nextEdit: INexusLibraryNextEdit, pulling: INexusLibraryProgress | undefined): void {
+		if (pulling) {
+			this.drawPulling(side, pulling);
+			return;
+		}
+		clearNode(side);
+		if (nextEdit.installed && nextEdit.on) {
+			const on = side.appendChild($('span.nexus-library-inuse'));
+			on.textContent = localize('nexus.library.nextEditOn', "On");
+			const off = side.appendChild($<HTMLButtonElement>('button.nexus-library-secondary'));
+			off.textContent = localize('nexus.library.nextEditTurnOff', "Turn Off");
+			off.title = localize('nexus.library.nextEditTurnOffWhy', "Stop predicting next edits. The model stays installed.");
+			off.setAttribute('data-nexus-next-edit', 'off');
+			this.inList.push(off);
+			return;
+		}
+		const action = side.appendChild($<HTMLButtonElement>('button.nexus-library-primary'));
+		if (nextEdit.installed) {
+			action.textContent = localize('nexus.library.nextEditTurnOn', "Turn On");
+			action.setAttribute('data-nexus-next-edit', 'on');
+		} else {
+			action.textContent = localize('nexus.library.install', "Install");
+			action.title = localize('nexus.library.installModel', "Download {0} with Ollama", nextEdit.model);
+			action.setAttribute('data-nexus-install', nextEdit.model);
+		}
+		this.inList.push(action);
+	}
+
+	/** A download in progress: the bar, what Ollama says it is doing, and Cancel. */
+	private drawPulling(side: HTMLElement, pulling: INexusLibraryProgress): void {
+		const percent = percentOf(pulling);
+		// A download already drawn is moved on, not drawn again: Animate UI's progress bar reaches
+		// each new figure on its spring, and a bar built afresh on every report is born at it.
+		const drawn = side.firstElementChild;
+		if (isHTMLElement(drawn) && drawn.classList.contains('nexus-library-bar')) {
+			const fill = drawn.firstElementChild;
+			drawn.classList.toggle('indeterminate', percent === undefined);
+			if (isHTMLElement(fill)) {
+				fill.style.width = percent === undefined ? '' : `${percent}%`;
+			}
+			const status = drawn.nextElementSibling;
+			if (status) {
+				status.textContent = percent === undefined ? pulling.status : `${pulling.status} ${percent}%`;
+			}
+			return;
+		}
+		clearNode(side);
+		const bar = side.appendChild($('.nexus-library-bar'));
+		const fill = bar.appendChild($('.nexus-library-bar-fill'));
+		bar.classList.toggle('indeterminate', percent === undefined);
+		if (percent !== undefined) {
+			fill.style.width = `${percent}%`;
+		}
+		const status = side.appendChild($('span.nexus-library-status'));
+		status.textContent = percent === undefined ? pulling.status : `${pulling.status} ${percent}%`;
+		const cancel = side.appendChild($('button.nexus-library-secondary'));
+		cancel.textContent = localize('nexus.library.cancel', "Cancel");
+		cancel.setAttribute('data-nexus-cancel', 'yes');
+		this.inList.push(cancel);
+	}
+
 	private drawAction(side: HTMLElement, entry: INexusLibraryEntry, pulling: INexusLibraryProgress | undefined): void {
 		if (pulling) {
-			const percent = percentOf(pulling);
-			// A download already drawn is moved on, not drawn again: Animate UI's progress bar reaches
-			// each new figure on its spring, and a bar built afresh on every report is born at it.
-			const drawn = side.firstElementChild;
-			if (isHTMLElement(drawn) && drawn.classList.contains('nexus-library-bar')) {
-				const fill = drawn.firstElementChild;
-				drawn.classList.toggle('indeterminate', percent === undefined);
-				if (isHTMLElement(fill)) {
-					fill.style.width = percent === undefined ? '' : `${percent}%`;
-				}
-				const status = drawn.nextElementSibling;
-				if (status) {
-					status.textContent = percent === undefined ? pulling.status : `${pulling.status} ${percent}%`;
-				}
-				return;
-			}
-			clearNode(side);
-			const bar = side.appendChild($('.nexus-library-bar'));
-			const fill = bar.appendChild($('.nexus-library-bar-fill'));
-			bar.classList.toggle('indeterminate', percent === undefined);
-			if (percent !== undefined) {
-				fill.style.width = `${percent}%`;
-			}
-			const status = side.appendChild($('span.nexus-library-status'));
-			status.textContent = percent === undefined ? pulling.status : `${pulling.status} ${percent}%`;
-			const cancel = side.appendChild($('button.nexus-library-secondary'));
-			cancel.textContent = localize('nexus.library.cancel', "Cancel");
-			cancel.setAttribute('data-nexus-cancel', 'yes');
-			this.inList.push(cancel);
+			this.drawPulling(side, pulling);
 			return;
 		}
 

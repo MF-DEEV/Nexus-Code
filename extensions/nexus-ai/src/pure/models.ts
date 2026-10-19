@@ -15,6 +15,7 @@
 // is exactly what the old picker showed.
 
 import { ModelInfo } from '../providers/modelProvider';
+import { isNextEditModel } from './nextEditPrompt';
 
 /** What a model is for. It decides the glyph, and whether it is offered for chat at all. */
 export type ModelPurpose = 'code' | 'reasoning' | 'vision' | 'embedding' | 'general';
@@ -201,7 +202,9 @@ export function faceOf(model: ModelInfo): ModelFace {
 		quantisation: quantisation ? quantisation.toUpperCase() : undefined,
 		size: sizeLabel(model.sizeBytes),
 		context: contextLabel(model.contextTokens),
-		chats: purpose !== 'embedding',
+		// A next-edit model answers nothing: it rewrites a window of code in a format of its own.
+		// Offered as the chat model it would echo the question back as a file.
+		chats: purpose !== 'embedding' && !isNextEditModel(full),
 		remote: model.remote === true,
 		via: model.via,
 		kind: model.kind,

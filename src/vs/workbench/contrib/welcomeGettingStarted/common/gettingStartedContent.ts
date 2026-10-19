@@ -242,6 +242,23 @@ function createNexusAiSetupStep(): BuiltinGettingStartedStep {
 	};
 }
 
+// NEXUS PATCH — the next-edit model, installed from here as from the model library. The command and
+// the context key belong to the Nexus AI extension (`nextEditSetup.ts`), named as literals for the
+// same reason as the step below. It completes when the model is installed and answering - or when
+// the button is pressed, because the walkthrough service is built lazily and never ticks a context
+// key that was already true when it was built: measured, a model installed from the palette first
+// left this step open for good. Pressed with the model there, the button only opens the library.
+function createNexusNextEditStep(): BuiltinGettingStartedStep {
+	const installButton = Button(localize('nexusNextEdit.install', "Install Next Edit Predictions"), 'command:nexusAi.nextEdit.install');
+	return {
+		id: 'nexusNextEdit',
+		title: localize('gettingStarted.nexusNextEdit.title', "Let Tab finish the change you started"),
+		description: localize('gettingStarted.nexusNextEdit.description.interpolated', "Add an argument to one call and Nexus points at the other calls that need it too. Press Tab to go there and Tab again to make the change. It runs on a {0} model on this machine.\n{1}", '1.5 GB', installButton),
+		completionEvents: ['onContext:nexusAi.nextEdit.ready', 'onCommand:nexusAi.nextEdit.install'],
+		media: { type: 'svg', altText: 'A change made on one line, offered on the next one with the Tab key', path: 'nexusNextEdit.svg' },
+	};
+}
+
 // NEXUS PATCH (#43) — there is no sign-in sync, so the walkthrough points at a profile file instead.
 // The ids are the commands in `contrib/nexus/browser/profileTransfer.ts`, named here as literals
 // because a `common` file cannot import from `browser`; `profileTransfer.test.ts` checks they exist.
@@ -276,6 +293,7 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 			type: 'steps',
 			steps: [
 				createNexusAiSetupStep(),
+				createNexusNextEditStep(),
 				{
 					id: 'pickColorTheme',
 					title: localize('gettingStarted.pickColor.title', "Choose your theme"),

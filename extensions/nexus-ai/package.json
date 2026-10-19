@@ -87,6 +87,11 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "nexusAi.nextEdit.install",
+        "title": "Install Next Edit Predictions",
+        "category": "Nexus AI"
+      },
+      {
         "command": "nexusAi.browseModels",
         "title": "Browse Models…",
         "category": "Nexus AI",
@@ -915,6 +920,11 @@
           "type": "boolean",
           "default": false,
           "description": "Ask the Tab completion model what goes at a place found by reading the code, for the changes that cannot be repeated by substitution - a parameter added to a signature does not turn the other call sites into the same text. Off by default, and the reason is measured rather than cautious: over 120 questions qwen2.5-coder:7b said nothing where nothing was needed only 39% of the time. A model trained for this does not need the switch: naming one in nexusAi.nextEdit.model turns this on by itself."
+        },
+        "nexusAi.nextEdit.useInstalledModel": {
+          "type": "boolean",
+          "default": true,
+          "description": "Predict next edits with the next-edit model once it is installed (Install on the Next Edit Predictions card in the model library). Turn this off to keep the model and stop the predictions."
         },
         "nexusAi.nextEdit.model": {
           "type": "string",

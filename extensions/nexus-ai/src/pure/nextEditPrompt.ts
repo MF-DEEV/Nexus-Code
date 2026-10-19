@@ -209,6 +209,33 @@ export function nextEditFormatOf(model: string): NextEditFormat {
 	return /sweep-next-edit/i.test(model) ? 'sweep' : 'fim';
 }
 
+/** The model the library, the Setup walkthrough and the editor's own offer install, exactly as pulled. */
+export const NEXT_EDIT_MODEL = 'hf.co/sweepai/sweep-next-edit-1.5B';
+/** Said wherever installing it is offered, so nobody is surprised by the download. */
+export const NEXT_EDIT_MODEL_SIZE = '1.5 GB';
+
+/** Whether a model is one trained for next edit, which answers no question and fills no hole. */
+export function isNextEditModel(model: string): boolean {
+	return nextEditFormatOf(model) === 'sweep';
+}
+
+/** A next-edit model among the ones installed on this machine, or nothing. */
+export function installedNextEditModel(installed: readonly string[]): string | undefined {
+	return installed.find(isNextEditModel);
+}
+
+/**
+ * The model that answers next-edit questions: the one named in `nextEdit.model`, else one trained
+ * for this that is installed - unless the reader turned that off - else nothing, which means the
+ * Tab model where `useModel` says to borrow it.
+ *
+ * Installed is enough. Somebody who pressed Install on a model whose whole job is this has said yes,
+ * and a second switch after the download is a switch nobody finds.
+ */
+export function nextEditModelFor(named: string, installed: string | undefined, useInstalled: boolean): string {
+	return named.trim() || (useInstalled && installed ? installed : '');
+}
+
 /**
  * Whether stage 2 asks a model at all: the switch, or a model trained for this named in
  * `nextEdit.model`. Naming one is installing it and pointing at it, which is a clearer yes than any

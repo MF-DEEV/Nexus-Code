@@ -171,6 +171,52 @@ suite('Nexus - the model library', () => {
 		]);
 	});
 
+	// The model Tab's next-edit predictions run on is not in the catalogue - it lives on Hugging Face -
+	// and nobody would search for it by name, so it is a card of its own, first, on the unfiltered list.
+	test('the next-edit card comes first, installs the model exactly as named, then says it is on and can be turned off', async () => {
+		const model = 'hf.co/sweepai/sweep-next-edit-1.5B';
+		const read = () => {
+			const card = cards()[0];
+			return {
+				model: card.getAttribute('data-nexus-model'),
+				label: card.querySelector('.nexus-library-suggested')?.textContent,
+				name: card.querySelector('.nexus-library-name')?.textContent,
+				meta: card.querySelector('.nexus-library-meta')?.textContent,
+				side: [...card.querySelector('.nexus-library-side')?.children ?? []].map(one => one.textContent),
+			};
+		};
+		commands.answer = state({ nextEdit: { model, size: '1.5 GB', installed: false, on: false } });
+		await library.show();
+		const before = read();
+		container.querySelector<HTMLElement>('.nexus-library-next-edit .nexus-library-primary')?.click();
+		library.progress({ model, status: 'pulling', completed: 50, total: 100 });
+		const pulling = read().side;
+		library.update(state({ nextEdit: { model, size: '1.5 GB', installed: true, on: true } }));
+		const on = read();
+		container.querySelector<HTMLElement>('[data-nexus-next-edit="off"]')?.click();
+		library.update(state({ nextEdit: { model, size: '1.5 GB', installed: true, on: false } }));
+		const off = read().side;
+		container.querySelector<HTMLElement>('[data-nexus-next-edit="on"]')?.click();
+		library.update(state({ query: 'llama', nextEdit: { model, size: '1.5 GB', installed: true, on: true } }));
+		const searched = cards().map(card => card.getAttribute('data-nexus-model'));
+
+		assert.deepStrictEqual({
+			before, pulling, on: on.side, off, searched,
+			sent: commands.calls.filter(one => one.id === 'nexusAi.library.install' || one.id.startsWith('nexusAi.nextEdit.')),
+		}, {
+			before: { model, label: 'For Tab', name: 'Next Edit Predictions', meta: 'Sweep Next-Edit 1.5B · 1.5 GB download · runs on this machine', side: ['Install'] },
+			pulling: ['', 'pulling 50%', 'Cancel'],
+			on: ['On', 'Turn Off'],
+			off: ['Turn On'],
+			searched: ['qwen2.5-coder', 'llama3.2'],
+			sent: [
+				{ id: 'nexusAi.library.install', args: [model] },
+				{ id: 'nexusAi.nextEdit.turnOff', args: [] },
+				{ id: 'nexusAi.nextEdit.turnOn', args: [] },
+			],
+		});
+	});
+
 	test('one click installs the size the card offers', async () => {
 		await library.show();
 		const primary = container.querySelector<HTMLElement>('.nexus-library-primary');
