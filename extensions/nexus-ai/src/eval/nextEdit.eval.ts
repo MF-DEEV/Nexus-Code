@@ -44,6 +44,9 @@
 //   node extensions/nexus-ai/out/eval/nextEdit.eval.js [commits]
 //   NEXUS_NEXT_EDIT_MODEL=qwen2.5-coder:7b node extensions/nexus-ai/out/eval/nextEdit.eval.js 400
 //
+// NEXUS_NEXT_EDIT_FROM pins the history to a commit, NEXUS_NEXT_EDIT_CONTEXT sets the lines either
+// side of the place (8, as the setting), and NEXUS_NEXT_EDIT_QUESTIONS how many are asked (120).
+//
 // Not a test, and deliberately not named like one: it needs a git history and takes a minute. The
 // numbers it prints are the ones quoted in docs/MEASUREMENTS.md.
 
@@ -89,7 +92,9 @@ function git(args: string[]): string {
 }
 
 function commits(most: number): string[] {
-	return git(['log', '--no-merges', `-n${most}`, '--format=%H', '--', ...PATHS])
+	// From a fixed commit where one is named, so two models compared a day apart, or on either side of
+	// a commit of their own, are asked the same questions.
+	return git(['log', '--no-merges', `-n${most}`, '--format=%H', process.env['NEXUS_NEXT_EDIT_FROM'] ?? 'HEAD', '--', ...PATHS])
 		.split('\n').filter(one => one.length > 0);
 }
 
@@ -297,6 +302,12 @@ function report(name: string, tally: Tally): void {
 
 /** How many questions one run puts to the model. Each is about a second, and the point is a share. */
 const MOST_QUESTIONS = Number(process.env['NEXUS_NEXT_EDIT_QUESTIONS'] ?? 120);
+/**
+ * Lines either side of the place, as `nexusAi.nextEdit.contextLines`. A model that writes the whole
+ * window back (Sweep) pays for every one of them in output tokens, so this is the knob its latency
+ * turns on.
+ */
+const AROUND = Number(process.env['NEXUS_NEXT_EDIT_CONTEXT'] ?? 8);
 
 /**
  * The half that needs a model: places stage 1 found and could not write.
@@ -318,9 +329,9 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 		const hit = episode.rest.find(one => line >= one.at && line <= one.at + Math.max(0, one.removed.length - 1));
 		const site = {
 			path: episode.path,
-			before: episode.after.slice(Math.max(0, line - 8), line),
+			before: episode.after.slice(Math.max(0, line - AROUND), line),
 			region: episode.after[line] ?? '',
-			after: episode.after.slice(line + 1, line + 9),
+			after: episode.after.slice(line + 1, line + 1 + AROUND),
 			line,
 		};
 		const event = {
@@ -383,7 +394,7 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 
 	took.sort((a, b) => a - b);
 	const at = (share: number) => took.length === 0 ? 0 : took[Math.min(took.length - 1, Math.floor(took.length * share))];
-	process.stdout.write(`\nWith ${model}, ${asked} questions\n`);
+	process.stdout.write(`\nWith ${model}, ${asked} questions, ${AROUND} lines either side\n`);
 	process.stdout.write(`  said nothing where the commit did nothing   ${refusedWhenItShould} of ${shouldHaveRefused}   ${share(refusedWhenItShould, shouldHaveRefused)}\n`);
 	process.stdout.write(`  wrote something where the commit did        ${wrote} of ${shouldHaveWritten}   ${share(wrote, shouldHaveWritten)}\n`);
 	process.stdout.write(`  wrote what the commit wrote                 ${wroteWhatWasWritten} of ${shouldHaveWritten}   ${share(wroteWhatWasWritten, shouldHaveWritten)}\n`);
