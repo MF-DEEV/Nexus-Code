@@ -131,7 +131,11 @@ body {
 	gap: 4px;
 	overflow-x: auto;
 	scrollbar-width: none;
-	padding-bottom: 1px;
+	/* Room for the chalk frames, which run a few pixels past each control: a row that scrolls clips
+	whatever overhangs it, and an overhang taller than the row made it scroll up and down under the
+	wheel. The margin takes the room back so the row sits where it did. */
+	padding: 5px 5px 6px;
+	margin: -5px -5px -5px;
 }
 
 #controls::-webkit-scrollbar {

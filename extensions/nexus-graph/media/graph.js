@@ -264,11 +264,17 @@
 					'width': 'data(width)',
 					'line-color': line,
 					'line-cap': 'round',
+					// The site's wires: out of the bottom of the importer and into the top of what it
+					// imports, turning on a curve rather than cutting across, and with no arrowhead -
+					// importers sit above, so the drawing already reads downward.
+					// Cytoscape's own taxi routing was tried and sends a wire that cannot turn in the gap
+					// round the outside of the drawing; the S is worked out per wire in `bendEdges`.
 					'target-arrow-color': line,
-					'target-arrow-shape': 'chevron',
-					'arrow-scale': 0.55,
-					'curve-style': 'bezier',
-					'control-point-step-size': 26,
+					'target-arrow-shape': 'none',
+					'curve-style': 'unbundled-bezier',
+					'control-point-distances': 'data(bend)',
+					'control-point-weights': 'data(bendAt)',
+					'edge-distances': 'endpoints',
 					'source-endpoint': '0% 50%',
 					'target-endpoint': '0% -50%',
 					'opacity': 0.24,
@@ -620,6 +626,72 @@
 		}
 	}
 
+	// --- the wires' S ------------------------------------------------------------------------------
+	//
+	// The site draws a wire as a cubic from the bottom of the importer to the top of what it imports,
+	// with both ends leaving straight down: `C a.x ay+dy, b.x by-dy`. Cytoscape bends an edge by
+	// control points given as a distance off the straight line and a share along it, so the two
+	// control points of that cubic are put into those terms here, and again whenever an end moves.
+
+	/** The site's pull on the bend: half the drop, never less than this. */
+	const BEND_MIN = 20;
+
+	function bendOf(edge) {
+		const source = edge.source();
+		const target = edge.target();
+		const up = !!edge.data('backward');
+		const from = source.position();
+		const to = target.position();
+		// The ends are where the endpoints put them: out of the bottom, into the top, or the reverse
+		// for a wire that runs back up.
+		const ax = from.x;
+		const ay = from.y + (up ? -1 : 1) * source.data('height') / 2;
+		const bx = to.x;
+		const by = to.y + (up ? 1 : -1) * target.data('height') / 2;
+		const dx = bx - ax;
+		const dy = by - ay;
+		const length2 = dx * dx + dy * dy;
+		if (length2 < 1) {
+			return { bend: [0, 0], bendAt: [0.33, 0.67] };
+		}
+		const reach = Math.max(BEND_MIN, Math.abs(dy) / 2) * (up ? -1 : 1);
+		const points = [{ x: ax, y: ay + reach }, { x: bx, y: by - reach }];
+		const length = Math.sqrt(length2);
+		return {
+			// Cytoscape measures the distance along (-dy, dx) off the line between the endpoints.
+			bend: points.map(p => ((p.y - ay) * dx - (p.x - ax) * dy) / length),
+			bendAt: points.map(p => Math.min(0.98, Math.max(0.02, ((p.x - ax) * dx + (p.y - ay) * dy) / length2))),
+		};
+	}
+
+	/** Edges whose ends moved since the wires were last bent. */
+	const unbent = new Set();
+	let bendFrame;
+
+	function bendEdges(edges) {
+		for (const edge of edges) {
+			if (edge.removed()) {
+				continue;
+			}
+			const { bend, bendAt } = bendOf(edge);
+			edge.data({ bend, bendAt });
+		}
+	}
+
+	function scheduleBend(edges) {
+		edges.forEach(edge => unbent.add(edge));
+		if (bendFrame === undefined) {
+			bendFrame = requestAnimationFrame(() => {
+				bendFrame = undefined;
+				const edges = [...unbent];
+				unbent.clear();
+				if (cy) {
+					cy.batch(() => bendEdges(edges));
+				}
+			});
+		}
+	}
+
 	function buildElements(next) {
 		const nodes = next.nodes.map(node => ({
 			data: {
@@ -649,6 +721,8 @@
 				source: edge.source,
 				target: edge.target,
 				width: Math.min(3.5, 0.9 + Math.log2(Math.max(1, edge.weight)) * 0.7),
+				bend: [0, 0],
+				bendAt: [0.33, 0.67],
 				backward: edge.backward,
 				inCycle: edge.inCycle,
 			},
@@ -713,6 +787,9 @@
 				}
 			}
 		});
+
+		cy.batch(() => bendEdges(cy.edges()));
+		cy.on('position', 'node', event => scheduleBend(event.target.connectedEdges()));
 
 		cy.on('grab', 'node', event => {
 			graphEl.style.cursor = 'grabbing';

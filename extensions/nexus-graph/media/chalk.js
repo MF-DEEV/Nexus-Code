@@ -129,6 +129,9 @@
 
 	/** @type {Map<string, string>} */
 	const images = new Map();
+	/** Enough for every node in every state; a side bar dragged wider draws a frame per width, so the
+	 * oldest are let go past this. */
+	const MAX_IMAGES = 2000;
 
 	/**
 	 * A node's border as an SVG data URL, the size of the node plus `PAD` on every side.
@@ -165,6 +168,9 @@
 			+ '</g></svg>';
 		const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 		images.set(key, url);
+		if (images.size > MAX_IMAGES) {
+			images.delete(images.keys().next().value);
+		}
 		return url;
 	}
 
