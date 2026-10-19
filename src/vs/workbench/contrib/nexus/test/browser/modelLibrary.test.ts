@@ -27,6 +27,7 @@ function entry(over: Partial<INexusLibraryEntry> = {}): INexusLibraryEntry {
 		updated: '1 year ago',
 		chats: true,
 		recommended: '7b',
+		suggested: false,
 		installed: [],
 		...over,
 	};
@@ -153,6 +154,21 @@ suite('Nexus - the model library', () => {
 			asked: ['nexusAi.library.opened'],
 			note: '2 models from ollama.com',
 		});
+	});
+
+	test('a model a newcomer is pointed at is framed and says so on the frame, and no other is', async () => {
+		commands.answer = state({ entries: [entry({ suggested: true }), entry({ name: 'llama3.2', family: 'llama', recommended: '3b', sizes: ['1b', '3b'] })] });
+		await library.show();
+
+		assert.deepStrictEqual(cards().map(card => ({
+			model: card.getAttribute('data-nexus-model'),
+			framed: card.classList.contains('is-suggested'),
+			label: card.firstElementChild?.classList.contains('nexus-library-suggested') ? card.firstElementChild.textContent : undefined,
+			why: card.querySelector('.nexus-library-suggested')?.getAttribute('title') ?? undefined,
+		})), [
+			{ model: 'qwen2.5-coder', framed: true, label: 'Recommended', why: 'A good first model. The 7b size runs on most laptops.' },
+			{ model: 'llama3.2', framed: false, label: undefined, why: undefined },
+		]);
 	});
 
 	test('one click installs the size the card offers', async () => {

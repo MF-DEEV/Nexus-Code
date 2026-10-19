@@ -168,7 +168,8 @@ its own ground only while the mark is drawn, so the choice is never unmarked. */
 	flex: 1;
 	min-height: 0;
 	overflow-y: auto;
-	padding: 0 18px 8px;
+	/* Room above the first row for a recommended card's label, which sits on its top edge. */
+	padding: 9px 18px 8px;
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
 	gap: 10px;
@@ -215,6 +216,32 @@ its own ground only while the mark is drawn, so the choice is never unmarked. */
 
 .nexus-library-card:hover {
 	border-color: var(--vscode-focusBorder);
+}
+
+/*
+ * A model a newcomer is pointed at: framed in the text colour - white on a dark theme, black on a
+ * light one - and named on the frame itself, so it reads before any card is read. The label is a
+ * filled pill rather than a notch cut into the line, because the line has a different ground on
+ * each side of it.
+ */
+.nexus-library-card.is-suggested {
+	position: relative;
+	border-color: var(--vscode-foreground);
+}
+
+.nexus-library-suggested {
+	position: absolute;
+	top: -8px;
+	left: 12px;
+	padding: 0 7px;
+	border-radius: 999px;
+	font-size: 10px;
+	line-height: 16px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--vscode-editor-background);
+	background-color: var(--vscode-foreground);
 }
 
 .nexus-library-mark-box {
@@ -467,6 +494,11 @@ its own ground only while the mark is drawn, so the choice is never unmarked. */
 .hc-black .nexus-library-card,
 .hc-light .nexus-library-card {
 	border-color: var(--vscode-contrastBorder);
+}
+
+.hc-black .nexus-library-card.is-suggested,
+.hc-light .nexus-library-card.is-suggested {
+	border-color: var(--vscode-foreground);
 }
 
 @media (prefers-reduced-motion: reduce) {

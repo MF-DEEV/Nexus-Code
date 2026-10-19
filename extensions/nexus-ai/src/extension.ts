@@ -43,6 +43,7 @@ import { DocsCorpus } from './docsCorpus';
 import { searchCodebase } from './searchCommand';
 import { ModelRouter } from './providers/modelRouter';
 import { OllamaProvider } from './providers/ollamaProvider';
+import { STARTING_POINTS } from './pure/catalog';
 import { splitModel } from './pure/cloud';
 import { ModelGate } from './pure/tasks/scheduler';
 import { TasksIndicator } from './tasksIndicator';
@@ -140,7 +141,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const chatView = new ChatViewProvider(
 		context,
 		new GatedProvider(provider, gate, { id: 'panel', title: 'the panel', first: true }),
-		installer, () => catalog.popular(4), checkpoints, tools, index, terminals, browser, nextEdit, docs, repositories);
+		installer, () => catalog.popular(STARTING_POINTS), checkpoints, tools, index, terminals, browser, nextEdit, docs, repositories);
 
 	// Tasks in the background, each in a git worktree of its own.
 	// The two know about each other: the review reads the worktrees the manager owns, and the

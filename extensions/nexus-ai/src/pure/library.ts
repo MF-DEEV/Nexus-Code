@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CatalogEntry, CatalogFilter, CatalogVariant, recommendedTag, searchCatalog } from './catalog';
+import { CatalogEntry, CatalogFilter, CatalogVariant, recommendedTag, searchCatalog, STARTING_POINTS, startingPoints } from './catalog';
 import { CLOUD_SERVICES, CloudConnectionState, qualify } from './cloud';
 import { contextLabel } from './models';
 
@@ -21,6 +21,8 @@ export interface LibraryEntry {
 	readonly updated?: string;
 	readonly chats: boolean;
 	readonly recommended: string;
+	/** One of the models a newcomer is pointed at: its card is framed, labelled and drawn first. */
+	readonly suggested: boolean;
 	readonly installed: readonly string[];
 	readonly variants?: readonly CatalogVariant[];
 }
@@ -179,6 +181,12 @@ export function cloudNote(connections: readonly CloudConnectionState[]): string 
 }
 
 export function libraryState(input: LibraryInput): LibraryState {
+	// Picked from the whole catalogue rather than from what a search left, so the marked cards stay
+	// the same ones however the list is narrowed, and drawn first, in the order they are recommended:
+	// somebody opening this for the first time should not have to scroll to find where to start.
+	const suggested = startingPoints(input.entries, STARTING_POINTS);
+	const shown = searchCatalog(input.entries, input.query, input.filter);
+	const ordered = [...suggested.filter(entry => shown.includes(entry)), ...shown.filter(entry => !suggested.includes(entry))];
 	return {
 		loading: input.loading,
 		note: input.tab === 'cloud' ? cloudNote(input.connections) : noteFor(input),
@@ -190,7 +198,7 @@ export function libraryState(input: LibraryInput): LibraryState {
 		chosen: input.chosen,
 		pulling: input.pulling,
 		settled: input.settled,
-		entries: searchCatalog(input.entries, input.query, input.filter).map(entry => ({
+		entries: ordered.map(entry => ({
 			name: entry.name,
 			description: entry.description,
 			family: entry.family,
@@ -201,6 +209,7 @@ export function libraryState(input: LibraryInput): LibraryState {
 			updated: entry.updated,
 			chats: entry.chats,
 			recommended: recommendedTag(entry),
+			suggested: suggested.includes(entry),
 			installed: installedTagsOf(entry.name, input.installed),
 			variants: input.variants.get(entry.name),
 		})),

@@ -195,12 +195,23 @@ export function searchCatalog(entries: readonly CatalogEntry[], query: string, f
 	});
 }
 
-export function popularModels(entries: readonly CatalogEntry[], count: number): { model: string; family: string }[] {
+/** How many models are offered as a place to start: the picker's chips and the library's marked cards. */
+export const STARTING_POINTS = 4;
+
+/**
+ * The models somebody new to local models is pointed at, best first: ones that chat and come in a
+ * size an ordinary laptop runs, with the two most pulled code models ahead of the rest, since this
+ * is an editor. The picker offers these up front and the library marks the same ones, so the two
+ * never recommend different things.
+ */
+export function startingPoints(entries: readonly CatalogEntry[], count: number): CatalogEntry[] {
 	const fits = entries.filter(entry => entry.chats && entry.sizes.some(tag => (parametersOfTag(tag) ?? Infinity) <= 9));
 	const coders = fits.filter(entry => entry.purpose === 'code').slice(0, 2);
-	const ordered = [...coders, ...fits.filter(entry => !coders.includes(entry))];
-	return ordered
-		.slice(0, count)
+	return [...coders, ...fits.filter(entry => !coders.includes(entry))].slice(0, count);
+}
+
+export function popularModels(entries: readonly CatalogEntry[], count: number): { model: string; family: string }[] {
+	return startingPoints(entries, count)
 		.map(entry => ({ model: `${entry.name}:${recommendedTag(entry)}`, family: entry.family }));
 }
 
