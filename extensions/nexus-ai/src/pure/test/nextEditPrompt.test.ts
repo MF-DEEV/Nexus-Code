@@ -160,6 +160,24 @@ suite('Nexus AI - asking a model what goes at the next place', () => {
 		]);
 	});
 
+	// The window of a place near the end of a file ends in the empty line after its last newline, and
+	// the model ends its section however it likes: neither is part of the answer.
+	test('a window ending in blank lines lines up with an answer that ends however it ends', () => {
+		const site = { ...SITE, after: ['\treturn owed;', '}', ''] };
+		const reply = (place: string, ending: string) => `\nexport function report(order: Order) {\n\tconst lines = order.lines;\n${place}\n\treturn owed;\n}${ending}`;
+		assert.deepStrictEqual([
+			parseSweep(reply('\tconst owed = sum(lines, rate);', '\n'), site),
+			parseSweep(reply('\tconst owed = sum(lines, rate);', ''), site),
+			parseSweep(reply('\tconst owed = sum(lines, rate);', '\n\n\n'), site),
+			parseSweep(reply('\tconst owed = sum(lines);', '\n'), site),
+		], [
+			{ kind: 'edit', replacement: '\tconst owed = sum(lines, rate);' },
+			{ kind: 'edit', replacement: '\tconst owed = sum(lines, rate);' },
+			{ kind: 'edit', replacement: '\tconst owed = sum(lines, rate);' },
+			{ kind: 'no' },
+		]);
+	});
+
 	test('Sweep\'s budget is the window it writes back, with a ceiling', () => {
 		assert.deepStrictEqual([sweepMaxTokens(SITE), sweepMaxTokens({ ...SITE, after: [...SITE.after, 'x'.repeat(10_000)] })], [100, 1024]);
 	});

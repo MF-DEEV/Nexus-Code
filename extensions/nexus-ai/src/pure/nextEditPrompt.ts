@@ -157,6 +157,14 @@ export function parseNextEdit(reply: string, region: string, stops: readonly str
 	return { kind: 'edit', replacement };
 }
 
+function withoutTrailingBlanks(lines: string[]): string[] {
+	let end = lines.length;
+	while (end > 0 && lines[end - 1] === '') {
+		end--;
+	}
+	return lines.slice(0, end);
+}
+
 function indentOf(line: string): string {
 	return line.slice(0, line.length - line.trimStart().length);
 }
@@ -249,8 +257,8 @@ export function frameSweep(event: EditEvent, site: Site): string {
 
 /**
  * How many tokens Sweep needs to write the window back: it always writes all of it, so the budget
- * is the window's, not the place's. A quarter of a character per token, the same rule `tokensFor`
- * uses, and room for the place to grow.
+ * is the window's, not the place's. Three characters to a token, the rule `tokensFor` uses, and
+ * room for the place to grow.
  */
 export function sweepMaxTokens(site: Site): number {
 	const chars = windowOf(site).join('\n').length;
@@ -272,11 +280,13 @@ export function parseSweep(reply: string, site: Site): NextEditReply {
 	}
 	// The section header ends the prompt without a newline, so the window starts after one.
 	const body = text.startsWith('\n') ? text.slice(1) : text;
-	const was = windowOf(site);
-	const now = body.replace(/\n+$/, '').split('\n');
-	const trimmedWas = was.map(line => line.replace(/\s+$/, ''));
-	const trimmedNow = now.map(line => line.replace(/\s+$/, ''));
-	if (trimmedWas.join('\n').replace(/\n+$/, '') === trimmedNow.join('\n')) {
+	// Trailing whitespace and trailing blank lines are not part of the answer on either side: the
+	// model ends its section with a newline or two whatever the window ended with, and a window that
+	// ends in a blank line - every place near the end of a file that ends with a newline - would
+	// otherwise never line up with what came back, and a right answer would read as a rewrite.
+	const trimmedWas = withoutTrailingBlanks(windowOf(site).map(line => line.replace(/\s+$/, '')));
+	const trimmedNow = withoutTrailingBlanks(body.split('\n').map(line => line.replace(/\s+$/, '')));
+	if (trimmedWas.join('\n') === trimmedNow.join('\n')) {
 		return { kind: 'no' };
 	}
 	// Lines that agree from either end; the rest is what the model changed.

@@ -398,7 +398,8 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 	process.stdout.write(`  said nothing where the commit did nothing   ${refusedWhenItShould} of ${shouldHaveRefused}   ${share(refusedWhenItShould, shouldHaveRefused)}\n`);
 	process.stdout.write(`  wrote something where the commit did        ${wrote} of ${shouldHaveWritten}   ${share(wrote, shouldHaveWritten)}\n`);
 	process.stdout.write(`  wrote what the commit wrote                 ${wroteWhatWasWritten} of ${shouldHaveWritten}   ${share(wroteWhatWasWritten, shouldHaveWritten)}\n`);
-	process.stdout.write(`  p50 ${at(0.5)}ms   p95 ${at(0.95)}ms\n`);
+	// What the editor would have thrown away: `nexusAi.nextEdit.timeoutMs` is 3000, and this run waits 20s.
+	process.stdout.write(`  p50 ${at(0.5)}ms   p95 ${at(0.95)}ms   past the 3000ms deadline ${took.filter(ms => ms > 3000).length} of ${took.length}\n`);
 }
 
 async function main(): Promise<void> {

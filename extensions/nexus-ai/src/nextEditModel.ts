@@ -94,14 +94,20 @@ export class NextEditModel {
 		}
 
 		const chosen = await this.models.chosen();
-		if (chosen === 'offline' || chosen === 'none-capable') {
+		const named = vscode.workspace.getConfiguration('nexusAi').get<string>('nextEdit.model', '').trim();
+		// Offline is offline for every model on the server. No completion model that can fill a hole
+		// is only the end of it where this would have borrowed that model: one named here answers
+		// whatever Tab is using.
+		if (chosen === 'offline' || (chosen === 'none-capable' && named.length === 0)) {
 			return undefined;
 		}
-		const named = vscode.workspace.getConfiguration('nexusAi').get<string>('nextEdit.model', '').trim();
-		const model = named.length > 0 ? named : chosen.name;
+		const tab = chosen === 'none-capable' ? undefined : chosen;
+		const model = named.length > 0 ? named : tab!.name;
 		// A model of its own holds its own prompt, so asking it costs the completion model nothing
 		// and there is nothing to read again afterwards.
-		const shared = model === chosen.name;
+		// Compared as Ollama names them: `qwen2.5-coder` and `qwen2.5-coder:latest` are one loaded model,
+		// and calling them two would send it a window of its own and reload it on every question.
+		const shared = tab !== undefined && sameModel(model, tab.name);
 		const format = nextEditFormatOf(model);
 
 		const stops = stopTokensFor(model);
@@ -115,7 +121,7 @@ export class NextEditModel {
 		const wanted = tokensFor(settings.get<number>('inline.windowChars', 4000))
 			+ settings.get<number>('inline.maxTokens', 128) + CONTEXT_MARGIN_TOKENS;
 		const contextWindow = shared
-			? Math.min(chosen.contextTokens ?? wanted, Math.max(wanted, 2048))
+			? Math.min(tab.contextTokens ?? wanted, Math.max(wanted, 2048))
 			: OWN_MODEL_CONTEXT_TOKENS;
 		const options = {
 			contextWindow,
@@ -162,6 +168,12 @@ export class NextEditModel {
 		if (abort.signal.aborted && written.length === 0) {
 			return undefined;
 		}
+		// Sweep writes the whole window back, so an answer cut off by the deadline is half a window -
+		// which reads as a rewrite of the rest of it, and would be remembered as a refusal of a place
+		// it never reached. Not an answer, and not remembered: the next burst may ask again.
+		if (abort.signal.aborted && !framed) {
+			return undefined;
+		}
 
 		const answer: NextEditReply = framed ? parseNextEdit(written, site.region, stops) : parseSweep(written, site);
 		if (answer.kind !== 'edit') {
@@ -173,4 +185,9 @@ export class NextEditModel {
 		this.cache.set(key, answer.replacement);
 		return narrowTo(site.region, answer.replacement);
 	}
+}
+
+function sameModel(a: string, b: string): boolean {
+	const bare = (name: string) => name.trim().toLowerCase().replace(/:latest$/, '');
+	return bare(a) === bare(b);
 }
