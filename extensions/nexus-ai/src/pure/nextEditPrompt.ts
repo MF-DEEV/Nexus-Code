@@ -233,7 +233,13 @@ export function installedNextEditModel(installed: readonly string[]): string | u
  * and a second switch after the download is a switch nobody finds.
  */
 export function nextEditModelFor(named: string, installed: string | undefined, useInstalled: boolean): string {
-	return named.trim() || (useInstalled && installed ? installed : '');
+	const chosen = named.trim();
+	// The card's Turn Off is about the model trained for this, however it was chosen: named in the
+	// setting or simply installed. A Tab-style model named there is somebody else's choice.
+	if (chosen && !(isNextEditModel(chosen) && !useInstalled)) {
+		return chosen;
+	}
+	return useInstalled && installed ? installed : '';
 }
 
 /**

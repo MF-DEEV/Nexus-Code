@@ -919,7 +919,7 @@
         "nexusAi.nextEdit.useModel": {
           "type": "boolean",
           "default": false,
-          "description": "Ask the Tab completion model what goes at a place found by reading the code, for the changes that cannot be repeated by substitution - a parameter added to a signature does not turn the other call sites into the same text. Off by default, and the reason is measured rather than cautious: over 120 questions qwen2.5-coder:7b said nothing where nothing was needed only 39% of the time. A model trained for this does not need the switch: naming one in nexusAi.nextEdit.model turns this on by itself."
+          "description": "Ask the Tab completion model what goes at a place found by reading the code, when no next-edit model is installed. Off by default, and the reason is measured rather than cautious: over 120 questions qwen2.5-coder:7b said nothing where nothing was needed only 39% of the time, against 75% for the next-edit model. Installing that model from the model library turns predictions on without this switch."
         },
         "nexusAi.nextEdit.useInstalledModel": {
           "type": "boolean",
@@ -929,7 +929,7 @@
         "nexusAi.nextEdit.model": {
           "type": "string",
           "default": "",
-          "description": "The model that answers a next-edit question. Empty shares the Tab completion model. Sweep's next-edit model, trained for exactly this, is asked in its own prompt format and needs no other switch: run `ollama pull hf.co/sweepai/sweep-next-edit-1.5B` (1.5 GB) and put hf.co/sweepai/sweep-next-edit-1.5B here. Measured on the same 120 questions it said nothing where nothing was needed 75% of the time against qwen2.5-coder:7b's 39%, at about a second a question. A model of its own is loaded beside the Tab model, with a fixed 8192-token window."
+          "description": "The model that answers next-edit questions, where you want one other than the one Nexus picks. Left empty, the next-edit model installed from the model library answers (Install on its Next Edit Predictions card), or the Tab completion model where nexusAi.nextEdit.useModel says to borrow it. A next-edit model named here follows nexusAi.nextEdit.useInstalledModel like an installed one. A model of its own is loaded beside the Tab model, with a fixed 8192-token window."
         },
         "nexusAi.nextEdit.contextLines": {
           "type": "number",

@@ -227,6 +227,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const nextEditSetup = new NextEditSetup(context.globalState, nextEditModel, installer, () => library.browse('local'));
 	nextEdit.asks(nextEditModel, () => nextEditSetup.missed());
 	library.attachNextEdit(nextEditModel);
+	inlineStatus.attachNextEdit(nextEditModel);
 	const indexStatus = new IndexStatus(index, installer);
 
 	// What was connected last time, put back. Not awaited: activation must not wait on a keychain,

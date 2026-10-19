@@ -47,6 +47,21 @@ suite('Nexus AI - installing next edit predictions, wired through', () => {
 		});
 	});
 
+	// Ollama not running when the window opened is ordinary - the editor starts with the machine - and a
+	// list read once at start would hide the card and leave an installed model off for the session.
+	test('what is installed is read again when the library opens, after any install, and on the next missed chance', () => {
+		const library = read('extensions/nexus-ai/src/modelLibrary.ts');
+		const setup = read('extensions/nexus-ai/src/nextEditSetup.ts');
+		const opened = /private async opened\(\)[\s\S]*?\n\t\}/.exec(library)?.[0] ?? '';
+		assert.deepStrictEqual({
+			onOpen: opened.includes('void this.nextEdit?.refresh();'),
+			afterAnyInstall: /this\.installer\.onSettled\(settled => \{[\s\S]*?void this\.model\.refresh\(\)/.test(setup),
+			answersForgottenWhenItArrives: setup.includes('this.model.forget();'),
+			// The Tab model's choice is what next edit waits on, and it kept "offline" for the session.
+			offlineAskedAgain: /if \(this\.offlineAt !== undefined && Date\.now\(\) - this\.offlineAt > OFFLINE_RETRY_MS\) \{\n\t\t\tthis\.forget\(\);/.test(read('extensions/nexus-ai/src/inlineModel.ts')),
+		}, { onOpen: true, afterAnyInstall: true, answersForgottenWhenItArrives: true, offlineAskedAgain: true });
+	});
+
 	// The offer in the editor is the one surface nobody asked for, so the rules that keep it polite are
 	// read where they are kept: once a window, never after Don't Ask Again, never on a guess.
 	test('the offer in the editor asks once, remembers no, and never offers what is there or cannot be known', () => {
@@ -55,7 +70,8 @@ suite('Nexus AI - installing next edit predictions, wired through', () => {
 		assert.deepStrictEqual({
 			oncePerWindow: missed.includes('this.offered ||') && missed.includes('this.offered = true;'),
 			declinedRemembered: missed.includes('this.memory.get<boolean>(DECLINED, false)') && missed.includes('void this.memory.update(DECLINED, true);'),
-			notWhenUnknown: missed.includes('!state.listed'),
+			notWhenUnknown: missed.includes('if (!state.listed) {') && missed.includes('void this.model.refresh();'),
+			notOverAModelSomebodyNamed: missed.includes('state.named'),
 			notWhenInstalled: missed.includes('state.installed'),
 			notWhileDownloading: missed.includes('this.installer.pulling'),
 			onlyForAChangeWithSomewhereToGo: /pattern\.kind === 'signature'[\s\S]{0,200}isWorthJumping\(pattern, found, pattern\.at, this\.limits\(\)\)[\s\S]{0,60}this\.missing\(\)/.test(read('extensions/nexus-ai/src/nextEditWatch.ts')),
@@ -63,6 +79,7 @@ suite('Nexus AI - installing next edit predictions, wired through', () => {
 			oncePerWindow: true,
 			declinedRemembered: true,
 			notWhenUnknown: true,
+			notOverAModelSomebodyNamed: true,
 			notWhenInstalled: true,
 			notWhileDownloading: true,
 			onlyForAChangeWithSomewhereToGo: true,

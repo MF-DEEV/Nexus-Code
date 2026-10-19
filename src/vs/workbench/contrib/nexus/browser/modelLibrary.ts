@@ -161,6 +161,9 @@ export function percentOf(progress: INexusLibraryProgress): number | undefined {
 	return Math.max(0, Math.min(100, Math.round((progress.completed / progress.total) * 100)));
 }
 
+/** What `focusedAction` calls the next-edit card's own button, which has no model name on it. */
+const NEXT_EDIT_FOCUS = '\0next-edit';
+
 /** The Tab key's own glyph, an arrow to a bar: what the next-edit card is about, drawn as the marks are. */
 function nextEditMark(owner: Document): SVGElement {
 	const svg = owner.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -900,6 +903,11 @@ export class NexusModelLibrary extends Disposable {
 		if (!isHTMLElement(active) || !this.list?.contains(active)) {
 			return undefined;
 		}
+		// The next-edit card's Turn On and Turn Off swap for each other on a click, so the focus follows
+		// the card's button rather than the value it carried.
+		if (active.hasAttribute('data-nexus-next-edit')) {
+			return NEXT_EDIT_FOCUS;
+		}
 		return active.getAttribute('data-nexus-use') ?? active.getAttribute('data-nexus-install') ?? undefined;
 	}
 
@@ -912,7 +920,9 @@ export class NexusModelLibrary extends Disposable {
 		if (model === undefined) {
 			return;
 		}
-		const found = this.inList.find(element => element.getAttribute('data-nexus-use') === model || element.getAttribute('data-nexus-install') === model);
+		const found = model === NEXT_EDIT_FOCUS
+			? this.inList.find(element => element.hasAttribute('data-nexus-next-edit'))
+			: this.inList.find(element => element.getAttribute('data-nexus-use') === model || element.getAttribute('data-nexus-install') === model);
 		(found ?? this.search)?.focus();
 	}
 

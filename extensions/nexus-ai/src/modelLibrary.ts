@@ -106,6 +106,8 @@ export class ModelLibrary {
 		this.opensOn = 'local';
 		this.settled = undefined;
 		this.pulling = this.installer.pulling ? { model: this.installer.pulling, status: 'downloading' } : undefined;
+		// Whatever is installed now, including a next-edit model Ollama could not be asked about at start.
+		void this.nextEdit?.refresh();
 		if (this.answer.entries.length === 0) {
 			void this.load(false);
 		} else {

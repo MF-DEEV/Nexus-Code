@@ -202,14 +202,18 @@ suite('Nexus AI - asking a model what goes at the next place', () => {
 				nextEditModelFor('', installed, true),
 				nextEditModelFor('', installed, false),
 				nextEditModelFor(' qwen2.5-coder:7b ', installed, true),
+				nextEditModelFor(' qwen2.5-coder:7b ', installed, false),
 				nextEditModelFor('', undefined, true),
+				// Turn Off on the card turns off the trained model however it was chosen.
+				nextEditModelFor(NEXT_EDIT_MODEL, undefined, true),
+				nextEditModelFor(NEXT_EDIT_MODEL, undefined, false),
 			],
 			asks: [asksAModel(false, nextEditModelFor('', installed, true)), asksAModel(false, nextEditModelFor('', installed, false))],
 		}, {
 			installed: 'hf.co/sweepai/sweep-next-edit-1.5B:latest',
 			none: undefined,
 			recognised: [true, false],
-			chosen: ['hf.co/sweepai/sweep-next-edit-1.5B:latest', '', 'qwen2.5-coder:7b', ''],
+			chosen: ['hf.co/sweepai/sweep-next-edit-1.5B:latest', '', 'qwen2.5-coder:7b', 'qwen2.5-coder:7b', '', NEXT_EDIT_MODEL, ''],
 			asks: [true, false],
 		});
 	});

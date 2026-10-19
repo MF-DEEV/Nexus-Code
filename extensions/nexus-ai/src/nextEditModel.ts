@@ -103,8 +103,16 @@ export class NextEditModel {
 	}
 
 	/** Where the library and the Setup walkthrough read what to show: installed, and answering. */
-	state(): { readonly installed: boolean; readonly listed: boolean; readonly on: boolean } {
-		return { installed: this.installed !== undefined, listed: this.listed, on: this.installed !== undefined && isNextEditModel(this.model()) };
+	state(): { readonly installed: boolean; readonly listed: boolean; readonly on: boolean; readonly named: string } {
+		const settings = vscode.workspace.getConfiguration('nexusAi');
+		return {
+			installed: this.installed !== undefined,
+			listed: this.listed,
+			// On means a prediction can actually happen: the feature itself switched on, and the model
+			// answering it the trained one - not merely that it is on disk.
+			on: this.installed !== undefined && isNextEditModel(this.model()) && settings.get<boolean>('nextEdit.enabled', true),
+			named: settings.get<string>('nextEdit.model', '').trim(),
+		};
 	}
 
 	/**

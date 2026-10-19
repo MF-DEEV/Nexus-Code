@@ -217,6 +217,18 @@ suite('Nexus - the model library', () => {
 		});
 	});
 
+	// Turn Off and Turn On replace each other on the click that redraws the card, and a button thrown
+	// away while focused leaves the focus on the body, outside the window's Escape and Tab trap.
+	test('the next-edit card keeps the focus on its button when Turn Off becomes Turn On', async () => {
+		const model = 'hf.co/sweepai/sweep-next-edit-1.5B';
+		commands.answer = state({ nextEdit: { model, size: '1.5 GB', installed: true, on: true } });
+		await library.show();
+		container.querySelector<HTMLElement>('[data-nexus-next-edit="off"]')?.focus();
+		library.update(state({ nextEdit: { model, size: '1.5 GB', installed: true, on: false } }));
+		const active = mainWindow.document.activeElement;
+		assert.deepStrictEqual(active instanceof HTMLElement ? active.getAttribute('data-nexus-next-edit') : undefined, 'on');
+	});
+
 	test('one click installs the size the card offers', async () => {
 		await library.show();
 		const primary = container.querySelector<HTMLElement>('.nexus-library-primary');
