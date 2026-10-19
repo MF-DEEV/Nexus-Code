@@ -131,6 +131,20 @@ export class ModelRouter implements ModelProvider {
 	}
 
 	/**
+	 * Writes on from a prompt with no template, where the backend holding that model can.
+	 *
+	 * Refused rather than approximated, exactly as `infill` is, and for the same reason: only the
+	 * local backend has one, so nothing that asks through here leaves this machine.
+	 */
+	async generate(model: string, prompt: string, onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
+		const provider = this.providerFor(model);
+		if (!provider.generate) {
+			throw new Error(`${provider.displayName} cannot continue a raw prompt.`);
+		}
+		return inTime(model, signal, options?.timeoutMs, inTimeSignal => provider.generate!(this.nameFor(model), prompt, onToken, inTimeSignal, options));
+	}
+
+	/**
 	 * Vectors, from a backend that makes them.
 	 *
 	 * Refused rather than approximated, exactly as `infill` is. Only the local backend implements

@@ -19,6 +19,7 @@ import { McpWindow } from './mcpWindow';
 import { ToolRuntime } from './toolRuntime';
 import { CompletionContext } from './completionContext';
 import { NextEditModel } from './nextEditModel';
+import { NextEditSetup } from './nextEditSetup';
 import { NextEditWatch } from './nextEditWatch';
 import { NexusInlineCompletionProvider } from './inlineCompletionProvider';
 import { InlineModelChooser } from './inlineModel';
@@ -223,7 +224,12 @@ export function activate(context: vscode.ExtensionContext): void {
 			void completions.warm(editor.document, editor.selection.active);
 		}
 	});
-	nextEdit.asks(nextEditModel);
+	// Installing the model that makes the half above worth having, from the library, the Setup
+	// walkthrough, or one offer the first time a change could have been carried on and was not.
+	const nextEditSetup = new NextEditSetup(context.globalState, nextEditModel, installer, () => library.browse('local'));
+	nextEdit.asks(nextEditModel, () => nextEditSetup.missed());
+	library.attachNextEdit(nextEditModel);
+	inlineStatus.attachNextEdit(nextEditModel);
 	const indexStatus = new IndexStatus(index, installer);
 
 	// What was connected last time, put back. Not awaited: activation must not wait on a keychain,
@@ -251,6 +257,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		completions,
 		nextEdit,
 		nextEditModel,
+		...nextEditSetup.register(),
 		...nextEdit.register(),
 		...completionContext.register(),
 		...inlineStatus.register(),

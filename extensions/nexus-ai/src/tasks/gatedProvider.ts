@@ -16,7 +16,7 @@
 // background" is a property of the gate rather than a special case in the panel.
 //
 // Only `chat` and `complete` are gated, because only they ask the model the gate is about. `infill`
-// serves the completion model and `embed` the embedder, both chosen apart from the chat model by
+// (and `generate`, its raw cousin for the next-edit model) serves the completion model and `embed` the embedder, both chosen apart from the chat model by
 // design (`nexusAi.inline.model`, `nexusAi.index.model`), and holding the chat model's line while
 // a keystroke is answered would put every completion behind whatever the panel is streaming - the
 // exact wait the separate models exist to avoid. They pass straight through. So does everything
@@ -99,6 +99,7 @@ export class GatedProvider implements ModelProvider {
 	// `declare`, so that a member the inner lacks is absent here rather than an own property holding
 	// undefined: an ES2022+ class field is defined on construction whether or not it is assigned.
 	declare readonly infill?: ModelProvider['infill'];
+	declare readonly generate?: ModelProvider['generate'];
 	declare readonly canInfill?: ModelProvider['canInfill'];
 	declare readonly embed?: ModelProvider['embed'];
 	declare readonly canEmbed?: ModelProvider['canEmbed'];
@@ -121,6 +122,9 @@ export class GatedProvider implements ModelProvider {
 		// as captured functions because a provider's methods read `this`.
 		if (inner.infill) {
 			this.infill = (model, prefix, suffix, onToken, signal, options) => inner.infill!(model, prefix, suffix, onToken, signal, options);
+		}
+		if (inner.generate) {
+			this.generate = (model, prompt, onToken, signal, options) => inner.generate!(model, prompt, onToken, signal, options);
 		}
 		if (inner.canInfill) {
 			this.canInfill = model => inner.canInfill!(model);

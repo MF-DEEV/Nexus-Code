@@ -44,13 +44,16 @@
 //   node extensions/nexus-ai/out/eval/nextEdit.eval.js [commits]
 //   NEXUS_NEXT_EDIT_MODEL=qwen2.5-coder:7b node extensions/nexus-ai/out/eval/nextEdit.eval.js 400
 //
+// NEXUS_NEXT_EDIT_FROM pins the history to a commit, NEXUS_NEXT_EDIT_CONTEXT sets the lines either
+// side of the place (8, as the setting), and NEXUS_NEXT_EDIT_QUESTIONS how many are asked (120).
+//
 // Not a test, and deliberately not named like one: it needs a git history and takes a minute. The
 // numbers it prints are the ones quoted in docs/MEASUREMENTS.md.
 
 import { execFileSync } from 'child_process';
 import { join } from 'path';
 import { applyPattern, candidatesFor, Candidate, ChangePattern, isWorthJumping, Limits, patternOf, rankCandidates } from '../pure/nextEdit';
-import { frameNextEdit, narrowTo, parseNextEdit } from '../pure/nextEditPrompt';
+import { frameNextEdit, frameSweep, narrowTo, nextEditFormatOf, NextEditReply, parseNextEdit, parseSweep, SWEEP_STOPS, sweepMaxTokens } from '../pure/nextEditPrompt';
 import { fimFamilyOf, stopTokensFor } from '../pure/fimFamilies';
 import { OllamaProvider } from '../providers/ollamaProvider';
 
@@ -89,7 +92,9 @@ function git(args: string[]): string {
 }
 
 function commits(most: number): string[] {
-	return git(['log', '--no-merges', `-n${most}`, '--format=%H', '--', ...PATHS])
+	// From a fixed commit where one is named, so two models compared a day apart, or on either side of
+	// a commit of their own, are asked the same questions.
+	return git(['log', '--no-merges', `-n${most}`, '--format=%H', process.env['NEXUS_NEXT_EDIT_FROM'] ?? 'HEAD', '--', ...PATHS])
 		.split('\n').filter(one => one.length > 0);
 }
 
@@ -297,6 +302,12 @@ function report(name: string, tally: Tally): void {
 
 /** How many questions one run puts to the model. Each is about a second, and the point is a share. */
 const MOST_QUESTIONS = Number(process.env['NEXUS_NEXT_EDIT_QUESTIONS'] ?? 120);
+/**
+ * Lines either side of the place, as `nexusAi.nextEdit.contextLines`. A model that writes the whole
+ * window back (Sweep) pays for every one of them in output tokens, so this is the knob its latency
+ * turns on.
+ */
+const AROUND = Number(process.env['NEXUS_NEXT_EDIT_CONTEXT'] ?? 8);
 
 /**
  * The half that needs a model: places stage 1 found and could not write.
@@ -318,9 +329,10 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 		const hit = episode.rest.find(one => line >= one.at && line <= one.at + Math.max(0, one.removed.length - 1));
 		const site = {
 			path: episode.path,
-			before: episode.after.slice(Math.max(0, line - 8), line),
+			before: episode.after.slice(Math.max(0, line - AROUND), line),
 			region: episode.after[line] ?? '',
-			after: episode.after.slice(line + 1, line + 9),
+			after: episode.after.slice(line + 1, line + 1 + AROUND),
+			line,
 		};
 		const event = {
 			path: episode.path,
@@ -328,6 +340,7 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 			was: episode.before[answer.pattern.at] ?? '',
 			now: episode.after[answer.pattern.at] ?? '',
 		};
+		const sweep = nextEditFormatOf(model) === 'sweep';
 		const framed = frameNextEdit(event, site, family, 'nexus', stops);
 
 		// A deadline on every question. Without one a single request that never answers hangs the
@@ -337,9 +350,15 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 		const started = Date.now();
 		let written = '';
 		try {
-			await provider.infill(model, framed.prefix, framed.suffix, chunk => { written += chunk; }, abort.signal, {
-				maxTokens: 96, temperature: 0, contextWindow: 8192, keepAlive: '30m', stop: [...framed.stop],
-			});
+			if (sweep) {
+				await provider.generate(model, frameSweep(event, site), chunk => { written += chunk; }, abort.signal, {
+					maxTokens: sweepMaxTokens(site), temperature: 0, contextWindow: 8192, keepAlive: '30m', stop: [...SWEEP_STOPS],
+				});
+			} else {
+				await provider.infill(model, framed.prefix, framed.suffix, chunk => { written += chunk; }, abort.signal, {
+					maxTokens: 96, temperature: 0, contextWindow: 8192, keepAlive: '30m', stop: [...framed.stop],
+				});
+			}
 		} catch (error) {
 			if (!abort.signal.aborted) {
 				process.stdout.write(`  (a question could not be asked: ${String(error)})\n`);
@@ -354,7 +373,7 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 			process.stdout.write(`  ${asked} asked\n`);
 		}
 
-		const parsed = parseNextEdit(written, site.region, stops);
+		const parsed: NextEditReply = sweep ? parseSweep(written, site) : parseNextEdit(written, site.region, stops);
 		if (hit) {
 			shouldHaveWritten++;
 			if (parsed.kind === 'edit') {
@@ -375,11 +394,12 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 
 	took.sort((a, b) => a - b);
 	const at = (share: number) => took.length === 0 ? 0 : took[Math.min(took.length - 1, Math.floor(took.length * share))];
-	process.stdout.write(`\nWith ${model}, ${asked} questions\n`);
+	process.stdout.write(`\nWith ${model}, ${asked} questions, ${AROUND} lines either side\n`);
 	process.stdout.write(`  said nothing where the commit did nothing   ${refusedWhenItShould} of ${shouldHaveRefused}   ${share(refusedWhenItShould, shouldHaveRefused)}\n`);
 	process.stdout.write(`  wrote something where the commit did        ${wrote} of ${shouldHaveWritten}   ${share(wrote, shouldHaveWritten)}\n`);
 	process.stdout.write(`  wrote what the commit wrote                 ${wroteWhatWasWritten} of ${shouldHaveWritten}   ${share(wroteWhatWasWritten, shouldHaveWritten)}\n`);
-	process.stdout.write(`  p50 ${at(0.5)}ms   p95 ${at(0.95)}ms\n`);
+	// What the editor would have thrown away: `nexusAi.nextEdit.timeoutMs` is 3000, and this run waits 20s.
+	process.stdout.write(`  p50 ${at(0.5)}ms   p95 ${at(0.95)}ms   past the 3000ms deadline ${took.filter(ms => ms > 3000).length} of ${took.length}\n`);
 }
 
 async function main(): Promise<void> {

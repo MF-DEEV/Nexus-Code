@@ -2522,7 +2522,9 @@
 		}
 		button.addEventListener('click', () => {
 			if (!face.chats) {
-				say(`${face.title} makes embeddings; it cannot answer a question`, true);
+				say(face.purpose === 'embedding'
+					? `${face.title} makes embeddings; it cannot answer a question`
+					: `${face.title} predicts your next edit for Tab; it cannot answer a question`, true);
 				return;
 			}
 			current = face.name;

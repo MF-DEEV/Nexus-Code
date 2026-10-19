@@ -8,7 +8,9 @@ import { CloudConnections } from './cloudConnections';
 import { CatalogAnswer, ModelCatalog } from './modelCatalog';
 import { InstallProgress, InstallSettled, ModelInstaller } from './modelInstaller';
 import { CatalogFilter, CatalogVariant } from './pure/catalog';
-import { libraryState, LibraryState, LibraryTab } from './pure/library';
+import { libraryState, LibraryNextEdit, LibraryState, LibraryTab } from './pure/library';
+import { isNextEditModel, NEXT_EDIT_MODEL, NEXT_EDIT_MODEL_SIZE } from './pure/nextEditPrompt';
+import { NextEditModel } from './nextEditModel';
 import { ModelProvider } from './providers/modelProvider';
 
 const OPEN_IN_EDITOR = 'nexus.modelLibrary.open';
@@ -44,6 +46,9 @@ export class ModelLibrary {
 	private settled: InstallSettled | undefined;
 	private progressAt = 0;
 	private searchAt = 0;
+	/** The next-edit model, for the card at the top of On This Machine. Attached after both exist. */
+	private nextEdit: NextEditModel | undefined;
+	private nextEditChanged: vscode.Disposable | undefined;
 
 	constructor(
 		private readonly catalog: ModelCatalog,
@@ -55,6 +60,7 @@ export class ModelLibrary {
 
 	register(): vscode.Disposable[] {
 		return [
+			{ dispose: () => this.nextEditChanged?.dispose() },
 			vscode.commands.registerCommand('nexusAi.browseModels', (tab?: LibraryTab) => this.browse(tab)),
 			vscode.commands.registerCommand('nexusAi.library.opened', () => this.opened()),
 			vscode.commands.registerCommand('nexusAi.library.closed', () => { this.showing = false; }),
@@ -78,6 +84,12 @@ export class ModelLibrary {
 		];
 	}
 
+	attachNextEdit(model: NextEditModel): void {
+		this.nextEdit = model;
+		this.nextEditChanged?.dispose();
+		this.nextEditChanged = model.onDidChange(() => this.push());
+	}
+
 	async browse(tab?: LibraryTab): Promise<void> {
 		// Read by the next `opened`, and only that one. With the window already up there is no next
 		// `opened` for it - the workbench just brings the window forward - so it is not set at all,
@@ -94,6 +106,8 @@ export class ModelLibrary {
 		this.opensOn = 'local';
 		this.settled = undefined;
 		this.pulling = this.installer.pulling ? { model: this.installer.pulling, status: 'downloading' } : undefined;
+		// Whatever is installed now, including a next-edit model Ollama could not be asked about at start.
+		void this.nextEdit?.refresh();
 		if (this.answer.entries.length === 0) {
 			void this.load(false);
 		} else {
@@ -183,7 +197,8 @@ export class ModelLibrary {
 		this.pulling = undefined;
 		this.settled = settled;
 		await this.readInstalled();
-		if (!settled.error && !settled.cancelled && !this.chat.chosen && this.installedNames.includes(settled.model)) {
+		// A next-edit model answers no question, so it is never made the chat model by being first.
+		if (!settled.error && !settled.cancelled && !this.chat.chosen && this.installedNames.includes(settled.model) && !isNextEditModel(settled.model)) {
 			this.chat.choose(settled.model);
 		}
 		await this.chat.refresh();
@@ -205,7 +220,16 @@ export class ModelLibrary {
 			chosen: this.chat.chosen,
 			pulling: this.pulling,
 			settled: this.settled,
+			nextEdit: this.nextEditCard(),
 		});
+	}
+
+	private nextEditCard(): LibraryNextEdit | undefined {
+		const state = this.nextEdit?.state();
+		if (!state?.listed) {
+			return undefined;
+		}
+		return { model: NEXT_EDIT_MODEL, size: NEXT_EDIT_MODEL_SIZE, installed: state.installed, on: state.on };
 	}
 
 	private push(): void {

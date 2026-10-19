@@ -52,7 +52,7 @@ import { newProblems, Problem, severityOf } from './pure/diagnostics';
 import { EditEvent } from './pure/nextEditPrompt';
 import {
 	AcceptanceWindow, Candidate, ChangePattern, applyPattern, candidatesFor, changedSpan,
-	isWorthJumping, patternOf, rankCandidates, relocate,
+	isWorthJumping, Limits, patternOf, rankCandidates, relocate,
 } from './pure/nextEdit';
 
 /** How many documents' text is remembered. The active one and whatever was recently active. */
@@ -132,6 +132,8 @@ export class NextEditWatch {
 	 * feature is the textual half and nothing else, which is a smaller feature and not a broken one.
 	 */
 	private model: NextEditModel | undefined;
+	/** Told when a change could have been carried on by a model and there was none to ask. */
+	private missing: (() => void) | undefined;
 
 	constructor() {
 		this.window = new AcceptanceWindow(this.minRate());
@@ -141,8 +143,9 @@ export class NextEditWatch {
 		this.reviewing = reviewing;
 	}
 
-	asks(model: NextEditModel): void {
+	asks(model: NextEditModel, missing?: () => void): void {
 		this.model = model;
+		this.missing = missing;
 	}
 
 	/**
@@ -371,8 +374,17 @@ export class NextEditWatch {
 			return;
 		}
 		const mechanical = pattern.kind === 'rename' || pattern.kind === 'literal';
-		if (!mechanical && !(this.model && this.setting('useModel', false))) {
+		if (!mechanical && !this.model?.enabled()) {
 			// A place with nothing to put in it is the worst of both: a jump that ends in nothing.
+			// It is, though, exactly the moment a model trained for this would have helped, so it is
+			// said - only where there really was somewhere else to go, never on a change that
+			// stands alone. Whoever listens decides whether that is worth a sentence.
+			if (this.missing && pattern.kind === 'signature') {
+				const found = candidatesFor(pattern, lines, { from: pattern.at, to: pattern.at });
+				if (isWorthJumping(pattern, found, pattern.at, this.limits())) {
+					this.missing();
+				}
+			}
 			return;
 		}
 		if (this.window.resting(Date.now()) || this.reviewing()) {
@@ -429,12 +441,7 @@ export class NextEditWatch {
 	 * file is where nearly all of the value is.
 	 */
 	private offerFrom(document: vscode.TextDocument, lines: string[], pattern: ChangePattern, event: EditEvent, cursor: number, lit: ReadonlySet<number>): void {
-		const limits = {
-			maxCandidates: this.setting('maxCandidates', 20),
-			shortName: SHORT_NAME,
-			shortNameCandidates: this.setting('shortNameCandidates', 2),
-			minLength: 3,
-		};
+		const limits = this.limits();
 		const found = candidatesFor(pattern, lines, { from: pattern.at, to: pattern.at });
 		if (!isWorthJumping(pattern, found, cursor, limits)) {
 			return;
@@ -475,7 +482,7 @@ export class NextEditWatch {
 		event: EditEvent,
 		candidate: Candidate,
 	): Promise<void> {
-		const around = this.setting('contextLines', 8);
+		const around = this.model!.contextLines();
 		// What the file was when the question went out. A cached answer comes back in the same tick
 		// and an asked one a second later, and in that second the reader may have typed, moved,
 		// undone or closed the thing being asked about.
@@ -485,6 +492,7 @@ export class NextEditWatch {
 			before: lines.slice(Math.max(0, candidate.line - around), candidate.line),
 			region: candidate.before,
 			after: lines.slice(candidate.line + 1, candidate.line + 1 + around),
+			line: candidate.line,
 		}, vscode.workspace.workspaceFolders?.[0]?.name ?? 'workspace');
 
 		// Everything is asked again, because a second of thinking is long enough for all of it to
@@ -499,6 +507,15 @@ export class NextEditWatch {
 			return;
 		}
 		this.offer(document, candidate.line, candidate.before, answer.column, answer.length, answer.text, pattern);
+	}
+
+	private limits(): Limits {
+		return {
+			maxCandidates: this.setting('maxCandidates', 20),
+			shortName: SHORT_NAME,
+			shortNameCandidates: this.setting('shortNameCandidates', 2),
+			minLength: 3,
+		};
 	}
 
 	private canWrite(candidate: Candidate, pattern: ChangePattern): boolean {

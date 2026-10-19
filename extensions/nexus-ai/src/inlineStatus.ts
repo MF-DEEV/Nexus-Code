@@ -19,7 +19,9 @@ import * as vscode from 'vscode';
 import { InlineState, InlineTiming, NexusInlineCompletionProvider } from './inlineCompletionProvider';
 import { SUGGESTED_MODEL } from './inlineModel';
 import { ModelInstaller } from './modelInstaller';
+import { NextEditModel } from './nextEditModel';
 import { NextEditWatch } from './nextEditWatch';
+import { NEXT_EDIT_MODEL_SIZE } from './pure/nextEditPrompt';
 import { ModelRouter } from './providers/modelRouter';
 
 export class InlineStatus {
@@ -42,6 +44,13 @@ export class InlineStatus {
 		this.item.command = 'nexusAi.inline.showMenu';
 		this.draw();
 		this.item.show();
+	}
+
+	/** The next-edit model, so the menu can offer to install it. Attached once both exist. */
+	private nextEditModel: NextEditModel | undefined;
+
+	attachNextEdit(model: NextEditModel): void {
+		this.nextEditModel = model;
 	}
 
 	register(): vscode.Disposable[] {
@@ -83,6 +92,16 @@ export class InlineStatus {
 			});
 		}
 		const jumps = vscode.workspace.getConfiguration('nexusAi').get<boolean>('nextEdit.enabled', true);
+		// The menu Tab already has is where somebody looks for what makes Tab better, so the model is
+		// offered here too - once it is known not to be installed, and only through the same install.
+		const trained = this.nextEditModel?.state();
+		if (trained?.listed && !trained.installed && !this.installer.pulling) {
+			choices.push({
+				label: `$(cloud-download) Install Next Edit Predictions (${NEXT_EDIT_MODEL_SIZE})`,
+				detail: 'Change one call, and Tab carries the change to the others. Runs on this machine.',
+				run: () => void vscode.commands.executeCommand('nexusAi.nextEdit.install'),
+			});
+		}
 		const resting = this.nextEdit.counts.resting;
 		if (resting) {
 			choices.push({

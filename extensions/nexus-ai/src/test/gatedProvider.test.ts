@@ -513,6 +513,11 @@ suite('Nexus AI - a provider that takes its turn', () => {
 				onToken('gap');
 				return { replyTokens: 1 };
 			},
+			generate: async (model, prompt, onToken) => {
+				calls.push(`generate ${model} ${prompt}`);
+				onToken('raw');
+				return { replyTokens: 1 };
+			},
 			canInfill: async model => {
 				calls.push(`canInfill ${model}`);
 				return true;
@@ -550,6 +555,7 @@ suite('Nexus AI - a provider that takes its turn', () => {
 			await gated.chat('m', question('q'), token => heard.push(token), live()),
 			await gated.complete('m', question('w'), live()),
 			await gated.infill?.('i', 'pre', 'suf', token => heard.push(token), live()),
+			await gated.generate?.('g', 'all', token => heard.push(token), live()),
 			await gated.canInfill?.('i'),
 			await gated.embed?.('e', ['x', 'y'], live()),
 			await gated.canEmbed?.('e'),
@@ -562,13 +568,13 @@ suite('Nexus AI - a provider that takes its turn', () => {
 		const owned = (one: GatedProvider) => Object.keys(one).filter(name => Object.keys(full).includes(name));
 		const bare = new GatedProvider(new Staged(), held, A);
 		assert.deepStrictEqual([calls, returned, heard, progress, shape(gated), shape(bare), owned(gated), owned(bare)], [
-			['status', 'listModels', 'pullModel p', 'chat m q', 'complete m w', 'infill i pre|suf', 'canInfill i', 'embed e x,y', 'canEmbed e', 'supportsTools t', 'supportsVision v', 'contextLimit c'],
-			['full', 'Full', { available: true, baseUrl: 'http://x' }, [{ name: 'm' }], undefined, { replyTokens: 1 }, 'whole', { replyTokens: 1 }, true, [new Float32Array([1, 0])], true, true, false, 8192],
-			['hi', 'gap'],
+			['status', 'listModels', 'pullModel p', 'chat m q', 'complete m w', 'infill i pre|suf', 'generate g all', 'canInfill i', 'embed e x,y', 'canEmbed e', 'supportsTools t', 'supportsVision v', 'contextLimit c'],
+			['full', 'Full', { available: true, baseUrl: 'http://x' }, [{ name: 'm' }], undefined, { replyTokens: 1 }, 'whole', { replyTokens: 1 }, { replyTokens: 1 }, true, [new Float32Array([1, 0])], true, true, false, 8192],
+			['hi', 'gap', 'raw'],
 			['pulling'],
-			['id: string', 'displayName: string', 'status: function', 'listModels: function', 'pullModel: function', 'chat: function', 'complete: function', 'infill: function', 'canInfill: function', 'embed: function', 'canEmbed: function', 'supportsTools: function', 'supportsVision: function', 'contextLimit: function'],
-			['id: string', 'displayName: string', 'status: function', 'listModels: function', 'pullModel: function', 'chat: function', 'complete: function', 'infill: undefined', 'canInfill: undefined', 'embed: undefined', 'canEmbed: undefined', 'supportsTools: undefined', 'supportsVision: undefined', 'contextLimit: undefined'],
-			['infill', 'canInfill', 'embed', 'canEmbed', 'supportsTools', 'supportsVision', 'contextLimit'],
+			['id: string', 'displayName: string', 'status: function', 'listModels: function', 'pullModel: function', 'chat: function', 'complete: function', 'infill: function', 'generate: function', 'canInfill: function', 'embed: function', 'canEmbed: function', 'supportsTools: function', 'supportsVision: function', 'contextLimit: function'],
+			['id: string', 'displayName: string', 'status: function', 'listModels: function', 'pullModel: function', 'chat: function', 'complete: function', 'infill: undefined', 'generate: undefined', 'canInfill: undefined', 'embed: undefined', 'canEmbed: undefined', 'supportsTools: undefined', 'supportsVision: undefined', 'contextLimit: undefined'],
+			['infill', 'generate', 'canInfill', 'embed', 'canEmbed', 'supportsTools', 'supportsVision', 'contextLimit'],
 			[],
 		]);
 	});

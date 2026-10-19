@@ -45,9 +45,14 @@ export interface ChosenModel {
 	readonly instructTag: boolean;
 }
 
+/** How long "Ollama is not running" is believed before it is asked again. */
+const OFFLINE_RETRY_MS = 5000;
+
 export class InlineModelChooser {
 
 	private settled: Promise<ChosenModel | NoModel> | undefined;
+	/** When the backend last could not be reached, so that answer can be asked again. */
+	private offlineAt: number | undefined;
 
 	constructor(private readonly provider: ModelRouter) { }
 
@@ -59,13 +64,24 @@ export class InlineModelChooser {
 	 * `forget`. On the path a keystroke takes there is no room to ask again.
 	 */
 	async chosen(): Promise<ChosenModel | NoModel> {
-		this.settled ??= this.decide();
+		// Except "offline", which is kept a few seconds and no longer. Ollama not running yet when the
+		// window opens is ordinary - both start with the machine - and an answer kept for the session
+		// left Tab and next edit silent long after Ollama had come up, with nothing that would ever ask
+		// again unless something was installed or a setting changed.
+		if (this.offlineAt !== undefined && Date.now() - this.offlineAt > OFFLINE_RETRY_MS) {
+			this.forget();
+		}
+		this.settled ??= this.decide().then(answer => {
+			this.offlineAt = answer === 'offline' ? Date.now() : undefined;
+			return answer;
+		});
 		return this.settled;
 	}
 
 	/** Drops the remembered choice, after an install or a change of setting. */
 	forget(): void {
 		this.settled = undefined;
+		this.offlineAt = undefined;
 	}
 
 	private async decide(): Promise<ChosenModel | NoModel> {

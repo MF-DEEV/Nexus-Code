@@ -222,13 +222,27 @@ export class OllamaProvider implements ModelProvider {
 	 * where code should be. A cursor at the end of a file is the ordinary way to arrive there.
 	 */
 	async infill(model: string, prefix: string, suffix: string, onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
+		return this.generateFrom({ model, prompt: nonEmpty(prefix), suffix: nonEmpty(suffix) }, onToken, signal, options);
+	}
+
+	/**
+	 * Carries on writing a prompt exactly as it was given, with no template around it.
+	 *
+	 * For a model trained on a format of its own rather than on chat or on fill-in-the-middle:
+	 * Sweep's next-edit model reads `<|file_sep|>` sections and writes the next one, and any
+	 * template Ollama put round that prompt would be a different question. `raw` is what says so,
+	 * and it is also why there is no `suffix` here - the two cannot be sent together.
+	 */
+	async generate(model: string, prompt: string, onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
+		return this.generateFrom({ model, prompt, raw: true }, onToken, signal, options);
+	}
+
+	private async generateFrom(request: { model: string; prompt: string; suffix?: string; raw?: true }, onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
 		const response = await this.fetchImpl(`${this.baseUrl}/api/generate`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({
-				model,
-				prompt: nonEmpty(prefix),
-				suffix: nonEmpty(suffix),
+				...request,
 				stream: true,
 				...toOllamaOptions(options),
 			}),

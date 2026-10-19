@@ -242,6 +242,23 @@ function createNexusAiSetupStep(): BuiltinGettingStartedStep {
 	};
 }
 
+// NEXUS PATCH — the next-edit model, installed from here as from the model library. The command and
+// the context key belong to the Nexus AI extension (`nextEditSetup.ts`), named as literals for the
+// same reason as the step below. It completes when the model is installed and answering - or when
+// the button is pressed, because the walkthrough service is built lazily and never ticks a context
+// key that was already true when it was built: measured, a model installed from the palette first
+// left this step open for good. Pressed with the model there, the button only opens the library.
+function createNexusNextEditStep(): BuiltinGettingStartedStep {
+	const installButton = Button(localize('nexusNextEdit.install', "Install Next Edit Predictions"), 'command:nexusAi.nextEdit.install');
+	return {
+		id: 'nexusNextEdit',
+		title: localize('gettingStarted.nexusNextEdit.title', "Let Tab finish the change you started"),
+		description: localize('gettingStarted.nexusNextEdit.description.interpolated', "Add an argument to one call and Nexus points at the other calls that need it too. Press Tab to go there and Tab again to make the change. It runs on a {0} model on this machine.\n{1}", '1.5 GB', installButton),
+		completionEvents: ['onContext:nexusAi.nextEdit.ready', 'onCommand:nexusAi.nextEdit.install'],
+		media: { type: 'svg', altText: 'A change made on one line, offered on the next one with the Tab key', path: 'nexusNextEdit.svg' },
+	};
+}
+
 // NEXUS PATCH (#43) — there is no sign-in sync, so the walkthrough points at a profile file instead.
 // The ids are the commands in `contrib/nexus/browser/profileTransfer.ts`, named here as literals
 // because a `common` file cannot import from `browser`; `profileTransfer.test.ts` checks they exist.
@@ -276,6 +293,7 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 			type: 'steps',
 			steps: [
 				createNexusAiSetupStep(),
+				createNexusNextEditStep(),
 				{
 					id: 'pickColorTheme',
 					title: localize('gettingStarted.pickColor.title', "Choose your theme"),
@@ -287,12 +305,8 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 					media: { type: 'markdown', path: 'theme_picker', }
 				},
 				createNexusProfileTransferStep(),
-				{
-					id: 'videoTutorial',
-					title: localize('gettingStarted.videoTutorial.title', "Watch video tutorials"),
-					description: localize('gettingStarted.videoTutorial.description.interpolated', "Watch the first in a series of short & practical video tutorials for Nexus Code's key features.\n{0}", Button(localize('watch', "Watch Tutorial"), 'https://aka.ms/vscode-getting-started-video')),
-					media: { type: 'svg', altText: 'Nexus Code Settings', path: 'learn.svg' },
-				}
+				// NEXUS PATCH: upstream's "Watch video tutorials" step is gone - it opened VS Code's own
+				// videos, which teach another product.
 			]
 		}
 	},
@@ -563,10 +577,11 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 						type: 'svg', altText: 'Source Control view.', path: 'git.svg',
 					},
 				},
+				// NEXUS PATCH: Git's own download page, not VS Code's short link to it.
 				{
 					id: 'installGit',
 					title: localize('gettingStarted.installGit.title', "Install Git"),
-					description: localize({ key: 'gettingStarted.installGit.description.interpolated', comment: ['The placeholders are command link items should not be translated'] }, "Install Git to track changes in your projects.\n{0}\n{1}Reload window{2} after installation to complete Git setup.", Button(localize('installGit', "Install Git"), 'https://aka.ms/vscode-install-git'), '[', '](command:workbench.action.reloadWindow)'),
+					description: localize({ key: 'gettingStarted.installGit.description.interpolated', comment: ['The placeholders are command link items should not be translated'] }, "Install Git to track changes in your projects.\n{0}\n{1}Reload window{2} after installation to complete Git setup.", Button(localize('installGit', "Install Git"), 'https://git-scm.com/downloads'), '[', '](command:workbench.action.reloadWindow)'),
 					when: 'git.missing',
 					media: {
 						type: 'svg', altText: 'Install Git.', path: 'git.svg',
@@ -596,7 +611,8 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 				{
 					id: 'workspaceTrust',
 					title: localize('gettingStarted.workspaceTrust.title', "Safely browse and edit code"),
-					description: localize('gettingStarted.workspaceTrust.description.interpolated', "{0} lets you decide whether your project folders should **allow or restrict** automatic code execution __(required for extensions, debugging, etc)__.\nOpening a file/folder will prompt to grant trust. You can always {1} later.", Button(localize('workspaceTrust', "Workspace Trust"), 'https://code.visualstudio.com/docs/editor/workspace-trust'), Button(localize('enableTrust', "enable trust"), 'command:toSide:workbench.trust.manage')),
+					// NEXUS PATCH: both links point into the editor, not at VS Code's documentation site.
+					description: localize('gettingStarted.workspaceTrust.description.interpolated', "{0} lets you decide whether your project folders should **allow or restrict** automatic code execution __(required for extensions, debugging, etc)__.\nOpening a file/folder will prompt to grant trust. You can always {1} later.", Button(localize('workspaceTrust', "Workspace Trust"), 'command:toSide:workbench.trust.manage'), Button(localize('enableTrust', "enable trust"), 'command:toSide:workbench.trust.manage')),
 					when: 'workspacePlatform != \'webworker\' && !isWorkspaceTrusted && workspaceFolderCount == 0',
 					media: {
 						type: 'svg', altText: 'Workspace Trust editor in Restricted mode and a primary button for switching to Trusted mode.', path: 'workspaceTrust.svg'

@@ -136,6 +136,9 @@ suite('Nexus AI - reading what a local model is', () => {
 			rememberedButGone: defaultModel(faces, 'something-uninstalled:7b'),
 			nothingRemembered: defaultModel(faces, undefined),
 			onlyEmbeddings: defaultModel(facesOf([{ name: 'nomic-embed-text:latest' }]), undefined),
+			// The next-edit model writes a window of code back; asked a question it would echo a file.
+			onlyNextEdit: defaultModel(facesOf([{ name: 'hf.co/sweepai/sweep-next-edit-1.5B:latest' }]), undefined),
+			nextEditRemembered: defaultModel(facesOf([{ name: 'hf.co/sweepai/sweep-next-edit-1.5B:latest' }, { name: 'llama3.2:3b' }]), 'hf.co/sweepai/sweep-next-edit-1.5B:latest'),
 			nothingAtAll: defaultModel([], undefined),
 		}, {
 			remembered: 'qwen2.5-coder:7b',
@@ -143,6 +146,8 @@ suite('Nexus AI - reading what a local model is', () => {
 			nothingRemembered: 'llama3.2:3b',
 			// Rather than choose the one model that answers every question with an error.
 			onlyEmbeddings: undefined,
+			onlyNextEdit: undefined,
+			nextEditRemembered: 'llama3.2:3b',
 			nothingAtAll: undefined,
 		});
 	});
