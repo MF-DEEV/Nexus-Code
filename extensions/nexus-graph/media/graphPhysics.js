@@ -179,15 +179,17 @@
 
 	/**
 	 * How far `other` has to move to stop overlapping `mover`, out along the axis it is least deep
-	 * in, or nothing when they already have `GAP` between them. Boxes are centre and size.
+	 * in, or nothing when they already have `GAP` between them. Boxes are centre and size. `slack` is
+	 * how far inside the gap the pair is allowed to be on each axis, for boxes that started closer.
 	 * @param {{x:number,y:number,w:number,h:number}} mover
 	 * @param {{x:number,y:number,w:number,h:number}} other
+	 * @param {{x:number,y:number}} [slack]
 	 */
-	function shove(mover, other) {
+	function shove(mover, other, slack) {
 		const dx = other.x - mover.x;
 		const dy = other.y - mover.y;
-		const overlapX = (mover.w + other.w) / 2 + GAP - Math.abs(dx);
-		const overlapY = (mover.h + other.h) / 2 + GAP - Math.abs(dy);
+		const overlapX = (mover.w + other.w) / 2 + GAP - Math.abs(dx) - (slack ? slack.x : 0);
+		const overlapY = (mover.h + other.h) / 2 + GAP - Math.abs(dy) - (slack ? slack.y : 0);
 		if (overlapX <= 0 || overlapY <= 0) {
 			return { x: 0, y: 0 };
 		}

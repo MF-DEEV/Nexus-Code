@@ -35,7 +35,7 @@ interface Physics {
 	stepGlide(glide: Glide, ms: number): Point & { done: boolean };
 	springStep(state: Axis, target: number, seconds: number, spring: Spring, mass: number): Axis;
 	massOf(width: number, height: number): number;
-	shove(mover: Box, other: Box): Point;
+	shove(mover: Box, other: Box, slack?: Point): Point;
 }
 
 function load<T>(file: string, name: string): T {
@@ -138,6 +138,18 @@ suite('Nexus Graph - how a dragged box moves', () => {
 			clear: { ...physics.shove(mover, { ...clipped, x: clipped.x + push.x, y: clipped.y + push.y }) },
 			apart: { ...physics.shove(mover, { x: 0, y: 200, w: 100, h: 30 }) },
 		}, { push: { x: 10 + physics.GAP, y: 0 }, clear: { x: 0, y: 0 }, apart: { x: 0, y: 0 } });
+	});
+
+	// Two boxes the layout packed closer than the gap are left at that distance, but no closer: a pair
+	// let off altogether once passed through each other however deep the drag took them.
+	test('boxes that started inside the gap keep that much room and are shoved past it', () => {
+		const mover = { x: 0, y: 0, w: 100, h: 30 };
+		const packed = { x: 105, y: 0, w: 100, h: 30 };
+		const slack = { ...physics.shove(mover, packed) };
+		assert.deepStrictEqual({
+			atRest: { ...physics.shove(mover, packed, slack) },
+			deeper: { ...physics.shove({ ...mover, x: 20 }, packed, slack) },
+		}, { atRest: { x: 0, y: 0 }, deeper: { x: 20, y: 0 } });
 	});
 
 	// The spring the neighbours trail on is Animate UI's `move`; this holds the copy to the source.

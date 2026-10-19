@@ -109,6 +109,9 @@
 	}
 
 	function requestView(changes) {
+		// What a drag left moving is written down under the view it was made in, before the view
+		// changes: written after, it lands under the new view's key and in its layout.
+		stopPull();
 		request = Object.assign({}, request, changes);
 		preserveViewport = false;
 		post({
@@ -175,10 +178,16 @@
 		const warn = themeColor('--vscode-editorWarning-foreground', '#cca700');
 		const danger = themeColor('--vscode-editorError-foreground', '#f14c4c');
 		const highlight = themeColor('--vscode-list-highlightForeground', accent);
-		// The site letters its boxes in a monospace; the editor's own is the one the reader chose. Cytoscape
-		// rejects a font-family holding single quotes (and quietly falls back to its default), so a
-		// name quoted that way is requoted.
-		const fontFamily = themeColor('--vscode-editor-font-family', 'monospace').replace(/'/g, '"');
+		// The site letters its boxes in a monospace; the editor's own is the one the reader chose.
+		// Cytoscape rejects the whole font-family for one name it cannot read - single quotes, a dot, a
+		// plus, anything not ASCII - and quietly falls back to its default, so names quoted that way are
+		// requoted and the ones it would refuse are left out.
+		const fontFamily = themeColor('--vscode-editor-font-family', 'monospace')
+			.split(',')
+			.map(name => name.trim().replace(/'/g, '"'))
+			.filter(name => /^[\w\- "]+$/.test(name) && name !== 'monospace')
+			.concat('monospace')
+			.join(', ');
 
 		/** The stroke a node's hand takes, from the strongest state it is in. */
 		function stroke(ele) {
@@ -366,10 +375,21 @@
 
 	/**
 	 * @typedef {{ x: { x: number, v: number }, y: { x: number, v: number } }} Body
-	 * @type {{ id: string, origin: {x:number,y:number}, origins: Record<string,{x:number,y:number}>, weights: Record<string,number> | undefined, bodies: Record<string, Body>, touching: Map<string, boolean>, delta: {x:number,y:number}, dragging: boolean, samples: {x:number,y:number,t:number}[], glide: any, last: number | undefined } | undefined}
+	 * @type {{ id: string, origin: {x:number,y:number}, origins: Record<string,{x:number,y:number}>, weights: Record<string,number> | undefined, bodies: Record<string, Body>, slack: Map<string, {x:number,y:number}>, delta: {x:number,y:number}, dragging: boolean, samples: {x:number,y:number,t:number}[], glide: any, last: number | undefined } | undefined}
 	 */
 	let pull;
 	let pullFrame;
+
+	/** Ends a drag's motion now: settled where it was headed, and its frame let go. */
+	function stopPull() {
+		if (cy) {
+			settlePull();
+		}
+		if (pullFrame !== undefined) {
+			cancelAnimationFrame(pullFrame);
+			pullFrame = undefined;
+		}
+	}
 
 	function schedulePull() {
 		if (pullFrame === undefined) {
@@ -388,7 +408,7 @@
 			origins[one.id()] = { x: at.x, y: at.y };
 		}
 		pull = {
-			id: node.id(), origin: origins[node.id()], origins, weights: undefined, bodies: {}, touching: new Map(),
+			id: node.id(), origin: origins[node.id()], origins, weights: undefined, bodies: {}, slack: new Map(),
 			delta: { x: 0, y: 0 }, dragging: true, samples: [], glide: undefined, last: undefined,
 		};
 		post({ type: 'pull', id: node.id() });
@@ -422,14 +442,16 @@
 	}
 
 	/**
-	 * Whether two boxes were already closer than the shove keeps them before anything moved - a
-	 * crowded row the layout packed tight. Those are left as the layout drew them, or grabbing a box
-	 * would push its neighbours apart before it had been moved at all.
+	 * How far two boxes were already inside the room the shove keeps between them before anything
+	 * moved - a crowded row the layout packed tight. Only what goes deeper than that is pushed, or
+	 * grabbing a box would push its neighbours apart before it had been moved at all. Measured, not
+	 * a yes or no: a pair let off altogether passed through each other however deep they went, and a
+	 * box dropped against another rests a fraction inside the gap, so every drop made such a pair.
 	 */
-	function touchingAtRest(a, b) {
+	function slackAtRest(a, b) {
 		const key = a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
-		let touching = pull.touching.get(key);
-		if (touching === undefined) {
+		let slack = pull.slack.get(key);
+		if (slack === undefined) {
 			const first = cy.getElementById(a);
 			const second = cy.getElementById(b);
 			const at = pull.origins[a];
@@ -438,10 +460,10 @@
 				{ x: at.x, y: at.y, w: first.data('width'), h: first.data('height') },
 				{ x: other.x, y: other.y, w: second.data('width'), h: second.data('height') },
 			);
-			touching = push.x !== 0 || push.y !== 0;
-			pull.touching.set(key, touching);
+			slack = { x: Math.abs(push.x), y: Math.abs(push.y) };
+			pull.slack.set(key, slack);
 		}
-		return touching;
+		return slack;
 	}
 
 	/** How many times a box that stepped aside may push the next one: enough for a crowded row. */
@@ -475,10 +497,15 @@
 			const pushed = [];
 			for (const pusher of pushers) {
 				for (const box of boxes.values()) {
-					if (box === pusher || touchingAtRest(pusher.id, box.id)) {
+					if (box === pusher) {
 						continue;
 					}
-					const push = physics.shove(pusher, box);
+					// The arithmetic first: most pairs are nowhere near each other, and the slack is
+					// a lookup that a drawing of a thousand boxes cannot afford for every pair, every frame.
+					let push = physics.shove(pusher, box);
+					if (push.x !== 0 || push.y !== 0) {
+						push = physics.shove(pusher, box, slackAtRest(pusher.id, box.id));
+					}
 					if (push.x !== 0 || push.y !== 0) {
 						box.x += push.x;
 						box.y += push.y;
@@ -488,6 +515,29 @@
 				}
 			}
 			pushers = pushed;
+		}
+		// A box pushed by one that was itself pushed on afterwards can be left aside with nothing in
+		// its way any more: whatever has room at home goes home.
+		for (const box of boxes.values()) {
+			const home = restingPlace(box.id);
+			if (box.x === home.x && box.y === home.y) {
+				continue;
+			}
+			const there = { id: box.id, x: home.x, y: home.y, w: box.w, h: box.h };
+			const blocked = [mover, ...boxes.values()].some(other => {
+				if (other === box) {
+					return false;
+				}
+				const push = physics.shove(other, there);
+				return (push.x !== 0 || push.y !== 0) && (() => {
+					const left = physics.shove(other, there, slackAtRest(other.id, box.id));
+					return left.x !== 0 || left.y !== 0;
+				})();
+			});
+			if (!blocked) {
+				box.x = home.x;
+				box.y = home.y;
+			}
 		}
 		return { boxes, hit };
 	}
@@ -601,6 +651,24 @@
 	function settlePull() {
 		if (!pull) {
 			return;
+		}
+		// Settled before it came to rest - by another grab (a click is one), a change of view, or the
+		// drawing being replaced - whatever was still on its way is put where it was going, so a box
+		// the drag only passed over is not written down wherever it happened to be. The dragged box
+		// itself stays where it stands: a glide that is grabbed is caught.
+		const dragged = cy.getElementById(pull.id);
+		if (dragged && dragged.length > 0 && Object.keys(pull.bodies).length > 0) {
+			const at = dragged.position();
+			pull.delta = { x: at.x - pull.origin.x, y: at.y - pull.origin.y };
+			const { boxes } = placesClearOf({ id: pull.id, x: at.x, y: at.y, w: dragged.data('width'), h: dragged.data('height') });
+			cy.batch(() => {
+				for (const id of Object.keys(pull.bodies)) {
+					const box = boxes.get(id);
+					if (box) {
+						cy.getElementById(id).position({ x: box.x, y: box.y });
+					}
+				}
+			});
 		}
 		const settling = pull;
 		pull = undefined;
@@ -742,11 +810,7 @@
 		const viewport = cy && preserveViewport ? { pan: cy.pan(), zoom: cy.zoom() } : undefined;
 		if (cy) {
 			// Whatever was still springing belongs to a drawing that is about to stop existing.
-			settlePull();
-			if (pullFrame !== undefined) {
-				cancelAnimationFrame(pullFrame);
-				pullFrame = undefined;
-			}
+			stopPull();
 			cy.destroy();
 			cy = undefined;
 		}
@@ -1502,6 +1566,7 @@
 				if (message.state) {
 					request = Object.assign({}, request, message.state);
 				}
+				stopPull();
 				places = message.places || {};
 				applyModel(message.model);
 				break;
