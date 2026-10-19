@@ -343,9 +343,13 @@ export class McpWindow implements vscode.Disposable {
 	 * The card for a server the reader configured. One that runs inside an app nothing answers for
 	 * says what to do about it, in the register of a setup step: a closed app is not a fault, and
 	 * the connection's own words - a refused fetch to a loopback port - told the reader nothing.
+	 * Switched off, the card says Off and nothing more: the step ends in Try Again, which an Off
+	 * card does not offer.
 	 */
 	private serverCard(server: McpServerView, deferred: ReadonlySet<string>, always: ReadonlySet<string>, offServers: readonly string[], offTools: readonly string[]): McpWindowServer {
 		const closed = closedApp(server);
+		const enabled = server.enabled && !offServers.includes(server.id);
+		const step = enabled ? closed : undefined;
 		return {
 			id: server.id,
 			collectionId: server.collectionId,
@@ -353,7 +357,7 @@ export class McpWindow implements vscode.Disposable {
 			state: stateOf(server),
 			error: closed ? '' : server.error,
 			origin: server.origin ? vscode.Uri.parse(server.origin).fsPath : '',
-			enabled: server.enabled && !offServers.includes(server.id),
+			enabled,
 			toolsAreLive: server.toolsAreLive,
 			tools: server.tools.map(tool => {
 				const name = qualifyTool(server.id, tool.name);
@@ -370,8 +374,8 @@ export class McpWindow implements vscode.Disposable {
 			}),
 			builtin: false,
 			note: '',
-			needs: closed?.app?.closed ?? '',
-			needsAction: closed ? `Open ${closed.name}` : '',
+			needs: step?.app?.closed ?? '',
+			needsAction: step ? `Open ${step.name}` : '',
 			mark: markOfServer(server),
 			removable: server.removable,
 		};
