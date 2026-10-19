@@ -11,7 +11,8 @@
 
 import * as vscode from 'vscode';
 import { DependencyAnalyzer, DependencyGraph, GraphEdge, GraphNode } from './dependencyAnalyzer';
-import { extractSpecifiers, resolveRelative } from '../pure/resolve';
+import { resolveRelative } from '../pure/resolve';
+import { extractJavaScript } from '../pure/languages/javascript';
 
 const SOURCE_GLOB = '**/*.{ts,tsx,js,jsx,mjs,cjs}';
 
@@ -40,8 +41,7 @@ export class ImportScanAnalyzer implements DependencyAnalyzer {
 		}
 
 		const decoder = new TextDecoder();
-		const edgeKeys = new Set<string>();
-		const edges: GraphEdge[] = [];
+		const edgeByKey = new Map<string, GraphEdge>();
 
 		// Every read crosses the extension host boundary, so reading one file at a time makes a
 		// large workspace take tens of seconds. Batched, the same work is a fraction of that.
@@ -65,13 +65,15 @@ export class ImportScanAnalyzer implements DependencyAnalyzer {
 					continue;
 				}
 				const fromPath = batch[index][1];
-				for (const { specifier, kind } of extractSpecifiers(content)) {
-					const target = resolveRelative(fromPath, specifier, knownFiles);
+				for (const { specifier, kind, typeOnly } of extractJavaScript(content).imports) {
+					const target = specifier.startsWith('.') ? resolveRelative(fromPath, specifier, knownFiles) : undefined;
 					if (target && target !== fromPath) {
 						const key = `${fromPath}|${target}`;
-						if (!edgeKeys.has(key)) {
-							edgeKeys.add(key);
-							edges.push({ source: fromPath, target, kind, specifier });
+						const existing = edgeByKey.get(key);
+						if (!existing) {
+							edgeByKey.set(key, { source: fromPath, target, kind, specifier, typeOnly });
+						} else if (existing.typeOnly && !typeOnly) {
+							edgeByKey.set(key, { ...existing, typeOnly: false });
 						}
 					}
 				}
@@ -84,6 +86,6 @@ export class ImportScanAnalyzer implements DependencyAnalyzer {
 			folder: relPath.includes('/') ? relPath.slice(0, relPath.indexOf('/')) : '.',
 		}));
 
-		return { nodes, edges, truncated };
+		return { nodes, edges: [...edgeByKey.values()], truncated };
 	}
 }

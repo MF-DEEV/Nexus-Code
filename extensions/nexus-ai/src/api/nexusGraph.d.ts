@@ -12,12 +12,16 @@
 
 import type { Event } from 'vscode';
 
-export type EdgeKind = 'import' | 'export-from' | 'require' | 'dynamic';
+export type EdgeKind = 'import' | 'export-from' | 'require' | 'dynamic' | 'mod' | 'use';
 
 export interface GraphNodeDto {
 	readonly id: string;
 	readonly label: string;
 	readonly folder: string;
+	/** A Go package is one node for its directory; absent means a file. */
+	readonly kind?: 'file' | 'package';
+	/** The files a package node stands for. */
+	readonly files?: readonly string[];
 }
 
 export interface GraphEdgeDto {
@@ -25,12 +29,15 @@ export interface GraphEdgeDto {
 	readonly target: string;
 	readonly kind: EdgeKind;
 	readonly specifier: string;
+	/** Every import behind the edge is for types alone. */
+	readonly typeOnly?: boolean;
 }
 
 export interface DependencyGraphDto {
 	readonly nodes: readonly GraphNodeDto[];
 	readonly edges: readonly GraphEdgeDto[];
 	readonly truncated: boolean;
+	readonly skippedFiles?: number;
 }
 
 export interface GraphFilterDto {

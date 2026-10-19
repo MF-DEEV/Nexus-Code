@@ -6,36 +6,7 @@
 // Module resolution for the dependency analyzer. Deliberately free of any vscode import so it
 // can be unit tested outside the extension host.
 
-import { EdgeKind } from './graph';
-
 const RESOLVE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
-
-const IMPORT_PATTERNS: { readonly kind: EdgeKind; readonly pattern: RegExp }[] = [
-	{ kind: 'import', pattern: /\bimport\s+(?:[^'"()]*?from\s+)?['"]([^'"\n]+)['"]/g },   // import x from '...'; import '...'
-	{ kind: 'export-from', pattern: /\bexport\s+[^'"()\n]*?from\s+['"]([^'"\n]+)['"]/g }, // export { x } from '...'
-	{ kind: 'require', pattern: /\brequire\(\s*['"]([^'"\n]+)['"]\s*\)/g },                // require('...')
-	{ kind: 'dynamic', pattern: /\bimport\(\s*['"]([^'"\n]+)['"]\s*\)/g },                 // import('...')
-];
-
-export interface ExtractedSpecifier {
-	readonly specifier: string;
-	readonly kind: EdgeKind;
-}
-
-/** Every relative module specifier mentioned by the source, grouped by the syntax that produced it. */
-export function extractSpecifiers(content: string): ExtractedSpecifier[] {
-	const specifiers: ExtractedSpecifier[] = [];
-	for (const { kind, pattern } of IMPORT_PATTERNS) {
-		pattern.lastIndex = 0;
-		let match: RegExpExecArray | null;
-		while ((match = pattern.exec(content)) !== null) {
-			if (match[1].startsWith('.')) { // only relative specifiers resolve to workspace files
-				specifiers.push({ specifier: match[1], kind });
-			}
-		}
-	}
-	return specifiers;
-}
 
 /** Resolves a relative specifier against the set of known files. Returns undefined when unresolved. */
 export function resolveRelative(fromPath: string, specifier: string, knownFiles: ReadonlySet<string>): string | undefined {

@@ -4,33 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { extractSpecifiers, normalizePath, resolveRelative } from '../resolve';
+import { normalizePath, resolveRelative } from '../resolve';
 
 suite('Nexus Graph - module resolution', () => {
-
-	// Specifiers come out grouped by syntax — import, export-from, require, dynamic import —
-	// not in source order, because the scanner runs one regex per syntax over the whole file.
-	test('extracts relative specifiers from every supported syntax and ignores bare ones', () => {
-		const source = [
-			`import a from './a';`,
-			`import './side-effect';`,
-			`import { b as c } from "../b";`,
-			`export { d } from './d';`,
-			`const e = require('./e');`,
-			`const f = await import('./f');`,
-			`import express from 'express';`,
-			`const g = require('node:fs');`,
-		].join('\n');
-
-		assert.deepStrictEqual(extractSpecifiers(source), [
-			{ specifier: './a', kind: 'import' },
-			{ specifier: './side-effect', kind: 'import' },
-			{ specifier: '../b', kind: 'import' },
-			{ specifier: './d', kind: 'export-from' },
-			{ specifier: './e', kind: 'require' },
-			{ specifier: './f', kind: 'dynamic' },
-		]);
-	});
 
 	test('resolves by extension probing, index files and ESM .js pointing at .ts', () => {
 		const known = new Set([
