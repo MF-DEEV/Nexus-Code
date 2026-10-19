@@ -42,8 +42,10 @@ extensions/nexus-ai/media/main.js
 extensions/nexus-ai/media/nexusMotion.js
 extensions/nexus-blueprint/media/canvas.js
 extensions/nexus-blueprint/media/nexusMotion.js
+extensions/nexus-graph/media/chalk.js
 extensions/nexus-graph/media/cytoscape.min.js
 extensions/nexus-graph/media/graph.js
+extensions/nexus-graph/media/graphPhysics.js
 extensions/nexus-graph/media/nexusMotion.js
 extensions/objective-c/build/update-grammars.js
 extensions/php/build/update-grammar.mjs

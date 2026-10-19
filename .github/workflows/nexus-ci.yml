@@ -103,6 +103,8 @@ jobs:
             extensions/nexus-blueprint/media/canvas.js \
             extensions/nexus-graph/src \
             extensions/nexus-graph/media/graph.js \
+            extensions/nexus-graph/media/chalk.js \
+            extensions/nexus-graph/media/graphPhysics.js \
             src/vs/workbench/contrib/files/browser/explorerViewlet.ts \
             src/vs/workbench/contrib/debug/common/debugModel.ts \
             src/vs/workbench/browser/parts/editor/multiEditorTabsControl.ts \

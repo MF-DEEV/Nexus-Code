@@ -55,7 +55,7 @@ const VIEW_RESOLVE_TIMEOUT_MS = 5000;
 const SOURCE_FILE_PATTERN = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 
 const DEFAULT_VIEW_STATE: ViewState = {
-	mode: 'modules',
+	mode: 'files',
 	groupDepth: 1,
 	groupDepthAuto: true,
 	focusDepth: 2,
@@ -94,6 +94,9 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		private readonly memento: vscode.Memento,
 	) {
 		this.state = { ...DEFAULT_VIEW_STATE, ...memento.get<Partial<ViewState>>(VIEW_STATE_KEY, {}) };
+		// The panel opens on files every time: Modules is a step out from them, not where a remembered
+		// switch from an earlier session should leave the reader.
+		this.state.mode = DEFAULT_VIEW_STATE.mode;
 		this.state.groupDepth = clampGroupDepth(this.state.groupDepth);
 		this.state.focusDepth = Math.max(1, clampFocusDepth(this.state.focusDepth) || DEFAULT_VIEW_STATE.focusDepth);
 		this.disposables.push(
@@ -410,6 +413,8 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	private renderHtml(webview: vscode.Webview): string {
 		const cytoscapeUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'cytoscape.min.js'));
 		const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'graph.js'));
+		const chalkUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'chalk.js'));
+		const physicsUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'graphPhysics.js'));
 		const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'graph.css'));
 		// Animate UI's values and helpers, the same files in every webview in the product.
 		const motionStyleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'nexusMotion.css'));
@@ -419,7 +424,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 <html lang="en">
 <head>
 	<meta charset="UTF-8">
-	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<link href="${motionStyleUri}" rel="stylesheet">
 	<link href="${styleUri}" rel="stylesheet">
@@ -506,6 +511,8 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	</div>
 	<script nonce="${nonce}" src="${motionScriptUri}"></script>
 	<script nonce="${nonce}" src="${cytoscapeUri}"></script>
+	<script nonce="${nonce}" src="${chalkUri}"></script>
+	<script nonce="${nonce}" src="${physicsUri}"></script>
 	<script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;

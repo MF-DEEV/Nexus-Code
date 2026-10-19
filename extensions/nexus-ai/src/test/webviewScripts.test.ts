@@ -16,6 +16,8 @@ const SCRIPTS = [
 	'extensions/nexus-ai/media/nexusMotion.js',
 	'extensions/nexus-ai/media/logos.js',
 	'extensions/nexus-graph/media/graph.js',
+	'extensions/nexus-graph/media/chalk.js',
+	'extensions/nexus-graph/media/graphPhysics.js',
 	'extensions/nexus-blueprint/media/canvas.js',
 ];
 

@@ -109,6 +109,9 @@
 	}
 
 	function requestView(changes) {
+		// What a drag left moving is written down under the view it was made in, before the view
+		// changes: written after, it lands under the new view's key and in its layout.
+		stopPull();
 		request = Object.assign({}, request, changes);
 		preserveViewport = false;
 		post({
@@ -158,29 +161,94 @@
 		bannerEl.classList.add('hidden');
 	}
 
+	// Chalk (media/chalk.js): every box is drawn by hand, as on the Nexus Code site, so a node's
+	// border is an image over it rather than Cytoscape's ruled one. Which colour and weight the hand
+	// uses is decided here from the node's state, strongest state first, and every selector that
+	// changes the state names the image again: Cytoscape only recomputes the properties of the
+	// selectors that started or stopped matching, so a state that left the image out would keep the
+	// old stroke.
+	const chalk = /** @type {any} */ (window).nexusChalk;
+	const CHALK_PAD = chalk ? chalk.PAD : 0;
+
 	function graphStyle() {
 		const foreground = themeColor('--vscode-foreground', '#cccccc');
 		const surface = themeColor('--vscode-editorWidget-background', '#252526');
-		const line = themeColor('--vscode-editorIndentGuide-background', '#484848');
+		const line = themeColor('--vscode-foreground', '#cccccc');
 		const accent = themeColor('--vscode-focusBorder', '#007fd4');
 		const warn = themeColor('--vscode-editorWarning-foreground', '#cca700');
 		const danger = themeColor('--vscode-editorError-foreground', '#f14c4c');
 		const highlight = themeColor('--vscode-list-highlightForeground', accent);
-		const fontFamily = themeColor('--vscode-font-family', 'sans-serif');
+		// The site letters its boxes in a monospace; the editor's own is the one the reader chose.
+		// Cytoscape rejects the whole font-family for one name it cannot read - single quotes, a dot, a
+		// plus, anything not ASCII - and quietly falls back to its default, so names quoted that way are
+		// requoted and the ones it would refuse are left out.
+		const fontFamily = themeColor('--vscode-editor-font-family', 'monospace')
+			.split(',')
+			.map(name => name.trim().replace(/'/g, '"'))
+			.filter(name => /^[\w\- "]+$/.test(name) && name !== 'monospace')
+			.concat('monospace')
+			.join(', ');
+
+		/** The stroke a node's hand takes, from the strongest state it is in. */
+		function stroke(ele) {
+			const base = ele.data('important') ? 1.3 : 1;
+			if (ele.hasClass('crash')) {
+				return { color: danger, weight: 2 };
+			}
+			if (ele.grabbed()) {
+				return { color: foreground, weight: 1.8 };
+			}
+			if (ele.hasClass('selected')) {
+				return { color: foreground, weight: 1.6 };
+			}
+			if (ele.hasClass('cycle-active')) {
+				return { color: warn, weight: 1.8 };
+			}
+			if (ele.hasClass('match')) {
+				return { color: highlight, weight: 1.5 };
+			}
+			if (ele.hasClass('upstream')) {
+				return { color: accent, weight: 1.4 };
+			}
+			if (ele.hasClass('downstream')) {
+				return { color: highlight, weight: 1.4 };
+			}
+			if (ele.data('isFocus')) {
+				return { color: accent, weight: 1.5 };
+			}
+			if (ele.data('inCycle')) {
+				return { color: warn, weight: 1.4 };
+			}
+			return { color: ele.data('accent'), weight: base };
+		}
+
+		function border(ele) {
+			if (!chalk) {
+				return 'none';
+			}
+			const { color, weight } = stroke(ele);
+			return chalk.boxImage({ id: ele.id(), width: ele.data('width'), height: ele.data('height'), color, weight, dashed: !!ele.data('external') });
+		}
+		const hand = { 'background-image': border };
 
 		return [
 			{
 				selector: 'node',
 				style: {
 					'shape': 'round-rectangle',
-					'corner-radius': 5,
+					'corner-radius': 4,
 					'width': 'data(width)',
 					'height': 'data(height)',
 					'background-color': surface,
 					'background-opacity': 1,
-					'border-width': 1,
-					'border-color': 'data(accent)',
-					'border-opacity': 0.85,
+					'border-width': 0,
+					'background-image': border,
+					'background-width': ele => ele.data('width') + CHALK_PAD * 2,
+					'background-height': ele => ele.data('height') + CHALK_PAD * 2,
+					'background-clip': 'none',
+					'background-image-containment': 'over',
+					'background-image-smoothing': 'yes',
+					'bounds-expansion': CHALK_PAD,
 					'label': 'data(label)',
 					'color': foreground,
 					'font-size': 'data(fontSize)',
@@ -193,33 +261,32 @@
 			},
 			{
 				selector: 'node[?important]',
-				style: { 'font-weight': 'bold', 'border-width': 2 },
+				style: { 'font-weight': 'bold' },
 			},
 			{
 				selector: 'node[?external]',
-				style: { 'border-style': 'dashed', 'background-opacity': 0.35 },
-			},
-			{
-				selector: 'node[?inCycle]',
-				style: { 'border-color': warn, 'border-width': 2 },
-			},
-			{
-				selector: 'node[?isFocus]',
-				style: { 'border-color': accent, 'border-width': 2 },
+				style: { 'background-opacity': 0.35 },
 			},
 			{
 				selector: 'edge',
 				style: {
 					'width': 'data(width)',
 					'line-color': line,
+					'line-cap': 'round',
+					// The site's wires: out of the bottom of the importer and into the top of what it
+					// imports, turning on a curve rather than cutting across, and with no arrowhead -
+					// importers sit above, so the drawing already reads downward.
+					// Cytoscape's own taxi routing was tried and sends a wire that cannot turn in the gap
+					// round the outside of the drawing; the S is worked out per wire in `bendEdges`.
 					'target-arrow-color': line,
-					'target-arrow-shape': 'triangle',
-					'arrow-scale': 0.6,
-					'curve-style': 'bezier',
-					'control-point-step-size': 26,
+					'target-arrow-shape': 'none',
+					'curve-style': 'unbundled-bezier',
+					'control-point-distances': 'data(bend)',
+					'control-point-weights': 'data(bendAt)',
+					'edge-distances': 'endpoints',
 					'source-endpoint': '0% 50%',
 					'target-endpoint': '0% -50%',
-					'opacity': 0.5,
+					'opacity': 0.24,
 				},
 			},
 			{
@@ -228,14 +295,15 @@
 					'source-endpoint': '0% -50%',
 					'target-endpoint': '0% 50%',
 					'line-style': 'dashed',
+					'line-dash-pattern': [4, 3],
 					'line-color': warn,
 					'target-arrow-color': warn,
-					'opacity': 0.75,
+					'opacity': 0.85,
 				},
 			},
 			{
 				selector: 'node.dim',
-				style: { 'opacity': 0.18 },
+				style: { 'opacity': 0.16 },
 			},
 			{
 				selector: 'edge.dim',
@@ -243,31 +311,31 @@
 			},
 			{
 				selector: 'node.match',
-				style: { 'border-color': highlight, 'border-width': 2, 'color': highlight, 'font-weight': 'bold' },
+				style: Object.assign({ 'color': highlight, 'font-weight': 'bold' }, hand),
 			},
 			{
 				selector: 'node.selected',
-				style: { 'border-color': accent, 'border-width': 3, 'z-index': 40 },
+				style: Object.assign({ 'z-index': 40 }, hand),
 			},
 			{
 				selector: 'node.upstream',
-				style: { 'border-color': accent, 'border-width': 2, 'z-index': 30 },
+				style: Object.assign({ 'z-index': 30 }, hand),
 			},
 			{
 				selector: 'node.downstream',
-				style: { 'border-color': highlight, 'border-width': 2, 'z-index': 30 },
+				style: Object.assign({ 'z-index': 30 }, hand),
 			},
 			{
 				selector: 'edge.upstream',
-				style: { 'line-color': accent, 'target-arrow-color': accent, 'opacity': 0.95, 'width': 2, 'z-index': 30 },
+				style: { 'line-color': accent, 'target-arrow-color': accent, 'opacity': 0.9, 'width': 1.6, 'z-index': 30 },
 			},
 			{
 				selector: 'edge.downstream',
-				style: { 'line-color': highlight, 'target-arrow-color': highlight, 'opacity': 0.95, 'width': 2, 'z-index': 30 },
+				style: { 'line-color': highlight, 'target-arrow-color': highlight, 'opacity': 0.9, 'width': 1.6, 'z-index': 30 },
 			},
 			{
 				selector: 'node.crash',
-				style: { 'border-color': danger, 'border-width': 3, 'color': danger, 'z-index': 60 },
+				style: Object.assign({ 'color': danger, 'z-index': 60 }, hand),
 			},
 			{
 				selector: 'edge.crash',
@@ -275,100 +343,289 @@
 			},
 			{
 				selector: 'node:grabbed',
-				style: { 'border-width': 3, 'border-color': accent, 'z-index': 70 },
+				style: Object.assign({ 'z-index': 70 }, hand),
 			},
 			{
 				selector: 'node.cycle-active',
-				style: { 'border-color': warn, 'border-width': 3, 'z-index': 50 },
+				style: Object.assign({ 'z-index': 50 }, hand),
 			},
 		];
 	}
 
-	// --- what a dragged node pulls with it -------------------------------------------------------
+	// --- how a dragged node moves, and what it moves --------------------------------------------
 	//
-	// The neighbours are not welded to the pointer, they are sprung to where the drag has taken
-	// them: each one is pulled towards its own place plus the drag, and arrives a moment late.
-	// Which nodes follow and by how much is decided in src/pure/physics.ts and asked for when the
-	// drag starts - only the integration is here, because a spring is stepped every frame and no
-	// round trip survives that.
+	// A box is handled as a thing with weight (media/graphPhysics.js). While it is held it is where
+	// the pointer is. Let go while moving, it carries on and slows as Motion's dragged things do, and
+	// is caught by a spring at the edge of the surface rather than thrown out of sight; let go still,
+	// it stays put. Its neighbours are not welded to it, they are sprung to where the drag has taken
+	// them - each pulled towards its own place plus the drag, by how much src/pure/physics.ts says,
+	// asked for when the drag starts because only the integration can be here: a spring is stepped
+	// every frame and no round trip survives that. Whatever it passes over steps aside, and whatever
+	// that one is pushed into steps aside in turn, and each springs back to its place once the way is
+	// clear - so a box can be carried across the drawing without leaving a pile behind it, and only
+	// what it is put down on stays moved. Thrown, it stops at the first box it hits: an inelastic
+	// knock, rather than a plough through every row below it. Bigger boxes are heavier.
 
-	/** Fraction of the remaining distance turned into speed each frame, and how much speed is kept. */
-	const PULL_STIFFNESS = 0.16;
-	const PULL_DAMPING = 0.75;
-	/** Below this, in graph units, a node has arrived and the loop can stop. */
-	const PULL_REST = 0.06;
+	const physics = /** @type {any} */ (window).nexusGraphPhysics;
+	/** Below this, in graph units and units per second, a node has arrived and the loop can stop. */
+	const PULL_REST = 0.1;
+	const PULL_REST_SPEED = 2;
+	/** How much of the drag's last moments is kept to measure the speed it is let go at, in ms. */
+	const PULL_SAMPLE_SPAN = 200;
 
-	/** @type {{ id: string, origin: {x:number,y:number}, origins: Record<string,{x:number,y:number}>, weights: Record<string,number> | undefined, motion: Record<string,{vx:number,vy:number}>, delta: {x:number,y:number}, dragging: boolean } | undefined} */
+	/**
+	 * @typedef {{ x: { x: number, v: number }, y: { x: number, v: number } }} Body
+	 * @type {{ id: string, origin: {x:number,y:number}, origins: Record<string,{x:number,y:number}>, weights: Record<string,number> | undefined, bodies: Record<string, Body>, slack: Map<string, {x:number,y:number}>, delta: {x:number,y:number}, dragging: boolean, samples: {x:number,y:number,t:number}[], glide: any, last: number | undefined } | undefined}
+	 */
 	let pull;
 	let pullFrame;
 
+	/** Ends a drag's motion now: settled where it was headed, and its frame let go. */
+	function stopPull() {
+		if (cy) {
+			settlePull();
+		}
+		if (pullFrame !== undefined) {
+			cancelAnimationFrame(pullFrame);
+			pullFrame = undefined;
+		}
+	}
+
+	function schedulePull() {
+		if (pullFrame === undefined) {
+			pullFrame = requestAnimationFrame(stepPull);
+		}
+	}
+
 	function beginPull(node) {
-		// A grab while the last drag is still settling: that one is finished where it stands rather
-		// than abandoned, or its nodes would keep the positions and lose the record of them.
+		// A grab while the last drag is still settling - or while the box is still gliding - is a
+		// catch: that one is finished where it stands rather than abandoned, or its nodes would keep
+		// the positions and lose the record of them.
 		settlePull();
 		const origins = {};
 		for (const one of cy.nodes()) {
 			const at = one.position();
 			origins[one.id()] = { x: at.x, y: at.y };
 		}
-		pull = { id: node.id(), origin: origins[node.id()], origins, weights: undefined, motion: {}, delta: { x: 0, y: 0 }, dragging: true };
+		pull = {
+			id: node.id(), origin: origins[node.id()], origins, weights: undefined, bodies: {}, slack: new Map(),
+			delta: { x: 0, y: 0 }, dragging: true, samples: [], glide: undefined, last: undefined,
+		};
 		post({ type: 'pull', id: node.id() });
 	}
 
 	function receivePull(id, weights) {
 		if (pull && pull.id === id) {
 			pull.weights = weights;
-			aimPull(cy.getElementById(id));
+			schedulePull();
 		}
 	}
 
 	function aimPull(node) {
-		if (!pull || !pull.weights || node.id() !== pull.id) {
+		if (!pull || node.id() !== pull.id) {
 			return;
 		}
 		const at = node.position();
-		pull.delta = { x: at.x - pull.origin.x, y: at.y - pull.origin.y };
-		if (pullFrame === undefined) {
-			pullFrame = requestAnimationFrame(stepPull);
+		const now = performance.now();
+		pull.samples.push({ x: at.x, y: at.y, t: now });
+		while (pull.samples.length > 2 && now - pull.samples[0].t > PULL_SAMPLE_SPAN) {
+			pull.samples.shift();
 		}
+		schedulePull();
 	}
 
-	function stepPull() {
+	/** Where a node is headed before anything is in its way: its own place plus its share of the drag. */
+	function restingPlace(id) {
+		const origin = pull.origins[id];
+		const weight = (pull.weights && pull.weights[id]) || 0;
+		return { x: origin.x + pull.delta.x * weight, y: origin.y + pull.delta.y * weight };
+	}
+
+	/**
+	 * How far two boxes were already inside the room the shove keeps between them before anything
+	 * moved - a crowded row the layout packed tight. Only what goes deeper than that is pushed, or
+	 * grabbing a box would push its neighbours apart before it had been moved at all. Measured, not
+	 * a yes or no: a pair let off altogether passed through each other however deep they went, and a
+	 * box dropped against another rests a fraction inside the gap, so every drop made such a pair.
+	 */
+	function slackAtRest(a, b) {
+		const key = a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+		let slack = pull.slack.get(key);
+		if (slack === undefined) {
+			const first = cy.getElementById(a);
+			const second = cy.getElementById(b);
+			const at = pull.origins[a];
+			const other = pull.origins[b];
+			const push = physics.shove(
+				{ x: at.x, y: at.y, w: first.data('width'), h: first.data('height') },
+				{ x: other.x, y: other.y, w: second.data('width'), h: second.data('height') },
+			);
+			slack = { x: Math.abs(push.x), y: Math.abs(push.y) };
+			pull.slack.set(key, slack);
+		}
+		return slack;
+	}
+
+	/** How many times a box that stepped aside may push the next one: enough for a crowded row. */
+	const SHOVE_ROUNDS = 3;
+
+	/**
+	 * Where every node is headed this frame: its resting place, moved out of the way of the dragged
+	 * box and of whatever that box pushed. Worked out afresh every frame from the resting places, so a
+	 * box that the drag has moved on from is headed home again. `hit` says whether the dragged box
+	 * itself touched anything.
+	 */
+	function placesClearOf(mover) {
+		/** @type {Map<string, {x:number,y:number,w:number,h:number}>} */
+		const boxes = new Map();
+		for (const node of cy.nodes()) {
+			const id = node.id();
+			if (id !== pull.id && pull.origins[id]) {
+				const place = restingPlace(id);
+				boxes.set(id, { id, x: place.x, y: place.y, w: node.data('width'), h: node.data('height') });
+			}
+		}
+		let hit = false;
+		// The neighbours the drag carries are solid too, the nearest first: a box pulled along does not
+		// slide over the row it is pulled into any more than the dragged one does.
+		const carried = Object.keys(pull.weights || {})
+			.filter(id => boxes.has(id))
+			.sort((a, b) => pull.weights[b] - pull.weights[a])
+			.map(id => boxes.get(id));
+		let pushers = [mover, ...carried];
+		for (let round = 0; round < SHOVE_ROUNDS && pushers.length > 0; round++) {
+			const pushed = [];
+			for (const pusher of pushers) {
+				for (const box of boxes.values()) {
+					if (box === pusher) {
+						continue;
+					}
+					// The arithmetic first: most pairs are nowhere near each other, and the slack is
+					// a lookup that a drawing of a thousand boxes cannot afford for every pair, every frame.
+					let push = physics.shove(pusher, box);
+					if (push.x !== 0 || push.y !== 0) {
+						push = physics.shove(pusher, box, slackAtRest(pusher.id, box.id));
+					}
+					if (push.x !== 0 || push.y !== 0) {
+						box.x += push.x;
+						box.y += push.y;
+						pushed.push(box);
+						hit = hit || pusher === mover;
+					}
+				}
+			}
+			pushers = pushed;
+		}
+		// A box pushed by one that was itself pushed on afterwards can be left aside with nothing in
+		// its way any more: whatever has room at home goes home.
+		for (const box of boxes.values()) {
+			const home = restingPlace(box.id);
+			if (box.x === home.x && box.y === home.y) {
+				continue;
+			}
+			const there = { id: box.id, x: home.x, y: home.y, w: box.w, h: box.h };
+			const blocked = [mover, ...boxes.values()].some(other => {
+				if (other === box) {
+					return false;
+				}
+				const push = physics.shove(other, there);
+				return (push.x !== 0 || push.y !== 0) && (() => {
+					const left = physics.shove(other, there, slackAtRest(other.id, box.id));
+					return left.x !== 0 || left.y !== 0;
+				})();
+			});
+			if (!blocked) {
+				box.x = home.x;
+				box.y = home.y;
+			}
+		}
+		return { boxes, hit };
+	}
+
+	/** The part of the drawing the reader can see, as the range a node's centre may glide over. */
+	function glideBounds(node) {
+		const extent = cy.extent();
+		const insetX = node.data('width') / 2 + 4;
+		const insetY = node.data('height') / 2 + 4;
+		const x1 = extent.x1 + insetX;
+		const x2 = extent.x2 - insetX;
+		const y1 = extent.y1 + insetY;
+		const y2 = extent.y2 - insetY;
+		// A surface narrower than the box: its middle is the only place it can be caught.
+		return {
+			x1: x1 <= x2 ? x1 : (extent.x1 + extent.x2) / 2,
+			x2: x1 <= x2 ? x2 : (extent.x1 + extent.x2) / 2,
+			y1: y1 <= y2 ? y1 : (extent.y1 + extent.y2) / 2,
+			y2: y1 <= y2 ? y2 : (extent.y1 + extent.y2) / 2,
+		};
+	}
+
+	function stepPull(now) {
 		pullFrame = undefined;
-		if (!pull || !pull.weights) {
+		if (!pull) {
 			return;
 		}
-		let moving = false;
-		// The neighbours trail the dragged node on a spring of their own; where the reader asked for
-		// less motion they are simply where the spring would have taken them.
+		const dragged = cy.getElementById(pull.id);
+		if (!dragged || dragged.length === 0) {
+			settlePull();
+			return;
+		}
+		const seconds = pull.last === undefined ? 1 / 60 : Math.min(0.05, Math.max(0, (now - pull.last) / 1000));
+		pull.last = now;
+		// Where the reader asked for less motion nothing glides or trails: every node is simply where
+		// the physics would have left it.
 		const still = !!motion && !motion.enabled();
+		let moving = pull.dragging;
+
+		if (!pull.dragging && pull.glide) {
+			const at = physics.stepGlide(pull.glide, seconds * 1000);
+			dragged.position({ x: at.x, y: at.y });
+			if (at.done) {
+				pull.glide = undefined;
+			} else {
+				moving = true;
+			}
+		}
+
+		const at = dragged.position();
+		pull.delta = { x: at.x - pull.origin.x, y: at.y - pull.origin.y };
+		const mover = { id: pull.id, x: at.x, y: at.y, w: dragged.data('width'), h: dragged.data('height') };
+		const { boxes, hit } = placesClearOf(mover);
+		if (hit && pull.glide) {
+			pull.glide = undefined;
+		}
+
 		cy.batch(() => {
-			for (const id of Object.keys(pull.weights)) {
+			for (const [id, box] of boxes) {
 				const node = cy.getElementById(id);
-				const origin = pull.origins[id];
-				if (!node || node.length === 0 || !origin) {
+				const body = pull.bodies[id];
+				const resting = restingPlace(id);
+				const displaced = box.x !== resting.x || box.y !== resting.y || (pull.weights && pull.weights[id]);
+				// Only what the drag reaches is stepped; the rest of the drawing is not touched at all.
+				if (!body && !displaced) {
 					continue;
 				}
-				const weight = pull.weights[id];
-				const targetX = origin.x + pull.delta.x * weight;
-				const targetY = origin.y + pull.delta.y * weight;
 				if (still) {
-					node.position({ x: targetX, y: targetY });
+					// Remembered all the same, so a box that stepped aside is put back once the way is clear.
+					pull.bodies[id] = body || { x: { x: box.x, v: 0 }, y: { x: box.y, v: 0 } };
+					node.position({ x: box.x, y: box.y });
 					continue;
 				}
-				const at = node.position();
-				const motion = pull.motion[id] || (pull.motion[id] = { vx: 0, vy: 0 });
-				motion.vx = (motion.vx + (targetX - at.x) * PULL_STIFFNESS) * PULL_DAMPING;
-				motion.vy = (motion.vy + (targetY - at.y) * PULL_STIFFNESS) * PULL_DAMPING;
-				node.position({ x: at.x + motion.vx, y: at.y + motion.vy });
-				if (Math.abs(motion.vx) > PULL_REST || Math.abs(motion.vy) > PULL_REST
-					|| Math.abs(targetX - at.x) > PULL_REST || Math.abs(targetY - at.y) > PULL_REST) {
+				const current = node.position();
+				const state = body || (pull.bodies[id] = { x: { x: current.x, v: 0 }, y: { x: current.y, v: 0 } });
+				const mass = physics.massOf(box.w, box.h);
+				physics.springStep(state.x, box.x, seconds, physics.MOVE, mass);
+				physics.springStep(state.y, box.y, seconds, physics.MOVE, mass);
+				node.position({ x: state.x.x, y: state.y.x });
+				if (Math.abs(box.x - state.x.x) > PULL_REST || Math.abs(box.y - state.y.x) > PULL_REST
+					|| Math.abs(state.x.v) > PULL_REST_SPEED || Math.abs(state.y.v) > PULL_REST_SPEED) {
 					moving = true;
 				}
 			}
 		});
-		if (moving || pull.dragging) {
-			pullFrame = requestAnimationFrame(stepPull);
+
+		if (moving) {
+			schedulePull();
 		} else {
 			settlePull();
 		}
@@ -380,15 +637,14 @@
 		}
 		pull.dragging = false;
 		const node = cy.getElementById(pull.id);
-		if (node && node.length > 0) {
-			const at = node.position();
-			pull.delta = { x: at.x - pull.origin.x, y: at.y - pull.origin.y };
+		const still = !!motion && !motion.enabled();
+		if (!still && node && node.length > 0) {
+			const velocity = physics.releaseVelocity(pull.samples, performance.now());
+			if (velocity.x !== 0 || velocity.y !== 0) {
+				pull.glide = physics.glide(node.position(), velocity, glideBounds(node));
+			}
 		}
-		if (pull.weights && pullFrame === undefined) {
-			pullFrame = requestAnimationFrame(stepPull);
-		} else if (!pull.weights) {
-			settlePull();
-		}
+		schedulePull();
 	}
 
 	/** Writes down where everything this drag touched ended up, and only what actually moved. */
@@ -396,10 +652,29 @@
 		if (!pull) {
 			return;
 		}
+		// Settled before it came to rest - by another grab (a click is one), a change of view, or the
+		// drawing being replaced - whatever was still on its way is put where it was going, so a box
+		// the drag only passed over is not written down wherever it happened to be. The dragged box
+		// itself stays where it stands: a glide that is grabbed is caught.
+		const dragged = cy.getElementById(pull.id);
+		if (dragged && dragged.length > 0 && Object.keys(pull.bodies).length > 0) {
+			const at = dragged.position();
+			pull.delta = { x: at.x - pull.origin.x, y: at.y - pull.origin.y };
+			const { boxes } = placesClearOf({ id: pull.id, x: at.x, y: at.y, w: dragged.data('width'), h: dragged.data('height') });
+			cy.batch(() => {
+				for (const id of Object.keys(pull.bodies)) {
+					const box = boxes.get(id);
+					if (box) {
+						cy.getElementById(id).position({ x: box.x, y: box.y });
+					}
+				}
+			});
+		}
 		const settling = pull;
 		pull = undefined;
 		const moved = [];
-		for (const id of [settling.id, ...Object.keys(settling.weights || {})]) {
+		const touched = new Set([settling.id, ...Object.keys(settling.weights || {}), ...Object.keys(settling.bodies)]);
+		for (const id of touched) {
 			const node = cy.getElementById(id);
 			const origin = settling.origins[id];
 			if (!node || node.length === 0 || !origin) {
@@ -416,6 +691,72 @@
 		if (moved.length > 0) {
 			renderStatus();
 			post({ type: 'moveNodes', moved });
+		}
+	}
+
+	// --- the wires' S ------------------------------------------------------------------------------
+	//
+	// The site draws a wire as a cubic from the bottom of the importer to the top of what it imports,
+	// with both ends leaving straight down: `C a.x ay+dy, b.x by-dy`. Cytoscape bends an edge by
+	// control points given as a distance off the straight line and a share along it, so the two
+	// control points of that cubic are put into those terms here, and again whenever an end moves.
+
+	/** The site's pull on the bend: half the drop, never less than this. */
+	const BEND_MIN = 20;
+
+	function bendOf(edge) {
+		const source = edge.source();
+		const target = edge.target();
+		const up = !!edge.data('backward');
+		const from = source.position();
+		const to = target.position();
+		// The ends are where the endpoints put them: out of the bottom, into the top, or the reverse
+		// for a wire that runs back up.
+		const ax = from.x;
+		const ay = from.y + (up ? -1 : 1) * source.data('height') / 2;
+		const bx = to.x;
+		const by = to.y + (up ? 1 : -1) * target.data('height') / 2;
+		const dx = bx - ax;
+		const dy = by - ay;
+		const length2 = dx * dx + dy * dy;
+		if (length2 < 1) {
+			return { bend: [0, 0], bendAt: [0.33, 0.67] };
+		}
+		const reach = Math.max(BEND_MIN, Math.abs(dy) / 2) * (up ? -1 : 1);
+		const points = [{ x: ax, y: ay + reach }, { x: bx, y: by - reach }];
+		const length = Math.sqrt(length2);
+		return {
+			// Cytoscape measures the distance along (-dy, dx) off the line between the endpoints.
+			bend: points.map(p => ((p.y - ay) * dx - (p.x - ax) * dy) / length),
+			bendAt: points.map(p => Math.min(0.98, Math.max(0.02, ((p.x - ax) * dx + (p.y - ay) * dy) / length2))),
+		};
+	}
+
+	/** Edges whose ends moved since the wires were last bent. */
+	const unbent = new Set();
+	let bendFrame;
+
+	function bendEdges(edges) {
+		for (const edge of edges) {
+			if (edge.removed()) {
+				continue;
+			}
+			const { bend, bendAt } = bendOf(edge);
+			edge.data({ bend, bendAt });
+		}
+	}
+
+	function scheduleBend(edges) {
+		edges.forEach(edge => unbent.add(edge));
+		if (bendFrame === undefined) {
+			bendFrame = requestAnimationFrame(() => {
+				bendFrame = undefined;
+				const edges = [...unbent];
+				unbent.clear();
+				if (cy) {
+					cy.batch(() => bendEdges(edges));
+				}
+			});
 		}
 	}
 
@@ -448,6 +789,8 @@
 				source: edge.source,
 				target: edge.target,
 				width: Math.min(3.5, 0.9 + Math.log2(Math.max(1, edge.weight)) * 0.7),
+				bend: [0, 0],
+				bendAt: [0.33, 0.67],
 				backward: edge.backward,
 				inCycle: edge.inCycle,
 			},
@@ -467,11 +810,7 @@
 		const viewport = cy && preserveViewport ? { pan: cy.pan(), zoom: cy.zoom() } : undefined;
 		if (cy) {
 			// Whatever was still springing belongs to a drawing that is about to stop existing.
-			settlePull();
-			if (pullFrame !== undefined) {
-				cancelAnimationFrame(pullFrame);
-				pullFrame = undefined;
-			}
+			stopPull();
 			cy.destroy();
 			cy = undefined;
 		}
@@ -512,6 +851,9 @@
 				}
 			}
 		});
+
+		cy.batch(() => bendEdges(cy.edges()));
+		cy.on('position', 'node', event => scheduleBend(event.target.connectedEdges()));
 
 		cy.on('grab', 'node', event => {
 			graphEl.style.cursor = 'grabbing';
@@ -1172,10 +1514,44 @@
 		}
 	});
 
+	// The chrome's controls are framed by the same hand as the boxes on the canvas: an image laid
+	// over each one's edge (`.chalked::before` in graph.css), redrawn when the control changes size,
+	// so a chip that grows a count is drawn round again rather than stretched. Not the legend: it
+	// scrolls, and a frame laid over a scrolling panel's edge is cut off by it and scrolls away.
+	const CHALK_FRAMED = '.search, .segmented, #controls > .chip, #zoom';
+
+	function frameInChalk(el) {
+		const width = el.offsetWidth;
+		const height = el.offsetHeight;
+		if (!chalk || width === 0 || height === 0) {
+			return;
+		}
+		const color = el.classList.contains('warn')
+			? themeColor('--vscode-editorWarning-foreground', '#cca700')
+			: themeColor('--vscode-foreground', '#cccccc');
+		// Named before it is marked, so the hand is decided by the control and not by the class it gains.
+		const name = el.dataset.chalk || (el.dataset.chalk = el.id || el.classList[0]);
+		el.classList.add('chalked');
+		el.style.setProperty('--chalk-frame', `url("${chalk.boxImage({ id: name, width, height, color, weight: 1 })}")`);
+		el.style.setProperty('--chalk-inset', `${-(chalk.PAD + el.clientLeft)}px`);
+	}
+
+	const chalkFrames = new ResizeObserver(entries => {
+		for (const entry of entries) {
+			frameInChalk(entry.target);
+		}
+	});
+	for (const el of document.querySelectorAll(CHALK_FRAMED)) {
+		chalkFrames.observe(el);
+	}
+
 	new MutationObserver(() => {
 		if (cy) {
 			cy.style(graphStyle());
 			cy.nodes().forEach(node => node.data('accent', slotColor(node.data('slot'))));
+		}
+		for (const el of document.querySelectorAll(CHALK_FRAMED)) {
+			frameInChalk(el);
 		}
 	}).observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
 
@@ -1190,6 +1566,7 @@
 				if (message.state) {
 					request = Object.assign({}, request, message.state);
 				}
+				stopPull();
 				places = message.places || {};
 				applyModel(message.model);
 				break;
