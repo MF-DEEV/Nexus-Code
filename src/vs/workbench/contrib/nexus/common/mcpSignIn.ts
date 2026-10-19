@@ -30,3 +30,25 @@ export function takeMcpSignInConsent(serverDefinitionId: string, now = Date.now(
 	consented.delete(serverDefinitionId);
 	return until !== undefined && until > now;
 }
+
+/**
+ * The sign-in page a consented server opens next, by its host, so upstream's link protection
+ * ("Do you want Nexus Code to open the external website?") does not ask about the page the reader
+ * just asked for either. One page, once, for the same while.
+ */
+const pages = new Map<string, number>();
+
+export function allowMcpSignInPage(authority: string, now = Date.now()): void {
+	pages.set(authority.toLowerCase(), now + CONSENT_MS);
+}
+
+/** Whether this link is the sign-in page a consented server is opening. Spent by asking. */
+export function takeMcpSignInPage(authority: string, now = Date.now()): boolean {
+	const key = authority.toLowerCase();
+	const until = pages.get(key);
+	if (until === undefined) {
+		return false;
+	}
+	pages.delete(key);
+	return until > now;
+}

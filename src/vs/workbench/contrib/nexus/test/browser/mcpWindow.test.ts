@@ -308,4 +308,16 @@ suite('Nexus - the MCP window', () => {
 			sent: [{ id: 'nexusAi.mcpWindow.toggleServer', args: ['f'] }],
 		});
 	});
+
+	test('an added server that never connected offers Connect right in the catalogue', async () => {
+		commands.answer = state([], [entry('linear', { state: 'added', serverId: 'mcp.config.usrlocal.linear', serverState: 'unconnected' })]);
+		await window.show();
+		tab('catalogue').click();
+		const said = card('linear').querySelector('.nexus-mcp-entry-state')?.textContent;
+		card('linear').querySelector<HTMLElement>('.nexus-library-primary[data-nexus-mcp="start"]')!.click();
+		assert.deepStrictEqual({ said, sent: commands.sent }, {
+			said: 'Not connected',
+			sent: [{ id: 'nexusAi.mcpWindow.start', args: ['mcp.config.usrlocal.linear'] }],
+		});
+	});
 });

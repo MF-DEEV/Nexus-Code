@@ -657,6 +657,17 @@ export class NexusMcpWindow extends NexusOverlay {
 			const said = side.appendChild($('span.nexus-mcp-entry-state'));
 			said.classList.add(`is-${entry.serverState || 'stopped'}`);
 			said.textContent = serverWord(entry.serverState);
+			// Not connected, or failed: connecting it again is one press here, not a trip to its card.
+			if (entry.serverState === 'unconnected' || entry.serverState === 'error') {
+				const connect = side.appendChild($('button.nexus-library-primary'));
+				connect.textContent = entry.serverState === 'error'
+					? localize('nexus.mcp.tryAgain', "Try Again")
+					: localize('nexus.mcp.connect', "Connect");
+				connect.setAttribute('data-nexus-mcp', 'start');
+				connect.setAttribute('data-nexus-entry', entry.id);
+				connect.setAttribute('data-nexus-server', entry.serverId);
+				this.focusable.push(connect);
+			}
 			const show = side.appendChild($('button.nexus-library-secondary'));
 			show.textContent = localize('nexus.mcp.manage', "Manage");
 			show.title = localize('nexus.mcp.manageTitle', "Switch {0} off, restart it or remove it", entry.name);
@@ -888,6 +899,8 @@ function serverWord(state: string): string {
 			return localize('nexus.mcp.connecting', "Connecting…");
 		case 'error':
 			return localize('nexus.mcp.cantConnect', "Can't connect");
+		case 'unconnected':
+			return localize('nexus.mcp.notConnected', "Not connected");
 		default:
 			return localize('nexus.mcp.ready', "Ready");
 	}

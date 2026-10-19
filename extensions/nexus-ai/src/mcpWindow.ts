@@ -451,7 +451,7 @@ export class McpWindow implements vscode.Disposable {
 				inputs: entry.inputs.map(input => ({ id: input.id, label: input.label, optional: input.optional })),
 				error: this.failed.get(entry.id) ?? '',
 				serverId: server?.id ?? '',
-				serverState: server ? stateOf(server) : '',
+				serverState: server ? catalogueStateOf(server) : '',
 			};
 		});
 	}
@@ -518,4 +518,20 @@ function actionFor(runtime: McpCatalogRuntime): string {
 		default:
 			return '';
 	}
+}
+
+/**
+ * How the catalogue says an added server stands, in the same words its own card uses: running is
+ * not connected while it waits for the reader to sign in in the browser, and a server that never
+ * listed anything is not connected rather than ready.
+ */
+function catalogueStateOf(server: McpServerView): string {
+	const state = stateOf(server);
+	if (state === 'running') {
+		return server.toolsAreLive ? 'running' : 'starting';
+	}
+	if (state === 'starting' || state === 'error') {
+		return state;
+	}
+	return server.tools.length > 0 ? 'stopped' : 'unconnected';
 }
