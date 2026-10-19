@@ -9,13 +9,13 @@ import { globMatcher } from '../glob';
 import { languageOf } from '../languages';
 import { ExtractedFile } from '../languages/types';
 
-function graphOf(sources: Record<string, string>, configs: Record<string, string> = {}) {
+function graphOf(sources: Record<string, string>, configs: Record<string, string> = {}, folders?: string[]) {
 	const extracted = new Map<string, ExtractedFile>();
 	for (const [path, content] of Object.entries(sources)) {
 		extracted.set(path, languageOf(path)!.extract(content, path));
 	}
 	return buildGraph(
-		{ files: new Set(Object.keys(sources)), configs: new Map(Object.entries(configs)), extracted },
+		{ files: new Set(Object.keys(sources)), configs: new Map(Object.entries(configs)), extracted, folders },
 		{ truncated: false, skippedFiles: 0 },
 	);
 }
@@ -51,6 +51,23 @@ suite('Nexus Graph - building the graph', () => {
 			nodes: ['api/src/index.ts in api', 'api/src/util.ts in api', 'web/src/index.ts in web', 'web/src/util.ts in web'],
 			edges: ['web/src/index.ts -> web/src/util.ts', 'api/src/index.ts -> api/src/util.ts'],
 		});
+	});
+
+	test('a relative import or a Python module path never climbs out of its own workspace folder', () => {
+		const graph = graphOf({
+			'api/src/index.ts': `import '../../web/src/util'; import './local';`,
+			'api/src/local.ts': '',
+			'web/src/util.ts': '',
+			'api/app.py': 'import web.src.mod\nfrom .. import outside\nimport helpers',
+			'api/helpers.py': '',
+			'web/src/mod.py': '',
+			'outside.py': '',
+		}, {}, ['api', 'web']);
+
+		assert.deepStrictEqual(graph.edges.map(edge => `${edge.source} -> ${edge.target}`), [
+			'api/src/index.ts -> api/src/local.ts',
+			'api/app.py -> api/helpers.py',
+		]);
 	});
 
 	test('an alias resolves through the tsconfig found beside the files', () => {

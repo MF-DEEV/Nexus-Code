@@ -132,9 +132,15 @@ export class ImportScanAnalyzer implements DependencyAnalyzer, vscode.Disposable
 		}
 
 		return buildGraph(
-			{ files: new Set(this.sources.keys()), configs: this.configs, extracted: this.extracted },
+			{ files: new Set(this.sources.keys()), configs: this.configs, extracted: this.extracted, folders: this.folderNames() },
 			{ truncated: this.truncated, skippedFiles: this.skippedFiles },
 		);
+	}
+
+	/** In a multi-root workspace, the names its ids start with; nothing for one folder, whose ids have no prefix. */
+	private folderNames(): string[] | undefined {
+		const folders = vscode.workspace.workspaceFolders ?? [];
+		return folders.length > 1 ? folders.map(folder => folder.name) : undefined;
 	}
 
 	private store(id: string, content: string | undefined): void {

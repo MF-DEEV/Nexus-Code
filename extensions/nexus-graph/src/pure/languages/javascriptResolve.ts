@@ -11,7 +11,7 @@
 import { globMatcher } from '../glob';
 import { parseJsonc } from '../jsonc';
 import { normalizePath, probeFile, resolveRelative } from '../resolve';
-import { ancestors, baseOf, closest, dirOf, joinPath, Project, RawImport, Resolver } from './types';
+import { ancestors, baseOf, closest, dirOf, folderOf, isWithin, joinPath, Project, RawImport, Resolver } from './types';
 
 const TSCONFIG_NAME = /^(?:tsconfig(?:\..+)?|jsconfig)\.json$/;
 
@@ -330,7 +330,7 @@ export function createJavaScriptResolver(project: Project): Resolver {
 		const specifier = raw.specifier;
 		if (specifier.startsWith('.')) {
 			const found = resolveRelative(fromPath, specifier, files);
-			return found ? [found] : [];
+			return found && isWithin(folderOf(project, fromPath), found) ? [found] : [];
 		}
 		if (specifier === '' || specifier.startsWith('/') || specifier.includes(':')) {
 			return []; // an absolute path, or node:fs, https://...

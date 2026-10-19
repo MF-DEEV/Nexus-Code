@@ -7,7 +7,7 @@
 // statements read off them, and module paths resolved the way sys.path would find them.
 
 import { normalizePath } from '../resolve';
-import { ancestors, baseOf, dirOf, ExtractedFile, joinPath, Project, RawImport, Resolver } from './types';
+import { ancestors, baseOf, dirOf, ExtractedFile, folderOf, isWithin, joinPath, Project, RawImport, Resolver } from './types';
 
 interface LogicalLine {
 	readonly indent: number;
@@ -182,7 +182,9 @@ export function createPythonResolver(project: Project): Resolver {
 
 	const absolute = (fromPath: string, dotted: string): string | undefined => {
 		const segments = dotted.split('.');
-		const roots = [...ancestors(dirOf(fromPath)), ...uniqueRoots];
+		// never above the importer's own workspace folder: the folders of a multi-root workspace share no sys.path
+		const folder = folderOf(project, fromPath);
+		const roots = [...ancestors(dirOf(fromPath)), ...uniqueRoots].filter(dir => isWithin(folder, dir));
 		for (const root of roots) {
 			const found = moduleFile(files, root, segments);
 			if (found) {
@@ -198,8 +200,9 @@ export function createPythonResolver(project: Project): Resolver {
 		const found: string[] = [];
 		if (dots > 0) {
 			let base = dirOf(fromPath);
+			const folder = folderOf(project, fromPath);
 			for (let level = 1; level < dots; level++) {
-				if (base === '') {
+				if (base === '' || base === folder) {
 					return [];
 				}
 				base = dirOf(base);

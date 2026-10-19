@@ -33,6 +33,11 @@ export interface Project {
 	readonly configs: ReadonlyMap<string, string>;
 	/** What was read out of each source file. */
 	readonly extracted: ReadonlyMap<string, ExtractedFile>;
+	/**
+	 * The workspace folders' names in a multi-root workspace, where each is the first segment of
+	 * its files' ids. Absent for a single folder. A relative path never climbs out of its folder.
+	 */
+	readonly folders?: readonly string[];
 }
 
 /** Turns one import of one file into the files it names. Empty when it names nothing in the workspace. */
@@ -64,6 +69,20 @@ export function joinPath(dir: string, name: string): string {
 /** The last segment of a node-style path. */
 export function baseOf(path: string): string {
 	return path.slice(path.lastIndexOf('/') + 1);
+}
+
+/** The workspace folder a path is in: its first segment in a multi-root workspace, '' otherwise. */
+export function folderOf(project: Pick<Project, 'folders'>, path: string): string {
+	if (!project.folders || project.folders.length === 0) {
+		return '';
+	}
+	const first = path.split('/')[0];
+	return project.folders.includes(first) ? first : '';
+}
+
+/** Whether a path lies inside a folder ('' holds everything). */
+export function isWithin(folder: string, path: string): boolean {
+	return folder === '' || path === folder || path.startsWith(`${folder}/`);
 }
 
 /** The directories from `dir` up to the root, nearest first, ending with ''. */
