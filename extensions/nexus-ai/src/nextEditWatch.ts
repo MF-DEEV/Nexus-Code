@@ -371,7 +371,7 @@ export class NextEditWatch {
 			return;
 		}
 		const mechanical = pattern.kind === 'rename' || pattern.kind === 'literal';
-		if (!mechanical && !(this.model && this.setting('useModel', false))) {
+		if (!mechanical && !this.model?.enabled()) {
 			// A place with nothing to put in it is the worst of both: a jump that ends in nothing.
 			return;
 		}
@@ -475,7 +475,7 @@ export class NextEditWatch {
 		event: EditEvent,
 		candidate: Candidate,
 	): Promise<void> {
-		const around = this.setting('contextLines', 8);
+		const around = this.model!.contextLines();
 		// What the file was when the question went out. A cached answer comes back in the same tick
 		// and an asked one a second later, and in that second the reader may have typed, moved,
 		// undone or closed the thing being asked about.

@@ -25,7 +25,7 @@
 import * as vscode from 'vscode';
 import { InlineModelChooser } from './inlineModel';
 import { cacheKeyOf, ChangePattern, NextEditCache } from './pure/nextEdit';
-import { EditEvent, frameNextEdit, frameSweep, narrowTo, nextEditFormatOf, NextEditReply, parseNextEdit, parseSweep, Site, SWEEP_STOPS, sweepMaxTokens } from './pure/nextEditPrompt';
+import { asksAModel, contextLinesFor, EditEvent, frameNextEdit, frameSweep, narrowTo, nextEditFormatOf, NextEditReply, parseNextEdit, parseSweep, Site, SWEEP_STOPS, sweepMaxTokens } from './pure/nextEditPrompt';
 import { fimFamilyOf, stopTokensFor } from './pure/fimFamilies';
 import { tokensFor } from './pure/fim';
 import { ModelRouter } from './providers/modelRouter';
@@ -39,6 +39,7 @@ const CONTEXT_MARGIN_TOKENS = 256;
  * different loaded instance, and a reload per question is a feature that never answers.
  */
 const OWN_MODEL_CONTEXT_TOKENS = 8192;
+
 
 /** What a next-edit answer is worth showing as: the part of the line that changed. */
 export interface Narrowed {
@@ -64,6 +65,28 @@ export class NextEditModel {
 	) { }
 
 	/** Anything in flight is not worth finishing: whatever it was about has changed. */
+	/**
+	 * Whether there is a model to ask: switched on by `useModel`, or by naming a model trained for
+	 * this in `nextEdit.model`. Naming one is the act of installing it and pointing at it, which is
+	 * a clearer "yes" than any switch; borrowing the Tab model still waits for the switch, because
+	 * that is the case measured as an interruption (`docs/MEASUREMENTS.md`).
+	 */
+	enabled(): boolean {
+		const settings = vscode.workspace.getConfiguration('nexusAi');
+		return asksAModel(settings.get<boolean>('nextEdit.useModel', false), settings.get<string>('nextEdit.model', ''));
+	}
+
+	/**
+	 * Lines either side of the place. `nextEdit.contextLines` where the reader set it; otherwise 8,
+	 * and 4 for Sweep - measured, 4 against 8 took it from 29.5% to 42.6% of lines written as the
+	 * commit wrote them, and from 1.8 s to 1.0 s at the median, refusing just as often.
+	 */
+	contextLines(): number {
+		const settings = vscode.workspace.getConfiguration('nexusAi');
+		const set = settings.inspect<number>('nextEdit.contextLines');
+		return contextLinesFor(set?.workspaceFolderValue ?? set?.workspaceValue ?? set?.globalValue, settings.get<string>('nextEdit.model', ''));
+	}
+
 	abort(): void {
 		this.inFlight?.abort();
 		this.inFlight = undefined;

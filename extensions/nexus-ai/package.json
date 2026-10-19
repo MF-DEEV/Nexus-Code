@@ -914,27 +914,27 @@
         "nexusAi.nextEdit.useModel": {
           "type": "boolean",
           "default": false,
-          "description": "Ask a local model what goes at a place found by reading the code, for the changes that cannot be repeated by substitution - a parameter added to a signature does not turn the other call sites into the same text. Off by default, and the reason is measured rather than cautious: over sixty questions qwen2.5-coder:7b wrote what the developer wrote 45% of the time and said nothing where nothing was needed only one time in three, at 1350ms a question. Point nexusAi.nextEdit.model at a model trained for this and turn it on."
+          "description": "Ask the Tab completion model what goes at a place found by reading the code, for the changes that cannot be repeated by substitution - a parameter added to a signature does not turn the other call sites into the same text. Off by default, and the reason is measured rather than cautious: over 120 questions qwen2.5-coder:7b said nothing where nothing was needed only 39% of the time. A model trained for this does not need the switch: naming one in nexusAi.nextEdit.model turns this on by itself."
         },
         "nexusAi.nextEdit.model": {
           "type": "string",
           "default": "",
-          "description": "The model that answers a next-edit question. Empty shares the Tab completion model, which is deliberate: Ollama serves one request at a time per model, so a second model here is a second few gigabytes in memory and a second cold load rather than a second worker."
+          "description": "The model that answers a next-edit question. Empty shares the Tab completion model. Sweep's next-edit model, trained for exactly this, is asked in its own prompt format and needs no other switch: run `ollama pull hf.co/sweepai/sweep-next-edit-1.5B` (1.5 GB) and put hf.co/sweepai/sweep-next-edit-1.5B here. Measured on the same 120 questions it said nothing where nothing was needed 75% of the time against qwen2.5-coder:7b's 39%, at about a second a question. A model of its own is loaded beside the Tab model, with a fixed 8192-token window."
         },
         "nexusAi.nextEdit.contextLines": {
           "type": "number",
           "default": 8,
-          "description": "How much code either side of the place the model is shown. Enough to see what the line is part of, not enough to make it read a file."
+          "description": "How much code either side of the place the model is shown. Enough to see what the line is part of, not enough to make it read a file. Left unset it is 8, and 4 for Sweep's model, which writes the whole window back and so is measured faster and more accurate with less of it."
         },
         "nexusAi.nextEdit.maxTokens": {
           "type": "number",
           "default": 96,
-          "description": "The most a model may write for one next edit. It is rewriting a line, not writing a function."
+          "description": "The most a model may write for one next edit. It is rewriting a line, not writing a function. Not used for Sweep's model, which writes the whole window back and is given room for that window."
         },
         "nexusAi.nextEdit.timeoutMs": {
           "type": "number",
           "default": 3000,
-          "description": "How long a next-edit question may take before it is dropped. Measured against qwen2.5-coder:7b on this machine, one question is 1350ms at the median and 2500ms at the 95th - so a shorter deadline is not caution, it is switching the feature off without saying so. Nothing is kept from a late answer, and any keystroke abandons the question outright."
+          "description": "How long a next-edit question may take before it is dropped. Measured on this machine, one question is 1350ms at the median and 2500ms at the 95th for qwen2.5-coder:7b, and 1000ms and 1800ms for Sweep's model with four lines either side - so a shorter deadline is not caution, it is switching the feature off without saying so. Nothing is kept from a late answer, and any keystroke abandons the question outright."
         },
         "nexusAi.nextEdit.settleMs": {
           "type": "number",

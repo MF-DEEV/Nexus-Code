@@ -209,6 +209,27 @@ export function nextEditFormatOf(model: string): NextEditFormat {
 	return /sweep-next-edit/i.test(model) ? 'sweep' : 'fim';
 }
 
+/**
+ * Whether stage 2 asks a model at all: the switch, or a model trained for this named in
+ * `nextEdit.model`. Naming one is installing it and pointing at it, which is a clearer yes than any
+ * switch; borrowing the Tab model still waits for the switch, because that is the case measured as
+ * an interruption.
+ */
+export function asksAModel(useModel: boolean, named: string): boolean {
+	return useModel || nextEditFormatOf(named.trim()) === 'sweep';
+}
+
+/**
+ * Lines either side of the place: what the reader set, else 8 for a model that fills one line and 4
+ * for Sweep, which writes the whole window back and so pays for every line of it in output.
+ */
+export function contextLinesFor(set: number | undefined, named: string): number {
+	if (set !== undefined) {
+		return Math.max(0, Math.floor(set));
+	}
+	return nextEditFormatOf(named.trim()) === 'sweep' ? 4 : 8;
+}
+
 const FILE_SEP = '<|file_sep|>';
 /** What ends Sweep's answer: the next section, or the end of the text. From its own example. */
 export const SWEEP_STOPS: readonly string[] = [FILE_SEP, '</s>'];

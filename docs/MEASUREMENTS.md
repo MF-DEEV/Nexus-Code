@@ -412,7 +412,7 @@ Trzy populacje, 1500 commitów: **4 438** epizodów, w których zmienione słowo
 
 **Dlatego `nexusAi.nextEdit.useModel` jest domyślnie wyłączone.** Reguła decyzyjna była zapisana przed pomiarem: Etap 2 wchodzi, jeśli podnosi trafność, nie podnosząc fałszywych alarmów, i mieści się w budżecie opóźnienia. Nie spełnia ani jednego z trzech warunków. Środkowy wiersz tabeli to sedno: model **prawie zawsze odpowiada**, także wtedy, gdy poprawną odpowiedzią jest cisza — odmawia w jednym przypadku na trzy. Złożone z trafnością miejsca dla zmian sygnatury (63%) wychodzi z tego mniej więcej co czwarta propozycja pokazana tam, gdzie nie było czego zmieniać. To jest dokładnie ta awaria, o którą chodzi w zgłoszeniu.
 
-Kod Etapu 2 jest napisany, przetestowany i działa — jedno ustawienie go włącza, a `nexusAi.nextEdit.model` pozwala wskazać model trenowany pod to zadanie (Zed opublikował `zeta-2` w GGUF). Brakuje modelu, nie mechanizmu, i to jest zmierzone, a nie przypuszczone.
+Kod Etapu 2 jest napisany, przetestowany i działa — jedno ustawienie go włącza, a `nexusAi.nextEdit.model` pozwala wskazać model trenowany pod to zadanie. Brakowało modelu, nie mechanizmu, i to jest zmierzone, a nie przypuszczone — model trenowany pod to zadanie zmierzony jest niżej.
 
 **Trzy błędy, które znalazł dopiero ten pomiar:**
 - **Ruchome `num_ctx` przeładowuje model** — ta sama lekcja, którą to repozytorium ma zapisaną dla promptu, tylko groźniejsza. Tor next-edit liczył własne okno (2048) przy rezydentnym 8192; żądanie **nie wróciło w ogóle** w 90 sekundach, a funkcja wyglądała po prostu na martwą. Okno jest teraz liczone z tych samych ustawień co tor Tab, bo dwie ścieżki dzielące model muszą dzielić okno.
@@ -421,6 +421,27 @@ Kod Etapu 2 jest napisany, przetestowany i działa — jedno ustawienie go włą
 
 **Zweryfikowane E2E w prawdziwym oknie:** do `fmt(a)` dopisane `, 2` → znak na marginesie przy `fmt(b)` → Tab, Tab → `const second = fmt(b, 3);`. Mechanizm działa od początku do końca; model wybrał `3` zamiast `2`, co jest tą samą 45-procentową trafnością co w tabeli, tylko widzianą z bliska.
 
+
+### Etap 2 z modelem trenowanym pod to zadanie: Sweep Next-Edit 1.5B
+
+**Kiedy:** 2026-10-19 · **Model:** `hf.co/sweepai/sweep-next-edit-1.5B` (Q8_0, 1,5 GB, Apache 2.0) i dla porównania `qwen2.5-coder:7b` (Q4_K_M), Ollama 0.32.15, ta sama maszyna (Apple Silicon)
+**Jak:** `NEXUS_NEXT_EDIT_FROM=219fe49b2f5 NEXUS_NEXT_EDIT_CONTEXT=<n> NEXUS_NEXT_EDIT_MODEL=<model> npm run eval-next-edit` — oba modele na **tych samych 120 pytaniach** (historia przypięta do jednego commita), Sweep pytany swoim własnym formatem (`<|file_sep|>`, sekcje `.diff`, `original/`, `current/`, `updated/` jak w jego `run_model.py`, surowy prompt przez `generate`), qwen dotychczasowym.
+
+| | Sweep, ±8 linii | **Sweep, ±4 linie** | Sweep, ±2 linie | qwen, ±8 linii |
+|---|---:|---:|---:|---:|
+| „nic tu nie trzeba", gdy commit nic tam nie zrobił | 44 z 59 — 74,6% | **44 z 59 — 74,6%** | 38 z 59 — 64,4% | 23 z 59 — 39,0% |
+| napisał cokolwiek, gdy commit coś tam zrobił | 39 z 61 — 63,9% | 45 z 61 — 73,8% | 49 z 61 — 80,3% | 58 z 61 — 95,1% |
+| napisał **to, co napisał commit** | 18 z 61 — 29,5% | **26 z 61 — 42,6%** | 27 z 61 — 44,3% | 32 z 61 — 52,5% |
+| czas pytania p50 · p95 | 1779 · 2828 ms | **990 · 1781 ms** | 698 · 1276 ms | 541 · 2208 ms |
+| po terminie 3000 ms | 3 ze 120 | 0 | 0 | 0 |
+
+**Na pokazaną propozycję:** Sweep ±4 — 60 propozycji, z czego 15 (25%) tam, gdzie nic nie trzeba było zmieniać, a 26 (43%) dokładnie trafionych; qwen — 94 propozycje, 36 (38%) zbędnych, 32 (34%) trafionych. Sweep odzywa się rzadziej, a kiedy się odzywa, częściej ma rację.
+
+**Okno jest gałką opóźnienia, nie tylko kontekstu.** Sweep przepisuje całe okno, więc każda linia kosztuje tokeny wyjścia: ±8 → ±4 skraca medianę o połowę i podnosi trafność z 29,5% do 42,6% przy tej samej odmowie; ±2 jest szybsze, ale zaczyna mówić tam, gdzie nie trzeba (64,4%). Dla Sweepa domyślne okno to więc ±4 (gdy `nexusAi.nextEdit.contextLines` nie jest ustawione).
+
+**Decyzja.** Reguła zapisana przed pierwszym pomiarem — Etap 2 wchodzi domyślnie, jeśli podnosi trafność, **nie dokładając fałszywych alarmów**, i mieści się w budżecie opóźnienia — nadal nie jest spełniona w całości: Sweep mieści się w budżecie i jest wyraźnie lepszy od qwen, ale 15 z 59 miejsc bez zmian to wciąż propozycje, których Etap 1 sam by nie pokazał. Dlatego `useModel` zostaje domyślnie wyłączone, a **wpisanie modelu Sweep w `nexusAi.nextEdit.model` samo włącza Etap 2** — zainstalowanie modelu trenowanego pod to zadanie i wskazanie go to wyraźniejsze „tak" niż przełącznik. Pożyczanie modelu Tab (przypadek zmierzony jako przeszkadzający) dalej czeka na `useModel`.
+
+**Błąd, który znalazł dopiero ten pomiar (i weryfikacja kodu):** okno kończące się pustą linią — każde miejsce blisko końca pliku zakończonego znakiem nowej linii — nigdy nie zgadzało się z odpowiedzią modelu, bo z odpowiedzi ucinane były końcowe puste linie, a z okna nie; poprawna odpowiedź wyglądała na przepisanie sąsiednich linii i była odrzucana. Liczby w tabeli są po poprawce. Druga rzecz: odpowiedź Sweepa ucięta terminem to pół okna — nie jest teraz ani używana, ani zapamiętywana jako odmowa.
 ---
 
 ## Testy jako część pętli agenta

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { CURRENT, SEPARATOR, UPDATED, frameNextEdit, frameSweep, historyDiff, narrowTo, nextEditFormatOf, parseNextEdit, parseSweep, sweepMaxTokens } from '../nextEditPrompt';
+import { asksAModel, contextLinesFor, CURRENT, SEPARATOR, UPDATED, frameNextEdit, frameSweep, historyDiff, narrowTo, nextEditFormatOf, parseNextEdit, parseSweep, sweepMaxTokens } from '../nextEditPrompt';
 
 const EVENT = { path: 'src/tax.ts', line: 11, was: '\tconst total = sum(items);', now: '\tconst total = sum(items, rate);' };
 const SITE = {
@@ -176,6 +176,18 @@ suite('Nexus AI - asking a model what goes at the next place', () => {
 			{ kind: 'edit', replacement: '\tconst owed = sum(lines, rate);' },
 			{ kind: 'no' },
 		]);
+	});
+
+	// Off unless asked for: by the switch, or by naming a model trained for this. Borrowing the Tab
+	// model is the case measured as an interruption and still waits for the switch.
+	test('stage 2 asks a model where it is switched on or a model trained for it is named, and Sweep reads a smaller window', () => {
+		assert.deepStrictEqual({
+			nothing: asksAModel(false, ''),
+			tabModelNamed: asksAModel(false, 'qwen2.5-coder:7b'),
+			switch: asksAModel(true, ''),
+			sweepNamed: asksAModel(false, ' hf.co/sweepai/sweep-next-edit-1.5B '),
+			windows: [contextLinesFor(undefined, ''), contextLinesFor(undefined, 'hf.co/sweepai/sweep-next-edit-1.5B'), contextLinesFor(6, 'hf.co/sweepai/sweep-next-edit-1.5B'), contextLinesFor(-1, '')],
+		}, { nothing: false, tabModelNamed: false, switch: true, sweepNamed: true, windows: [8, 4, 6, 0] });
 	});
 
 	test('Sweep\'s budget is the window it writes back, with a ceiling', () => {
