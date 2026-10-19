@@ -382,6 +382,8 @@ export class ImportScanAnalyzer implements DependencyAnalyzer, vscode.Disposable
 		if (!vscode.workspace.getWorkspaceFolder(uri)) {
 			return undefined;
 		}
-		return vscode.workspace.asRelativePath(uri, true).replace(/\\/g, '/');
+		// Left to its default, which adds the folder's name only when there are several; `true`
+		// adds it always and put every id of a single-folder workspace under one more level.
+		return vscode.workspace.asRelativePath(uri).replace(/\\/g, '/');
 	}
 }
