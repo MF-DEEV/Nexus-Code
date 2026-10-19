@@ -506,7 +506,7 @@
 			// Said on the row itself, because it is the one pill whose words leave this machine, and
 			// the one that does nothing until something is connected for it.
 			title: 'Search the web through the search engine connected in the Cloud tab',
-			detail: 'search the web (connect a search engine in Cloud first)',
+			detail: 'search the web, through Cloud',
 			reads: 'the web',
 			also: ['internet', 'online'],
 		},

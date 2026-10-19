@@ -135,6 +135,10 @@ suite('Nexus AI - searching the web', () => {
 			webQueryOf('search the web for vitest fake timers'),
 			webQueryOf('why does this fail\n~~~\nconst key = "sk-123";\n~~~'),
 			webQueryOf('why does this fail:\n    const key = "sk-123";\nthe web'),
+			// As the composer sends it with the pill first - measured in the window, this went out
+			// as "the web what options does frobnicate take".
+			webQueryOf('the web what options does frobnicate take in Zorblax 4.2?'),
+			webQueryOf('the web worker API'),
 		], [
 			'how do I mock timers in vitest',
 			'what does ERR_REQUIRE_ESM mean',
@@ -145,6 +149,8 @@ suite('Nexus AI - searching the web', () => {
 			'vitest fake timers',
 			'why does this fail',
 			'why does this fail',
+			'what options does frobnicate take in Zorblax 4.2?',
+			'the web worker API',
 		]);
 	});
 });

@@ -285,6 +285,8 @@ export function webQueryOf(question: string): string {
 		.replace(/\b(?:search|look|check|find|ask)\s+(?:(?:on|in|from|at|across|through)\s+)?the web(?:\s+for)?\b/gi, ' ')
 		.replace(/\b(?:on|in|from|at|across|through)\s+the web\b/gi, ' ')
 		.replace(/(^|[,.;:!?(]\s*)the web(?=\s*([,.;:!?)]|$))/gi, '$1')
+		// The pill put first, which is where most people put it: "the web what does X take".
+		.replace(/^\s*the web\s+(?=(?:what|how|why|when|where|which|who|is|are|does|do|can|should)\b)/i, '')
 		.replace(/\s+/g, ' ')
 		.replace(/^[\s,.;:!?-]+|[\s,;:-]+$/g, '')
 		.slice(0, MOST_QUERY_CHARS)
