@@ -188,8 +188,10 @@ export class LoopbackAuthServer implements ILoopbackServer {
 
 	/**
 	 * NEXUS PATCH: the page the browser shows when a sign-in comes back. Nexus Code's own: the goose
-	 * and the product's monochrome, light or dark as the system is, with the step the browser is
-	 * about to ask for said before it asks. Nothing on it is fetched from anywhere - upstream's loaded
+	 * and the product's monochrome, light or dark as the system is. It does not send the browser on
+	 * to the editor's own URL, which upstream's did to bring the editor to the front and which every
+	 * browser stops to ask about ("Open Nexus Code?"): the editor brings itself back once the server
+	 * it was signing in for has connected, and the reader is told the tab can go. Nothing on it is fetched from anywhere - upstream's loaded
 	 * its fonts from Microsoft's CDN on every sign-in, which a local-first editor does not do. It
 	 * moves as Animate UI's dialog and buttons do, from the same springs as the workbench.
 	 */
@@ -321,6 +323,7 @@ export class LoopbackAuthServer implements ILoopbackServer {
 		.back:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
 		.failed, body.error .done { display: none; }
 		body.error .failed { display: block; }
+		body.error a.failed { display: inline-flex; }
 		body.error .mark { color: var(--bad); }
 
 		/* Animate UI's dialog: the card tips forward out of a blur on the dialog spring; the tick
@@ -360,8 +363,7 @@ export class LoopbackAuthServer implements ILoopbackServer {
 			</div>
 			<div class="done">
 				<h1>You're signed in</h1>
-				<p>${name} has what it needs. Head back to the editor; this tab can be closed.</p>
-				<p class="hint">If your browser asks to open ${name}, choose <b>Open</b>.</p>
+				<p>${name} is connecting and comes back to the front on its own. You can close this tab.</p>
 			</div>
 			<div class="failed">
 				<h1>Sign-in didn't finish</h1>
@@ -369,7 +371,7 @@ export class LoopbackAuthServer implements ILoopbackServer {
 				<div class="why"></div>
 				<p class="hint">Go back to ${name} and try signing in again.</p>
 			</div>
-			<a class="back" href="${escapeHtml(appUri)}">Back to ${name}</a>
+			<a class="back failed" href="${escapeHtml(appUri)}">Back to ${name}</a>
 		</section>
 	</main>
 	<script>
@@ -378,11 +380,6 @@ export class LoopbackAuthServer implements ILoopbackServer {
 			document.querySelector('.why').textContent = decodeURIComponent(error);
 			document.body.classList.add('error');
 			document.title = 'Sign-in failed - ' + ${scriptString(this._appName)};
-		} else {
-			// Back to the app a second after the page shows, so the reader sees it worked.
-			setTimeout(function () {
-				window.location.href = ${scriptString(appUri)};
-			}, 1000);
 		}
 	</script>
 </body>

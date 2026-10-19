@@ -21,6 +21,7 @@ import { LogLevel } from '../../../platform/log/common/log.js';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
 import { ISecretStorageService } from '../../../platform/secrets/common/secrets.js';
 import { IWorkbenchMcpGatewayService } from '../../contrib/mcp/common/mcpGatewayService.js';
+import { allowMcpSignInPage, takeMcpSignInConsent } from '../../contrib/nexus/common/mcpSignIn.js';
 import { IMcpMessageTransport, IMcpRegistry } from '../../contrib/mcp/common/mcpRegistryTypes.js';
 import { extensionPrefixedIdentifier, McpCollectionDefinition, McpCollectionSortOrder, McpConnectionState, McpServerDefinition, McpServerLaunch, McpServerTransportType, McpServerTrust, mcpOAuthClientSecretStorageKey, UserInteractionRequiredError } from '../../contrib/mcp/common/mcpTypes.js';
 import { IMcpEnterpriseManagedAuthIdpConfig, mcpEnterpriseManagedAuthIdpSection } from '../../contrib/mcp/common/mcpConfiguration.js';
@@ -397,7 +398,13 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 			throw new UserInteractionRequiredError('authentication');
 		}
 
-		const isAllowed = await this.loginPrompt(server.label, provider.label, false);
+		// NEXUS PATCH: a sign-in the reader asked for by name in the MCP window is not asked about again,
+		// and neither is the browser opening its page.
+		const consented = takeMcpSignInConsent(server.id);
+		if (consented && authorizationServer) {
+			allowMcpSignInPage(authorizationServer.authority);
+		}
+		const isAllowed = consented || await this.loginPrompt(server.label, provider.label, false);
 		if (!isAllowed) {
 			throw new Error('User did not consent to login.');
 		}

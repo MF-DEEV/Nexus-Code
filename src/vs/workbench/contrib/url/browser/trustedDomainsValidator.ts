@@ -20,6 +20,7 @@ import { IWorkspaceTrustManagementService } from '../../../../platform/workspace
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { ITrustedDomainService } from './trustedDomainService.js';
 import { isURLDomainTrusted } from '../../../../platform/url/common/trustedDomains.js';
+import { takeMcpSignInPage } from '../../nexus/common/mcpSignIn.js';
 import { configureOpenerTrustedDomainsHandler, readStaticTrustedDomains } from './trustedDomains.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 
@@ -59,7 +60,8 @@ export class OpenerValidatorContributions implements IWorkbenchContribution {
 			resourceUri = resource;
 		}
 
-		if (this._trustedDomainService.isValid(resourceUri)) {
+		// NEXUS PATCH: the sign-in page of an MCP server the reader just connected by name.
+		if (this._trustedDomainService.isValid(resourceUri) || takeMcpSignInPage(resourceUri.authority)) {
 			return true;
 		} else {
 			const { scheme, authority, path, query, fragment } = resourceUri;

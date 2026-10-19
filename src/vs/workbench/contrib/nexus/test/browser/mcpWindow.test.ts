@@ -7,7 +7,10 @@ import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IAction } from '../../../../../base/common/actions.js';
+import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { INexusMcpWindowCatalogueEntry, INexusMcpWindowState, INexusMcpWindowTool, NexusMcpWindow } from '../../browser/mcpWindow.js';
@@ -60,6 +63,7 @@ suite('Nexus - the MCP window', () => {
 	let container: HTMLElement;
 	let commands: AnsweringCommands;
 	let window: NexusMcpWindow;
+	let menus: (readonly IAction[])[];
 
 	setup(() => {
 		container = mainWindow.document.createElement('div');
@@ -68,6 +72,8 @@ suite('Nexus - the MCP window', () => {
 		const services = store.add(new TestInstantiationService());
 		services.stub(ILayoutService, { activeContainer: container } as ILayoutService);
 		services.stub(ICommandService, commands);
+		menus = [];
+		services.stub(IContextMenuService, { showContextMenu: (delegate: { getActions(): readonly IAction[] }) => menus.push(delegate.getActions()) } as unknown as IContextMenuService);
 		window = store.add(services.createInstance(NexusMcpWindow));
 	});
 
@@ -77,7 +83,7 @@ suite('Nexus - the MCP window', () => {
 	});
 
 	function switches(): HTMLElement[] {
-		return [...container.querySelectorAll<HTMLElement>('[role="switch"]')];
+		return [...container.querySelectorAll<HTMLElement>('[data-nexus-mcp="toggleTool"]')];
 	}
 
 	// The list is drawn afresh on every push, so a switch that changed is drawn where it was and
@@ -208,7 +214,7 @@ suite('Nexus - the MCP window', () => {
 			said,
 			tab: tab('servers').getAttribute('aria-selected'),
 			focused: container.ownerDocument.activeElement?.closest('[data-nexus-server-card]')?.getAttribute('data-nexus-server-card'),
-		}, { said: 'Running', tab: 'true', focused: 'fs' });
+		}, { said: 'Connected', tab: 'true', focused: 'fs' });
 	});
 
 	// A server's id carries the reader's own key from mcp.json, and a key may hold a quote. Built
@@ -218,14 +224,14 @@ suite('Nexus - the MCP window', () => {
 		const named = (label: string) => ({ ...state([]), servers: [{ ...state([]).servers[0], id: `mcp.config.usrlocal.${label}`, label }] });
 		commands.answer = named('my "x" server');
 		await window.show();
-		const start = container.querySelector<HTMLElement>('[data-nexus-mcp="restart"]')!;
+		const start = container.querySelector<HTMLElement>('[data-nexus-mcp="more"]')!;
 		start.focus();
 		window.update(named('my "x" server'));
 		const focused = container.ownerDocument.activeElement;
 		assert.deepStrictEqual({
 			action: focused?.getAttribute('data-nexus-mcp'),
 			server: focused?.getAttribute('data-nexus-server'),
-		}, { action: 'restart', server: 'mcp.config.usrlocal.my "x" server' });
+		}, { action: 'more', server: 'mcp.config.usrlocal.my "x" server' });
 	});
 
 	// The list is emptied and filled on every push, which puts it back at the top: a click on Install
@@ -253,15 +259,65 @@ suite('Nexus - the MCP window', () => {
 		assert.strictEqual(mark?.getAttribute('fill'), 'currentColor');
 	});
 
-	test('Remove is offered on an installed server, here and in the catalogue, and asks the panel', async () => {
-		commands.answer = state([], [entry('files', { state: 'added', serverId: 'fs', serverState: 'running' })]);
+	// The card offers a switch and the dots; restart, output, the file and removing it are under them.
+	test('what is not worth a button is under the dots, Remove among it', async () => {
+		commands.answer = state([]);
 		await window.show();
-		container.querySelector<HTMLElement>('[data-nexus-server-card] [data-nexus-mcp="remove"]')!.click();
+		container.querySelector<HTMLElement>('[data-nexus-server-card] [data-nexus-mcp="more"]')!.click();
+		const offered = menus[0].map(one => one.id);
+		await menus[0].find(one => one.id === 'remove')!.run();
+		// The menu disposes them as it closes; this one never opened.
+		menus[0].forEach(one => (one as IAction & IDisposable).dispose());
+		assert.deepStrictEqual({ offered, sent: commands.sent }, {
+			offered: ['restart', 'output', 'configure', 'remove'],
+			sent: [{ id: 'nexusAi.mcpWindow.remove', args: ['fs'] }],
+		});
+	});
+
+	// A Start that did nothing anyone needed is gone: one that has run before is Ready, and starts
+	// when it is used. A button appears only where there is something to do.
+	test('a server says where it stands in words, and offers a button only when there is something to do', async () => {
+		const server = (over: Partial<ReturnType<typeof state>['servers'][number]>) => ({ ...state([]).servers[0], ...over });
+		commands.answer = {
+			...state([]),
+			servers: [
+				server({ id: 'a', state: 'running', toolsAreLive: true }),
+				server({ id: 'b', state: 'running', toolsAreLive: false }),
+				server({ id: 'c', state: 'stopped', toolsAreLive: false, tools: [tool('x', true)] }),
+				server({ id: 'd', state: 'stopped', toolsAreLive: false, tools: [] }),
+				server({ id: 'e', state: 'error', error: 'refused' }),
+				server({ id: 'f', state: 'running', enabled: false }),
+			],
+		};
+		await window.show();
+		const cards = [...container.querySelectorAll<HTMLElement>('[data-nexus-server-card]')].map(one => ({
+			said: one.querySelector('.nexus-mcp-state')?.textContent,
+			button: one.querySelector('.nexus-mcp-action.is-primary')?.textContent ?? '',
+			on: one.querySelector('.nexus-mcp-server-switch')?.getAttribute('aria-checked'),
+		}));
+		container.querySelector<HTMLElement>('[data-nexus-server-card="f"] .nexus-mcp-server-switch')!.click();
+		assert.deepStrictEqual({ cards, sent: commands.sent }, {
+			cards: [
+				{ said: 'Connected', button: '', on: 'true' },
+				{ said: 'Connecting…', button: '', on: 'true' },
+				{ said: 'Ready', button: '', on: 'true' },
+				{ said: 'Not connected', button: 'Connect', on: 'true' },
+				{ said: 'Can\'t connect', button: 'Try Again', on: 'true' },
+				{ said: 'Off', button: '', on: 'false' },
+			],
+			sent: [{ id: 'nexusAi.mcpWindow.toggleServer', args: ['f'] }],
+		});
+	});
+
+	test('an added server that never connected offers Connect right in the catalogue', async () => {
+		commands.answer = state([], [entry('linear', { state: 'added', serverId: 'mcp.config.usrlocal.linear', serverState: 'unconnected' })]);
+		await window.show();
 		tab('catalogue').click();
-		card('files').querySelector<HTMLElement>('[data-nexus-mcp="remove"]')!.click();
-		assert.deepStrictEqual(commands.sent, [
-			{ id: 'nexusAi.mcpWindow.remove', args: ['fs'] },
-			{ id: 'nexusAi.mcpWindow.remove', args: ['fs'] },
-		]);
+		const said = card('linear').querySelector('.nexus-mcp-entry-state')?.textContent;
+		card('linear').querySelector<HTMLElement>('.nexus-library-primary[data-nexus-mcp="start"]')!.click();
+		assert.deepStrictEqual({ said, sent: commands.sent }, {
+			said: 'Not connected',
+			sent: [{ id: 'nexusAi.mcpWindow.start', args: ['mcp.config.usrlocal.linear'] }],
+		});
 	});
 });

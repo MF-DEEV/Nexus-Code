@@ -5,6 +5,7 @@
 
 // NEXUS PATCH
 
+import { mainWindow } from '../../../../base/browser/window.js';
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
@@ -17,6 +18,9 @@ import { IMcpServerConfiguration, IMcpServerVariable } from '../../../../platfor
 import { MCP } from '../../../../platform/mcp/common/modelContextProtocol.js';
 import { registerWorkbenchContribution2, WorkbenchPhase, IWorkbenchContribution } from '../../../common/contributions.js';
 import { IWorkbenchMcpManagementService, LocalMcpServerScope } from '../../../services/mcp/common/mcpWorkbenchManagementService.js';
+import { IHostService } from '../../../services/host/browser/host.js';
+import { FocusMode } from '../../../../platform/native/common/native.js';
+import { consentToMcpSignIn } from '../common/mcpSignIn.js';
 import { StorageScope } from '../../../../platform/storage/common/storage.js';
 import { isContributionEnabled } from '../../chat/common/enablement.js';
 import { IToolProgressStep, ToolProgress } from '../../chat/common/tools/languageModelToolsService.js';
@@ -156,6 +160,14 @@ const SETTLE_MS = 1000;
  * the editor's to rewrite.
  */
 const EDITOR_CONFIG_COLLECTION = 'mcp.config.';
+
+/**
+ * How long a connect the reader asked for may take before the editor stops waiting to bring itself
+ * back to the front - a sign-in in the browser takes as long as the reader takes - and how long it
+ * has to have taken for that to be worth doing: a server up in a second never left the editor.
+ */
+const CONNECTED_WAIT_MS = 5 * 60 * 1000;
+const AWAY_MS = 2500;
 const SETTLE_MOST_MS = 5000;
 
 export function needsOf(error: unknown): string {
@@ -270,6 +282,7 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IWorkbenchMcpManagementService private readonly managementService: IWorkbenchMcpManagementService,
 		@IMcpRegistry private readonly registry: IMcpRegistry,
+		@IHostService private readonly hostService: IHostService,
 	) {
 		super();
 
@@ -417,7 +430,11 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 			return { started: false, needs: '', error: localize('nexus.mcp.noServer', "There is no MCP server called {0}.", serverId) };
 		}
 		try {
+			// Asked for by name: its sign-in, if it has one, goes straight to the browser.
+			consentToMcpSignIn(server.definition.id);
+			const startedAt = Date.now();
 			const state = await server.start({ promptType: 'all-untrusted' });
+			void this.backWhenConnected(server, startedAt);
 			return {
 				started: state.state === McpConnectionState.Kind.Running,
 				needs: '',
@@ -475,7 +492,9 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 		// changed" - and stopped again on every change after, so it never comes up. Started once the
 		// definition has stopped moving, it stays up.
 		await this.definitionSettled(server);
-		server.start({ promptType: 'all-untrusted', autoTrustChanges: true }).then(undefined, () => { });
+		consentToMcpSignIn(server.definition.id);
+		const startedAt = Date.now();
+		server.start({ promptType: 'all-untrusted', autoTrustChanges: true }).then(() => this.backWhenConnected(server, startedAt), () => { });
 		return { installed: true, serverId: server.definition.id, error: '' };
 	}
 
@@ -510,6 +529,40 @@ export class NexusMcpBridge extends Disposable implements IWorkbenchContribution
 			return { removed: true, error: '' };
 		} catch (error) {
 			return { removed: false, error: messageOf(error) };
+		}
+	}
+
+	/**
+	 * Brings the editor back to the front once a server the reader connected has said what it has,
+	 * where that took long enough that they were somewhere else - in the browser, signing in.
+	 *
+	 * This is what the page the sign-in comes back to used to do by opening the editor's own URL,
+	 * which the browser asks about in a dialog of its own: one more question, after the answer.
+	 */
+	private async backWhenConnected(server: IMcpServer, startedAt: number): Promise<void> {
+		const connected = await new Promise<boolean>(resolve => {
+			const watching = new DisposableStore();
+			const done = (value: boolean) => {
+				watching.dispose();
+				resolve(value);
+			};
+			watching.add(disposableTimeout(() => done(false), CONNECTED_WAIT_MS));
+			const listening = autorun(reader => {
+				const state = server.connectionState.read(reader).state;
+				if (server.cacheState.read(reader) === McpServerCacheState.Live) {
+					done(true);
+				} else if (state === McpConnectionState.Kind.Error || state === McpConnectionState.Kind.Stopped) {
+					done(false);
+				}
+			});
+			if (watching.isDisposed) {
+				listening.dispose();
+			} else {
+				watching.add(listening);
+			}
+		});
+		if (connected && Date.now() - startedAt >= AWAY_MS && !this.hostService.hasFocus) {
+			await this.hostService.focus(mainWindow, { mode: FocusMode.Force });
 		}
 	}
 

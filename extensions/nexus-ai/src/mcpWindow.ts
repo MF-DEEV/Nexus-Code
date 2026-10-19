@@ -152,6 +152,7 @@ export class McpWindow implements vscode.Disposable {
 			vscode.commands.registerCommand('nexusAi.mcpWindow.install', (id: string, values: Record<string, string>) => this.install(id, values ?? {})),
 			vscode.commands.registerCommand('nexusAi.mcpWindow.getRuntime', (id: string) => this.getRuntime(id)),
 			vscode.commands.registerCommand('nexusAi.mcpWindow.remove', (server: string) => this.remove(server)),
+			vscode.commands.registerCommand('nexusAi.mcpWindow.toggleServer', (server: string) => this.toggleServer(server)),
 			// The list changes under the window as servers start, stop and re-read their tools.
 			this.bridge.onDidChange(() => void this.refresh()),
 		);
@@ -260,6 +261,26 @@ export class McpWindow implements vscode.Disposable {
 		const outcome = await this.bridge.remove(serverId);
 		if (!outcome.removed) {
 			void vscode.window.showErrorMessage(outcome.error);
+		}
+		await this.refresh();
+	}
+
+	/**
+	 * The card's switch. Off is "the assistant does not use it", and a server switched off is
+	 * stopped as well, so nothing of it keeps running; on starts it again, signing in if it must.
+	 */
+	private async toggleServer(serverId: string): Promise<void> {
+		const off = this.memory.get<string[]>(DISABLED_SERVERS, []);
+		const turningOn = off.includes(serverId);
+		await this.memory.update(DISABLED_SERVERS, turningOn ? off.filter(one => one !== serverId) : [...off, serverId]);
+		await this.refresh();
+		if (turningOn) {
+			const outcome = await this.bridge.start(serverId);
+			if (!outcome.started && outcome.error) {
+				void vscode.window.showErrorMessage(outcome.error);
+			}
+		} else {
+			await this.bridge.stop(serverId);
 		}
 		await this.refresh();
 	}
@@ -430,7 +451,7 @@ export class McpWindow implements vscode.Disposable {
 				inputs: entry.inputs.map(input => ({ id: input.id, label: input.label, optional: input.optional })),
 				error: this.failed.get(entry.id) ?? '',
 				serverId: server?.id ?? '',
-				serverState: server ? stateOf(server) : '',
+				serverState: server ? catalogueStateOf(server) : '',
 			};
 		});
 	}
@@ -497,4 +518,20 @@ function actionFor(runtime: McpCatalogRuntime): string {
 		default:
 			return '';
 	}
+}
+
+/**
+ * How the catalogue says an added server stands, in the same words its own card uses: running is
+ * not connected while it waits for the reader to sign in in the browser, and a server that never
+ * listed anything is not connected rather than ready.
+ */
+function catalogueStateOf(server: McpServerView): string {
+	const state = stateOf(server);
+	if (state === 'running') {
+		return server.toolsAreLive ? 'running' : 'starting';
+	}
+	if (state === 'starting' || state === 'error') {
+		return state;
+	}
+	return server.tools.length > 0 ? 'stopped' : 'unconnected';
 }
