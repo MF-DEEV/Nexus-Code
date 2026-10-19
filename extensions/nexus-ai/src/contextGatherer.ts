@@ -81,6 +81,8 @@ export interface GatheredContext {
 	readonly rung?: Rung;
 	/** Where the documentation search landed, as `package/path:line`, apart from the workspace's. */
 	readonly docHits?: readonly string[];
+	/** The addresses a web search handed over, where `@web` was asked and what it found was sent. */
+	readonly webSources?: readonly string[];
 	/**
 	 * What the reader pointed at and could not be read at all - gone since the pill was made, or
 	 * binary, or a range that no longer exists. Apart from `dropped` because "did not fit" is a
@@ -119,6 +121,8 @@ export interface MoreContext {
 	readonly docs?: DocsSearch;
 	/** `@git`: what has changed since the last commit, as a diff fitted to its share. */
 	readonly git?: string;
+	/** `@web`: what a search through the connected engine found, and the addresses it came from. */
+	readonly web?: { readonly text: string; readonly sources: readonly string[] };
 }
 
 /** One thing the editor is offering to hand over, named before it is handed over. */
@@ -679,6 +683,10 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// asked for a review. Built by the caller, which is where git is, and first of the three: a
 	// question about somebody's changes is about the changes before it is about anything on screen.
 	const gitPart: ContextPart | undefined = more?.git ? { title: 'git', body: more.git } : undefined;
+	// What the web said, where the reader put `@web` in the message and a search engine is connected.
+	// Searched by the caller, which is where the connection is; placed with the other things the
+	// question is about, and after them, because it is about somewhere else.
+	const webPart: ContextPart | undefined = more?.web?.text ? { title: 'web', body: more.web.text } : undefined;
 
 	// Only where the reader put @codebase in the message. Nothing here searches the workspace on its
 	// own: reading the file somebody has open is one thing, and reading every file they have is
@@ -701,7 +709,7 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	// Nothing open, nothing named and nothing found: there is no context, which is different from
 	// an empty one.
 	if (!editor) {
-		const alone = [...named, ...(gitPart ? [gitPart] : []), ...(terminalPart ? [terminalPart] : []), ...(problemsPart ? [problemsPart] : []), ...(found?.part ? [found.part] : []), ...(docs?.part ? [docs.part] : [])];
+		const alone = [...named, ...(gitPart ? [gitPart] : []), ...(terminalPart ? [terminalPart] : []), ...(problemsPart ? [problemsPart] : []), ...(found?.part ? [found.part] : []), ...(docs?.part ? [docs.part] : []), ...(webPart ? [webPart] : [])];
 		if (alone.length === 0) {
 			// Nothing read - but something pointed at that could not be read is still worth saying,
 			// and with no editor open there is nothing else in this message to say it beside.
@@ -712,7 +720,7 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 		const only = assembleContext(alone, budget);
 		return only.text === '' ? undefined : {
 			text: `Context:\n${only.text}`, included: only.included, dropped: only.dropped,
-			searched: mentioned.searched, ...sent(only.included, found, docs), unread,
+			searched: mentioned.searched, ...sent(only.included, found, docs, more?.web), unread,
 		};
 	}
 
@@ -761,6 +769,9 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	if (docs?.part) {
 		parts.push(docs.part);
 	}
+	if (webPart) {
+		parts.push(webPart);
+	}
 	// A selection is a deliberate act: the reader is pointing at something, so it goes first and
 	// the structure around it only fills whatever room is left.
 	if (usingSelection) {
@@ -794,7 +805,7 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	return {
 		text: assembled.text === '' ? '' : `Context:\n${assembled.text}`,
 		included: assembled.included, dropped: assembled.dropped,
-		searched: mentioned.searched, ...sent(assembled.included, found, docs), unread,
+		searched: mentioned.searched, ...sent(assembled.included, found, docs, more?.web), unread,
 	};
 }
 
@@ -804,9 +815,10 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
  * anyway had the trail say "8 passages from the docs" and "docs did not fit" in the same breath,
  * and the history remember passages the model was never shown.
  */
-function sent(included: readonly string[], found: { hits: string[]; rung: Rung } | undefined, docs: { hits: string[] } | undefined): { hits?: string[]; rung?: Rung; docHits?: string[] } {
+function sent(included: readonly string[], found: { hits: string[]; rung: Rung } | undefined, docs: { hits: string[] } | undefined, web?: MoreContext['web']): { hits?: string[]; rung?: Rung; docHits?: string[]; webSources?: readonly string[] } {
 	return {
 		...(found && included.includes('codebase') ? { hits: found.hits, rung: found.rung } : found ? { rung: found.rung } : {}),
 		...(docs && included.includes('docs') ? { docHits: docs.hits } : {}),
+		...(web && included.includes('web') ? { webSources: web.sources } : {}),
 	};
 }

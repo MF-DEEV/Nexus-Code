@@ -73,6 +73,8 @@ import { CliHandoff, cliHandoff, isAgentItself, serviceOf, splitModel } from './
 import { describeTerminal, lastFailure, lastFinished, questionAbout, RanCommand } from './pure/terminal';
 import { explainQuestion, Pinned, pinnedLabel, samePinned } from './pure/picked';
 import { Scopes, scopesOf } from './pure/scopes';
+import { sourcesOf, WEB_SEARCH_TOOL, webBlock, webQueryOf } from './pure/webSearch';
+import { WebSearcher } from './webSearch';
 import { describeProblemsWithin, MOST_PROBLEMS, worthRaising } from './pure/diagnostics';
 import { ProblemWatch } from './agent/problemWatch';
 import type { GitContext } from './gitContext';
@@ -134,6 +136,10 @@ const PROBLEMS_SHARE = 0.3;
  * whole - at an even split the diff was the part that did not fit, by a few separators.
  */
 const GIT_SHARE = 0.45;
+/** What of the context budget `@web` may take: a list of sources and some of their pages. */
+const WEB_SHARE = 0.4;
+/** How long a web search and the pages it reads may hold up the question. */
+const WEB_MS = 15_000;
 
 /**
  * What a question looks like in the transcript afterwards.
@@ -493,6 +499,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		 * rest: with no git, `@git` says why and contributes nothing.
 		 */
 		private readonly git?: GitContext,
+		/**
+		 * The web search behind `@web` and the agent's `web_search`, asked each time rather than held:
+		 * it exists only while a search engine is connected in the Cloud tab, which can change under
+		 * an open panel. Undefined - the default - and neither path makes a request at all.
+		 */
+		private readonly webSearch: () => WebSearcher | undefined = () => undefined,
 	) {
 		this.conversationStore = new ConversationStore(context.workspaceState);
 		this.model = context.globalState.get<string>(CHOSEN_MODEL, '');
@@ -560,6 +572,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			// The browser and the dev server, where the window has a browser server; the tools are
 			// taught only where there is a page to look at, decided beside the prompt.
 			this.browserTools,
+			// The connected search engine, if any, for `web_search` - taught only while one is.
+			webSearch,
 		);
 		this.agent = new AgentSession(provider, this.tools);
 	}
@@ -3103,6 +3117,31 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
+	 * What `@web` found, fitted to its share, or why nothing was searched.
+	 *
+	 * With no search engine connected nothing is sent anywhere: the pill says so, as an unread pill
+	 * does, and points at where one is connected. The question is not held up for a search that
+	 * fails either - an engine that is down is a sentence on screen, not an error in place of the
+	 * answer.
+	 */
+	private async webBlock(question: string, budget: number): Promise<{ text?: string; sources?: string[]; why?: string }> {
+		const searcher = this.webSearch();
+		if (!searcher) {
+			return { why: vscode.l10n.t('@web needs a search engine, and none is connected. Connect one in the Cloud tab of the model library; until then nothing is searched.') };
+		}
+		const query = webQueryOf(question);
+		if (!query) {
+			return { why: vscode.l10n.t('There was nothing to search the web for: the question is only code or the pill itself.') };
+		}
+		try {
+			const found = await searcher.search(query, AbortSignal.timeout(WEB_MS));
+			return { text: webBlock(found, Math.floor(budget * WEB_SHARE)), sources: sourcesOf(found) };
+		} catch (error) {
+			return { why: vscode.l10n.t('The web search did not answer: {0}', error instanceof Error ? error.message : String(error)) };
+		}
+	}
+
+	/**
 	 * A review of everything changed since the last commit, asked from Source Control.
 	 *
 	 * Through the project's `/review` - the built-in, or the project's own where it has one - with the
@@ -3370,10 +3409,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		if (fromGit?.why) {
 			void vscode.window.showInformationMessage(fromGit.why);
 		}
+		// Searched now, with the question as it was sent. With nothing connected this returns at
+		// once with the reason and no request is made: the gate is `webSearch()`, nothing else.
+		const fromWeb = scopes.web ? await this.webBlock(invoked?.request ?? text, budget) : undefined;
+		if (fromWeb?.why) {
+			void vscode.window.showInformationMessage(fromWeb.why);
+		}
 		if (run !== this.run || !this.stream) {
 			return;
 		}
-		const context = await gatherContext(budget, attachments, invoked?.request ?? text, named, scopes.codebase ? this.index : undefined, fromTerminal, invoked?.args, pinned, { problems: fromProblems, docs: scopes.docs ? this.docs : undefined, git: fromGit?.text });
+		const context = await gatherContext(budget, attachments, invoked?.request ?? text, named, scopes.codebase ? this.index : undefined, fromTerminal, invoked?.args, pinned, { problems: fromProblems, docs: scopes.docs ? this.docs : undefined, git: fromGit?.text, web: fromWeb?.text ? { text: fromWeb.text, sources: fromWeb.sources ?? [] } : undefined });
 		// In that moment the reader may have asked something else or started a new chat, and this
 		// question is no longer the question.
 		if (run !== this.run || !this.stream) {
@@ -3386,7 +3431,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// A pill the reader placed on purpose that contributed nothing has to say so, and "did not
 		// fit" is the wrong sentence for a file that is not there any more. Same rule the terminal
 		// pill already follows a few lines up; this is the surface that was still missing it.
-		question.unread = [...(context?.unread ?? []), ...(fromGit?.why ? ['the changes'] : [])];
+		question.unread = [...(context?.unread ?? []), ...(fromGit?.why ? ['the changes'] : []), ...(fromWeb?.why ? ['the web'] : [])];
 		// `@docs` that found nothing says why where the reason is the reader's to fix - nothing
 		// installed, no package.json - as `@terminal` does. A question that simply matched none of
 		// the documentation is already said on the message, as "nothing was read from the docs".
@@ -3408,6 +3453,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			searched: context?.searched ?? 0,
 			hits: context?.hits,
 			docHits: context?.docHits,
+			webSources: context?.webSources,
 			rung: context?.rung ? describeRung(context.rung, 0, 0) : undefined,
 		}, Date.now() - askedAt);
 		this.sendSteps(answerIndex, this.stepsFor(splitReasoning(this.stream.raw)));
@@ -3441,7 +3487,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const browserSpecs = working ? this.browserSpecs(detected, looks && this.imagesAllowed) : [];
 		this.browserTools?.beginRun({ detected, taught: browserSpecs.map(one => one.name), vision: looks && this.imagesAllowed, mayShow: () => this.mayShowPictures(model) });
 		this.sendBrowser();
-		const agentTools = working ? this.agentTools(offered, browserSpecs) : TOOLS;
+		// `web_search` is taught only where a search engine is connected, and stands with the
+		// browser's tools: a tool taught and then refused is a step spent on a refusal.
+		const webSpecs = working && this.webSearch() ? [WEB_SEARCH_TOOL] : [];
+		const agentTools = working ? this.agentTools(offered, [...browserSpecs, ...webSpecs]) : TOOLS;
 		this.offeredForAgent = working ? { ...offered, mode } : undefined;
 		// Worked out once and given to whichever prompt is built below. The listing inside it is
 		// Agent's alone; the project's own instructions are every mode's, which is the point of them.

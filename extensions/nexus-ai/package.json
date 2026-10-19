@@ -501,6 +501,20 @@
           "default": true,
           "description": "Let the model library read the catalogue published at ollama.com, so it lists what is actually available. Nothing about you or your code is sent: it is an HTTP GET of the same public pages a browser would fetch, and the models themselves are downloaded by Ollama on this machine either way. Turn it off to browse only the models Nexus Code ships knowing about."
         },
+        "nexusAi.web.results": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 20,
+          "description": "How many results a web search (@web, or the agent's web_search) lists. Only used once a search engine is connected in the Cloud tab of the model library; with none connected nothing is ever searched."
+        },
+        "nexusAi.web.readPages": {
+          "type": "number",
+          "default": 3,
+          "minimum": 0,
+          "maximum": 10,
+          "description": "How many of a web search's first results are opened and read, from this machine, so the model gets their text and not only a sentence each. 0 sends only the query to the connected search engine and opens no page. Pages on this machine or your local network are never opened."
+        },
         "nexusAi.checkpoints.enabled": {
           "type": "boolean",
           "default": true,

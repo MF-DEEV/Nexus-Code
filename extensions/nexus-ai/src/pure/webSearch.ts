@@ -1,0 +1,192 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// Searching the web, for `@web` in a question and for the agent's `web_search`.
+//
+// **It goes through a search engine the reader connected by hand, and nothing else.** The engine is
+// a SearXNG instance at an address they gave in the Cloud tab (`searxng` in `pure/cloud.ts`): no
+// key, no account, nothing that is on until somebody presses Connect, and with nothing connected
+// neither path makes a request of any kind. That is the same gate every remote model sits behind,
+// and this file is only the shaping on either side of it - what is asked, and what comes back as
+// context - so it stays pure and the one class that reaches the network is `webSearch.ts`.
+//
+// A search result is a title, an address and a sentence or two. That is enough to say where
+// something is documented and not enough to answer from, so the first few pages are also read and
+// cut down to their text. Both are given to the model as *sources*, numbered, with the address on
+// each: an answer about the web that cannot say which page it came from is an answer nobody can
+// check.
+
+import { decodeEntities, textOf } from './catalog';
+import { ToolSpec } from './tools';
+
+/** One hit, as the engine named it. */
+export interface WebResult {
+	readonly title: string;
+	readonly url: string;
+	readonly snippet: string;
+}
+
+/** What one search turned up: the hits, and the text of whichever of their pages could be read. */
+export interface WebFound {
+	readonly query: string;
+	readonly results: readonly WebResult[];
+	/** Keyed by the result's address. A page that could not be read is simply absent. */
+	readonly pages: ReadonlyMap<string, string>;
+}
+
+/** The tool the agent is taught, only where a search engine is connected. */
+export const WEB_SEARCH_TOOL: ToolSpec = {
+	name: 'web_search',
+	// What it is for, and the one thing it must not be used for, in the same line: the query leaves
+	// this machine, and a model that pastes the reader's code into it has published that code.
+	summary: 'Search the web for documentation, an error message or a library\'s current API, when the answer is not in this project. The query leaves this machine: write it in your own words and never paste code, file contents, paths or names from this project into it.',
+	params: [
+		{ name: 'query', required: true, note: 'what to look for, as you would type it into a search engine' },
+	],
+	example: '<web_search>\n<query>vitest mock timers advanceTimersByTime</query>\n</web_search>',
+	running: 'Searching the web',
+};
+
+/** The engine's JSON search endpoint for a query. `format=json` is what SearXNG answers JSON to. */
+export function searxngUrl(baseUrl: string, query: string): string {
+	return `${baseUrl.replace(/\/+$/, '')}/search?q=${encodeURIComponent(query)}&format=json`;
+}
+
+/**
+ * The hits out of SearXNG's answer, best first, at most `most`, each one usable.
+ *
+ * Read defensively: this is another program's JSON over the network. A result without a web address
+ * is dropped rather than shown, and the same page listed twice by two engines is listed once.
+ */
+export function resultsOf(json: unknown, most: number): WebResult[] {
+	const raw = typeof json === 'object' && json !== null && Array.isArray((json as { results?: unknown }).results)
+		? (json as { results: unknown[] }).results
+		: [];
+	const seen = new Set<string>();
+	const found: WebResult[] = [];
+	for (const one of raw) {
+		if (found.length >= Math.max(0, most)) {
+			break;
+		}
+		if (typeof one !== 'object' || one === null) {
+			continue;
+		}
+		const { url, title, content } = one as { url?: unknown; title?: unknown; content?: unknown };
+		if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || seen.has(url)) {
+			continue;
+		}
+		seen.add(url);
+		found.push({
+			url,
+			title: typeof title === 'string' ? oneLine(decodeEntities(title)) : url,
+			snippet: typeof content === 'string' ? oneLine(textOf(content)) : '',
+		});
+	}
+	return found;
+}
+
+/**
+ * Whether a result's page may be read from this machine.
+ *
+ * Only an ordinary address on the public web. A search engine is somebody else's index, and an
+ * address in it that points at this machine or the network it sits on is not a page about the
+ * question - it is a request to something here that nobody asked to make.
+ */
+export function mayReadPage(url: string): boolean {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return false;
+	}
+	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+		return false;
+	}
+	const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+	if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || !host.includes('.') && !host.includes(':')) {
+		return false;
+	}
+	if (/^(127\.|10\.|0\.|169\.254\.|192\.168\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) {
+		return false;
+	}
+	// IPv6 loopback, link-local and unique-local.
+	if (host === '::1' || host === '::' || /^(fe80|fc|fd)/.test(host)) {
+		return false;
+	}
+	return true;
+}
+
+/**
+ * The readable text of a page, at most `most` characters.
+ *
+ * What is not prose is removed before the tags are: a script's source or a stylesheet left in reads
+ * as a page that is mostly code, which to a model asked about code is the worst kind of noise. The
+ * article where the page marks one, else the body.
+ */
+export function pageText(html: string, most: number): string {
+	const bare = html
+		.replace(/<!--[\s\S]*?-->/g, ' ')
+		.replace(/<(script|style|noscript|svg|template|iframe|head|nav|footer|header|form)\b[\s\S]*?<\/\1\s*>/gi, ' ');
+	const main = /<(article|main)\b[^>]*>([\s\S]*?)<\/\1\s*>/i.exec(bare)?.[2]
+		?? /<body\b[^>]*>([\s\S]*?)(<\/body\s*>|$)/i.exec(bare)?.[1]
+		?? bare;
+	const text = textOf(main);
+	return text.length > most ? `${text.slice(0, most).replace(/\s+\S*$/, '')} …` : text;
+}
+
+/**
+ * What the model is given: every hit numbered with its address, and under each the text of its page
+ * where that was read, all of it inside `budget` characters.
+ *
+ * The page text is what gets cut, never the list: a model that knows a page exists and what it is
+ * called can say so, and the addresses are what the answer cites.
+ */
+export function webBlock(found: WebFound, budget: number): string {
+	if (found.results.length === 0) {
+		return `The web was searched for "${found.query}" and nothing came back.`;
+	}
+	const head = `What a web search for "${found.query}" found. These are pages on the web, not this project; say which one an answer comes from by its number and address.`;
+	const listed = found.results.map((one, at) => `[${at + 1}] ${one.title}\n${one.url}${one.snippet ? `\n${one.snippet}` : ''}`);
+	const fixed = [head, ...listed].join('\n\n').length;
+	const read = found.results.filter(one => found.pages.has(one.url));
+	const share = read.length === 0 ? 0 : Math.floor(Math.max(0, budget - fixed - read.length * 40) / read.length);
+	const blocks = found.results.map((one, at) => {
+		const page = share >= 200 ? found.pages.get(one.url) : undefined;
+		const cut = page && page.length > share ? `${page.slice(0, share).replace(/\s+\S*$/, '')} …` : page;
+		return cut ? `${listed[at]}\nFrom the page:\n${cut}` : listed[at];
+	});
+	return [head, ...blocks].join('\n\n');
+}
+
+/** The longest query sent. An engine reads a few words, and a pasted page is not a search. */
+const MOST_QUERY_CHARS = 200;
+
+/**
+ * What to search for, out of the question as the model will read it.
+ *
+ * The pill reads as "the web" in the sentence ("how do I mock timers in vitest, from the web"), and
+ * those words are about where to look rather than what for, so they are taken out; so is anything
+ * fenced as code, which is the reader's own and is not sent to somebody else's search engine
+ * because it happened to be in the same message.
+ */
+export function webQueryOf(question: string): string {
+	return question
+		.replace(/```[\s\S]*?(```|$)/g, ' ')
+		.replace(/`[^`\n]*`/g, ' ')
+		.replace(/\b(?:(?:search|look|check|find)\s+)?(?:(?:on|in|from|at|across|through)\s+)?the web\b/gi, ' ')
+		.replace(/\s+/g, ' ')
+		.replace(/^[\s,.;:!?-]+|[\s,;:-]+$/g, '')
+		.slice(0, MOST_QUERY_CHARS)
+		.trim();
+}
+
+/** The addresses that went over, for the trail. */
+export function sourcesOf(found: WebFound): string[] {
+	return found.results.map(one => one.url);
+}
+
+function oneLine(text: string): string {
+	return text.replace(/\s+/g, ' ').trim();
+}

@@ -643,7 +643,7 @@ export class NexusModelLibrary extends Disposable {
 
 		const preamble = list.appendChild($('.nexus-library-preamble'));
 		preamble.textContent = localize('nexus.library.cloudPreamble',
-			"Nothing here is on until you connect it, and a question only ever leaves this machine for a service you have connected. A key is kept in the system keychain, never in a settings file. A subscription is not kept here at all — the vendor's own signed-in command answers, and Nexus never sees the credential.");
+			"Nothing here is on until you connect it, and a question only ever leaves this machine for a service you have connected. A key is kept in the system keychain, never in a settings file. A subscription is not kept here at all — the vendor's own signed-in command answers, and Nexus never sees the credential. The web is searched the same way: only through a search engine connected here, and never otherwise.");
 
 		if (shown.length === 0) {
 			const empty = list.appendChild($('.nexus-library-empty'));
@@ -669,7 +669,9 @@ export class NexusModelLibrary extends Disposable {
 		const kind = heading.appendChild($('span.nexus-library-badge'));
 		kind.textContent = service.kind === 'cli'
 			? localize('nexus.library.kindSubscription', "SUBSCRIPTION")
-			: localize('nexus.library.kindKey', "API KEY");
+			: service.kind === 'search'
+				? localize('nexus.library.kindSearch', "WEB SEARCH")
+				: localize('nexus.library.kindKey', "API KEY");
 		if (service.connected) {
 			const held = heading.appendChild($('span.nexus-library-held'));
 			held.textContent = localize('nexus.library.connected', "Connected");
@@ -699,6 +701,13 @@ export class NexusModelLibrary extends Disposable {
 		if (service.detail) {
 			const detail = main.appendChild($('p.nexus-library-service-detail'));
 			detail.textContent = service.detail;
+		}
+		// A search engine answers no question, so it has no models to choose: what it is for is said
+		// instead, since that is the thing somebody who connected one goes on to look for.
+		if (service.kind === 'search') {
+			const used = main.appendChild($('p.nexus-library-service-detail'));
+			used.textContent = localize('nexus.library.searchUsedBy', "Searched when a question has @web in it, and by the agent's web_search.");
+			return;
 		}
 		if (service.models.length === 0) {
 			const none = main.appendChild($('p.nexus-library-service-detail'));
@@ -769,6 +778,21 @@ export class NexusModelLibrary extends Disposable {
 				this.remembered(service).baseUrl = address.value;
 			}));
 			this.inList.push(address);
+		}
+
+		// A search engine has no key: the address is the whole of it, so Enter there connects.
+		if (service.kind === 'search') {
+			const address = this.fields.get(`${service.id}:address`);
+			if (address) {
+				address.placeholder = localize('nexus.library.searchAddress', "Address, such as http://localhost:8888");
+				this.whileDrawn.add(addStandardDisposableListener(address, EventType.KEY_DOWN, event => {
+					if (event.equals(KeyCode.Enter)) {
+						event.preventDefault();
+						this.connect(service);
+					}
+				}));
+			}
+			return;
 		}
 
 		const key = form.appendChild($('input.nexus-library-field')) as HTMLInputElement;
