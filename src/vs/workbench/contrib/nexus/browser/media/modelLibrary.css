@@ -222,7 +222,8 @@ its own ground only while the mark is drawn, so the choice is never unmarked. */
  * A model a newcomer is pointed at: framed in the text colour - white on a dark theme, black on a
  * light one - and named on the frame itself, so it reads before any card is read. The label is a
  * filled pill rather than a notch cut into the line, because the line has a different ground on
- * each side of it.
+ * each side of it. It comes after the card's :hover on purpose: at the same specificity it wins,
+ * so the frame does not turn blue under the pointer and stop matching its own label.
  */
 .nexus-library-card.is-suggested {
 	position: relative;
