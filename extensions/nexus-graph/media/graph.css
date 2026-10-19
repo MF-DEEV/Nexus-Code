@@ -642,6 +642,12 @@ when it is on, as before. */
 	text-align: left;
 }
 
+.file-list button .types {
+	flex: 0 0 auto;
+	font-size: 10px;
+	color: var(--vscode-descriptionForeground);
+}
+
 .file-list button.match .label {
 	color: var(--vscode-list-highlightForeground, var(--nexus-accent));
 	font-weight: 600;

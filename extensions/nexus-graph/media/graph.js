@@ -150,6 +150,11 @@
 		overlayEl.classList.add('hidden');
 	}
 
+	/** `a, b and c`. */
+	function listOf(items) {
+		return items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+	}
+
 	function showBanner(kind, text, dismissable) {
 		bannerEl.className = kind;
 		bannerTextEl.textContent = text;
@@ -300,6 +305,11 @@
 					'target-arrow-color': warn,
 					'opacity': 0.85,
 				},
+			},
+			{
+				// Only types cross it: dotted, so what holds at run time reads as the solid lines.
+				selector: 'edge[?typeOnly]',
+				style: { 'line-style': 'dotted', 'line-dash-pattern': [1, 3] },
 			},
 			{
 				selector: 'node.dim',
@@ -793,6 +803,7 @@
 				bendAt: [0.33, 0.67],
 				backward: edge.backward,
 				inCycle: edge.inCycle,
+				typeOnly: edge.typeOnly,
 			},
 		}));
 		return nodes.concat(edges);
@@ -823,7 +834,7 @@
 			showOverlay(
 				next.stats.totalFiles === 0 ? 'Nothing to map yet' : 'Nothing matches this view',
 				next.stats.totalFiles === 0
-					? 'No JavaScript or TypeScript files were found in this workspace.'
+					? `No source files the graph reads were found in this workspace. It reads ${listOf(next.languages || [])}.`
 					: 'Widen the depth, clear the scope, or switch to Modules.',
 				false,
 			);
@@ -1107,8 +1118,17 @@
 		detachedChipEl.setAttribute('aria-pressed', String(Boolean(request.showDetached)));
 		detachedCountEl.textContent = `${model.stats.detachedCount}`;
 
+		const notices = [];
+		if (model.overflow) {
+			notices.push(model.overflow.collapsed
+				? `${model.overflow.files} files is more than the ${model.overflow.limit} drawn at once, so each subfolder is one box. Open one to see its files.`
+				: `${model.overflow.files} files is more than the ${model.overflow.limit} drawn at once, so this shows folders. Open one to see its files, or turn on Focus.`);
+		}
 		if (model.truncated) {
-			showBanner('warning', 'Workspace is larger than nexusGraph.maxFiles — the graph is truncated.', false);
+			notices.push(`${model.skippedFiles} source files are past nexusGraph.maxFiles and left out, the last in path order.`);
+		}
+		if (notices.length > 0) {
+			showBanner('warning', notices.join(' '), false);
 		} else if (!errorPath && !externalFilter) {
 			hideBanner();
 		}
@@ -1209,7 +1229,7 @@
 		return box;
 	}
 
-	function fileList(ids, emptyText) {
+	function fileList(ids, emptyText, typeOnly) {
 		const wrapper = document.createElement('div');
 		wrapper.className = 'file-list';
 		if (ids.length === 0) {
@@ -1233,6 +1253,13 @@
 			label.className = 'label';
 			label.textContent = id;
 			row.append(swatch, label);
+			if (typeOnly && typeOnly.includes(id)) {
+				const types = document.createElement('span');
+				types.className = 'types';
+				types.textContent = 'types';
+				row.title = `${id} (types only)`;
+				row.appendChild(types);
+			}
 			row.addEventListener('click', () => {
 				if (cy && !cy.getElementById(id).empty()) {
 					selectNode(id, { reveal: true });
@@ -1278,9 +1305,9 @@
 		importsTitle.textContent = 'Imports';
 		sheetBodyEl.append(
 			importedByTitle,
-			fileList(description.importedBy, 'Nothing imports this file.'),
+			fileList(description.importedBy, 'Nothing imports this file.', description.typeOnly),
 			importsTitle,
-			fileList(description.imports, 'This file imports nothing.'),
+			fileList(description.imports, 'This file imports nothing.', description.typeOnly),
 		);
 
 		sheetOpenEl.classList.remove('hidden');

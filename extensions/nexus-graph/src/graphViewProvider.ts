@@ -9,7 +9,7 @@ import { ErrorPath } from './debugErrorTracker';
 import { entryFileOf } from './pure/buildGraph';
 import { DependencyGraph } from './pure/graph';
 import { GraphFilter, ResolvedFilter, resolveFilter } from './pure/graphQuery';
-import { buildViewModel, clampFocusDepth, clampGroupDepth, clearPlaces, describeNode, MAX_FOCUS_DEPTH, PlacedNodes, placesKey, readPlaces, suggestGroupDepth, ViewMode, ViewRequest, writePlace } from './pure/view';
+import { buildViewModel, clampFocusDepth, DEFAULT_MAX_DRAWN_NODES, clampGroupDepth, clearPlaces, describeNode, MAX_FOCUS_DEPTH, PlacedNodes, placesKey, readPlaces, suggestGroupDepth, ViewMode, ViewRequest, writePlace } from './pure/view';
 import { PullEdge, pullWeights } from './pure/physics';
 
 type WebviewRequest =
@@ -81,6 +81,8 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	private stale = false;
 	private lastGraph: DependencyGraph | undefined;
 	private lastEdges: readonly PullEdge[] = [];
+	/** Where moved positions of the drawing on screen are kept: its own view, which overflow may have changed. */
+	private drawnPlacesKey: string | undefined;
 	private activeFilter: GraphFilter | undefined;
 	private visibilitySub: vscode.Disposable | undefined;
 	private lastErrorPath: { message: string; frames: ErrorPathFrame[] } | undefined;
@@ -105,6 +107,11 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		this.disposables.push(
 			vscode.window.onDidChangeActiveTextEditor(() => this.onActiveEditorChanged()),
 			analyzer.onDidInvalidate(() => this.onInvalidated()),
+			vscode.workspace.onDidChangeConfiguration(event => {
+				if (event.affectsConfiguration('nexusGraph.maxDrawnNodes') && this.lastGraph && this.hasLiveSurface()) {
+					void this.postModel();
+				}
+			}),
 		);
 	}
 
@@ -248,9 +255,13 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 			showDetached: this.state.showDetached,
 			scope: this.state.scope,
 			surfaceWidth: this.state.surfaceWidth,
+			maxDrawn: vscode.workspace.getConfiguration('nexusGraph').get<number>('maxDrawnNodes', DEFAULT_MAX_DRAWN_NODES),
 		};
-		const places = readPlaces(this.memento.get<Record<string, PlacedNodes>>(PLACES_KEY), placesKey(request));
 		const model = buildViewModel(graph, request);
+		// Keyed by what is drawn, not by what was asked for: a view of too many files is drawn as
+		// folders, and folders' positions must not land among files'.
+		this.drawnPlacesKey = placesKey(model);
+		const places = readPlaces(this.memento.get<Record<string, PlacedNodes>>(PLACES_KEY), this.drawnPlacesKey);
 		// Kept so a drag can be answered without laying the whole view out again for it.
 		this.lastEdges = model.edges;
 		this.post({ type: 'model', model, state: { ...this.state }, places });
@@ -327,7 +338,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	}
 
 	private placesKey(): string {
-		return placesKey({ mode: this.state.mode, groupDepth: this.state.groupDepth, scope: this.state.scope });
+		return this.drawnPlacesKey ?? placesKey({ mode: this.state.mode, groupDepth: this.state.groupDepth, scope: this.state.scope });
 	}
 
 	async showErrorPath(error: ErrorPath): Promise<void> {

@@ -19,6 +19,8 @@ export interface ModuleEdge {
 	readonly source: string;
 	readonly target: string;
 	readonly weight: number;
+	/** Every file edge behind this one is an import of types alone. */
+	readonly typeOnly: boolean;
 }
 
 export interface ModuleGraph {
@@ -59,7 +61,7 @@ export function aggregateByFolder(graph: DependencyGraph, depth: number): Module
 		}
 		const key = edgeKey(source, target);
 		const existing = weights.get(key);
-		weights.set(key, { source, target, weight: (existing?.weight ?? 0) + 1 });
+		weights.set(key, { source, target, weight: (existing?.weight ?? 0) + 1, typeOnly: (existing?.typeOnly ?? true) && edge.typeOnly === true });
 	}
 
 	const nodes: ModuleNode[] = [...fileCount.entries()]
