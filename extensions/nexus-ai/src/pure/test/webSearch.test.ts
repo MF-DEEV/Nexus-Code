@@ -51,8 +51,12 @@ suite('Nexus AI - searching the web', () => {
 			'http://localhost:3000', 'http://app.localhost', 'http://127.0.0.1/', 'http://10.1.2.3/', 'http://192.168.1.1',
 			'http://172.16.0.1', 'http://169.254.169.254/latest/meta-data', 'http://[::1]:80/', 'http://[fd00::1]/', 'http://router/',
 			'http://printer.local/', 'file:///etc/passwd', 'not a url',
+			// The same addresses spelled otherwise, which `URL` normalises or this check reads through.
+			'http://0x7f000001/', 'http://2130706433/', 'http://[::ffff:127.0.0.1]/', 'http://[::ffff:192.168.0.1]/', 'http://100.64.0.1/', 'http://[fe90::1]/',
+			// And their public neighbours, which are pages like any other.
+			'http://[::ffff:8.8.8.8]/', 'http://100.128.0.1/', 'http://172.32.0.1/',
 		];
-		assert.deepStrictEqual(urls.filter(mayReadPage), ['https://vitest.dev/guide', 'http://example.com:8080/a']);
+		assert.deepStrictEqual(urls.filter(mayReadPage), ['https://vitest.dev/guide', 'http://example.com:8080/a', 'http://[::ffff:8.8.8.8]/', 'http://100.128.0.1/', 'http://172.32.0.1/']);
 	});
 
 	test('a page is cut down to its prose: the article where it marks one, no scripts or styles, at most so many characters', () => {

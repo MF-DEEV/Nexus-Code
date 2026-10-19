@@ -8,7 +8,7 @@ Instead of relying only on text files and folder trees, Nexus Code treats **code
 - 🧩 **Node-Code** — turn any selection of code into a visual node with named inputs/outputs, expandable inline.
 - 🤖 **Local-first AI** — a context-aware assistant powered entirely by **your own local models** via [Ollama](https://ollama.com), with one-click model install and automatic detection of models already on your machine.
 
-No cloud API keys. No telemetry. Your code and your models stay on your machine.
+No telemetry, and nothing leaves your machine by default: your code and your models stay here. A cloud model, a CLI subscription, or a [SearXNG](https://docs.searxng.org) instance for `@web` web search is used only after you connect it yourself in the AI panel's **Cloud** tab.
 
 > **Status:** ✅ MVP functional (phases 0–3). The editor builds and runs (Windows, Linux and macOS) with the AI panel (Ollama) and the dependency graph working end-to-end. **This repository is the editor** — a fork of [`microsoft/vscode`](https://github.com/microsoft/vscode) on branch `main`, with all planning and docs under [`docs/`](docs/). Remaining for formal MVP: the Windows installer. See [`docs/ROADMAP.md`](docs/ROADMAP.md) for phase status.
 

@@ -3124,10 +3124,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * fails either - an engine that is down is a sentence on screen, not an error in place of the
 	 * answer.
 	 */
-	private async webBlock(question: string, budget: number): Promise<{ text?: string; sources?: string[]; why?: string }> {
+	private async webBlock(question: string, budget: number): Promise<{ text?: string; sources?: string[]; why?: string; unconnected?: boolean }> {
 		const searcher = this.webSearch();
 		if (!searcher) {
-			return { why: vscode.l10n.t('@web needs a search engine, and none is connected. Connect one in the Cloud tab of the model library; until then nothing is searched.') };
+			return { why: vscode.l10n.t('@web needs a search engine, and none is connected. Connect one in the Cloud tab of the model library; until then nothing is searched.'), unconnected: true };
 		}
 		const query = webQueryOf(question);
 		if (!query) {
@@ -3413,7 +3413,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// once with the reason and no request is made: the gate is `webSearch()`, nothing else.
 		const fromWeb = scopes.web ? await this.webBlock(invoked?.request ?? text, budget) : undefined;
 		if (fromWeb?.why) {
-			void vscode.window.showInformationMessage(fromWeb.why);
+			// Where nothing is connected the toast leads to where one is: the Cloud tab, opened on it.
+			const connect = fromWeb.unconnected ? vscode.l10n.t('Open the Cloud Tab') : undefined;
+			void vscode.window.showInformationMessage(fromWeb.why, ...(connect ? [connect] : [])).then(chosen => {
+				if (chosen && chosen === connect) {
+					void vscode.commands.executeCommand('nexusAi.browseModels', 'cloud');
+				}
+			});
 		}
 		if (run !== this.run || !this.stream) {
 			return;

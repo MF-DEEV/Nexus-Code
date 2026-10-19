@@ -108,14 +108,36 @@ export function mayReadPage(url: string): boolean {
 	if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || !host.includes('.') && !host.includes(':')) {
 		return false;
 	}
-	if (/^(127\.|10\.|0\.|169\.254\.|192\.168\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) {
+	if (isPrivateIpv4(host)) {
 		return false;
 	}
-	// IPv6 loopback, link-local and unique-local.
-	if (host === '::1' || host === '::' || /^(fe80|fc|fd)/.test(host)) {
-		return false;
+	// IPv6: loopback, unspecified, link-local, unique-local - and an IPv4 address written as IPv6
+	// (`[::ffff:127.0.0.1]`, which `URL` hands back as `::ffff:7f00:1`), judged as the IPv4 it is.
+	if (host.includes(':')) {
+		const mapped = /^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(host);
+		if (mapped) {
+			const v4 = mapped[1] ?? [parseInt(mapped[2], 16) >> 8, parseInt(mapped[2], 16) & 255, parseInt(mapped[3], 16) >> 8, parseInt(mapped[3], 16) & 255].join('.');
+			return !isPrivateIpv4(v4);
+		}
+		return !(host === '::1' || host === '::' || /^(fe[89ab]|fc|fd|::ffff:)/.test(host));
 	}
 	return true;
+}
+
+/**
+ * Loopback, private, link-local, carrier-grade NAT and "this network". `URL` has already turned
+ * `0x7f000001` and `2130706433` into `127.0.0.1`, so the dotted form is the only one to read. A
+ * public name that resolves to one of these is not caught here: that would take a lookup of every
+ * address before connecting, and is the limit of this check.
+ */
+function isPrivateIpv4(host: string): boolean {
+	const parts = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host)?.slice(1).map(Number);
+	if (!parts) {
+		return false;
+	}
+	const [a, b] = parts;
+	return a === 127 || a === 10 || a === 0 || (a === 169 && b === 254) || (a === 192 && b === 168)
+		|| (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
 }
 
 /**
