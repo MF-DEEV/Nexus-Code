@@ -3,89 +3,385 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Nexus Code — v1 dependency analyzer: fast textual import scanner for JS/TS.
-// Extracts import/export-from/require/dynamic-import specifiers with regexes and
-// resolves relative specifiers against the set of discovered workspace files
-// (extension probing + index files), without hitting the filesystem per candidate.
-// Known limitations (fine for v1): no tsconfig path aliases, no package deps.
+// Nexus Code — the dependency analyzer. Finds every source file of every language the graph reads
+// (src/pure/languages), keeps what each one imports, and resolves the lot in memory. The workspace
+// is read once; after that a file watcher names what changed and only those files are read again.
+// What .gitignore ignores is not part of the graph: a copy of the repository in a worktree, or a
+// build's output, would otherwise double it.
 
 import * as vscode from 'vscode';
-import { DependencyAnalyzer, DependencyGraph, GraphEdge, GraphNode } from './dependencyAnalyzer';
-import { resolveRelative } from '../pure/resolve';
-import { extractJavaScript } from '../pure/languages/javascript';
-
-const SOURCE_GLOB = '**/*.{ts,tsx,js,jsx,mjs,cjs}';
+import { DependencyAnalyzer, DependencyGraph } from './dependencyAnalyzer';
+import { buildGraph, nodeIdOfPath } from '../pure/buildGraph';
+import { globMatcher } from '../pure/glob';
+import { CONFIG_GLOB, isConfigFile, languageOf, SOURCE_GLOB } from '../pure/languages';
+import { ExtractedFile } from '../pure/languages/types';
 
 /** How many files to read at once. Each read is an RPC, so serial reads dominate the analysis. */
 const READ_CONCURRENCY = 64;
 
-export class ImportScanAnalyzer implements DependencyAnalyzer {
+const DEFAULT_EXCLUDE = '**/{node_modules,out,dist,build,.build,.git,coverage,.next,.vscode-test}/**';
+const DEFAULT_MAX_FILES = 50000;
+
+/** How many created files one search confirms. Each becomes an alternative of one brace glob. */
+const VERIFY_BATCH = 200;
+
+export class ImportScanAnalyzer implements DependencyAnalyzer, vscode.Disposable {
 
 	readonly id = 'import-scan';
 
-	async analyze(token: vscode.CancellationToken): Promise<DependencyGraph> {
-		const configuration = vscode.workspace.getConfiguration('nexusGraph');
-		const maxFiles = configuration.get<number>('maxFiles', 2000);
-		const exclude = configuration.get<string>('exclude', '**/{node_modules,out,dist,build,.build,.git,coverage,.next,.vscode-test}/**');
+	/** Source files by node-style id. */
+	private readonly sources = new Map<string, vscode.Uri>();
+	/** Configuration files by node-style id. */
+	private readonly configUris = new Map<string, vscode.Uri>();
+	private readonly extracted = new Map<string, ExtractedFile>();
+	private readonly configs = new Map<string, string>();
+	/** Ids whose content has to be read again before the next graph. */
+	private readonly dirty = new Set<string>();
+	/** Paths created that are neither a source nor a config: possibly a directory moved in whole. */
+	private readonly createdUnknown = new Map<string, vscode.Uri>();
+	/** Files the watcher reported that the graph does not know yet, to be checked against .gitignore first. */
+	private readonly createdFiles = new Map<string, vscode.Uri>();
+	private scanned = false;
+	private truncated = false;
+	private skippedFiles = 0;
+	private queue: Promise<unknown> = Promise.resolve();
+	private excludeGlob: string | undefined;
+	private excludes: (path: string) => boolean = () => false;
 
-		const uris = await vscode.workspace.findFiles(SOURCE_GLOB, exclude, maxFiles + 1);
-		const truncated = uris.length > maxFiles;
-		const scanUris = truncated ? uris.slice(0, maxFiles) : uris;
+	private readonly onDidInvalidateEmitter = new vscode.EventEmitter<void>();
+	readonly onDidInvalidate = this.onDidInvalidateEmitter.event;
+	private readonly disposables: vscode.Disposable[] = [];
 
-		const relPathByUri = new Map<vscode.Uri, string>();
-		const knownFiles = new Set<string>();
-		for (const uri of scanUris) {
-			const relPath = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
-			relPathByUri.set(uri, relPath);
-			knownFiles.add(relPath);
+	constructor() {
+		// Everything, filtered here: a glob of source extensions would miss a deleted directory,
+		// whose one event names the directory and no file in it.
+		const watcher = vscode.workspace.createFileSystemWatcher('**/*');
+		this.disposables.push(
+			watcher,
+			watcher.onDidCreate(uri => this.onCreated(uri)),
+			watcher.onDidChange(uri => this.onChanged(uri)),
+			watcher.onDidDelete(uri => this.onDeleted(uri)),
+			vscode.workspace.onDidChangeWorkspaceFolders(() => this.invalidateAll()),
+			vscode.workspace.onDidChangeConfiguration(event => {
+				if (event.affectsConfiguration('nexusGraph.exclude') || event.affectsConfiguration('nexusGraph.maxFiles')) {
+					this.invalidateAll();
+				}
+			}),
+			this.onDidInvalidateEmitter,
+		);
+	}
+
+	dispose(): void {
+		for (const disposable of this.disposables) {
+			disposable.dispose();
+		}
+	}
+
+	/** The node a file is drawn as, whether or not the graph has it. Undefined outside the workspace. */
+	nodeIdOf(uri: vscode.Uri): string | undefined {
+		const path = this.idOf(uri);
+		return path === undefined ? undefined : nodeIdOfPath(path);
+	}
+
+	/** The file behind a node-style path, as the analysis found it. */
+	uriOf(path: string): vscode.Uri | undefined {
+		return this.sources.get(path) ?? this.configUris.get(path);
+	}
+
+	/**
+	 * The graph as the workspace now stands. The first call, and every `full` one, finds every
+	 * file; the rest read only what the watcher reported. Calls run one after another, never interleaved.
+	 */
+	analyze(token: vscode.CancellationToken, options?: { full?: boolean }): Promise<DependencyGraph> {
+		const run = this.queue.then(() => this.run(token, options?.full === true));
+		this.queue = run.catch(() => undefined);
+		return run;
+	}
+
+	private async run(token: vscode.CancellationToken, full: boolean): Promise<DependencyGraph> {
+		if (full || !this.scanned) {
+			await this.scan();
+		} else {
+			await this.scanCreatedDirectories();
+			await this.admitCreatedFiles();
 		}
 
 		const decoder = new TextDecoder();
-		const edgeByKey = new Map<string, GraphEdge>();
-
 		// Every read crosses the extension host boundary, so reading one file at a time makes a
 		// large workspace take tens of seconds. Batched, the same work is a fraction of that.
-		const entries = [...relPathByUri];
-		for (let start = 0; start < entries.length; start += READ_CONCURRENCY) {
+		const pending = [...this.dirty];
+		for (let start = 0; start < pending.length; start += READ_CONCURRENCY) {
 			if (token.isCancellationRequested) {
-				break;
+				break; // what is left stays dirty for the next run
 			}
-			const batch = entries.slice(start, start + READ_CONCURRENCY);
-			const contents = await Promise.all(batch.map(async ([uri]) => {
+			const batch = pending.slice(start, start + READ_CONCURRENCY);
+			const contents = await Promise.all(batch.map(async id => {
+				const uri = this.uriOf(id);
+				if (!uri) {
+					return undefined;
+				}
 				try {
 					return decoder.decode(await vscode.workspace.fs.readFile(uri));
 				} catch {
-					return undefined; // unreadable file — skip
+					return undefined; // unreadable or gone
 				}
 			}));
-
 			for (let index = 0; index < batch.length; index++) {
-				const content = contents[index];
-				if (content === undefined) {
-					continue;
-				}
-				const fromPath = batch[index][1];
-				for (const { specifier, kind, typeOnly } of extractJavaScript(content).imports) {
-					const target = specifier.startsWith('.') ? resolveRelative(fromPath, specifier, knownFiles) : undefined;
-					if (target && target !== fromPath) {
-						const key = `${fromPath}|${target}`;
-						const existing = edgeByKey.get(key);
-						if (!existing) {
-							edgeByKey.set(key, { source: fromPath, target, kind, specifier, typeOnly });
-						} else if (existing.typeOnly && !typeOnly) {
-							edgeByKey.set(key, { ...existing, typeOnly: false });
-						}
-					}
-				}
+				this.store(batch[index], contents[index]);
 			}
 		}
 
-		const nodes: GraphNode[] = [...knownFiles].map(relPath => ({
-			id: relPath,
-			label: relPath.split('/').pop() ?? relPath,
-			folder: relPath.includes('/') ? relPath.slice(0, relPath.indexOf('/')) : '.',
-		}));
+		return buildGraph(
+			{ files: new Set(this.sources.keys()), configs: this.configs, extracted: this.extracted },
+			{ truncated: this.truncated, skippedFiles: this.skippedFiles },
+		);
+	}
 
-		return { nodes, edges: [...edgeByKey.values()], truncated };
+	private store(id: string, content: string | undefined): void {
+		this.dirty.delete(id);
+		if (content === undefined) {
+			this.forget(id);
+			return;
+		}
+		if (this.configUris.has(id)) {
+			this.configs.set(id, content);
+		}
+		if (this.sources.has(id)) {
+			const language = languageOf(id);
+			this.extracted.set(id, language ? language.extract(content, id) : { imports: [] });
+		}
+	}
+
+	private forget(id: string): void {
+		this.sources.delete(id);
+		this.configUris.delete(id);
+		this.extracted.delete(id);
+		this.configs.delete(id);
+		this.dirty.delete(id);
+	}
+
+	/** Finds every source and configuration file, and marks them all to be read. */
+	private async scan(): Promise<void> {
+		const configuration = vscode.workspace.getConfiguration('nexusGraph');
+		const maxFiles = Math.max(1, configuration.get<number>('maxFiles', DEFAULT_MAX_FILES));
+		const exclude = configuration.get<string>('exclude', DEFAULT_EXCLUDE);
+
+		// Asked for well past the limit so the cut below is made in path order, not in whatever
+		// order the search happened to return: the same workspace always loses the same files.
+		const [sourceUris, configUris] = await Promise.all([
+			this.find(SOURCE_GLOB, exclude, maxFiles * 4),
+			this.find(CONFIG_GLOB, exclude, maxFiles * 4),
+		]);
+
+		this.sources.clear();
+		this.configUris.clear();
+		this.extracted.clear();
+		this.configs.clear();
+		this.dirty.clear();
+		this.createdUnknown.clear();
+		this.createdFiles.clear();
+
+		const sources: [string, vscode.Uri][] = [];
+		for (const uri of sourceUris) {
+			const id = this.idOf(uri);
+			if (id !== undefined) {
+				sources.push([id, uri]);
+			}
+		}
+		sources.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+		this.truncated = sources.length > maxFiles;
+		this.skippedFiles = Math.max(0, sources.length - maxFiles);
+		for (const [id, uri] of sources.slice(0, maxFiles)) {
+			this.sources.set(id, uri);
+			this.dirty.add(id);
+		}
+		for (const uri of configUris) {
+			const id = this.idOf(uri);
+			if (id !== undefined) {
+				this.configUris.set(id, uri);
+				this.dirty.add(id);
+			}
+		}
+		this.scanned = true;
+	}
+
+	/** The workspace's files matching a glob, less what `exclude`, files.exclude and .gitignore leave out. */
+	private find(include: vscode.GlobPattern, exclude: string, maxResults: number): Thenable<vscode.Uri[]> {
+		return vscode.workspace.findFiles2([include], {
+			exclude: [exclude],
+			useExcludeSettings: vscode.ExcludeSettingOptions.FilesExclude,
+			useIgnoreFiles: { local: true, parent: true },
+			maxResults,
+		});
+	}
+
+	/** A directory created whole (moved in, checked out) brings files the watcher may not name one by one. */
+	private async scanCreatedDirectories(): Promise<void> {
+		const created = [...this.createdUnknown.values()];
+		this.createdUnknown.clear();
+		const exclude = vscode.workspace.getConfiguration('nexusGraph').get<string>('exclude', DEFAULT_EXCLUDE);
+		for (const uri of created) {
+			try {
+				if ((await vscode.workspace.fs.stat(uri)).type & vscode.FileType.Directory) {
+					const found = await Promise.all([
+						this.find(new vscode.RelativePattern(uri, SOURCE_GLOB), exclude, DEFAULT_MAX_FILES),
+						this.find(new vscode.RelativePattern(uri, CONFIG_GLOB), exclude, DEFAULT_MAX_FILES),
+					]);
+					for (const file of found.flat()) {
+						this.admit(file);
+					}
+				}
+			} catch {
+				// gone again before it could be looked at
+			}
+		}
+	}
+
+	/**
+	 * Takes in the files the watcher reported as new, once a search says .gitignore does not ignore
+	 * them. One search per batch: every path is an alternative of one brace glob, with the characters
+	 * a glob would read (`[id].tsx` is a Next.js route) widened to `?` and the results held to the
+	 * paths asked about.
+	 */
+	private async admitCreatedFiles(): Promise<void> {
+		if (this.createdFiles.size === 0) {
+			return;
+		}
+		const created = [...this.createdFiles.values()];
+		this.createdFiles.clear();
+		const exclude = vscode.workspace.getConfiguration('nexusGraph').get<string>('exclude', DEFAULT_EXCLUDE);
+		const byFolder = new Map<vscode.WorkspaceFolder, vscode.Uri[]>();
+		for (const uri of created) {
+			const folder = vscode.workspace.getWorkspaceFolder(uri);
+			if (folder) {
+				byFolder.set(folder, [...byFolder.get(folder) ?? [], uri]);
+			}
+		}
+		for (const [folder, uris] of byFolder) {
+			for (let start = 0; start < uris.length; start += VERIFY_BATCH) {
+				const batch = uris.slice(start, start + VERIFY_BATCH);
+				const wanted = new Set(batch.map(uri => uri.toString()));
+				const alternatives = batch.map(uri => vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/').replace(/[[\]{}*?,!]/g, '?'));
+				try {
+					const found = await this.find(new vscode.RelativePattern(folder, `{${alternatives.join(',')}}`), exclude, batch.length * 4);
+					for (const uri of found) {
+						if (wanted.has(uri.toString())) {
+							this.admit(uri);
+						}
+					}
+				} catch {
+					// a search that fails admits nothing; Refresh finds them
+				}
+			}
+		}
+	}
+
+	/** Adds a file known to be one the graph reads, and marks it to be read. */
+	private admit(uri: vscode.Uri): void {
+		const id = this.idOf(uri);
+		if (id === undefined) {
+			return;
+		}
+		if (languageOf(id) !== undefined) {
+			this.sources.set(id, uri);
+		}
+		if (isConfigFile(id)) {
+			this.configUris.set(id, uri);
+		}
+		this.dirty.add(id);
+	}
+
+	private onCreated(uri: vscode.Uri): void {
+		if (this.track(uri) !== undefined || !this.scanned) {
+			return;
+		}
+		const path = this.idOf(uri);
+		if (path !== undefined && !languageOf(path) && !isConfigFile(path) && !this.isExcluded(uri)) {
+			this.createdUnknown.set(path, uri);
+			this.onDidInvalidateEmitter.fire();
+		}
+	}
+
+	private onChanged(uri: vscode.Uri): void {
+		const id = this.idOf(uri);
+		if (id !== undefined && (this.sources.has(id) || this.configUris.has(id))) {
+			this.dirty.add(id);
+			this.onDidInvalidateEmitter.fire();
+		} else {
+			this.track(uri);
+		}
+	}
+
+	private onDeleted(uri: vscode.Uri): void {
+		const id = this.idOf(uri);
+		if (id === undefined || !this.scanned) {
+			return;
+		}
+		// A deleted directory is one event for everything that was in it.
+		const prefix = `${id}/`;
+		let removed = false;
+		for (const created of [...this.createdFiles.keys()]) {
+			if (created === id || created.startsWith(prefix)) {
+				this.createdFiles.delete(created);
+			}
+		}
+		for (const known of [...this.sources.keys(), ...this.configUris.keys()]) {
+			if (known === id || known.startsWith(prefix)) {
+				this.forget(known);
+				removed = true;
+			}
+		}
+		if (removed) {
+			this.onDidInvalidateEmitter.fire();
+		}
+	}
+
+	/**
+	 * Notes a file the watcher reported, when it is one the graph reads: read again if known, else
+	 * held until a search confirms .gitignore lets it in. Returns its id.
+	 */
+	private track(uri: vscode.Uri): string | undefined {
+		const id = this.idOf(uri);
+		if (id === undefined || !this.scanned) {
+			return undefined;
+		}
+		if (languageOf(id) === undefined && !isConfigFile(id)) {
+			return undefined;
+		}
+		if (this.sources.has(id) || this.configUris.has(id)) {
+			this.dirty.add(id);
+		} else if (this.isExcluded(uri)) {
+			return undefined;
+		} else {
+			this.createdFiles.set(id, uri);
+		}
+		this.onDidInvalidateEmitter.fire();
+		return id;
+	}
+
+	private invalidateAll(): void {
+		this.scanned = false;
+		this.onDidInvalidateEmitter.fire();
+	}
+
+	private isExcluded(uri: vscode.Uri): boolean {
+		const exclude = vscode.workspace.getConfiguration('nexusGraph').get<string>('exclude', DEFAULT_EXCLUDE);
+		if (exclude !== this.excludeGlob) {
+			this.excludeGlob = exclude;
+			this.excludes = globMatcher(exclude);
+		}
+		return this.excludes(vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/'));
+	}
+
+	/**
+	 * A file's node-style id: relative to its workspace folder, behind the folder's name when the
+	 * workspace has several, so `a/src/index.ts` and `b/src/index.ts` stay two nodes. Undefined for
+	 * anything outside the workspace.
+	 */
+	private idOf(uri: vscode.Uri): string | undefined {
+		if (!vscode.workspace.getWorkspaceFolder(uri)) {
+			return undefined;
+		}
+		return vscode.workspace.asRelativePath(uri, true).replace(/\\/g, '/');
 	}
 }

@@ -87,8 +87,12 @@ export class CompletionContext {
 			return;
 		}
 		try {
-			const graph = await extension.exports.getAPI(1).getGraph();
-			const id = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+			const api = extension.exports.getAPI(1);
+			const graph = await api.getGraph();
+			const id = api.nodeIdOf(uri);
+			if (id === undefined) {
+				return;
+			}
 			const related = graph.edges
 				.filter(edge => edge.source === id || edge.target === id)
 				.map(edge => (edge.source === id ? edge.target : edge.source));

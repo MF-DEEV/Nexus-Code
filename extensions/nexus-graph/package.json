@@ -21,6 +21,9 @@
     "onDebug"
   ],
   "main": "./out/extension",
+  "enabledApiProposals": [
+    "findFiles2"
+  ],
   "scripts": {
     "compile": "gulp compile-extension:nexus-graph",
     "watch": "gulp watch-extension:nexus-graph"
@@ -101,8 +104,9 @@
       "properties": {
         "nexusGraph.maxFiles": {
           "type": "number",
-          "default": 2000,
-          "description": "Maximum number of source files to analyze. Larger workspaces are truncated."
+          "default": 50000,
+          "minimum": 1,
+          "description": "A safety limit on the number of source files analyzed. Past it, the files last in path order are left out, and the graph says how many."
         },
         "nexusGraph.exclude": {
           "type": "string",

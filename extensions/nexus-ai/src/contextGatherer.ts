@@ -167,17 +167,16 @@ async function workspacePart(editor: vscode.TextEditor, budget: number): Promise
 		return undefined;
 	}
 
-	const relative = vscode.workspace.asRelativePath(editor.document.uri, false).replace(/\\/g, '/');
-	const self = graph.nodes.find(node => node.id === relative || node.id.endsWith(`/${relative}`) || relative.endsWith(node.id));
-	if (!self) {
+	const self = api.nodeIdOf(editor.document.uri);
+	if (self === undefined) {
 		return undefined;
 	}
 
-	const imports = graph.edges.filter(edge => edge.source === self.id).map(edge => edge.target);
-	const importedBy = graph.edges.filter(edge => edge.target === self.id).map(edge => edge.source);
+	const imports = graph.edges.filter(edge => edge.source === self).map(edge => edge.target);
+	const importedBy = graph.edges.filter(edge => edge.target === self).map(edge => edge.source);
 	return {
 		title: 'workspace',
-		body: describeNeighbourhood({ file: self.id, imports, importedBy }, budget),
+		body: describeNeighbourhood({ file: self, imports, importedBy }, budget),
 	};
 }
 

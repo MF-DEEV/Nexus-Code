@@ -103,8 +103,12 @@ suite('Nexus Graph - resolving JavaScript and TypeScript imports', () => {
 			'packages/core/src/index.ts',
 			'packages/plain/index.js', 'packages/plain/util.js',
 			'packages/sourced/lib/entry.ts',
+			'packages/hidden/index.ts',
+			'tools/gulp/index.ts',
 		], {
-			'package.json': { private: true, workspaces: ['apps/*', 'packages/*'] },
+			'package.json': { private: true, workspaces: ['apps/*', 'packages/*', '!packages/hidden'] },
+			'packages/hidden/package.json': { name: 'hidden' },
+			'tools/gulp/package.json': { name: 'gulp' },
 			'packages/ui/package.json': { name: '@acme/ui', exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' }, './button': './dist/button.js' } },
 			'packages/core/package.json': { name: '@acme/core', main: 'dist/index.js' },
 			'packages/plain/package.json': { name: 'plain' },
@@ -119,6 +123,9 @@ suite('Nexus Graph - resolving JavaScript and TypeScript imports', () => {
 			subpathWithoutExports: 'plain/util',
 			sourceCondition: 'sourced',
 			unknownScope: '@other/ui',
+			// a folder that is no declared member does not stand in for the npm package of its name
+			notAMember: 'gulp',
+			negatedMember: 'hidden',
 		}), {
 			exportsCondition: 'packages/ui/src/index.ts',
 			exportsSubpath: 'packages/ui/src/button.ts',
@@ -127,11 +134,33 @@ suite('Nexus Graph - resolving JavaScript and TypeScript imports', () => {
 			subpathWithoutExports: 'packages/plain/util.js',
 			sourceCondition: 'packages/sourced/lib/entry.ts',
 			unknownScope: undefined,
+			notAMember: undefined,
+			negatedMember: undefined,
+		});
+	});
+
+	test('pnpm declares its members in pnpm-workspace.yaml, and copies of a repository each keep their own', () => {
+		const files = ['app/src/main.ts', 'libs/ui/src/index.ts', 'copy/app/src/main.ts', 'copy/libs/ui/src/index.ts'];
+		const workspace = `packages:\n  - 'app'\n  - "libs/*" # all of them\nonlyBuiltDependencies: []\n`;
+		const target = project(files, {
+			'pnpm-workspace.yaml': workspace,
+			'libs/ui/package.json': { name: '@acme/ui' },
+			'copy/pnpm-workspace.yaml': workspace,
+			'copy/libs/ui/package.json': { name: '@acme/ui' },
+		});
+
+		assert.deepStrictEqual({
+			original: resolveAll(target, 'app/src/main.ts', { ui: '@acme/ui' }).ui,
+			copy: resolveAll(target, 'copy/app/src/main.ts', { ui: '@acme/ui' }).ui,
+		}, {
+			original: 'libs/ui/src/index.ts',
+			copy: 'copy/libs/ui/src/index.ts',
 		});
 	});
 
 	test('a # import resolves through the nearest package.json imports, to a file or to a package', () => {
 		const target = project(['pkg/src/main.ts', 'pkg/src/internal/log.ts', 'pkg/src/db.ts', 'shared/src/index.ts'], {
+			'package.json': { workspaces: ['pkg', 'shared'] },
 			'pkg/package.json': { name: 'pkg', imports: { '#internal/*': './src/internal/*.js', '#db': { node: './dist/db.js' }, '#shared': 'shared' } },
 			'shared/package.json': { name: 'shared' },
 		});

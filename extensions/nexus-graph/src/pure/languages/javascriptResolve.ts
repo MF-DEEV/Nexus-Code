@@ -5,9 +5,10 @@
 
 // Where a JavaScript or TypeScript import points inside the workspace. In order: a relative path,
 // a `#name` from package.json `imports`, a tsconfig/jsconfig `paths` alias or `baseUrl`, a package
-// of this workspace (npm, pnpm and yarn workspaces alike). Anything else is a package from outside
-// and makes no edge.
+// a workspace declares (npm, yarn and pnpm workspaces). Anything else is a package from outside and
+// makes no edge, even when a folder of the same name happens to be in the workspace.
 
+import { globMatcher } from '../glob';
 import { parseJsonc } from '../jsonc';
 import { normalizePath, probeFile, resolveRelative } from '../resolve';
 import { ancestors, baseOf, dirOf, joinPath, Project, RawImport, Resolver } from './types';
@@ -24,10 +25,6 @@ const CONDITIONS = ['source', 'import', 'module', 'default', 'require', 'node', 
 const OUTPUT_DIRS = new Set(['dist', 'lib', 'build', 'out', 'esm', 'cjs', 'es', 'types', 'dts']);
 
 const OUTPUT_EXTENSION = /\.(?:d\.[mc]?ts|[mc]?js|jsx)$/;
-
-export function isJavaScriptConfig(basename: string): boolean {
-	return basename === 'package.json' || TSCONFIG_NAME.test(basename);
-}
 
 interface CompilerPaths {
 	/** Where `paths` targets resolve from. */
@@ -131,11 +128,87 @@ function targetsOf(value: unknown): string[] {
 	return ordered.flatMap(condition => targetsOf(value[condition]));
 }
 
+/** Of the folders a name is declared in, the one sharing the longest path with the importer. */
+function closest(dirs: readonly string[] | undefined, fromPath: string): string | undefined {
+	if (!dirs || dirs.length <= 1) {
+		return dirs?.[0];
+	}
+	const shared = (dir: string) => {
+		const a = dir.split('/');
+		const b = fromPath.split('/');
+		let count = 0;
+		while (count < a.length && count < b.length && a[count] === b[count]) {
+			count++;
+		}
+		return count;
+	};
+	return [...dirs].sort((x, y) => shared(y) - shared(x))[0];
+}
+
+/** The member globs of a pnpm-workspace.yaml: the items of its `packages:` list. */
+export function pnpmWorkspacePackages(text: string): string[] {
+	const globs: string[] = [];
+	let inPackages = false;
+	for (const line of text.split(/\r?\n/)) {
+		if (/^packages\s*:/.test(line)) {
+			inPackages = true;
+			continue;
+		}
+		if (inPackages && /^\S/.test(line)) {
+			break;
+		}
+		const item = /^\s*-\s*['"]?([^'"#]+?)['"]?\s*(?:#.*)?$/.exec(line);
+		if (inPackages && item) {
+			globs.push(item[1]);
+		}
+	}
+	return globs;
+}
+
+/**
+ * Whether a folder is a member of a workspace some package.json `workspaces` or pnpm-workspace.yaml
+ * declares. A `!` glob takes members back out, as both tools have it.
+ */
+function workspaceMembers(configs: ReadonlyMap<string, string>, packageByDir: ReadonlyMap<string, PackageJson>): (dir: string) => boolean {
+	const declarations: { root: string; include: ((path: string) => boolean)[]; exclude: ((path: string) => boolean)[] }[] = [];
+	const declare = (root: string, globs: readonly unknown[]) => {
+		const include: ((path: string) => boolean)[] = [];
+		const exclude: ((path: string) => boolean)[] = [];
+		for (const glob of globs) {
+			if (typeof glob === 'string' && glob !== '') {
+				const negated = glob.startsWith('!');
+				const pattern = glob.replace(/^!/, '').replace(/^\.\//, '').replace(/\/$/, '');
+				(negated ? exclude : include).push(globMatcher(pattern));
+			}
+		}
+		declarations.push({ root, include, exclude });
+	};
+	for (const { dir, json } of packageByDir.values()) {
+		const workspaces = Array.isArray(json.workspaces) ? json.workspaces : isRecord(json.workspaces) && Array.isArray(json.workspaces.packages) ? json.workspaces.packages : undefined;
+		if (workspaces) {
+			declare(dir, workspaces);
+		}
+	}
+	for (const [id, text] of configs) {
+		if (baseOf(id) === 'pnpm-workspace.yaml') {
+			declare(dirOf(id), pnpmWorkspacePackages(text));
+		}
+	}
+	return dir => declarations.some(({ root, include, exclude }) => {
+		if (root !== '' && dir !== root && !dir.startsWith(`${root}/`)) {
+			return false;
+		}
+		const relative = root === '' ? dir : dir.slice(root.length + 1);
+		return include.some(matches => matches(relative)) && !exclude.some(matches => matches(relative));
+	});
+}
+
 export function createJavaScriptResolver(project: Project): Resolver {
 	const files = project.files;
 	const compilerPathsByDir = new Map<string, CompilerPaths[]>();
 	const packageByDir = new Map<string, PackageJson>();
-	const packageDirByName = new Map<string, string>();
+	/** Every declared member of a workspace with that name; more than one in copies of a repository. */
+	const packageDirsByName = new Map<string, string[]>();
 
 	const tsconfigIds = [...project.configs.keys()].filter(id => TSCONFIG_NAME.test(baseOf(id))).sort((a, b) => {
 		// tsconfig.json speaks for its folder before tsconfig.app.json does
@@ -159,8 +232,13 @@ export function createJavaScriptResolver(project: Project): Resolver {
 		}
 		const dir = dirOf(id);
 		packageByDir.set(dir, { dir, json });
-		if (typeof json.name === 'string' && json.name !== '' && !packageDirByName.has(json.name)) {
-			packageDirByName.set(json.name, dir);
+	}
+	const members = workspaceMembers(project.configs, packageByDir);
+	for (const { dir, json } of packageByDir.values()) {
+		if (typeof json.name === 'string' && json.name !== '' && members(dir)) {
+			const dirs = packageDirsByName.get(json.name) ?? [];
+			dirs.push(dir);
+			packageDirsByName.set(json.name, dirs);
 		}
 	}
 
@@ -190,12 +268,12 @@ export function createJavaScriptResolver(project: Project): Resolver {
 		return probe(normalizePath(joinPath(dir, `src/${rest}`))) ?? probe(normalizePath(joinPath(dir, rest)));
 	};
 
-	const resolvePackage = (specifier: string): string | undefined => {
+	const resolvePackage = (fromPath: string, specifier: string): string | undefined => {
 		const segments = specifier.split('/');
 		const nameLength = specifier.startsWith('@') ? 2 : 1;
 		const name = segments.slice(0, nameLength).join('/');
 		const subpath = segments.slice(nameLength).join('/');
-		const dir = packageDirByName.get(name);
+		const dir = closest(packageDirsByName.get(name), fromPath);
 		if (dir === undefined) {
 			return undefined;
 		}
@@ -232,7 +310,7 @@ export function createJavaScriptResolver(project: Project): Resolver {
 		for (const match of bestMatches(Object.entries(owner.json.imports), specifier)) {
 			for (const target of targetsOf(match.value)) {
 				const expanded = target.replace(/\*/g, match.star);
-				const found = expanded.startsWith('.') ? sourceFor(owner.dir, expanded) : resolvePackage(expanded);
+				const found = expanded.startsWith('.') ? sourceFor(owner.dir, expanded) : resolvePackage(fromPath, expanded);
 				if (found) {
 					return found;
 				}
@@ -279,7 +357,7 @@ export function createJavaScriptResolver(project: Project): Resolver {
 		if (!memo.has(key)) {
 			found = specifier.startsWith('#')
 				? resolveHashImport(fromPath, specifier)
-				: resolveAlias(fromPath, specifier) ?? resolvePackage(specifier);
+				: resolveAlias(fromPath, specifier) ?? resolvePackage(fromPath, specifier);
 			memo.set(key, found);
 		}
 		return found ? [found] : [];

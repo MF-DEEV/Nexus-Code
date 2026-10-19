@@ -6,6 +6,7 @@
 import * as vscode from 'vscode';
 import { DependencyAnalyzer } from './analyzers/dependencyAnalyzer';
 import { ErrorPath } from './debugErrorTracker';
+import { entryFileOf } from './pure/buildGraph';
 import { DependencyGraph } from './pure/graph';
 import { GraphFilter, ResolvedFilter, resolveFilter } from './pure/graphQuery';
 import { buildViewModel, clampFocusDepth, clampGroupDepth, clearPlaces, describeNode, MAX_FOCUS_DEPTH, PlacedNodes, placesKey, readPlaces, suggestGroupDepth, ViewMode, ViewRequest, writePlace } from './pure/view';
@@ -52,7 +53,7 @@ interface ViewState {
 const VIEW_STATE_KEY = 'nexusGraph.viewState';
 const PLACES_KEY = 'nexusGraph.places';
 const VIEW_RESOLVE_TIMEOUT_MS = 5000;
-const SOURCE_FILE_PATTERN = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
+const REFRESH_DELAY_MS = 1000;
 
 const DEFAULT_VIEW_STATE: ViewState = {
 	mode: 'files',
@@ -76,6 +77,8 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	private analysisCts: vscode.CancellationTokenSource | undefined;
 	private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 	private knownNodeIds = new Set<string>();
+	/** The workspace changed since `lastGraph` was made. */
+	private stale = false;
 	private lastGraph: DependencyGraph | undefined;
 	private lastEdges: readonly PullEdge[] = [];
 	private activeFilter: GraphFilter | undefined;
@@ -101,7 +104,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		this.state.focusDepth = Math.max(1, clampFocusDepth(this.state.focusDepth) || DEFAULT_VIEW_STATE.focusDepth);
 		this.disposables.push(
 			vscode.window.onDidChangeActiveTextEditor(() => this.onActiveEditorChanged()),
-			vscode.workspace.onDidSaveTextDocument(document => this.onDocumentSaved(document)),
+			analyzer.onDidInvalidate(() => this.onInvalidated()),
 		);
 	}
 
@@ -125,6 +128,9 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		this.visibilitySub?.dispose();
 		this.visibilitySub = webviewView.onDidChangeVisibility(() => {
 			if (webviewView.visible) {
+				if (this.stale) {
+					this.scheduleRefresh();
+				}
 				this.focusActiveEditorNode();
 			}
 		});
@@ -155,23 +161,30 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		webview.onDidReceiveMessage((message: WebviewRequest) => this.onMessage(message));
 	}
 
-	async ensureGraph(options?: { refresh?: boolean }): Promise<DependencyGraph> {
-		if (this.lastGraph && !options?.refresh) {
+	/**
+	 * The graph, analysed again when the workspace changed since the last one or when asked to.
+	 * `full` finds every file again; otherwise only what the watcher reported is read.
+	 */
+	async ensureGraph(options?: { refresh?: boolean; full?: boolean }): Promise<DependencyGraph> {
+		if (this.lastGraph && !this.stale && !options?.refresh && !options?.full) {
 			return this.lastGraph;
 		}
 		this.analysisCts?.cancel();
 		this.analysisCts = new vscode.CancellationTokenSource();
-		const graph = await this.analyzer.analyze(this.analysisCts.token);
+		// Cleared before, not after: a change reported while this runs makes the result stale again.
+		this.stale = false;
+		const graph = await this.analyzer.analyze(this.analysisCts.token, { full: options?.full });
 		this.lastGraph = graph;
 		this.knownNodeIds = new Set(graph.nodes.map(node => node.id));
 		this.onDidChangeGraphEmitter.fire();
 		return graph;
 	}
 
-	async refresh(): Promise<void> {
+	/** Analyses again and redraws. `full` is the Refresh button: every file is found and read again. */
+	async refresh(options?: { full?: boolean }): Promise<void> {
 		this.post({ type: 'busy' });
 		try {
-			await this.ensureGraph({ refresh: true });
+			await this.ensureGraph({ refresh: true, full: options?.full });
 			this.postModel();
 			if (this.activeFilter) {
 				await this.applyFilter(this.activeFilter);
@@ -252,7 +265,7 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 				}
 				break;
 			case 'refresh':
-				await this.refresh();
+				await this.refresh({ full: true });
 				break;
 			case 'view':
 				this.state = {
@@ -274,9 +287,8 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 				break;
 			}
 			case 'open': {
-				const workspaceRoot = vscode.workspace.workspaceFolders?.[0];
-				if (workspaceRoot) {
-					const uri = vscode.Uri.joinPath(workspaceRoot.uri, ...message.id.split('/'));
+				const uri = this.uriOfNode(message.id);
+				if (uri) {
 					try {
 						await vscode.window.showTextDocument(uri, { preserveFocus: false });
 					} catch {
@@ -374,14 +386,25 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		}
 	}
 
-	private onDocumentSaved(document: vscode.TextDocument): void {
-		if (!this.hasLiveSurface() || !SOURCE_FILE_PATTERN.test(document.uri.path)) {
-			return;
+	/**
+	 * Something on disk changed: a save, a file made or deleted, a checkout, an agent's write. The
+	 * graph is marked stale for whoever asks next and redrawn now only if somebody is looking.
+	 */
+	private onInvalidated(): void {
+		this.stale = true;
+		if (this.hasLiveSurface()) {
+			this.scheduleRefresh();
 		}
+	}
+
+	private scheduleRefresh(): void {
 		if (this.refreshTimer !== undefined) {
 			clearTimeout(this.refreshTimer);
 		}
-		this.refreshTimer = setTimeout(() => this.refresh(), 1000);
+		this.refreshTimer = setTimeout(() => {
+			this.refreshTimer = undefined;
+			void this.refresh();
+		}, REFRESH_DELAY_MS);
 	}
 
 	private hasLiveSurface(): boolean {
@@ -398,11 +421,19 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 	}
 
 	private toNodeId(uri: vscode.Uri): string | undefined {
-		if (uri.scheme !== 'file') {
-			return undefined;
-		}
-		const relPath = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
-		return relPath === uri.path ? undefined : relPath;
+		return this.analyzer.nodeIdOf(uri);
+	}
+
+	/** The node a file is drawn as, when the graph has it. */
+	nodeIdOf(uri: vscode.Uri): string | undefined {
+		const nodeId = this.toNodeId(uri);
+		return nodeId && this.knownNodeIds.has(nodeId) ? nodeId : undefined;
+	}
+
+	/** The file opening a node opens: the file itself, or the one that best stands for a package. */
+	private uriOfNode(id: string): vscode.Uri | undefined {
+		const node = this.lastGraph?.nodes.find(candidate => candidate.id === id);
+		return this.analyzer.uriOf(node ? entryFileOf(node) : id);
 	}
 
 	private post(message: unknown): void {

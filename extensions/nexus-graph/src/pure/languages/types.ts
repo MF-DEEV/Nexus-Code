@@ -42,8 +42,8 @@ export interface LanguageSupport {
 	readonly id: string;
 	/** Lower-case, with the dot. */
 	readonly extensions: readonly string[];
-	/** Whether a file of this name (a basename) configures how this language resolves. */
-	isConfigFile(basename: string): boolean;
+	/** Basename globs of the files that configure how this language resolves (`tsconfig*.json`, `go.mod`). */
+	readonly configFiles: readonly string[];
 	extract(content: string, path: string): ExtractedFile;
 	createResolver(project: Project): Resolver;
 	/** The node a file belongs to, when that is not the file itself (a Go file belongs to its package). */

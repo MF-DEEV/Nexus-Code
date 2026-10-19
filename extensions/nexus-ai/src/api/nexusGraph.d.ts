@@ -10,7 +10,7 @@
 // This file is duplicated in extensions/nexus-ai/src/api; build/nexus/check-api-copies.ts fails
 // the build if the two drift apart.
 
-import type { Event } from 'vscode';
+import type { Event, Uri } from 'vscode';
 
 export type EdgeKind = 'import' | 'export-from' | 'require' | 'dynamic' | 'mod' | 'use';
 
@@ -59,6 +59,12 @@ export interface NexusGraphApi {
 	applyFilter(filter: GraphFilterDto): Promise<{ matched: number; refused?: FilterRefusalDto }>;
 	clearFilter(): Promise<void>;
 	revealNode(id: string): Promise<void>;
+	/**
+	 * The node a file is drawn as, when the graph has one for it: the file's own id, prefixed by its
+	 * folder's name in a multi-root workspace, or its package for a Go file. Compute ids this way,
+	 * never from `asRelativePath`.
+	 */
+	nodeIdOf(uri: Uri): string | undefined;
 	readonly onDidChangeGraph: Event<void>;
 }
 
