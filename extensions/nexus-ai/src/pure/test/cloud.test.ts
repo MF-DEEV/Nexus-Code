@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { baseUrlFor, checkCredential, cliHandoff, CLOUD_SERVICES, isAgentItself, mergeModels, qualify, serviceOf, spawnable, splitModel, stopsAtMaxTokens } from '../cloud';
+import { baseUrlFor, checkCredential, cliHandoff, CLOUD_SERVICES, isAgentItself, isModelService, mergeModels, qualify, serviceOf, spawnable, splitModel, stopsAtMaxTokens } from '../cloud';
 import { faceOf, MAKERS } from '../models';
 
 function service(id: string) {
@@ -30,6 +30,34 @@ suite('Nexus AI - the services a question can be sent to', () => {
 			keysWithoutAnAddress: [],
 			commandsWithoutACommand: [],
 			commandsHoldingAKey: [],
+		});
+	});
+
+	/**
+	 * A search engine sits in the same catalogue as the models, behind the same Connect button, and
+	 * is never a model: no name routes to it, it is not a model service, and it takes an address
+	 * and no key. A name that starts with its id is a local model's name like any other.
+	 */
+	test('a search engine is connected like a service and never answers as a model', () => {
+		const searxng = service('searxng');
+		assert.deepStrictEqual({
+			kind: searxng.kind,
+			models: searxng.models.length,
+			isModel: isModelService(searxng),
+			everyOtherIsModel: CLOUD_SERVICES.filter(one => one.id !== 'searxng').every(isModelService),
+			routed: splitModel('searxng/anything'),
+			noAddress: checkCredential(searxng, '', ''),
+			notAnAddress: checkCredential(searxng, '', 'searx here'),
+			addressNoKey: checkCredential(searxng, '', 'http://localhost:8888'),
+		}, {
+			kind: 'search',
+			models: 0,
+			isModel: false,
+			everyOtherIsModel: true,
+			routed: undefined,
+			noAddress: 'Give it an address to talk to.',
+			notAnAddress: 'That address does not look like a URL.',
+			addressNoKey: '',
 		});
 	});
 

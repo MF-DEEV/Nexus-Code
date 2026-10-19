@@ -54,6 +54,8 @@ export interface Gathered {
 	readonly rung?: string;
 	/** Where the documentation search landed, as `package/path:line`. Absent where none was asked for. */
 	readonly docHits?: readonly string[];
+	/** The addresses a web search handed over. */
+	readonly webSources?: readonly string[];
 }
 
 export interface EditOutcome {
@@ -210,6 +212,10 @@ export function gatherStep(gathered: Gathered, ms: number): Step | undefined {
 		// row that counted the two together would say the reader's code was searched for both.
 		said.push(`${plural(gathered.docHits.length, 'passage')} from the docs`);
 	}
+	if (gathered.webSources?.length) {
+		// Apart from everything else, and by where it came from: these are somebody else's pages.
+		said.push(`${plural(gathered.webSources.length, 'result')} from the web`);
+	}
 	if (gathered.searched) {
 		said.push(plural(gathered.searched, 'search', 'searches'));
 	}
@@ -221,7 +227,8 @@ export function gatherStep(gathered: Gathered, ms: number): Step | undefined {
 		// through in their head; the word "codebase" on its own says nothing about what was read.
 		...(gathered.hits ?? []),
 		...(gathered.docHits ?? []),
-		...gathered.included.filter(one => one !== 'codebase' && one !== 'docs' && one !== 'terminal' && one !== 'problems' && one !== 'git'),
+		...(gathered.webSources ?? []),
+		...gathered.included.filter(one => one !== 'codebase' && one !== 'docs' && one !== 'terminal' && one !== 'problems' && one !== 'git' && one !== 'web'),
 		...gathered.dropped.map(one => `${one} did not fit`),
 	];
 	// The rung goes in the label rather than in a detail, because a step with a detail shows the
@@ -243,7 +250,7 @@ function countParts(included: readonly string[]): { files: number; outlines: num
 			counted.problems++;
 		} else if (title === 'git') {
 			counted.changes++;
-		} else if (title === 'codebase' || title === 'docs') {
+		} else if (title === 'codebase' || title === 'docs' || title === 'web') {
 			// Counted as passages instead, from the hits themselves.
 			continue;
 		} else if (/\(\)$/.test(title)) {

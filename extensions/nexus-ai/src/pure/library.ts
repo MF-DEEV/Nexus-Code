@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CatalogEntry, CatalogFilter, CatalogVariant, recommendedTag, searchCatalog, STARTING_POINTS, startingPoints } from './catalog';
-import { CLOUD_SERVICES, CloudConnectionState, qualify } from './cloud';
+import { CLOUD_SERVICES, CloudConnectionState, isModelService, qualify, serviceOf } from './cloud';
 import { contextLabel } from './models';
 
 /** Which half of the library is on screen. The local one, because that is what this editor is. */
@@ -173,11 +173,17 @@ export function servicesFor(connections: readonly CloudConnectionState[], chosen
  * editor is designed around and not a shortfall.
  */
 export function cloudNote(connections: readonly CloudConnectionState[]): string {
-	const on = connections.filter(one => one.connected).length;
+	// Counted apart: a search engine answers no question, so having one connected leaves "every
+	// question is answered on this machine" exactly as true as it was.
+	const answering = CLOUD_SERVICES.filter(isModelService).length;
+	const on = connections.filter(one => one.connected && isModelService(serviceOf(one.service))).length;
+	const searching = connections.some(one => one.connected && serviceOf(one.service)?.kind === 'search')
+		? ' Web search is connected, for @web and the agent.'
+		: '';
 	if (on === 0) {
-		return `Nothing connected — every question is answered on this machine. ${CLOUD_SERVICES.length} services can be connected.`;
+		return `Nothing connected — every question is answered on this machine. ${answering} services can be connected.${searching}`;
 	}
-	return `${on} of ${CLOUD_SERVICES.length} services connected.`;
+	return `${on} of ${answering} services connected.${searching}`;
 }
 
 export function libraryState(input: LibraryInput): LibraryState {
