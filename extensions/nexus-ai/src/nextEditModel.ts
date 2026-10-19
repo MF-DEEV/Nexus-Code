@@ -25,13 +25,20 @@
 import * as vscode from 'vscode';
 import { InlineModelChooser } from './inlineModel';
 import { cacheKeyOf, ChangePattern, NextEditCache } from './pure/nextEdit';
-import { EditEvent, frameNextEdit, narrowTo, parseNextEdit, Site } from './pure/nextEditPrompt';
+import { EditEvent, frameNextEdit, frameSweep, narrowTo, nextEditFormatOf, NextEditReply, parseNextEdit, parseSweep, Site, SWEEP_STOPS, sweepMaxTokens } from './pure/nextEditPrompt';
 import { fimFamilyOf, stopTokensFor } from './pure/fimFamilies';
 import { tokensFor } from './pure/fim';
 import { ModelRouter } from './providers/modelRouter';
 
 /** Room beyond the prompt and the answer, for the template's own tokens. */
 const CONTEXT_MARGIN_TOKENS = 256;
+
+/**
+ * The window a model of its own is loaded with: the size Sweep was trained at. Fixed rather than
+ * worked out from the prompt, for the same reason the shared window is - a different `num_ctx` is a
+ * different loaded instance, and a reload per question is a feature that never answers.
+ */
+const OWN_MODEL_CONTEXT_TOKENS = 8192;
 
 /** What a next-edit answer is worth showing as: the part of the line that changed. */
 export interface Narrowed {
@@ -92,12 +99,13 @@ export class NextEditModel {
 		}
 		const named = vscode.workspace.getConfiguration('nexusAi').get<string>('nextEdit.model', '').trim();
 		const model = named.length > 0 ? named : chosen.name;
+		// A model of its own holds its own prompt, so asking it costs the completion model nothing
+		// and there is nothing to read again afterwards.
+		const shared = model === chosen.name;
+		const format = nextEditFormatOf(model);
 
 		const stops = stopTokensFor(model);
-		const framed = frameNextEdit(event, site, fimFamilyOf(model), repoName, stops);
-
 		const settings = vscode.workspace.getConfiguration('nexusAi');
-		const maxTokens = settings.get<number>('nextEdit.maxTokens', 96);
 		// **The window is the completion path's window, worked out the same way from the same
 		// settings, and deliberately not from the size of this prompt.** Ollama holds one loaded
 		// instance per model and `num_ctx` is part of what that instance *is*: ask for a different
@@ -106,7 +114,14 @@ export class NextEditModel {
 		// all, and the feature looked simply dead. Two paths sharing a model have to share a window.
 		const wanted = tokensFor(settings.get<number>('inline.windowChars', 4000))
 			+ settings.get<number>('inline.maxTokens', 128) + CONTEXT_MARGIN_TOKENS;
-		const contextWindow = Math.min(chosen.contextTokens ?? wanted, Math.max(wanted, 2048));
+		const contextWindow = shared
+			? Math.min(chosen.contextTokens ?? wanted, Math.max(wanted, 2048))
+			: OWN_MODEL_CONTEXT_TOKENS;
+		const options = {
+			contextWindow,
+			temperature: 0,
+			keepAlive: settings.get<string>('inline.keepAlive', '30m'),
+		};
 
 		this.abort();
 		const abort = new AbortController();
@@ -114,14 +129,19 @@ export class NextEditModel {
 		const deadline = setTimeout(() => abort.abort(), settings.get<number>('nextEdit.timeoutMs', 3000));
 
 		let written = '';
+		const onToken = (chunk: string) => { written += chunk; };
+		const framed = format === 'fim' ? frameNextEdit(event, site, fimFamilyOf(model), repoName, stops) : undefined;
 		try {
-			await this.provider.infill(model, framed.prefix, framed.suffix, chunk => { written += chunk; }, abort.signal, {
-				maxTokens,
-				contextWindow,
-				temperature: 0,
-				keepAlive: settings.get<string>('inline.keepAlive', '30m'),
-				stop: [...framed.stop],
-			});
+			if (framed) {
+				await this.provider.infill(model, framed.prefix, framed.suffix, onToken, abort.signal, {
+					...options, maxTokens: settings.get<number>('nextEdit.maxTokens', 96), stop: [...framed.stop],
+				});
+			} else {
+				// Sweep writes the whole window back, so the budget is the window's.
+				await this.provider.generate(model, frameSweep(event, site), onToken, abort.signal, {
+					...options, maxTokens: sweepMaxTokens(site), stop: [...SWEEP_STOPS],
+				});
+			}
 		} catch {
 			// Aborting is the ordinary ending here, and a backend that cannot answer is not worth
 			// putting in front of anybody: this is work nobody asked for out loud.
@@ -135,13 +155,15 @@ export class NextEditModel {
 			}
 			// Whatever happened, the server is now holding this prompt instead of the one a
 			// keystroke needs. Put that back while somebody is reading rather than waiting.
-			this.rewarm();
+			if (shared) {
+				this.rewarm();
+			}
 		}
 		if (abort.signal.aborted && written.length === 0) {
 			return undefined;
 		}
 
-		const answer = parseNextEdit(written, site.region, stops);
+		const answer: NextEditReply = framed ? parseNextEdit(written, site.region, stops) : parseSweep(written, site);
 		if (answer.kind !== 'edit') {
 			// An unusable answer is remembered as a refusal too: asking the same question again
 			// would get the same shape back and cost the same second.

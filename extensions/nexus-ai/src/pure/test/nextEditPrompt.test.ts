@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { CURRENT, SEPARATOR, UPDATED, frameNextEdit, historyDiff, narrowTo, parseNextEdit } from '../nextEditPrompt';
+import { CURRENT, SEPARATOR, UPDATED, frameNextEdit, frameSweep, historyDiff, narrowTo, nextEditFormatOf, parseNextEdit, parseSweep, sweepMaxTokens } from '../nextEditPrompt';
 
 const EVENT = { path: 'src/tax.ts', line: 11, was: '\tconst total = sum(items);', now: '\tconst total = sum(items, rate);' };
 const SITE = {
@@ -99,5 +99,68 @@ suite('Nexus AI - asking a model what goes at the next place', () => {
 			{ column: 23, length: 0, text: ', rate' },
 		);
 		assert.deepStrictEqual(narrowTo('a', 'a'), undefined);
+	});
+	test('a model trained for this is asked in its own format, recognised by name', () => {
+		assert.deepStrictEqual(
+			['hf.co/sweepai/sweep-next-edit-1.5B', 'hf.co/sweepai/sweep-next-edit-1.5B:Q8_0', 'qwen2.5-coder:7b', 'sweep:latest'].map(nextEditFormatOf),
+			['sweep', 'sweep', 'fim', 'fim'],
+		);
+	});
+
+	/**
+	 * Character for character the layout of Sweep's own `run_model.py`: a `.diff` section, the window
+	 * before and now, and an open `updated/` section with no newline after its header.
+	 */
+	test('Sweep is shown the change, the window before and now, and an open section to write', () => {
+		assert.strictEqual(frameSweep(EVENT, SITE), [
+			'<|file_sep|>src/tax.ts.diff',
+			'original:',
+			'\tconst total = sum(items);',
+			'updated:',
+			'\tconst total = sum(items, rate);',
+			'<|file_sep|>original/src/report.ts',
+			'export function report(order: Order) {\n\tconst lines = order.lines;\n\tconst owed = sum(lines);\n\treturn owed;\n}',
+			'<|file_sep|>current/src/report.ts',
+			'export function report(order: Order) {\n\tconst lines = order.lines;\n\tconst owed = sum(lines);\n\treturn owed;\n}',
+			'<|file_sep|>updated/src/report.ts',
+		].join('\n'));
+	});
+
+	test('where the window reaches the line just changed, its before-picture shows that line as it was', () => {
+		const event = { path: 'src/report.ts', line: 1, was: '\tconst lines = order.items;', now: '\tconst lines = order.lines;' };
+		const sections = (framed: string) => framed.split('<|file_sep|>').slice(2, 4).map(one => one.includes('order.items'));
+		assert.deepStrictEqual([
+			sections(frameSweep(event, { ...SITE, line: 2 })),
+			// Another file, or no line known: nothing to put back.
+			sections(frameSweep({ ...event, path: 'src/other.ts' }, { ...SITE, line: 2 })),
+			sections(frameSweep(event, SITE)),
+		], [[true, false], [false, false], [false, false]]);
+	});
+
+	test('Sweep\'s answer is the window again: unchanged is a refusal, the place changed is an edit, anything else is thrown away', () => {
+		const window = (place: string, last = '}') => `\nexport function report(order: Order) {\n\tconst lines = order.lines;\n${place}\n\treturn owed;\n${last}\n`;
+		assert.deepStrictEqual([
+			parseSweep(window('\tconst owed = sum(lines);'), SITE),
+			parseSweep(window('\tconst owed = sum(lines, rate);'), SITE),
+			parseSweep(window('\tconst owed = sum(lines);', '} // done'), SITE).kind,
+			parseSweep(window('\tconst owed = sum(lines, rate);\n\tlog(owed);'), SITE).kind,
+			parseSweep(window('const owed = sum(lines, rate);'), SITE).kind,
+			parseSweep(window('\t'), SITE).kind,
+			parseSweep('\n<|file_sep|>x', SITE).kind,
+			parseSweep(window('\tconst owed = sum(lines);  '), SITE),
+		], [
+			{ kind: 'no' },
+			{ kind: 'edit', replacement: '\tconst owed = sum(lines, rate);' },
+			'unusable',
+			'unusable',
+			'unusable',
+			'unusable',
+			'unusable',
+			{ kind: 'no' },
+		]);
+	});
+
+	test('Sweep\'s budget is the window it writes back, with a ceiling', () => {
+		assert.deepStrictEqual([sweepMaxTokens(SITE), sweepMaxTokens({ ...SITE, after: [...SITE.after, 'x'.repeat(10_000)] })], [100, 1024]);
 	});
 });

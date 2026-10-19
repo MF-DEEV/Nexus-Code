@@ -141,6 +141,23 @@ suite('Nexus AI - Ollama provider', () => {
 		})();
 	});
 
+	/**
+	 * A model trained on a prompt format of its own is handed that prompt untouched: `raw`, and no
+	 * `suffix`, which Ollama refuses alongside it.
+	 */
+	test('a raw prompt asks /api/generate with raw set and no suffix', async () => {
+		const { fetch, requests } = recordingFetch([ndjsonResponse(['{"response":"x","done":true}\n'])]);
+		const written: string[] = [];
+		await new OllamaProvider(UNROUTABLE, fetch).generate('m', '<|file_sep|>a', token => written.push(token), new AbortController().signal, {
+			maxTokens: 256, contextWindow: 8192, temperature: 0, stop: ['<|file_sep|>'],
+		});
+		assert.deepStrictEqual({ url: requests[0].url, body: requests[0].body, written }, {
+			url: 'http://127.0.0.1:1/api/generate',
+			body: { model: 'm', prompt: '<|file_sep|>a', raw: true, stream: true, options: { temperature: 0, num_predict: 256, num_ctx: 8192, stop: ['<|file_sep|>'] } },
+			written: ['x'],
+		});
+	});
+
 	test('what the model writes arrives a piece at a time, and the measurements come back with it', async () => {
 		const { fetch } = recordingFetch([ndjsonResponse([
 			'{"response":"return "}\n{"response":"1;"}\n',

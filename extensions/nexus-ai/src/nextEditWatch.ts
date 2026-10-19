@@ -485,6 +485,7 @@ export class NextEditWatch {
 			before: lines.slice(Math.max(0, candidate.line - around), candidate.line),
 			region: candidate.before,
 			after: lines.slice(candidate.line + 1, candidate.line + 1 + around),
+			line: candidate.line,
 		}, vscode.workspace.workspaceFolders?.[0]?.name ?? 'workspace');
 
 		// Everything is asked again, because a second of thinking is long enough for all of it to

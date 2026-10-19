@@ -50,7 +50,7 @@
 import { execFileSync } from 'child_process';
 import { join } from 'path';
 import { applyPattern, candidatesFor, Candidate, ChangePattern, isWorthJumping, Limits, patternOf, rankCandidates } from '../pure/nextEdit';
-import { frameNextEdit, narrowTo, parseNextEdit } from '../pure/nextEditPrompt';
+import { frameNextEdit, frameSweep, narrowTo, nextEditFormatOf, NextEditReply, parseNextEdit, parseSweep, SWEEP_STOPS, sweepMaxTokens } from '../pure/nextEditPrompt';
 import { fimFamilyOf, stopTokensFor } from '../pure/fimFamilies';
 import { OllamaProvider } from '../providers/ollamaProvider';
 
@@ -321,6 +321,7 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 			before: episode.after.slice(Math.max(0, line - 8), line),
 			region: episode.after[line] ?? '',
 			after: episode.after.slice(line + 1, line + 9),
+			line,
 		};
 		const event = {
 			path: episode.path,
@@ -328,6 +329,7 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 			was: episode.before[answer.pattern.at] ?? '',
 			now: episode.after[answer.pattern.at] ?? '',
 		};
+		const sweep = nextEditFormatOf(model) === 'sweep';
 		const framed = frameNextEdit(event, site, family, 'nexus', stops);
 
 		// A deadline on every question. Without one a single request that never answers hangs the
@@ -337,9 +339,15 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 		const started = Date.now();
 		let written = '';
 		try {
-			await provider.infill(model, framed.prefix, framed.suffix, chunk => { written += chunk; }, abort.signal, {
-				maxTokens: 96, temperature: 0, contextWindow: 8192, keepAlive: '30m', stop: [...framed.stop],
-			});
+			if (sweep) {
+				await provider.generate(model, frameSweep(event, site), chunk => { written += chunk; }, abort.signal, {
+					maxTokens: sweepMaxTokens(site), temperature: 0, contextWindow: 8192, keepAlive: '30m', stop: [...SWEEP_STOPS],
+				});
+			} else {
+				await provider.infill(model, framed.prefix, framed.suffix, chunk => { written += chunk; }, abort.signal, {
+					maxTokens: 96, temperature: 0, contextWindow: 8192, keepAlive: '30m', stop: [...framed.stop],
+				});
+			}
 		} catch (error) {
 			if (!abort.signal.aborted) {
 				process.stdout.write(`  (a question could not be asked: ${String(error)})\n`);
@@ -354,7 +362,7 @@ async function askTheModel(episodes: readonly { episode: Episode; answer: Answer
 			process.stdout.write(`  ${asked} asked\n`);
 		}
 
-		const parsed = parseNextEdit(written, site.region, stops);
+		const parsed: NextEditReply = sweep ? parseSweep(written, site) : parseNextEdit(written, site.region, stops);
 		if (hit) {
 			shouldHaveWritten++;
 			if (parsed.kind === 'edit') {

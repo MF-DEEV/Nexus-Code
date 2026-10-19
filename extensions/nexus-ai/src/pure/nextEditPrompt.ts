@@ -50,6 +50,11 @@ export interface Site {
 	readonly before: readonly string[];
 	readonly region: string;
 	readonly after: readonly string[];
+	/**
+	 * Zero-based line of `region` in the file. Only needed where the change just made may sit inside
+	 * the window, which is what Sweep's "before" half has to show as it was.
+	 */
+	readonly line?: number;
 }
 
 /** The two halves of a fill-in-the-middle request, and what ends it. */
@@ -176,4 +181,129 @@ export function narrowTo(was: string, now: string): { readonly column: number; r
 		tail++;
 	}
 	return { column: start, length: was.length - tail - start, text: now.slice(start, now.length - tail) };
+}
+
+// **A model trained for this asks the question its own way.** Sweep's next-edit model
+// (`sweepai/sweep-next-edit-1.5B`, a Qwen2.5-Coder fine-tune) was trained on `<|file_sep|>`
+// sections: the change just made as a `.diff`, then the window before that change, the window now,
+// and an empty `updated/` section it writes the window into. The layout below is its own
+// `run_model.py`, character for character. It is a raw prompt - no template, no hole - so it goes
+// through `generate`, never `infill`.
+//
+// It has no word for "nothing": it says so by writing the window back unchanged, which is the only
+// way it can answer at all and so is something it was actually trained to do.
+
+/** How a model is asked what goes at the next place. */
+export type NextEditFormat = 'fim' | 'sweep';
+
+/** Which prompt a model reads, from its name: a trained format is named for what it was trained on. */
+export function nextEditFormatOf(model: string): NextEditFormat {
+	return /sweep-next-edit/i.test(model) ? 'sweep' : 'fim';
+}
+
+const FILE_SEP = '<|file_sep|>';
+/** What ends Sweep's answer: the next section, or the end of the text. From its own example. */
+export const SWEEP_STOPS: readonly string[] = [FILE_SEP, '</s>'];
+
+/** The lines of the window as they stand now: before, the place, after. */
+export function windowOf(site: Site): string[] {
+	return [...site.before, site.region, ...site.after];
+}
+
+/**
+ * The window as it was before the change just made.
+ *
+ * Usually the same as the window now - the change was somewhere else, which is why there is a next
+ * place at all. Where the window is in the same file and reaches the line that changed, that line
+ * is shown as it was, or the model is told nothing happened here when something just did.
+ */
+function windowBefore(event: EditEvent, site: Site): string[] {
+	const now = windowOf(site);
+	if (site.line === undefined || site.path !== event.path) {
+		return now;
+	}
+	const at = event.line - (site.line - site.before.length);
+	if (at < 0 || at >= now.length || now[at] !== event.now) {
+		return now;
+	}
+	const was = [...now];
+	was[at] = event.was;
+	return was;
+}
+
+/** Sweep's question: the change as a diff section, the window before it and now, and an open section. */
+export function frameSweep(event: EditEvent, site: Site): string {
+	return [
+		`${FILE_SEP}${event.path}.diff`,
+		'original:',
+		event.was,
+		'updated:',
+		event.now,
+		`${FILE_SEP}original/${site.path}`,
+		windowBefore(event, site).join('\n'),
+		`${FILE_SEP}current/${site.path}`,
+		windowOf(site).join('\n'),
+		`${FILE_SEP}updated/${site.path}`,
+	].join('\n');
+}
+
+/**
+ * How many tokens Sweep needs to write the window back: it always writes all of it, so the budget
+ * is the window's, not the place's. A quarter of a character per token, the same rule `tokensFor`
+ * uses, and room for the place to grow.
+ */
+export function sweepMaxTokens(site: Site): number {
+	const chars = windowOf(site).join('\n').length;
+	return Math.min(1024, Math.ceil(chars / 3) + 64);
+}
+
+/**
+ * What Sweep wrote, as the same answer `parseNextEdit` gives.
+ *
+ * The whole window comes back. Anything but the place itself being different is thrown away: the
+ * place is the only line this feature has looked at and checked is still there, and an answer that
+ * rewrites its neighbours is an answer to a question nobody asked here. The line it wrote for the
+ * place then goes through the same rules as any other model's: one line, same indentation.
+ */
+export function parseSweep(reply: string, site: Site): NextEditReply {
+	const text = reply.replace(/\r\n/g, '\n');
+	if (text.includes(FILE_SEP)) {
+		return { kind: 'unusable', why: `wrote ${FILE_SEP} as text` };
+	}
+	// The section header ends the prompt without a newline, so the window starts after one.
+	const body = text.startsWith('\n') ? text.slice(1) : text;
+	const was = windowOf(site);
+	const now = body.replace(/\n+$/, '').split('\n');
+	const trimmedWas = was.map(line => line.replace(/\s+$/, ''));
+	const trimmedNow = now.map(line => line.replace(/\s+$/, ''));
+	if (trimmedWas.join('\n').replace(/\n+$/, '') === trimmedNow.join('\n')) {
+		return { kind: 'no' };
+	}
+	// Lines that agree from either end; the rest is what the model changed.
+	let head = 0;
+	while (head < trimmedWas.length && head < trimmedNow.length && trimmedWas[head] === trimmedNow[head]) {
+		head++;
+	}
+	let tail = 0;
+	while (tail < trimmedWas.length - head && tail < trimmedNow.length - head
+		&& trimmedWas[trimmedWas.length - 1 - tail] === trimmedNow[trimmedNow.length - 1 - tail]) {
+		tail++;
+	}
+	const place = site.before.length;
+	const changedWas = trimmedWas.slice(head, trimmedWas.length - tail);
+	const changedNow = trimmedNow.slice(head, trimmedNow.length - tail);
+	if (head !== place || changedWas.length !== 1) {
+		return { kind: 'unusable', why: 'changed something other than the place' };
+	}
+	if (changedNow.length !== 1) {
+		return { kind: 'unusable', why: 'more than one line for a one-line place' };
+	}
+	const replacement = changedNow[0];
+	if (replacement.trim().length === 0) {
+		return { kind: 'unusable', why: 'empty' };
+	}
+	if (indentOf(replacement) !== indentOf(site.region)) {
+		return { kind: 'unusable', why: 'changed the indentation' };
+	}
+	return { kind: 'edit', replacement };
 }

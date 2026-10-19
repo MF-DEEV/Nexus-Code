@@ -243,6 +243,15 @@ export interface ModelProvider {
 	 */
 	infill?(model: string, prefix: string, suffix: string, onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats>;
 
+	/**
+	 * Carries on writing a prompt as it was given, with no template put round it.
+	 *
+	 * Optional, and only the local backend has one: it exists for a model trained on a prompt
+	 * format of its own, which is a model somebody installed on this machine. A backend without it
+	 * is never asked.
+	 */
+	generate?(model: string, prompt: string, onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats>;
+
 	/** Whether that model can fill a hole - measured against the backend, never guessed from the name. */
 	canInfill?(model: string): Promise<boolean>;
 
