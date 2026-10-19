@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { catalogEntry, installableOf, installedServer, launchOf, markOfServer, MCP_CATALOG, onPath, PROTOCOL_MARK } from '../mcpCatalog';
+import { catalogEntry, closedApp, installableOf, installedServer, launchOf, markOfServer, MCP_CATALOG, onPath, PROTOCOL_MARK } from '../mcpCatalog';
 import { McpServerView } from '../mcpState';
 
 /** The marks the window draws, read out of the core file one line per brand. */
@@ -150,6 +150,19 @@ suite('Nexus AI - the MCP catalogue', () => {
 			windows: onPath('npx', { Path: 'C:\\Windows;C:\\Program Files\\nodejs\\', PATHEXT: '.COM;.EXE;.BAT;.CMD' }, 'win32', exists),
 			noPath: onPath('npx', {}, 'linux', exists),
 		}, { mac: true, macMissing: false, windows: true, noPath: false });
+	});
+
+	test('a server inside an app that is not answering is told apart from one that failed', () => {
+		const refused = (label: string, address: string) => ({ ...server(label), state: 'error', error: `Error sending message to http://${address}/mcp: TypeError: fetch failed: connect ECONNREFUSED ${address}` });
+		assert.deepStrictEqual({
+			closed: closedApp(refused('figma', '127.0.0.1:3845'))?.id,
+			anyCase: closedApp(refused('Figma', '127.0.0.1:3845'))?.id,
+			// Pointed somewhere else by hand, it is the reader's server and keeps its own error.
+			elsewhere: closedApp(refused('figma', '127.0.0.1:9999')),
+			otherFailure: closedApp({ ...server('figma'), state: 'error', error: 'Error sending message to http://127.0.0.1:3845/mcp: 500 Internal Server Error' }),
+			notFailed: closedApp({ ...refused('figma', '127.0.0.1:3845'), state: 'stopped' }),
+			notAnApp: closedApp(refused('linear', '127.0.0.1:3845')),
+		}, { closed: 'figma', anyCase: 'figma', elsewhere: undefined, otherFailure: undefined, notFailed: undefined, notAnApp: undefined });
 	});
 
 	test('a listed server wears its catalogue logo, and the protocol\'s where it has none', () => {
