@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { CatalogVariant, parseCatalog, parseVariants } from '../catalog';
+import { BUNDLED_CATALOG, CatalogVariant, parseCatalog, parseVariants } from '../catalog';
 import { installedTagsOf, libraryState, LibraryInput, noteFor } from '../library';
 
 const FIXTURES = join(__dirname, '../../../src/pure/test/fixtures');
@@ -37,10 +37,10 @@ suite('Nexus AI - what the model library is told to draw', () => {
 		const state = libraryState(input());
 
 		assert.deepStrictEqual(state.entries.map(one => `${one.name}:${one.recommended} ${one.chats ? 'chat' : 'mute'}`), [
-			'llama3.1:8b chat',
-			'nomic-embed-text:latest mute',
 			'qwen2.5-coder:7b chat',
+			'llama3.1:8b chat',
 			'internlm2:7b chat',
+			'nomic-embed-text:latest mute',
 		]);
 	});
 
@@ -50,11 +50,26 @@ suite('Nexus AI - what the model library is told to draw', () => {
 		}));
 
 		assert.deepStrictEqual(state.entries.map(one => ({ name: one.name, installed: one.installed })), [
-			{ name: 'llama3.1', installed: ['llama3.1:latest'] },
-			{ name: 'nomic-embed-text', installed: [] },
 			{ name: 'qwen2.5-coder', installed: ['qwen2.5-coder:7b', 'qwen2.5-coder:1.5b'] },
+			{ name: 'llama3.1', installed: ['llama3.1:latest'] },
 			{ name: 'internlm2', installed: [] },
+			{ name: 'nomic-embed-text', installed: [] },
 		]);
+	});
+
+	test('the models the picker offers up front are marked and drawn first, however the list is narrowed', () => {
+		const marked = (over: Partial<LibraryInput>) => libraryState(input({ entries: BUNDLED_CATALOG, ...over })).entries
+			.map(one => `${one.name}${one.suggested ? ' *' : ''}`);
+
+		assert.deepStrictEqual({
+			everything: marked({}).slice(0, 6),
+			searched: marked({ query: 'llama' }),
+			filtered: marked({ filter: 'code' }),
+		}, {
+			everything: ['qwen2.5-coder *', 'codellama *', 'llama3.2 *', 'deepseek-r1 *', 'qwen3', 'gemma3'],
+			searched: ['codellama *', 'llama3.2 *', 'llama3.1'],
+			filtered: ['qwen2.5-coder *', 'codellama *', 'codegemma', 'starcoder2', 'deepseek-coder-v2', 'granite-code'],
+		});
 	});
 
 	test('a model installed without a tag at all still counts as installed', () => {

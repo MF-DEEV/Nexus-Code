@@ -35,6 +35,7 @@ export interface INexusLibraryEntry {
 	readonly updated?: string;
 	readonly chats: boolean;
 	readonly recommended: string;
+	readonly suggested: boolean;
 	readonly installed: readonly string[];
 	readonly variants?: readonly INexusLibraryVariant[];
 }
@@ -891,6 +892,15 @@ export class NexusModelLibrary extends Disposable {
 	private card(entry: INexusLibraryEntry, state: INexusLibraryState, owner: Document): HTMLElement {
 		const card = $('.nexus-library-card');
 		card.setAttribute('data-nexus-model', entry.name);
+		// NEXUS PATCH: the few models a newcomer is pointed at are framed and labelled on the frame,
+		// so somebody who has never picked a local model sees where to start before reading a card.
+		// First in the card, so a screen reader says it before the name.
+		if (entry.suggested) {
+			card.classList.add('is-suggested');
+			const label = card.appendChild($('span.nexus-library-suggested'));
+			label.textContent = localize('nexus.library.suggested', "Recommended");
+			label.title = localize('nexus.library.suggestedWhy', "A good first model. The {0} size runs on most laptops.", entry.recommended);
+		}
 
 		const markBox = card.appendChild($('.nexus-library-mark-box'));
 		markBox.appendChild(markFor(entry.family, owner));
