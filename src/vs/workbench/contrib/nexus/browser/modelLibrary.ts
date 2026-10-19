@@ -837,7 +837,9 @@ export class NexusModelLibrary extends Disposable {
 			? localize('nexus.library.disconnect', "Disconnect")
 			: localize('nexus.library.connect', "Connect");
 		action.title = service.connected
-			? localize('nexus.library.disconnectFrom', "Stop answering with {0}", service.title)
+			? service.kind === 'search'
+				? localize('nexus.library.disconnectSearch', "Stop searching the web with {0}", service.title)
+				: localize('nexus.library.disconnectFrom', "Stop answering with {0}", service.title)
 			: localize('nexus.library.connectTo', "Connect {0}", service.title);
 		this.whileDrawn.add(addDisposableListener(action, EventType.CLICK, () => {
 			if (service.connected) {

@@ -55,6 +55,8 @@ suite('Nexus AI - searching the web', () => {
 			'http://0x7f000001/', 'http://2130706433/', 'http://[::ffff:127.0.0.1]/', 'http://[::ffff:192.168.0.1]/', 'http://100.64.0.1/', 'http://[fe90::1]/',
 			// And their public neighbours, which are pages like any other.
 			'http://[::ffff:8.8.8.8]/', 'http://100.128.0.1/', 'http://172.32.0.1/',
+			// A name written fully qualified, with its trailing dot, is the same name.
+			'http://localhost./', 'http://foo.localhost.:8080/', 'http://printer.local./', 'http://router./',
 		];
 		assert.deepStrictEqual(urls.filter(mayReadPage), ['https://vitest.dev/guide', 'http://example.com:8080/a', 'http://[::ffff:8.8.8.8]/', 'http://100.128.0.1/', 'http://172.32.0.1/']);
 	});
@@ -72,6 +74,29 @@ suite('Nexus AI - searching the web', () => {
 			'one two …',
 			'no body at all',
 		]);
+	});
+
+	// A custom element is not the element its name starts with, and a page that never closes its tags
+	// is read in one pass: a lazy regex over it took nine seconds for 800 KB on the extension host.
+	test('a page is read in one pass whatever its tags, and a custom element is not the element it starts with', () => {
+		const started = Date.now();
+		const pathological = [
+			pageText('<nav-item>link</nav-item>'.repeat(32_000), 12_000).length,
+			pageText('<nav '.repeat(200_000), 12_000),
+			pageText('<a'.repeat(500_000), 12_000),
+			pageText('<script>x'.repeat(100_000), 12_000),
+		];
+		assert.deepStrictEqual({
+			pathological,
+			quick: Date.now() - started < 1000,
+			customElements: pageText('<header-bar>Top</header-bar><p>IMPORTANT CONTENT</p><header>h</header>', 1000),
+			closedByItsOwnName: pageText('<nav><a>x</a></nav-item>still nav</nav><p>after</p>', 1000),
+		}, {
+			pathological: [12_001, '', '', ''],
+			quick: true,
+			customElements: 'Top IMPORTANT CONTENT',
+			closedByItsOwnName: 'after',
+		});
 	});
 
 	test('what the model is given numbers every source with its address, and cuts the pages to fit rather than the list', () => {
@@ -106,12 +131,20 @@ suite('Nexus AI - searching the web', () => {
 			webQueryOf('why does `const secret = load()` throw\n```ts\nconst key = "sk-123";\n```\nfrom the web'),
 			webQueryOf('the web'),
 			webQueryOf('x'.repeat(500)).length,
+			webQueryOf('what does the web worker API do'),
+			webQueryOf('search the web for vitest fake timers'),
+			webQueryOf('why does this fail\n~~~\nconst key = "sk-123";\n~~~'),
+			webQueryOf('why does this fail:\n    const key = "sk-123";\nthe web'),
 		], [
 			'how do I mock timers in vitest',
 			'what does ERR_REQUIRE_ESM mean',
 			'why does throw',
 			'',
 			200,
+			'what does the web worker API do',
+			'vitest fake timers',
+			'why does this fail',
+			'why does this fail',
 		]);
 	});
 });

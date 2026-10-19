@@ -104,7 +104,9 @@ export function mayReadPage(url: string): boolean {
 	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
 		return false;
 	}
-	const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+	// Without the trailing dot a fully-qualified name may be written with: `localhost.` is localhost,
+	// and `URL` keeps the dot.
+	const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
 	if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || !host.includes('.') && !host.includes(':')) {
 		return false;
 	}
@@ -140,6 +142,89 @@ function isPrivateIpv4(host: string): boolean {
 		|| (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
 }
 
+/** The elements that are never prose, removed whole with whatever is inside them. */
+const NOT_PROSE = ['script', 'style', 'noscript', 'svg', 'template', 'iframe', 'head', 'nav', 'footer', 'header', 'form'];
+
+/**
+ * An opening tag of one of these names: the name ends at whitespace, `>` or `/`, so `<nav-item>` and
+ * `<header-bar>` - custom elements, everywhere on the modern web - are not `<nav>` and `<header>`.
+ */
+function openingTag(names: readonly string[]): RegExp {
+	return new RegExp(`<(${names.join('|')})(?=[\\s>/])`, 'gi');
+}
+
+/**
+ * The page with these elements cut out, in one pass.
+ *
+ * Done by hand rather than with one lazy regex, which is what this was and what it cost: a page
+ * whose closing tags are missing made every opening tag scan to the end of the page - measured at
+ * nine seconds for 800 KB, on the extension host's only thread, where no deadline can interrupt it.
+ * Here each opening tag looks for its closing one once, and one that has none ends the page there.
+ */
+function withoutElements(html: string, names: readonly string[]): string {
+	const lower = html.toLowerCase();
+	const open = openingTag(names);
+	let kept = '';
+	let from = 0;
+	for (let found = open.exec(html); found; found = open.exec(html)) {
+		kept += `${html.slice(from, found.index)} `;
+		const close = closingTag(lower, found[1].toLowerCase(), open.lastIndex);
+		if (close < 0) {
+			return kept;
+		}
+		const after = lower.indexOf('>', close);
+		from = after < 0 ? html.length : after + 1;
+		open.lastIndex = from;
+	}
+	return kept + html.slice(from);
+}
+
+/** Where `</name>` is, from `from` on, and not `</name-item>`; -1 where it is nowhere. */
+function closingTag(lower: string, name: string, from: number): number {
+	for (let at = lower.indexOf(`</${name}`, from); at >= 0; at = lower.indexOf(`</${name}`, at + 1)) {
+		if (/[\s>/]/.test(lower.charAt(at + name.length + 2) || '>')) {
+			return at;
+		}
+	}
+	return -1;
+}
+
+/**
+ * The text between the tags, in one pass. `textOf` does this with `/<[^>]*>/`, which is right for
+ * the catalogue it was written for and quadratic on a page full of `<` with no `>` after them; a
+ * page is somebody else's, so it is read by a loop that only ever moves forward.
+ */
+function textBetweenTags(html: string): string {
+	let text = '';
+	let from = 0;
+	for (let open = html.indexOf('<'); open >= 0; open = html.indexOf('<', from)) {
+		text += `${html.slice(from, open)} `;
+		const close = html.indexOf('>', open);
+		if (close < 0) {
+			return text;
+		}
+		from = close + 1;
+	}
+	return text + html.slice(from);
+}
+
+/** What is inside the first of these elements that has both its tags, or nothing where none does. */
+function innerOf(html: string, names: readonly string[]): string | undefined {
+	const lower = html.toLowerCase();
+	const open = openingTag(names);
+	const found = open.exec(html);
+	if (!found) {
+		return undefined;
+	}
+	const start = lower.indexOf('>', open.lastIndex);
+	if (start < 0) {
+		return undefined;
+	}
+	const close = closingTag(lower, found[1].toLowerCase(), start);
+	// A body that is never closed - common, and legal - runs to the end of the page.
+	return close < 0 ? html.slice(start + 1) : html.slice(start + 1, close);
+}
+
 /**
  * The readable text of a page, at most `most` characters.
  *
@@ -148,13 +233,9 @@ function isPrivateIpv4(host: string): boolean {
  * article where the page marks one, else the body.
  */
 export function pageText(html: string, most: number): string {
-	const bare = html
-		.replace(/<!--[\s\S]*?-->/g, ' ')
-		.replace(/<(script|style|noscript|svg|template|iframe|head|nav|footer|header|form)\b[\s\S]*?<\/\1\s*>/gi, ' ');
-	const main = /<(article|main)\b[^>]*>([\s\S]*?)<\/\1\s*>/i.exec(bare)?.[2]
-		?? /<body\b[^>]*>([\s\S]*?)(<\/body\s*>|$)/i.exec(bare)?.[1]
-		?? bare;
-	const text = textOf(main);
+	const bare = withoutElements(html.replace(/<!--[\s\S]*?(-->|$)/g, ' '), NOT_PROSE);
+	const main = innerOf(bare, ['article', 'main']) ?? innerOf(bare, ['body']) ?? bare;
+	const text = decodeEntities(textBetweenTags(main)).replace(/\s+/g, ' ').trim();
 	return text.length > most ? `${text.slice(0, most).replace(/\s+\S*$/, '')} …` : text;
 }
 
@@ -195,9 +276,15 @@ const MOST_QUERY_CHARS = 200;
  */
 export function webQueryOf(question: string): string {
 	return question
-		.replace(/```[\s\S]*?(```|$)/g, ' ')
+		// Fenced code, in either fence, and an indented block: the reader's own, and not a query.
+		.replace(/(```|~~~)[\s\S]*?(\1|$)/g, ' ')
+		.replace(/(^|\n)(?: {4}|\t)[^\n]*/g, ' ')
 		.replace(/`[^`\n]*`/g, ' ')
-		.replace(/\b(?:(?:search|look|check|find)\s+)?(?:(?:on|in|from|at|across|through)\s+)?the web\b/gi, ' ')
+		// The pill's words where they are about where to look: after a verb or a preposition, or at
+		// a break in the sentence. "the web worker API" is a question about a web worker.
+		.replace(/\b(?:search|look|check|find|ask)\s+(?:(?:on|in|from|at|across|through)\s+)?the web(?:\s+for)?\b/gi, ' ')
+		.replace(/\b(?:on|in|from|at|across|through)\s+the web\b/gi, ' ')
+		.replace(/(^|[,.;:!?(]\s*)the web(?=\s*([,.;:!?)]|$))/gi, '$1')
 		.replace(/\s+/g, ' ')
 		.replace(/^[\s,.;:!?-]+|[\s,;:-]+$/g, '')
 		.slice(0, MOST_QUERY_CHARS)

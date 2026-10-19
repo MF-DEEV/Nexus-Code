@@ -200,7 +200,7 @@ type FromPanel =
 	| { type: 'pull'; model: string }
 	| { type: 'cancelPull' }
 	| { type: 'browse'; tab?: PickerTab }
-	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; pinned?: readonly Pinned[]; codebase?: boolean; terminal?: boolean; problems?: boolean; docs?: boolean; git?: boolean }
+	| { type: 'chat'; model: string; text: string; attachments: readonly string[]; named?: readonly string[]; pinned?: readonly Pinned[]; codebase?: boolean; terminal?: boolean; problems?: boolean; docs?: boolean; git?: boolean; web?: boolean }
 	| { type: 'attachImage'; name: string; url: string }
 	| { type: 'dropImage'; id: string }
 	| { type: 'openImage'; id: string }
@@ -3124,7 +3124,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * fails either - an engine that is down is a sentence on screen, not an error in place of the
 	 * answer.
 	 */
-	private async webBlock(question: string, budget: number): Promise<{ text?: string; sources?: string[]; why?: string; unconnected?: boolean }> {
+	private async webBlock(question: string, budget: number, stop: AbortSignal): Promise<{ text?: string; sources?: string[]; why?: string; unconnected?: boolean }> {
 		const searcher = this.webSearch();
 		if (!searcher) {
 			return { why: vscode.l10n.t('@web needs a search engine, and none is connected. Connect one in the Cloud tab of the model library; until then nothing is searched.'), unconnected: true };
@@ -3134,9 +3134,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return { why: vscode.l10n.t('There was nothing to search the web for: the question is only code or the pill itself.') };
 		}
 		try {
-			const found = await searcher.search(query, AbortSignal.timeout(WEB_MS));
+			// Stop, or a newer question, ends the search and the pages it is reading, not only the wait.
+			const found = await searcher.search(query, AbortSignal.any([stop, AbortSignal.timeout(WEB_MS)]));
 			return { text: webBlock(found, Math.floor(budget * WEB_SHARE)), sources: sourcesOf(found) };
 		} catch (error) {
+			if (stop.aborted) {
+				return {};
+			}
 			return { why: vscode.l10n.t('The web search did not answer: {0}', error instanceof Error ? error.message : String(error)) };
 		}
 	}
@@ -3411,7 +3415,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		// Searched now, with the question as it was sent. With nothing connected this returns at
 		// once with the reason and no request is made: the gate is `webSearch()`, nothing else.
-		const fromWeb = scopes.web ? await this.webBlock(invoked?.request ?? text, budget) : undefined;
+		const fromWeb = scopes.web ? await this.webBlock(invoked?.request ?? text, budget, this.chatAbort.signal) : undefined;
 		if (fromWeb?.why) {
 			// Where nothing is connected the toast leads to where one is: the Cloud tab, opened on it.
 			const connect = fromWeb.unconnected ? vscode.l10n.t('Open the Cloud Tab') : undefined;
