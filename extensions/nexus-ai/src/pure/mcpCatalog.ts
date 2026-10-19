@@ -49,6 +49,8 @@ export interface McpCatalogEntry {
 	readonly config: McpCatalogConfig;
 	/** A sentence the card carries about what else it takes, where it takes more than an install. */
 	readonly requires?: string;
+	/** For a server that runs inside a desktop app: the link that opens the app, and what its card says while nothing answers. */
+	readonly app?: { readonly opens: string; readonly closed: string };
 }
 
 /** The shape upstream's `IWorkbenchMcpManagementService.install` takes, as plain data. */
@@ -134,6 +136,10 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
 		runtime: 'app', signIn: false, inputs: [],
 		config: { type: 'http', url: 'http://127.0.0.1:3845/mcp' },
 		requires: 'Runs inside the Figma desktop app: in Dev Mode, turn on "Enable desktop MCP server" in the inspect panel. Needs a Dev or Full seat.',
+		app: {
+			opens: 'figma:',
+			closed: 'Figma isn\'t answering: the app is closed, or its MCP server is off. Open Figma, switch to Dev Mode (Shift+D), turn on "Enable desktop MCP server" in the inspect panel, then Try Again.',
+		},
 	},
 	{
 		id: 'postgres', name: 'Postgres', maker: 'Crystal DBA', mark: 'postgresql', group: 'data',
@@ -218,6 +224,23 @@ export const PROTOCOL_MARK = 'modelcontextprotocol';
 export function markOfServer(server: Pick<McpServerView, 'label'>): string {
 	const wanted = server.label.toLowerCase();
 	return MCP_CATALOG.find(one => one.id === wanted)?.mark ?? PROTOCOL_MARK;
+}
+
+/**
+ * The catalogue entry of a listed server that runs inside an app nothing is answering for: the app
+ * is closed, or its server is switched off in it. Only a refusal at the entry's own address counts,
+ * so a server the reader pointed somewhere else, or one that failed in some other way, keeps its error.
+ */
+export function closedApp(server: Pick<McpServerView, 'label' | 'state' | 'error'>): McpCatalogEntry | undefined {
+	if (server.state !== 'error' || !server.error.includes('ECONNREFUSED')) {
+		return undefined;
+	}
+	const wanted = server.label.toLowerCase();
+	const entry = MCP_CATALOG.find(one => one.id === wanted);
+	if (!entry?.app || entry.config.type !== 'http') {
+		return undefined;
+	}
+	return server.error.includes(new URL(entry.config.url).host) ? entry : undefined;
 }
 
 /** What the card says will run, so the reader sees it before agreeing to it. */

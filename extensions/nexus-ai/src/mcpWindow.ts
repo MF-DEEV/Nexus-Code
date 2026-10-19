@@ -13,7 +13,7 @@
 import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { McpBridge } from './mcpBridge';
-import { catalogEntry, commandFor, installableOf, installedServer, launchOf, markOfServer, MCP_CATALOG, McpCatalogEntry, McpCatalogRuntime, onPath, PROTOCOL_MARK } from './pure/mcpCatalog';
+import { catalogEntry, closedApp, commandFor, installableOf, installedServer, launchOf, markOfServer, MCP_CATALOG, McpCatalogEntry, McpCatalogRuntime, onPath, PROTOCOL_MARK } from './pure/mcpCatalog';
 import { McpServerView, stateOf } from './pure/mcpState';
 import { ModeId } from './pure/modes';
 import { qualifyTool } from './pure/toolNames';
@@ -132,9 +132,16 @@ export class McpWindow implements vscode.Disposable {
 				this.open = true;
 				return this.state();
 			}),
-			// The one setup step a card can carry: fetching a browser for the one this extension
-			// provides. It runs in a terminal the reader can watch, and the card redraws as it goes.
-			vscode.commands.registerCommand('nexusAi.mcpWindow.setup', () => this.after(async () => {
+			// The setup steps a card can carry: opening the app a server runs inside, where nothing
+			// answers for it, or fetching a browser for the one this extension provides - which runs
+			// in a terminal the reader can watch, the card redrawing as it goes.
+			vscode.commands.registerCommand('nexusAi.mcpWindow.setup', (id?: string) => this.after(async () => {
+				const server = this.bridge.state.servers.find(one => one.id === id);
+				const app = server && closedApp(server)?.app;
+				if (app) {
+					await vscode.env.openExternal(vscode.Uri.parse(app.opens));
+					return;
+				}
 				await this.browser?.installChromium();
 			})),
 			vscode.commands.registerCommand('nexusAi.mcpWindow.add', () => this.after(() => this.bridge.addServer())),
@@ -314,12 +321,37 @@ export class McpWindow implements vscode.Disposable {
 		const offServers = this.memory.get<string[]>(DISABLED_SERVERS, []);
 		const offTools = this.memory.get<string[]>(DISABLED_TOOLS, []);
 
-		const servers: McpWindowServer[] = this.bridge.state.servers.map(server => isNexusBrowserServer(server) ? this.browserCard(server, offTools) : ({
+		const servers: McpWindowServer[] = this.bridge.state.servers.map(server => isNexusBrowserServer(server) ? this.browserCard(server, offTools) : this.serverCard(server, deferred, always, offServers, offTools));
+		// A browser with nothing to drive is not listed by the editor at all, since nothing is
+		// provided for it; the card is still drawn, because the card is where the way out is.
+		if (this.browser && !servers.some(one => one.builtin)) {
+			servers.unshift(this.browserCard(undefined, offTools));
+		}
+
+		return {
+			servers,
+			catalogue: this.catalogue(),
+			tokens: offer.selection.tokens,
+			budget: offer.selection.budget,
+			deferred: offer.selection.deferred.length,
+			note: offer.selection.note,
+			off: this.reasonOff(settings),
+		};
+	}
+
+	/**
+	 * The card for a server the reader configured. One that runs inside an app nothing answers for
+	 * says what to do about it, in the register of a setup step: a closed app is not a fault, and
+	 * the connection's own words - a refused fetch to a loopback port - told the reader nothing.
+	 */
+	private serverCard(server: McpServerView, deferred: ReadonlySet<string>, always: ReadonlySet<string>, offServers: readonly string[], offTools: readonly string[]): McpWindowServer {
+		const closed = closedApp(server);
+		return {
 			id: server.id,
 			collectionId: server.collectionId,
 			label: server.label,
 			state: stateOf(server),
-			error: server.error,
+			error: closed ? '' : server.error,
 			origin: server.origin ? vscode.Uri.parse(server.origin).fsPath : '',
 			enabled: server.enabled && !offServers.includes(server.id),
 			toolsAreLive: server.toolsAreLive,
@@ -338,25 +370,10 @@ export class McpWindow implements vscode.Disposable {
 			}),
 			builtin: false,
 			note: '',
-			needs: '',
-			needsAction: '',
+			needs: closed?.app?.closed ?? '',
+			needsAction: closed ? `Open ${closed.name}` : '',
 			mark: markOfServer(server),
 			removable: server.removable,
-		}));
-		// A browser with nothing to drive is not listed by the editor at all, since nothing is
-		// provided for it; the card is still drawn, because the card is where the way out is.
-		if (this.browser && !servers.some(one => one.builtin)) {
-			servers.unshift(this.browserCard(undefined, offTools));
-		}
-
-		return {
-			servers,
-			catalogue: this.catalogue(),
-			tokens: offer.selection.tokens,
-			budget: offer.selection.budget,
-			deferred: offer.selection.deferred.length,
-			note: offer.selection.note,
-			off: this.reasonOff(settings),
 		};
 	}
 
