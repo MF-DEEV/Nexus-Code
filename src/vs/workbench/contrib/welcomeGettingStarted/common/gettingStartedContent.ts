@@ -305,12 +305,8 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 					media: { type: 'markdown', path: 'theme_picker', }
 				},
 				createNexusProfileTransferStep(),
-				{
-					id: 'videoTutorial',
-					title: localize('gettingStarted.videoTutorial.title', "Watch video tutorials"),
-					description: localize('gettingStarted.videoTutorial.description.interpolated', "Watch the first in a series of short & practical video tutorials for Nexus Code's key features.\n{0}", Button(localize('watch', "Watch Tutorial"), 'https://aka.ms/vscode-getting-started-video')),
-					media: { type: 'svg', altText: 'Nexus Code Settings', path: 'learn.svg' },
-				}
+				// NEXUS PATCH: upstream's "Watch video tutorials" step is gone - it opened VS Code's own
+				// videos, which teach another product.
 			]
 		}
 	},
