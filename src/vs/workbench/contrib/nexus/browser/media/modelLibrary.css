@@ -1004,3 +1004,71 @@ could be hidden - so it is read as written rather than trimmed to a line. */
 	height: 18px;
 	opacity: 0.9;
 }
+
+/* --- a server's card, simplified ----------------------------------------------------------------
+ *
+ * A status in words with a dot that says it by shape and colour, one button only where there is
+ * something to do, the switch, and the rest under the dots.
+ */
+.nexus-mcp-state {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.nexus-mcp-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	border: 1.5px solid currentColor;
+}
+
+.nexus-mcp-state.is-on { color: var(--vscode-charts-green); }
+.nexus-mcp-state.is-on .nexus-mcp-dot { background: currentColor; }
+.nexus-mcp-state.is-bad { color: var(--vscode-errorForeground); }
+.nexus-mcp-state.is-bad .nexus-mcp-dot { background: currentColor; }
+.nexus-mcp-state.is-busy .nexus-mcp-dot { border-style: dotted; }
+.nexus-mcp-state.is-off { opacity: 0.75; }
+
+.nexus-mcp-action.is-primary {
+	color: var(--vscode-button-foreground);
+	background-color: var(--vscode-button-background);
+	border-color: var(--vscode-button-border, transparent);
+}
+
+.nexus-mcp-action.is-primary:hover {
+	background-color: var(--vscode-button-hoverBackground);
+}
+
+.nexus-mcp-head > .nexus-mcp-server-switch {
+	margin: 0 2px 0 4px;
+}
+
+.nexus-mcp-more {
+	flex: 0 0 auto;
+	width: 26px;
+	height: 26px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	color: inherit;
+	background: transparent;
+	border: none;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+.nexus-mcp-more:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.nexus-mcp-more:focus-visible,
+.nexus-mcp-action:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.nexus-mcp-card:has(.nexus-mcp-state.is-off) .nexus-mcp-name {
+	opacity: 0.7;
+}

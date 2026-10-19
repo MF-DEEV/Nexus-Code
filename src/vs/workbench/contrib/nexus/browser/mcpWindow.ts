@@ -11,7 +11,9 @@ import { SlidingIndicator } from '../../../../base/browser/ui/nexusMotion/slidin
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { nexusMotion, nexusSprings } from '../../../../base/common/nexusMotion.js';
 import { localize } from '../../../../nls.js';
+import { Action } from '../../../../base/common/actions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { MCP_MARKS } from './mcpMarks.js';
 import { NexusOverlay } from './nexusOverlay.js';
@@ -179,6 +181,7 @@ export class NexusMcpWindow extends NexusOverlay {
 	constructor(
 		@ICommandService private readonly commandService: ICommandService,
 		@ILayoutService layoutService: ILayoutService,
+		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 	) {
 		super(localize('nexus.mcp.window', "MCP Servers"), layoutService);
 	}
@@ -423,16 +426,41 @@ export class NexusMcpWindow extends NexusOverlay {
 		head.appendChild(mcpMarkFor(server.mark, host.ownerDocument)).classList.add('nexus-mcp-server-mark');
 		const name = head.appendChild($('span.nexus-mcp-name'));
 		name.textContent = server.label;
+		const status = statusOf(server);
 		const state = head.appendChild($('span.nexus-mcp-state'));
-		state.textContent = wordFor(server, this.opened.has(server.id));
+		state.classList.add(`is-${status.tone}`);
+		state.appendChild($('span.nexus-mcp-dot')).setAttribute('aria-hidden', 'true');
+		state.appendChild($('span')).textContent = status.word;
+		if (status.aside) {
+			state.title = status.aside;
+		}
 
-		for (const [action, label] of actionsFor(server)) {
-			const button = head.appendChild($('button.nexus-mcp-action'));
-			button.textContent = label;
-			button.setAttribute('data-nexus-mcp', action);
+		// One thing to press, and only where there is something to do: connect a server that never
+		// has, or try again one that failed. Everything else is the switch, or under the dots.
+		if (status.action) {
+			const button = head.appendChild($('button.nexus-mcp-action.is-primary'));
+			button.textContent = status.action;
+			button.setAttribute('data-nexus-mcp', 'start');
 			button.setAttribute('data-nexus-server', server.id);
 			this.focusable.push(button);
 		}
+		if (!server.builtin) {
+			// Animate UI's switch, as on the tools: on is "the assistant may use it".
+			const check = head.appendChild($('button.nexus-mcp-check.nexus-mcp-server-switch')) as HTMLElement;
+			check.appendChild($('span.nexus-mcp-check-thumb')).setAttribute('aria-hidden', 'true');
+			check.setAttribute('role', 'switch');
+			check.setAttribute('aria-checked', String(server.enabled));
+			check.setAttribute('aria-label', localize('nexus.mcp.useServer', "Use {0}", server.label));
+			check.setAttribute('data-nexus-mcp', 'toggleServer');
+			check.setAttribute('data-nexus-server', server.id);
+			this.focusable.push(check);
+		}
+		const more = head.appendChild($('button.nexus-mcp-more.codicon.codicon-ellipsis'));
+		more.setAttribute('aria-label', localize('nexus.mcp.moreFor', "More for {0}", server.label));
+		more.setAttribute('aria-haspopup', 'menu');
+		more.setAttribute('data-nexus-mcp', 'more');
+		more.setAttribute('data-nexus-server', server.id);
+		this.focusable.push(more);
 
 		if (server.error) {
 			card.appendChild($('.nexus-mcp-error')).textContent = server.error;
@@ -454,10 +482,6 @@ export class NexusMcpWindow extends NexusOverlay {
 				this.focusable.push(button);
 			}
 		}
-		if (server.origin) {
-			card.appendChild($('.nexus-mcp-origin')).textContent = server.origin;
-		}
-
 		if (server.tools.length === 0) {
 			return;
 		}
@@ -634,25 +658,20 @@ export class NexusMcpWindow extends NexusOverlay {
 			said.classList.add(`is-${entry.serverState || 'stopped'}`);
 			said.textContent = serverWord(entry.serverState);
 			const show = side.appendChild($('button.nexus-library-secondary'));
-			show.textContent = localize('nexus.mcp.showServer', "Show Server");
+			show.textContent = localize('nexus.mcp.manage', "Manage");
+			show.title = localize('nexus.mcp.manageTitle', "Switch {0} off, restart it or remove it", entry.name);
 			show.setAttribute('data-nexus-mcp', 'showServer');
 			show.setAttribute('data-nexus-entry', entry.id);
 			show.setAttribute('data-nexus-server', entry.serverId);
 			this.focusable.push(show);
-			const remove = side.appendChild($('button.nexus-library-secondary.nexus-mcp-remove'));
-			remove.textContent = localize('nexus.mcp.remove', "Remove");
-			remove.title = localize('nexus.mcp.removeTitle', "Take {0} out of your MCP servers", entry.name);
-			remove.setAttribute('data-nexus-mcp', 'remove');
-			remove.setAttribute('data-nexus-entry', entry.id);
-			remove.setAttribute('data-nexus-server', entry.serverId);
-			this.focusable.push(remove);
 			return;
 		}
 		const install = side.appendChild($<HTMLButtonElement>('button.nexus-library-primary'));
+		// Connect, whatever it takes underneath: written into the settings, started, signed in to.
 		install.textContent = entry.state === 'failed'
 			? localize('nexus.mcp.tryAgain', "Try Again")
-			: localize('nexus.mcp.install', "Install");
-		install.title = localize('nexus.mcp.installTitle', "Add {0} to your MCP servers and start it", entry.name);
+			: localize('nexus.mcp.connect', "Connect");
+		install.title = localize('nexus.mcp.connectTitle', "Add {0} and connect it; a service you sign in to opens in the browser", entry.name);
 		install.setAttribute('data-nexus-mcp', 'install');
 		install.setAttribute('data-nexus-entry', entry.id);
 		install.disabled = !this.canInstall(entry);
@@ -682,6 +701,34 @@ export class NexusMcpWindow extends NexusOverlay {
 		for (const input of entry.inputs) {
 			this.typed.delete(input.id);
 		}
+	}
+
+	/** What is not worth a button of its own: restart, output, the file it is written in, removing it. */
+	private showMore(anchor: HTMLElement, server: INexusMcpWindowServer): void {
+		const run = (id: string) => () => this.commandService.executeCommand(id, server.id);
+		const running = server.state === 'running' || server.state === 'starting';
+		const actions = server.builtin
+			? [
+				...(running ? [new Action('stop', localize('nexus.mcp.stop', "Stop"), undefined, true, run('nexusAi.mcpWindow.stop'))] : []),
+				new Action('output', localize('nexus.mcp.showOutput', "Show Output"), undefined, true, run('nexusAi.mcpWindow.output')),
+			]
+			: [
+				new Action('restart', localize('nexus.mcp.restart', "Restart"), undefined, true, run('nexusAi.mcpWindow.restart')),
+				new Action('output', localize('nexus.mcp.showOutput', "Show Output"), undefined, true, run('nexusAi.mcpWindow.output')),
+				new Action('configure', localize('nexus.mcp.openConfiguration', "Open Configuration"), undefined, true, run('nexusAi.mcpWindow.configure')),
+				...(server.removable ? [new Action('remove', localize('nexus.mcp.removeEllipsis', "Remove..."), undefined, true, run('nexusAi.mcpWindow.remove'))] : []),
+			];
+		this.contextMenuService.showContextMenu({
+			getAnchor: () => anchor,
+			getActions: () => actions,
+			// Over this window, which sits at the context view's own height.
+			layer: 1,
+			onHide: () => {
+				for (const action of actions) {
+					action.dispose();
+				}
+			},
+		});
 	}
 
 	/** Takes the reader to the card of the server an entry became. */
@@ -766,6 +813,17 @@ export class NexusMcpWindow extends NexusOverlay {
 			}
 			return;
 		}
+		if (action === 'more') {
+			const known = this.state.servers.find(one => one.id === server);
+			if (known) {
+				this.showMore(button, known);
+			}
+			return;
+		}
+		if (action === 'toggleServer') {
+			void this.commandService.executeCommand('nexusAi.mcpWindow.toggleServer', server);
+			return;
+		}
 		if (action === 'getRuntime') {
 			void this.commandService.executeCommand('nexusAi.mcpWindow.getRuntime', entryId);
 			return;
@@ -825,50 +883,53 @@ function thousands(value: number): string {
 function serverWord(state: string): string {
 	switch (state) {
 		case 'running':
-			return localize('nexus.mcp.running', "Running");
+			return localize('nexus.mcp.connected', "Connected");
 		case 'starting':
-			return localize('nexus.mcp.starting', "Starting");
+			return localize('nexus.mcp.connecting', "Connecting…");
 		case 'error':
-			return localize('nexus.mcp.failed', "Failed");
+			return localize('nexus.mcp.cantConnect', "Can't connect");
 		default:
-			return localize('nexus.mcp.stopped', "Stopped");
+			return localize('nexus.mcp.ready', "Ready");
 	}
 }
 
-function wordFor(server: INexusMcpWindowServer, _open: boolean): string {
+interface IServerStatus {
+	readonly word: string;
+	readonly tone: 'on' | 'busy' | 'ready' | 'off' | 'bad';
+	/** A longer word for the status, where the short one leaves something out. */
+	readonly aside?: string;
+	/** The one button the card offers, where there is something to do. */
+	readonly action?: string;
+}
+
+/**
+ * What a server card says it is, in the reader's words rather than the connection's.
+ *
+ * A server that is stopped but has run before is **Ready**, not Stopped: it starts the moment the
+ * assistant uses it, so a Start button there was a step that did nothing anyone needed - and the
+ * reason a server looked broken after every restart of the editor.
+ */
+function statusOf(server: INexusMcpWindowServer): IServerStatus {
+	if (!server.enabled) {
+		return { word: localize('nexus.mcp.off', "Off"), tone: 'off', aside: localize('nexus.mcp.offAside', "The assistant does not use it while it is switched off.") };
+	}
 	switch (server.state) {
 		case 'running':
-			return localize('nexus.mcp.running', "Running");
+			return server.toolsAreLive
+				? { word: localize('nexus.mcp.connected', "Connected"), tone: 'on' }
+				: { word: localize('nexus.mcp.connecting', "Connecting…"), tone: 'busy', aside: localize('nexus.mcp.connectingAside', "Waiting for it to answer - or for you to finish signing in, in the browser.") };
 		case 'starting':
-			return localize('nexus.mcp.starting', "Starting");
+			return { word: localize('nexus.mcp.connecting', "Connecting…"), tone: 'busy' };
 		case 'error':
-			return localize('nexus.mcp.failed', "Failed");
+			return { word: localize('nexus.mcp.cantConnect', "Can't connect"), tone: 'bad', action: localize('nexus.mcp.tryAgain', "Try Again") };
 		default:
-			// Said rather than implied: a stopped server still lists the tools it had last time, and
-			// a list that does not say so is a list claiming to know something it does not.
-			return server.tools.length > 0 && !server.toolsAreLive
-				? localize('nexus.mcp.stoppedSeen', "Stopped, last seen")
-				: localize('nexus.mcp.stopped', "Stopped");
+			if (server.builtin) {
+				return { word: localize('nexus.mcp.ready', "Ready"), tone: 'ready', aside: localize('nexus.mcp.builtinReady', "Starts on the agent's first look at the page.") };
+			}
+			return server.tools.length > 0
+				? { word: localize('nexus.mcp.ready', "Ready"), tone: 'ready', aside: localize('nexus.mcp.readyAside', "Starts by itself when the assistant uses it.") }
+				: { word: localize('nexus.mcp.notConnected', "Not connected"), tone: 'off', action: localize('nexus.mcp.connect', "Connect") };
 	}
-}
-
-function actionsFor(server: INexusMcpWindowServer): [string, string][] {
-	const running = server.state === 'running' || server.state === 'starting';
-	// A server the extension provides has no configuration file to open, and no Start while it
-	// has nothing to drive: it starts on the agent's first look, and the card says so.
-	if (server.builtin) {
-		return [
-			...(running ? [['stop', localize('nexus.mcp.stop', "Stop")] as [string, string]] : []),
-			...(server.needs ? [] : [['output', localize('nexus.mcp.output', "Output")] as [string, string]]),
-		];
-	}
-	return [
-		running ? ['stop', localize('nexus.mcp.stop', "Stop")] : ['start', localize('nexus.mcp.start', "Start")],
-		['restart', localize('nexus.mcp.restart', "Restart")],
-		['output', localize('nexus.mcp.output', "Output")],
-		['configure', localize('nexus.mcp.configure', "Configuration")],
-		...(server.removable ? [['remove', localize('nexus.mcp.remove', "Remove")] as [string, string]] : []),
-	];
 }
 
 function marksFor(tool: INexusMcpWindowTool): string[] {

@@ -18,6 +18,7 @@ import { MCP } from '../../../../../platform/mcp/common/modelContextProtocol.js'
 import { ContributionEnablementState } from '../../../chat/common/enablement.js';
 import { IMcpRegistry } from '../../../mcp/common/mcpRegistryTypes.js';
 import { IWorkbenchMcpManagementService } from '../../../../services/mcp/common/mcpWorkbenchManagementService.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
 import { IMcpServer, IMcpServerStartOpts, IMcpService, IMcpTool, McpConnectionState, McpServerCacheState, McpConnectionFailedError, MpcResponseError, UserInteractionRequiredError } from '../../../mcp/common/mcpTypes.js';
 import {
 	annotationsOf, contentOf, INexusMcpCall, INexusMcpInstall, INexusMcpInstallOutcome, INexusMcpResult, INexusMcpState, messageOf, needsOf,
@@ -148,6 +149,7 @@ suite('Nexus - the bridge from core MCP to the panel', () => {
 				(installs.cleared as { scope: unknown; inputId: unknown }[] | undefined)?.push({ scope, inputId });
 			},
 		} as unknown as IMcpRegistry);
+		instantiation.stub(IHostService, { hasFocus: true, focus: async () => { } } as unknown as IHostService);
 		const bridge = store.add(instantiation.createInstance(NexusMcpBridge));
 		return { bridge, list, sent, instantiation, installs };
 	}
