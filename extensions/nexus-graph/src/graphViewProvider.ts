@@ -55,7 +55,7 @@ const VIEW_RESOLVE_TIMEOUT_MS = 5000;
 const SOURCE_FILE_PATTERN = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 
 const DEFAULT_VIEW_STATE: ViewState = {
-	mode: 'modules',
+	mode: 'files',
 	groupDepth: 1,
 	groupDepthAuto: true,
 	focusDepth: 2,
@@ -94,6 +94,9 @@ export class GraphViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 		private readonly memento: vscode.Memento,
 	) {
 		this.state = { ...DEFAULT_VIEW_STATE, ...memento.get<Partial<ViewState>>(VIEW_STATE_KEY, {}) };
+		// The panel opens on files every time: Modules is a step out from them, not where a remembered
+		// switch from an earlier session should leave the reader.
+		this.state.mode = DEFAULT_VIEW_STATE.mode;
 		this.state.groupDepth = clampGroupDepth(this.state.groupDepth);
 		this.state.focusDepth = Math.max(1, clampFocusDepth(this.state.focusDepth) || DEFAULT_VIEW_STATE.focusDepth);
 		this.disposables.push(
