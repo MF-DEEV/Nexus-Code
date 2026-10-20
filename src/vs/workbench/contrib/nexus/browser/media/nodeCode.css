@@ -133,7 +133,8 @@
 }
 
 .monaco-editor .nexus-node-code-title {
-	min-width: 0;
+	flex: 0 1 auto;
+	min-width: 3ch;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	font-family: var(--nexus-node-code-font, monospace);
@@ -292,6 +293,12 @@
 .monaco-editor .nexus-node-code-pins-none,
 .monaco-editor .nexus-node-code-flow-empty {
 	font-style: italic;
+}
+
+.monaco-editor .nexus-node-code-counts {
+	display: none;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
 }
 
 .monaco-editor .nexus-node-code-pin {
@@ -485,6 +492,20 @@
 
 	.monaco-editor .nexus-node-code.is-card .nexus-node-code-flow {
 		gap: 4px;
+		padding-left: 4px;
+	}
+}
+
+@container nexus-node (max-width: 400px) {
+	.monaco-editor .nexus-node-code.is-card :is(.nexus-node-code-pins, .nexus-node-code-flow-empty) {
+		display: none;
+	}
+
+	.monaco-editor .nexus-node-code.is-card .nexus-node-code-counts {
+		display: inline;
+	}
+
+	.monaco-editor .nexus-node-code.is-card .nexus-node-code-actions {
 		padding-left: 4px;
 	}
 }

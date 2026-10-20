@@ -26,6 +26,17 @@ suite('Nexus - Node-Code ports', () => {
 		});
 	});
 
+	test('in a language that is not parsed, Lua locals are declarations and its keywords are not names', () => {
+		const before = 'local items = load_items()\n';
+		const selection = 'local total = 0\nfor _, item in ipairs(items) do\n  total = total + item.price\nend\n';
+		const after = 'print(total)\n';
+
+		assert.deepStrictEqual(analyzePorts(before, selection, after), {
+			inputs: ['items'],
+			outputs: ['total'],
+		});
+	});
+
 	test('names declared inside but never used afterwards are not outputs', () => {
 		const before = 'const source = load();\n';
 		const selection = 'const scratch = source * 2;\nconst result = scratch + 1;\n';

@@ -133,6 +133,11 @@ const DECLARATION_PATTERNS = [
 	/\b(?:function|class)\s+([A-Za-z_$][\w$]*)/g,
 	/\b(?:const|let|var)\s*\{([^}]*)\}/g,
 	/\b(?:const|let|var)\s*\[([^\]]*)\]/g,
+	// The languages Node-Code does not parse fall back to this: Lua's locals and functions,
+	// Ruby's and Python's definitions, the many `name = value` of scripting languages.
+	/\blocal\s+(?:function\s+)?([A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*)/g,
+	/\b(?:def|fn|func|fun|sub|proc)\s+([A-Za-z_$][\w$]*)/g,
+	/^[ \t]*([A-Za-z_$][\w$]*)[ \t]*=(?!=)/gm,
 ];
 
 const KEYWORDS = new Set([
@@ -142,6 +147,8 @@ const KEYWORDS = new Set([
 	'protected', 'public', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try',
 	'typeof', 'undefined', 'var', 'void', 'while', 'with', 'yield', 'of', 'as', 'from', 'type',
 	'string', 'number', 'boolean', 'any', 'unknown', 'never', 'readonly', 'console',
+	'local', 'end', 'then', 'do', 'nil', 'not', 'and', 'or', 'elseif', 'elsif', 'unless', 'until', 'repeat',
+	'def', 'fn', 'func', 'fun', 'self', 'None', 'True', 'False', 'pass', 'lambda', 'begin', 'puts', 'print',
 ]);
 
 /**

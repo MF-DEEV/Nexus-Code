@@ -188,6 +188,8 @@ export class NodeCodeBlock extends Disposable {
 			this.pins.clear();
 			clearNode(this.flow);
 
+			// What a narrow editor shows in place of the pins, which need more room than it has.
+			append(this.flow, $('span.nexus-node-code-counts')).textContent = localize('nexus.nodeCode.counts', "{0} in → {1} out", node.inputs.length, node.outputs.length);
 			if (node.inputs.length === 0 && node.outputs.length === 0) {
 				append(this.flow, $('span.nexus-node-code-flow-empty')).textContent = localize('nexus.nodeCode.noPorts', "nothing comes in or goes out");
 			} else {
