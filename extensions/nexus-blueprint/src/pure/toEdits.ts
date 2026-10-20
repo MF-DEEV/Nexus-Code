@@ -293,8 +293,13 @@ export function whatBreaks(before: string, after: string, fileName: string, what
 	return error === undefined ? undefined : `${what} would leave code JavaScript refuses to load: ${error}`;
 }
 
-/** The last text compiled and what came of it: the text before an edit is asked about every time. */
-let lastLoaded: { readonly text: string; readonly fileName: string; readonly error: string | undefined } | undefined;
+/**
+ * The texts compiled last and what came of them. The text before an edit is asked about with every
+ * edit planned against it - one gesture plans several, and a palette checks a whole set - so it is
+ * kept apart from the after-texts, which are each asked about once.
+ */
+const loaded = new Map<string, string | undefined>();
+const LOADS_KEPT = 4;
 
 /**
  * What V8 says when asked to compile this file, or nothing when it would. The module is wrapped the
@@ -302,21 +307,33 @@ let lastLoaded: { readonly text: string; readonly fileName: string; readonly err
  * nothing is executed.
  */
 function loadError(text: string, fileName: string): string | undefined {
-	if (lastLoaded && lastLoaded.text === text && lastLoaded.fileName === fileName) {
-		return lastLoaded.error;
+	const key = `${fileName}\0${text}`;
+	if (loaded.has(key)) {
+		const known = loaded.get(key);
+		loaded.delete(key);
+		loaded.set(key, known);
+		return known;
 	}
 	let error: string | undefined;
 	try {
 		const output = ts.transpileModule(text, {
 			fileName,
 			reportDiagnostics: false,
-			compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, isolatedModules: true },
+			// Decorators are transpiled away: V8 cannot read them yet, and left in, every decorated file
+			// failed to load before any edit and so was never checked at all.
+			compilerOptions: {
+				target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React,
+				isolatedModules: true, experimentalDecorators: true,
+			},
 		}).outputText;
 		vm.compileFunction(output, ['exports', 'require', 'module', '__filename', '__dirname']);
 	} catch (thrown) {
 		error = thrown instanceof Error ? thrown.message : String(thrown);
 	}
-	lastLoaded = { text, fileName, error };
+	loaded.set(key, error);
+	if (loaded.size > LOADS_KEPT) {
+		loaded.delete(loaded.keys().next().value!);
+	}
 	return error;
 }
 
@@ -717,6 +734,11 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			const before = aloneOnItsLine(text, statement.span).before
 				? { start: lineStart, end: lineStart, newText: `${indent}${declared}${lineEndingOf(text)}` }
 				: { start: statement.span.start, end: statement.span.start, newText: `${declared}${lineEndingOf(text)}${indent}${indentUnitOf(text)}` };
+			// Where the value is the first thing the statement says, both edits start at one offset,
+			// and a WorkspaceEdit does not say which of two such goes first. Written as one instead.
+			if (before.start === node.span.start) {
+				return { ok: true, edits: [{ start: node.span.start, end: node.span.end, newText: `${before.newText}${name}` }] };
+			}
 			return {
 				ok: true,
 				edits: sortEdits([before, { start: node.span.start, end: node.span.end, newText: name }]),
