@@ -7,7 +7,7 @@ import * as assert from 'assert';
 import { BlueprintDto } from '../../api/nexusBlueprint';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { CHANGE_SCHEMA, numberedFunction, resolveChanges, WRAP_KINDS } from '../blueprintChange';
+import { CHANGE_SCHEMA, describeProposal, numberedFunction, resolveChanges, WRAP_KINDS } from '../blueprintChange';
 
 /** A stand-in for one function's drawing: three statements over lines 2, 3 and 4. */
 const DRAWING: BlueprintDto = {
@@ -341,5 +341,30 @@ suite('Nexus AI - restructuring a function from a sentence', () => {
 		assert.deepStrictEqual(
 			declared[1].split('|').map(one => one.trim().replace(/'/g, '')).sort(),
 			[...WRAP_KINDS].sort());
+	});
+
+	test('a proposal is written as the list the canvas shows, refusals and all', () => {
+		assert.strictEqual(describeProposal('total', [
+			{ change: { op: 'setNote', node: 'n2', text: 'why' }, accepted: true, before: 'let sum = 0;', after: '// why' },
+			{ change: { op: 'remove', node: 'n4' }, accepted: false, reason: 'nothing after a return runs' },
+		], ['line 40 is not in total']), [
+			'Proposed 2 changes to **total**, 1 of which can be applied. They are on the Blueprint for review: nothing is applied until you pick them there.',
+			'',
+			'1. Comment: `let sum = 0;` → `// why`',
+			'2. Remove a statement - *refused: nothing after a return runs*',
+			'',
+			'One more could not be placed in total: line 40 is not in total.',
+		].join('\n'));
+	});
+
+	test('two comments on one statement become one, rather than one replacing the other', () => {
+		const reply = JSON.stringify({
+			changes: [
+				{ op: 'comment', line: 2, text: 'Checks the item' },
+				{ op: 'comment', line: 2, text: 'and skips the rest' },
+			]
+		});
+		const notes = resolveChanges(reply, DRAWING).changes.filter(change => change.op === 'setNote');
+		assert.deepStrictEqual(notes.map(change => change.op === 'setNote' ? change.text : ''), ['Checks the item. and skips the rest']);
 	});
 });

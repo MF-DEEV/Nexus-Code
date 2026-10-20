@@ -13,7 +13,7 @@
 // nothing, so the worst a confused reply can do is produce a list a person then declines.
 
 import * as vscode from 'vscode';
-import { BlueprintDto } from './api/nexusBlueprint';
+import { BlueprintDto, ChangeVerdictDto } from './api/nexusBlueprint';
 import { describeBlueprintUnavailable, getBlueprintApi } from './blueprintBridge';
 import { CHANGE_SCHEMA, numberedFunction, resolveChanges } from './pure/blueprintChange';
 import { ModelProvider } from './providers/modelProvider';
@@ -111,21 +111,29 @@ export interface ChangeTarget {
 	readonly fn: string;
 }
 
-export async function changeFunction(provider: ModelProvider, resolveModel: () => Promise<string | undefined>, target?: ChangeTarget): Promise<void> {
+/** The function a conversation in the panel is changing, as the panel names it. */
+export interface BlueprintTarget extends ChangeTarget {
+	/** What it is called, for the chip and the transcript. */
+	readonly name: string;
+	/** The file, workspace-relative where there is a workspace. */
+	readonly path: string;
+}
+
+/**
+ * Which function is meant: the one the canvas names, or the one the cursor is in. A sentence comes
+ * back where there is none, worded for the reader, because each reason is one they can act on.
+ */
+export async function targetFor(target?: ChangeTarget): Promise<BlueprintTarget | string> {
 	const api = await getBlueprintApi();
 	if (typeof api === 'string') {
-		void vscode.window.showWarningMessage(describeBlueprintUnavailable(api));
-		return;
+		return describeBlueprintUnavailable(api);
 	}
-
 	// Asked from the canvas, the function is already known; asked from the palette, it is whichever
 	// one the cursor is in. The canvas has no cursor, which is why it says so itself.
 	const editor = vscode.window.activeTextEditor;
 	if (!target && !editor) {
-		void vscode.window.showInformationMessage('Open a TypeScript or JavaScript file first.');
-		return;
+		return 'Open a TypeScript or JavaScript file first.';
 	}
-
 	const uri = target?.uri ?? editor!.document.uri.toString();
 	const blueprints = await api.read(uri);
 	// The canvas says which function it means by key, not by name: a file holding several called
@@ -134,82 +142,66 @@ export async function changeFunction(provider: ModelProvider, resolveModel: () =
 		? blueprints.find(candidate => candidate.key === target.fn)
 		: functionAt(blueprints, editor!.selection.active.line + 1);
 	if (!blueprint) {
-		void vscode.window.showInformationMessage(target
-			? `${target.fn} is no longer in that file.`
-			: 'The cursor is not inside a function that can be drawn.');
-		return;
+		return target ? `${target.fn} is no longer in that file.` : 'The cursor is not inside a function that can be drawn.';
 	}
+	return { uri, fn: blueprint.key, name: blueprint.name, path: vscode.workspace.asRelativePath(vscode.Uri.parse(uri)) };
+}
 
-	const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(uri));
+/** What became of one request, said in the words the transcript shows. */
+export type Proposal =
+	| { readonly ok: true; readonly verdicts: readonly ChangeVerdictDto[]; readonly unresolved: readonly string[] }
+	| { readonly ok: false; readonly reason: string };
 
-	const instruction = await vscode.window.showInputBox({
-		title: `Change ${blueprint.name}`,
-		prompt: `Changes ${blueprint.name} itself - a value it uses, the order of its statements, one added or removed, or their comments. Nothing is applied until you say so.`,
-		placeHolder: 'e.g. explain each step with a comment, or read the limit from settings instead',
-	});
-	if (!instruction?.trim()) {
-		return;
+/**
+ * Asks the model for changes to one function and puts them on the canvas for review. Nothing is
+ * applied: the canvas lists every proposal with what the planner would do about it, and the reader
+ * picks. The verdicts come back as well, so whoever asked can say the same thing where they are.
+ */
+export async function proposeChanges(provider: ModelProvider, model: string, target: ChangeTarget, instruction: string, signal: AbortSignal): Promise<Proposal> {
+	const api = await getBlueprintApi();
+	if (typeof api === 'string') {
+		return { ok: false, reason: describeBlueprintUnavailable(api) };
 	}
-
-	const model = await resolveModel();
-	if (!model) {
-		void vscode.window.showWarningMessage('No local model is available, so nothing can be proposed.');
-		return;
+	const blueprint = (await api.read(target.uri)).find(candidate => candidate.key === target.fn);
+	if (!blueprint) {
+		return { ok: false, reason: `${target.fn} is no longer in that file.` };
 	}
-
+	const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(target.uri));
 	const source = document.getText(new vscode.Range(
 		new vscode.Position(blueprint.startLine - 1, 0),
 		new vscode.Position(blueprint.endLine, 0)));
 
-	const controller = new AbortController();
 	let reply: string;
 	try {
-		reply = await vscode.window.withProgress(
-			{ location: vscode.ProgressLocation.Notification, title: `Nexus AI is looking at ${blueprint.name}`, cancellable: true },
-			(_progress, token) => {
-				token.onCancellationRequested(() => controller.abort());
-				return provider.complete(
-					model,
-					[
-						{ role: 'system', content: SYSTEM_PROMPT },
-						{ role: 'user', content: `${instruction.trim()}\n\nThe function:\n${numberedFunction(source, blueprint.startLine, FUNCTION_BUDGET_CHARS)}\n\nWhat each line does:\n${describeDrawing(blueprint)}` },
-					],
-					controller.signal,
-					{ json: CHANGE_SCHEMA as unknown as Record<string, unknown>, temperature: 0, maxTokens: CHANGE_MOST_TOKENS, timeoutMs: CHANGE_TIMEOUT_MS },
-				);
-			},
+		reply = await provider.complete(
+			model,
+			[
+				{ role: 'system', content: SYSTEM_PROMPT },
+				{ role: 'user', content: `${instruction.trim()}\n\nThe function:\n${numberedFunction(source, blueprint.startLine, FUNCTION_BUDGET_CHARS)}\n\nWhat each line does:\n${describeDrawing(blueprint)}` },
+			],
+			signal,
+			{ json: CHANGE_SCHEMA as unknown as Record<string, unknown>, temperature: 0, maxTokens: CHANGE_MOST_TOKENS, timeoutMs: CHANGE_TIMEOUT_MS },
 		);
 	} catch (error) {
-		void vscode.window.showWarningMessage(`Nexus AI could not answer: ${error instanceof Error ? error.message : String(error)}`);
-		return;
+		return { ok: false, reason: `Nexus AI could not answer: ${error instanceof Error ? error.message : String(error)}` };
 	}
 
 	const { changes, unresolved } = resolveChanges(reply, blueprint);
 	if (changes.length === 0) {
-		// This changes the function on screen; it cannot write a new one, and saying so is more
-		// use than repeating whichever line the model failed to find.
+		// This changes the function on screen; it cannot write a new one, and saying so is more use
+		// than repeating whichever line the model failed to find.
 		const detail = unresolved.length
 			? ` It asked for ${unresolved.length} thing${unresolved.length === 1 ? '' : 's'} that is not there: ${unresolved[0].reason}.`
 			: '';
-		void vscode.window.showInformationMessage(
-			`Nexus AI proposed no change to ${blueprint.name}.${detail}`,
-			{ modal: false, detail: '' },
-			'What can I ask for?',
-		).then(choice => {
-			if (choice === 'What can I ask for?') {
-				void vscode.window.showInformationMessage(
-					`This changes ${blueprint.name} itself: a value it uses, the order of its statements, a statement added or removed, or the comments on them. It cannot write a new function or touch anything outside this one.`);
-			}
-		});
-		return;
+		return {
+			ok: false,
+			reason: `Nexus AI proposed no change to ${blueprint.name}.${detail} This changes ${blueprint.name} itself: a value it uses, the order of its statements, a statement added or removed, or the comments on them. It cannot write a new function or touch anything outside this one.`,
+		};
 	}
-
-	// Onto the canvas, where each one is shown with what the planner would do about it. Nothing
-	// has touched the file yet, and nothing will until the reader picks.
-	await api.review(uri, blueprint.key, changes, instruction.trim());
-
-	if (unresolved.length) {
-		void vscode.window.showInformationMessage(
-			`${unresolved.length} proposal${unresolved.length === 1 ? '' : 's'} could not be placed in ${blueprint.name}: ${unresolved.map(entry => entry.reason).join('; ')}`);
-	}
+	// Judged before the canvas shows them, so the transcript can say the same thing the list does.
+	const verdicts = await api.plan(target.uri, blueprint.key, changes);
+	// Onto the canvas, where each one is shown with what the planner would do about it. Nothing has
+	// touched the file yet, and nothing will until the reader picks.
+	await api.review(target.uri, blueprint.key, changes, instruction.trim());
+	return { ok: true, verdicts, unresolved: unresolved.map(entry => entry.reason) };
 }

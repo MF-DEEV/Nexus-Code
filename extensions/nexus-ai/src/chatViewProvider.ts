@@ -23,6 +23,7 @@ import { ConversationStore } from './conversationStore';
 import type { TaskManager } from './tasks/taskManager';
 import { RUN_IN_PANEL, stateOf, stripOf, wordFor } from './pure/tasks/words';
 import { newId, Turn } from './turn';
+import { BlueprintTarget, ChangeTarget, proposeChanges, targetFor } from './changeFunctionCommand';
 import { EditService, EditState } from './editService';
 import { CheckpointStore } from './checkpointStore';
 import { ChangesReview } from './changesReview';
@@ -38,7 +39,7 @@ import { ProjectCommands } from './projectCommands';
 import { commandRows, goneNote, invocationNotes, ListedModel, modeFor, movedNote } from './pure/projectCommands';
 import { ModelInstaller } from './modelInstaller';
 import { EditBlock, placeEdit, PROBLEMS, sizeOf } from './pure/edits';
-import { describeDiffRefusal, drawableAsGraph } from './pure/blueprintChange';
+import { describeDiffRefusal, describeProposal, drawableAsGraph } from './pure/blueprintChange';
 import { describeBlueprintUnavailable, getBlueprintApi } from './blueprintBridge';
 import { NexusBlueprintApi } from './api/nexusBlueprint';
 import { nearestRegion, retryPrompt } from './pure/retry';
@@ -232,7 +233,9 @@ type FromPanel =
 	| { type: 'taskAction'; action: string }
 	| { type: 'openTasks' }
 	| { type: 'openCli' }
-	| { type: 'clear' };
+	| { type: 'clear' }
+	/** The chip saying which function on the Blueprint the conversation is changing was taken away. */
+	| { type: 'dropBlueprintTarget' };
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
 
@@ -255,6 +258,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * every `ready` - handing these over twice would leave two pills.
 	 */
 	private staged: Pinned[] = [];
+	/**
+	 * The function this conversation is changing on the Blueprint, while the reader has one aimed
+	 * at. Every message sent with it set is a request for changes to that function, answered with
+	 * proposals on the canvas rather than with text - see `blueprintTurn`.
+	 */
+	private blueprintTarget: BlueprintTarget | undefined;
 	/** What the container icon says about the background tasks, kept across the view being rebuilt. */
 	private badge: { readonly value: number; readonly tooltip: string } | undefined;
 	/**
@@ -654,6 +663,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** Starts a new conversation. The view's title bar calls this; so does the command palette. */
 	newChat(): void {
+		this.aimBlueprint(undefined);
 		void this.inlineReview.clear();
 		this.detachMirror();
 		this.chatAbort?.abort();
@@ -1217,6 +1227,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// Which view is listening, rather than a flag saying one is - see `readyView`.
 				this.readyView = this.view;
 				this.flushStaged();
+				// A rebuilt view knows nothing of the function it was aimed at.
+				this.post({ type: 'blueprintTarget', target: this.blueprintTarget && { name: this.blueprintTarget.name, path: this.blueprintTarget.path } });
 				// The view was just built, which happens every time the sidebar shows it again. It
 				// knows nothing; everything it should be showing is here.
 				// A view that is rebuilt mid-reply has never seen the blocks the stream is counted
@@ -1299,7 +1311,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// connecting a service, and the library opens on its local half unless told.
 				await vscode.commands.executeCommand('nexusAi.browseModels', message.tab);
 				return;
+			case 'dropBlueprintTarget':
+				this.aimBlueprint(undefined);
+				return;
 			case 'chat': {
+				// Aimed at a function on the Blueprint, a message is a request for changes to it.
+				if (this.blueprintTarget) {
+					await this.blueprintTurn(message.model, message.text, this.blueprintTarget);
+					return;
+				}
 				const task = this.tasks?.taskForConversation(this.conversation);
 				if (task) {
 					await this.continueHere(task.id, message.text, ChatViewProvider.namedForTask(message.named ?? [], message.pinned));
@@ -3225,6 +3245,80 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// a question about the terminal and cleared out of the composer on the way. Handing in an
 		// empty list takes none and leaves the draft alone.
 		await this.chat(this.model, question, undefined, [], scopesOf(options.scopes), [], undefined, options.pinned ?? [], options.mode);
+	}
+
+	/**
+	 * Aims the conversation at a function on the Blueprint: the canvas's Ask AI and the palette's
+	 * Change This Function come here. Nothing is asked yet - the reader says what they want in the
+	 * panel, in the composer they already know, to whichever model the panel has chosen.
+	 */
+	async aimAtBlueprint(target?: ChangeTarget): Promise<void> {
+		const found = await targetFor(target);
+		if (typeof found === 'string') {
+			void vscode.window.showInformationMessage(found);
+			return;
+		}
+		this.aimBlueprint(found);
+		try {
+			await vscode.commands.executeCommand('nexusAi.chat.focus');
+		} catch {
+			// The chip is waiting whenever the panel is next opened.
+		}
+		this.post({ type: 'blueprintTarget', target: { name: found.name, path: found.path }, focus: true });
+	}
+
+	private aimBlueprint(target: BlueprintTarget | undefined): void {
+		this.blueprintTarget = target;
+		this.post({ type: 'blueprintTarget', target: target && { name: target.name, path: target.path } });
+	}
+
+	/**
+	 * A request for changes to the function the conversation is aimed at. It is a turn like any
+	 * other - drawn in the transcript, stoppable, kept with the conversation - whose answer is a
+	 * set of proposals put on the canvas for review, with the same list written here. The model is
+	 * the panel's, local or connected, because asking in the panel means asking the model it shows.
+	 */
+	private async blueprintTurn(model: string, text: string, target: BlueprintTarget): Promise<void> {
+		this.chatAbort?.abort();
+		this.settleAwaiting();
+		this.stopStream();
+		const abort = new AbortController();
+		this.chatAbort = abort;
+		const run = ++this.run;
+		const question: Turn = { role: 'user', text, named: [], id: newId() };
+		this.turns.push(question);
+		this.turns.push({ role: 'assistant', text: '', model, of: question.id, mode: this.mode });
+		const answerIndex = this.turns.length - 1;
+		this.nameView();
+		this.post({ type: 'begin', text, model, images: [] });
+		this.stream = { raw: '', reply: '', thought: '', blocks: [], tools: [], askedAt: Date.now(), model };
+		this.sendSteps(answerIndex, [readingStep()]);
+
+		const outcome = await proposeChanges(this.provider, model, target, text, abort.signal);
+		if (run !== this.run) {
+			return;
+		}
+		const cancelled = abort.signal.aborted;
+		const reply = cancelled ? '' : outcome.ok ? describeProposal(target.name, outcome.verdicts, outcome.unresolved) : outcome.reason;
+		const answer = this.turns[answerIndex];
+		if (answer?.role === 'assistant') {
+			answer.text = reply;
+			answer.stopped = cancelled;
+		}
+		this.stopStream();
+		this.post({ type: 'delta', kind: 'replace', from: 0, blocks: blocksFrom(reply, { final: true }) });
+		this.sendSteps(answerIndex, []);
+		// Ended the way every answer ends, so the panel stops working and draws the foot under it.
+		const ended = { type: 'done' as const, text: reply, cancelled };
+		this.post(ended);
+		this.sendUsage();
+		// A follow-up in ordinary chat is answered by a model that otherwise knows nothing of this.
+		this.history.push({ role: 'user', content: `${text}\n\n(Asked as changes to ${target.name} on the Blueprint.)` });
+		if (reply) {
+			this.history.push({ role: 'assistant', content: reply });
+		}
+		this.remember();
+		this.sendHistory();
 	}
 
 	/**
