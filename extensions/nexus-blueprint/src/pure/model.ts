@@ -209,6 +209,9 @@ export function checksumOf(text: string): number {
 	return hash;
 }
 
+/** Comments that are instructions about the line below them rather than prose about the code. */
+export const DIRECTIVE = /^[ \t]*\/\/[ \t]*(eslint-disable-next-line|@ts-expect-error|@ts-ignore|prettier-ignore|istanbul ignore next|[cv]8 ignore next)\b/;
+
 export function execPin(id: string, name = ''): Pin {
 	return { id, name, kind: 'exec' };
 }

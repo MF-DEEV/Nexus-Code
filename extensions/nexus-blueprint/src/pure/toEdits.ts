@@ -13,7 +13,7 @@
 
 import * as ts from 'typescript';
 import * as vm from 'vm';
-import { Blueprint, BlueprintNode, checksumOf, isValueNode, SourceSpan } from './model';
+import { Blueprint, BlueprintNode, checksumOf, DIRECTIVE, isValueNode, SourceSpan } from './model';
 import { enclosingStatement, isBindableName, nameClosedOffAt, nameIntroducedAfter, namesInScopeAt, nameTakenAt, renamingOf } from './scope';
 import { scriptKindOf } from './scriptKind';
 import { WrapKind, wrapById } from './templates';
@@ -196,8 +196,6 @@ function commentText(written: string, span: SourceSpan, text: string): string {
 	return lines.map((each, index) => (index === 0 ? `// ${each}` : `${indent}// ${each}`)).join(lineEndingOf(text));
 }
 
-/** Comments that are instructions about the line below them rather than prose about the code. */
-const DIRECTIVE = /^[ \t]*\/\/[ \t]*(eslint-disable-next-line|@ts-expect-error|@ts-ignore|prettier-ignore|istanbul ignore next|[cv]8 ignore next)\b/;
 
 /**
  * Walks back over the directive comments written immediately above a statement. They apply to the
@@ -257,7 +255,13 @@ export function planEdit(blueprint: Blueprint, text: string, edit: BlueprintEdit
 		return { ok: false, reason: 'the file changed since this drawing was made' };
 	}
 
-	const plan = planWithoutChecking(blueprint, text, edit);
+	let plan: EditPlan;
+	try {
+		plan = planWithoutChecking(blueprint, text, edit);
+	} catch {
+		// Only a file nested deeper than the stack goes here; refusing is the one safe answer to it.
+		return { ok: false, reason: 'this function is nested too deeply to be edited from the graph' };
+	}
 	if (!plan.ok) {
 		return plan;
 	}
@@ -317,7 +321,9 @@ function loadError(text: string, fileName: string): string | undefined {
 	let error: string | undefined;
 	try {
 		const output = ts.transpileModule(text, {
-			fileName,
+			// `.mts` and `.mjs` are emitted as ES modules whatever the options say, and an `export` is
+			// then what fails to compile - before the edit as much as after, so nothing was checked.
+			fileName: fileName.replace(/\.[mc]([jt]sx?)$/, '.$1'),
 			reportDiagnostics: false,
 			// Decorators are transpiled away: V8 cannot read them yet, and left in, every decorated file
 			// failed to load before any edit and so was never checked at all.
@@ -326,7 +332,10 @@ function loadError(text: string, fileName: string): string | undefined {
 				isolatedModules: true, experimentalDecorators: true,
 			},
 		}).outputText;
-		vm.compileFunction(output, ['exports', 'require', 'module', '__filename', '__dirname']);
+		// Inside an async function, as a module's top level is: `await` there is legal, and
+		// `import.meta` - which CommonJS has no word for - is read as an ordinary object.
+		const body = output.replace(/\bimport\.meta\b/g, '({})');
+		vm.compileFunction(`return (async () => {\n${body}\n})();`, ['exports', 'require', 'module', '__filename', '__dirname']);
 	} catch (thrown) {
 		error = thrown instanceof Error ? thrown.message : String(thrown);
 	}
@@ -674,15 +683,26 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			// fails the moment the line runs, which is exactly the kind of break the parser cannot
 			// see. The graph knows which node hands out which name, so it can say no.
 			const reads = text.slice(pin.span.start, pin.span.end);
-			const tooLate = nameIntroducedAfter(blueprint, text, edit.text, node.span.start, reads);
+			// A loop's condition and step run after its own header has declared its counter, so they
+			// may read it; everything else is measured from the start of the statement.
+			const from = node.kind === 'loop' && (pin.id === 'while' || pin.id === 'step') ? pin.span.start : node.span.start;
+			const tooLate = nameIntroducedAfter(blueprint, text, edit.text, from, reads);
 			if (tooLate) {
 				return { ok: false, reason: `${tooLate} does not exist yet at this point` };
 			}
-			const closedOff = nameClosedOffAt(blueprint, text, edit.text, node.span.start, reads);
+			const closedOff = nameClosedOffAt(blueprint, text, edit.text, from, reads);
 			if (closedOff) {
 				return { ok: false, reason: `${closedOff} only exists inside a block this is not in` };
 			}
-			return { ok: true, edits: [{ start: pin.span.start, end: pin.span.end, newText: asOperand(text, blueprint.fileName, pin.span, edit.text.trim()) }] };
+			// A spread pin is the collection being spread. Written over without its dots, `go(...xs)`
+			// would become a call handed one array where it was handed each of its items.
+			const dots = /^\.\.\.\s*/.exec(reads)?.[0] ?? '';
+			const written = edit.text.trim();
+			if (dots && !written.startsWith('...')) {
+				const inner = { ...pin.span, start: pin.span.start + dots.length };
+				return { ok: true, edits: [{ start: inner.start, end: inner.end, newText: asOperand(text, blueprint.fileName, inner, written) }] };
+			}
+			return { ok: true, edits: [{ start: pin.span.start, end: pin.span.end, newText: asOperand(text, blueprint.fileName, pin.span, written) }] };
 		}
 
 		case 'setTitle': {
@@ -722,6 +742,13 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			if (context.braceless) {
 				return { ok: false, reason: 'that statement is the whole body of a branch written without braces' };
 			}
+			// What the value reads has to exist above the statement too: `for (let i = 0, j = twice(i);;)`
+			// reads the loop's own counter, which is not there yet where the name would be declared.
+			const extracted = text.slice(node.span.start, node.span.end);
+			const unready = nameIntroducedAfter(blueprint, text, extracted, statement.span.start, '');
+			if (unready) {
+				return { ok: false, reason: `${node.title} reads ${unready}, which does not exist yet above the statement` };
+			}
 			const conditional = evaluatedConditionally(text, blueprint.fileName, node.span, statement.span);
 			if (conditional) {
 				return { ok: false, reason: `${node.title} is only worked out ${conditional}, and a name above the statement would work it out every time` };
@@ -759,9 +786,16 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			}
 			// Read from the file rather than from the drawing: a pin carries the whole expression it
 			// reads, and a name inside one of those has no span of its own on the canvas.
+			if (node.kind === 'entry' && isParameterProperty(text, blueprint, pin.name)) {
+				return { ok: false, reason: `${pin.name} is also a field of the class, read as this.${pin.name} wherever it is used` };
+			}
 			const renaming = renamingOf(blueprint, text, node, pin.name, written);
 			if (!renaming.ok) {
 				return renaming;
+			}
+			// In markup a name starting in lower case is an HTML tag, not the component it named.
+			if (!/^[A-Z]/.test(written) && renaming.places.some(place => /<\/?\s*$/.test(text.slice(Math.max(0, place.start - 3), place.start)))) {
+				return { ok: false, reason: `${pin.name} is used as a tag, and a tag starting in lower case is an HTML element rather than ${pin.name}` };
 			}
 			return { ok: true, edits: renaming.places.map(place => ({ start: place.start, end: place.end, newText: place.replacement(written) })) };
 		}
@@ -1016,8 +1050,12 @@ function evaluatedConditionally(text: string, fileName: string, span: SourceSpan
 		// `a?.b.c`: everything after the `?.` is skipped when `a` is missing, and `c` read off a name
 		// given to `a?.b` would throw instead.
 		if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) || ts.isCallExpression(parent))
-			&& parent.expression === child && (parent.flags & ts.NodeFlags.OptionalChain) !== 0 && !parent.questionDotToken) {
-			return 'as part of a chain that stops at the first missing value';
+			&& (parent.flags & ts.NodeFlags.OptionalChain) !== 0) {
+			// What a chain hands to a call or reads as a key is skipped with the rest of it: in
+			// `a?.run(make())`, `make()` never runs when `a` is missing.
+			if (parent.expression !== child || !parent.questionDotToken) {
+				return 'as part of a chain that stops at the first missing value';
+			}
 		}
 	}
 	return undefined;
@@ -1130,20 +1168,40 @@ function indented(written: string, indent: string, lineEnding: string, fileName?
  */
 function linesInsideStrings(written: string, fileName: string): Set<number> {
 	const source = ts.createSourceFile(fileName, written, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
+	// Counted the way the callers split the text, by offset: TypeScript also counts U+2028 as a line
+	// break, and its line numbers would then point at the wrong lines.
+	const starts: number[] = [0];
+	for (const match of written.matchAll(/\r?\n/g)) {
+		starts.push(match.index + match[0].length);
+	}
 	const inside = new Set<number>();
 	const visit = (node: ts.Node): void => {
 		if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) {
-			const first = source.getLineAndCharacterOfPosition(node.getStart(source)).line;
-			const last = source.getLineAndCharacterOfPosition(node.getEnd()).line;
-			for (let line = first + 1; line <= last; line++) {
-				inside.add(line);
-			}
+			const from = node.getStart(source);
+			const to = node.getEnd();
+			starts.forEach((start, line) => {
+				if (start > from && start < to) {
+					inside.add(line);
+				}
+			});
 			return;
 		}
 		ts.forEachChild(node, visit);
 	};
 	ts.forEachChild(source, visit);
 	return inside;
+}
+
+/**
+ * A statement's source as though it started in column zero, so wherever it is written next gives
+ * it that place's indentation instead of this one's on top. A line inside a string is the string's
+ * own content and keeps every character.
+ */
+export function standingAlone(source: string, indent: string, fileName: string): string {
+	const keep = linesInsideStrings(source, fileName);
+	return source.split(/\r?\n/)
+		.map((line, index) => index > 0 && !keep.has(index) && line.startsWith(indent) ? line.slice(indent.length) : line)
+		.join('\n');
 }
 
 /**
@@ -1242,6 +1300,11 @@ function landingFor(blueprint: Blueprint, text: string, anchor: BlueprintNode, p
 		const indent = innerIndent(text, open + 1, blueprint.span.end, indentOf(text, blueprint.span.start));
 		return { ok: true, start: open + 1, end: open + 1, indent, prefix: lineEnding, suffix: '' };
 	}
+	// Written straight after a `break;`, a `return` or a `throw`, a step would be the one line that
+	// never runs - whether it came by a wire from the break's out pin, the insert field or a drop.
+	if (anchor.kind === 'jump' || anchor.kind === 'return' || anchor.kind === 'throw') {
+		return { ok: false, reason: `nothing after a ${anchor.title} runs; put the step before it, or after what it leaves` };
+	}
 	if (pinId === undefined) {
 		return undefined;
 	}
@@ -1266,16 +1329,15 @@ function landingFor(blueprint: Blueprint, text: string, anchor: BlueprintNode, p
 		if (anchor.kind === 'switch' && pin.id === 'unmatched') {
 			return defaultClauseLanding(blueprint, text, anchor);
 		}
-		// A break's out pin is wired to what follows the switch or loop it leaves, but written
-		// straight after the `break;` a step would be the one line that never runs.
-		if (anchor.kind === 'jump') {
-			return { ok: false, reason: `nothing after a ${anchor.title} runs; put the step before it, or after what it leaves` };
-		}
 		return undefined;
 	}
 	const body = pin.body;
 	if (body.shape === 'block') {
 		const open = body.span.start + 1;
+		// An empty `{}` gets its closing brace back on a line of its own, not glued to the new step.
+		if (/^\s*$/.test(text.slice(open, body.span.end - 1)) && !/\n/.test(text.slice(open, body.span.end - 1))) {
+			return { ok: true, start: open, end: body.span.end - 1, indent: outer + indentUnitOf(text), prefix: lineEnding, suffix: `${lineEnding}${outer}` };
+		}
 		return { ok: true, start: open, end: open, indent: innerIndent(text, open, body.span.end, outer), prefix: lineEnding, suffix: '' };
 	}
 	if (body.shape === 'case') {
@@ -1306,6 +1368,25 @@ function landingFor(blueprint: Blueprint, text: string, anchor: BlueprintNode, p
 function bodyEndOf(anchor: BlueprintNode, pinId: string | undefined): number | undefined {
 	const pin = anchor.outputs.find(candidate => candidate.id === pinId);
 	return pin?.body && pin.body.shape !== 'statement' ? pin.body.span.end : undefined;
+}
+
+/** Whether a parameter of this function is also a field of its class: `constructor(private total)`. */
+function isParameterProperty(text: string, blueprint: Blueprint, name: string): boolean {
+	const source = ts.createSourceFile(blueprint.fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(blueprint.fileName));
+	let found = false;
+	const visit = (node: ts.Node): void => {
+		if (found || node.getEnd() < blueprint.span.end || node.getStart(source) > blueprint.span.start) {
+			return;
+		}
+		if (ts.isConstructorDeclaration(node) && node.getStart(source) === blueprint.span.start) {
+			found = node.parameters.some(parameter => ts.isIdentifier(parameter.name) && parameter.name.text === name
+				&& ts.isParameterPropertyDeclaration(parameter, node));
+			return;
+		}
+		ts.forEachChild(node, visit);
+	};
+	ts.forEachChild(source, visit);
+	return found;
 }
 
 /** The `{` that opens a function's body, read from the file. */
@@ -1354,7 +1435,11 @@ function defaultClauseLanding(blueprint: Blueprint, text: string, anchor: Bluepr
 	const clauses = found.caseBlock.clauses;
 	const last = clauses[clauses.length - 1];
 	if (last) {
-		const ending = last.statements[last.statements.length - 1];
+		// A case ending `{ ...; return; }` leaves as surely as one ending `return;`.
+		let ending: ts.Statement | undefined = last.statements[last.statements.length - 1];
+		while (ending && ts.isBlock(ending)) {
+			ending = ending.statements[ending.statements.length - 1];
+		}
 		const leaves = ending && (ts.isBreakStatement(ending) || ts.isReturnStatement(ending) || ts.isThrowStatement(ending) || ts.isContinueStatement(ending));
 		if (!leaves) {
 			return { ok: false, reason: 'the last case runs on into whatever is written after it, so a default there would run for it too' };

@@ -67,13 +67,25 @@ suite('Nexus Blueprint - writing an edit back', () => {
 	});
 
 	test('moving a node lifts the statement out and puts it back verbatim', () => {
-		assert.strictEqual(edited({ op: 'move', node: id('log'), after: id('return') }), [
+		const source = 'function report(user, items) {\n\tconst total = sum(items);\n\tlog(total, user);\n\taudit(user);\n\treturn total;\n}';
+		assert.strictEqual(edited({ op: 'move', node: id('log', source), after: id('audit', source) }, source), [
 			'function report(user, items) {',
 			'\tconst total = sum(items);',
-			'\treturn total;',
+			'\taudit(user);',
 			'\tlog(total, user);',
+			'\treturn total;',
 			'}',
 		].join('\n'));
+	});
+
+	test('nothing is moved or added after a return, where it would never run', () => {
+		assert.deepStrictEqual([
+			edited({ op: 'move', node: id('log'), after: id('return') }),
+			edited({ op: 'insertAfter', node: id('return'), text: 'f();' }),
+		], [
+			'refused: nothing after a return runs; put the step before it, or after what it leaves',
+			'refused: nothing after a return runs; put the step before it, or after what it leaves',
+		]);
 	});
 
 	test('an edit leaves the file parsing, and changes only the bytes it claimed', () => {
@@ -1533,5 +1545,38 @@ suite('Nexus Blueprint - edits that parse and still change what the code does', 
 		const source = 'function f(a) {\n\tconst b = 1;\n\tlog(a * 2);\n}';
 		assert.strictEqual(edited({ op: 'move', node: at(source, 'log'), after: at(source, 'entry') }, source),
 			'function f(a) {\n\tlog(a * 2);\n\tconst b = 1;\n}');
+	});
+
+	test('the edge cases a second audit proved: each keeps what the code does, or is refused', () => {
+		const planned = (fileName: string, source: string, pick: (node: { id: string; kind: string; title: string; outputs: readonly { id: string; name: string }[] }) => boolean, make: (id: string, outputs: readonly { id: string; name: string }[]) => BlueprintEdit) => {
+			const blueprint = blueprintsFromSource(fileName, source).find(candidate => candidate.nodes.some(pick))!;
+			const node = blueprint.nodes.find(pick)!;
+			const plan = planEdit(blueprint, source, make(node.id, node.outputs));
+			return plan.ok ? (applyEdits(source, plan.edits) as { text: string }).text : `refused: ${plan.reason}`;
+		};
+		const titled = (title: string) => (node: { title: string }) => node.title === title;
+		assert.deepStrictEqual({
+			optionalCallArgument: planned('a.ts', 'function f(a) {\n\ta?.run(make());\n}', titled('make'), id => ({ op: 'extract', node: id, text: 'made' })),
+			loopInitializer: planned('a.ts', 'function f(n) {\n\tfor (let i = 0, j = twice(i); i < n; i++) {\n\t\tgo(j);\n\t}\n}', titled('twice'), id => ({ op: 'extract', node: id, text: 'tw' })),
+			spread: planned('a.ts', 'function f(xs, ys) {\n\tgo(...xs);\n}', titled('go'), id => ({ op: 'setPin', node: id, pin: 'a0', text: 'ys' })),
+			parameterProperty: planned('a.ts', 'class K {\n\tconstructor(private readonly total: number) {\n\t\tuse(total);\n\t}\n}', node => node.kind === 'entry',
+				(id, outputs) => ({ op: 'rename', node: id, pin: outputs.find(pin => pin.name === 'total')!.id, text: 'sum' })),
+			lowerCaseTag: planned('a.tsx', 'function F(props) {\n\tconst Item = pick(props);\n\treturn <Item />;\n}', node => node.outputs.some(pin => pin.name === 'Item'),
+				(id, outputs) => ({ op: 'rename', node: id, pin: outputs.find(pin => pin.name === 'Item')!.id, text: 'item' })),
+			directiveKept: planned('a.ts', 'function f() {\n\t// why\n\t// @ts-expect-error\n\tgo(1);\n}', titled('go'), id => ({ op: 'setNote', node: id, text: 'because' })),
+			moduleFile: planned('a.mts', 'const u = import.meta.url;\nexport function f() {\n\tconst a = 1;\n\tgo(a);\n}', titled('go'), id => ({ op: 'insertAfter', node: id, text: 'const a = 2;' })),
+			emptyBlock: planned('a.ts', 'function f(c) {\n\tif (c) {}\n}', node => node.kind === 'branch', id => ({ op: 'insertAfter', node: id, pin: 'then', text: 'x();' })),
+			loopStep: planned('a.ts', 'function f(n) {\n\tfor (let i = 0, j = n; i < n; j--) {\n\t\tgo(i);\n\t}\n}', node => node.kind === 'loop', id => ({ op: 'setPin', node: id, pin: 'step', text: 'i++' })),
+		}, {
+			optionalCallArgument: 'refused: make is only worked out as part of a chain that stops at the first missing value, and a name above the statement would work it out every time',
+			loopInitializer: 'refused: twice reads i, which does not exist yet above the statement',
+			spread: 'function f(xs, ys) {\n\tgo(...ys);\n}',
+			parameterProperty: 'refused: total is also a field of the class, read as this.total wherever it is used',
+			lowerCaseTag: 'refused: Item is used as a tag, and a tag starting in lower case is an HTML element rather than Item',
+			directiveKept: 'function f() {\n\t// because\n\t// @ts-expect-error\n\tgo(1);\n}',
+			moduleFile: 'refused: that edit would leave code JavaScript refuses to load: Identifier \'a\' has already been declared',
+			emptyBlock: 'function f(c) {\n\tif (c) {\n\t\tx();\n\t}\n}',
+			loopStep: 'function f(n) {\n\tfor (let i = 0, j = n; i < n; i++) {\n\t\tgo(i);\n\t}\n}',
+		});
 	});
 });

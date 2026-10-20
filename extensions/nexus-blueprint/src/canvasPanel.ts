@@ -17,17 +17,18 @@ import { BlueprintDiff, slideMsFor } from './pure/diff';
 import { DiffSide } from './pure/diffModel';
 import { describeDiffRefusal, diffTexts } from './pure/diffTexts';
 import { simulateChanges } from './pure/simulate';
+import { sourceNameOf } from './sourceName';
 import { keysOf, lookUp, rebind, refuse } from './pure/changes';
 import { blueprintsFromSource } from './pure/fromSource';
 import { GROUPS_VERSION, Group, groupsFrom, prune } from './pure/groups';
 import { blueprintKey, nodeKey, PLACES_VERSION, placesFrom } from './pure/identity';
 import { HEADER_HEIGHT, layoutBlueprint, PIN_PADDING, PIN_ROW_HEIGHT } from './pure/layout';
-import { Blueprint, isValueNode, SourceSpan } from './pure/model';
+import { Blueprint, checksumOf, isValueNode, SourceSpan } from './pure/model';
 import { connectedIn, HEADER_FAMILIES, pinTypesOf } from './pure/palette';
 import { DiffDrawing, DrawingContext, FromCanvas, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
 import { AvailableName, enclosingStatement, namesInScopeAt } from './pure/scope';
 import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, templateById, wrapById, WRAP_TEMPLATES } from './pure/templates';
-import { applyEdits, planEdit, planRemovals, TextEdit } from './pure/toEdits';
+import { applyEdits, planEdit, planRemovals, standingAlone, TextEdit } from './pure/toEdits';
 
 /**
  * How many names the palette will offer at once. The editor's own completions run to hundreds at a
@@ -54,19 +55,6 @@ const TOUR_SEEN = 'nexusBlueprint.walkthroughSeen';
 
 /** How long typing has to stop before the canvas reads the file again. */
 const RENDER_DELAY_MS = 100;
-
-/**
- * The name the file is parsed under. What kind of script it is comes from its extension, and an
- * untitled buffer has none: read as `.ts`, a `<div>` typed into an untitled React buffer drew as a
- * less-than and an object. Its language says what it is instead.
- */
-function sourceNameOf(document: vscode.TextDocument): string {
-	if (!document.isUntitled) {
-		return document.fileName;
-	}
-	const extension = { typescriptreact: '.tsx', javascriptreact: '.jsx', javascript: '.js' }[document.languageId as string] ?? '.ts';
-	return `${document.fileName}${extension}`;
-}
 
 /** Carries out whichever of a reviewed set the reader accepted, and says how each one went. */
 export type ApplyChanges = (changes: readonly BlueprintChangeDto[]) => Promise<readonly ChangeVerdictDto[]>;
@@ -420,6 +408,10 @@ export class CanvasPanel {
 			return undefined;
 		}
 		const text = this.document.getText();
+		// Typed into in the moment before the redraw, the spans would cut the wrong bytes out.
+		if (checksumOf(text) !== blueprint.checksum) {
+			return undefined;
+		}
 		const statements = blueprint.nodes
 			.filter(node => nodes.includes(node.id) && node.kind !== 'entry' && !isValueNode(node));
 		const picked = statements
@@ -430,9 +422,7 @@ export class CanvasPanel {
 		}
 		const lines = picked.map(node => {
 			const indent = /^[ \t]*/.exec(text.slice(text.lastIndexOf('\n', node.span.start - 1) + 1, node.span.start))![0];
-			return text.slice(node.span.start, node.span.end).split(/\r?\n/)
-				.map((line, index) => index > 0 && line.startsWith(indent) ? line.slice(indent.length) : line)
-				.join('\n');
+			return standingAlone(text.slice(node.span.start, node.span.end), indent, blueprint.fileName);
 		});
 		return { text: lines.join('\n'), count: picked.length, last: picked[picked.length - 1].id };
 	}
@@ -503,6 +493,10 @@ export class CanvasPanel {
 	private toggleBreakpoints(nodes: readonly string[]): void {
 		const blueprint = this.blueprints[this.active];
 		if (!blueprint) {
+			return;
+		}
+		if (checksumOf(this.document.getText()) !== blueprint.checksum) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('The file changed since this drawing was made.') });
 			return;
 		}
 		const lines = new Set(blueprint.nodes

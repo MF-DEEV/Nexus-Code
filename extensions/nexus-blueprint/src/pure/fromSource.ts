@@ -13,7 +13,7 @@
 // and nothing else in the file is ever touched.
 
 import * as ts from 'typescript';
-import { Blueprint, BlueprintNode, checksumOf, computeCoverage, dataPin, execPin, namePinId, Pin, SourceSpan, Wire } from './model';
+import { Blueprint, BlueprintNode, checksumOf, computeCoverage, dataPin, DIRECTIVE, execPin, namePinId, Pin, SourceSpan, Wire } from './model';
 import { scriptKindOf } from './scriptKind';
 
 /** Pin labels are drawn in a box, so the source they show is cut to something that fits. */
@@ -416,6 +416,15 @@ class Builder {
 				break;
 			}
 			touching.unshift(above[index]);
+		}
+		// A directive is an instruction about the line below it, not prose about it: read into the
+		// note, rewording or clearing the note deleted the `// @ts-expect-error` the line needed.
+		// The note is the prose above the last directive in the run, when there is any.
+		const isDirective = (range: ts.CommentRange) => DIRECTIVE.test(this.source.text.slice(range.pos, range.end));
+		const lastDirective = touching.map(isDirective).lastIndexOf(true);
+		if (lastDirective >= 0) {
+			const prose = touching.slice(0, lastDirective);
+			touching.splice(0, touching.length, ...(prose.some(isDirective) ? [] : prose));
 		}
 		if (touching.length) {
 			const start = touching[0].pos;

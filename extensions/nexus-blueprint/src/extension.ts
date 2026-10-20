@@ -9,6 +9,7 @@ import { createBlueprintApi } from './blueprintApi';
 import { CanvasPanel } from './canvasPanel';
 import { blueprintsFromSource } from './pure/fromSource';
 import { Blueprint } from './pure/model';
+import { sourceNameOf } from './sourceName';
 
 export function activate(context: vscode.ExtensionContext): NexusBlueprintExports {
 	const output = vscode.window.createOutputChannel('Nexus Blueprint');
@@ -32,7 +33,7 @@ export function activate(context: vscode.ExtensionContext): NexusBlueprintExport
 
 		const text = editor.document.getText();
 		const offset = editor.document.offsetAt(editor.selection.active);
-		const blueprint = functionAt(editor.document.fileName, text, offset);
+		const blueprint = functionAt(sourceNameOf(editor.document), text, offset);
 		if (!blueprint) {
 			vscode.window.showInformationMessage(vscode.l10n.t('The cursor is not inside a function with a body.'));
 			return;
