@@ -70,6 +70,8 @@ function summarise(change: BlueprintChangeDto): string {
 			return `add ${change.text}`;
 		case 'remove':
 			return 'remove this statement';
+		case 'replace':
+			return `write it as ${change.text}`;
 		case 'move':
 			return 'move this statement';
 		case 'setNote':

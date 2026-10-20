@@ -54,7 +54,7 @@ import { addUsage, ModelSpend, NO_USAGE, Purse, report as usageReport, Threshold
 import { PriceOverrides, priceFor } from './pure/prices';
 import { AttachedImage, ChatImage, IMAGE_TYPES, MOST_IMAGES, MOST_IMAGE_BYTES, MOST_IMAGE_EDGE, NOT_AN_IMAGE, cannotSee, describeImages, dataUrl, base64From, extensionOf, imageNote, mediaTypeOf, megabytes, refuseImage, withImageBudget, withoutImages } from './pure/images';
 import { ImageStore } from './imageStore';
-import { historyFrom, ToolTurn } from './pure/toolTurns';
+import { blueprintAsked, historyFrom, ToolTurn } from './pure/toolTurns';
 import { mcpToolProtocol, rescueToolCalls } from './pure/toolProtocol';
 import { Decision, DISABLED_TOOLS, nextCallId, Offer, RuntimeSettings, settingsOf, ToolRuntime } from './toolRuntime';
 import { AgentSession, AgentStep } from './agent/agentSession';
@@ -970,6 +970,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.run++;
 		this.stopStream();
 		this.remember();
+		// The function was aimed at in the conversation being left, not in this one.
+		this.aimBlueprint(undefined);
 		this.conversation = found.id;
 		this.overspend = undefined;
 		this.turns = found.turns.map(turn => ({ ...turn }));
@@ -1315,12 +1317,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				this.aimBlueprint(undefined);
 				return;
 			case 'chat': {
-				// Aimed at a function on the Blueprint, a message is a request for changes to it.
-				if (this.blueprintTarget) {
+				const task = this.tasks?.taskForConversation(this.conversation);
+				// Aimed at a function on the Blueprint, a message is a request for changes to it - but
+				// never in a task's conversation, which is the task's to answer in its own folder.
+				if (this.blueprintTarget && !task) {
 					await this.blueprintTurn(message.model, message.text, this.blueprintTarget);
 					return;
 				}
-				const task = this.tasks?.taskForConversation(this.conversation);
 				if (task) {
 					await this.continueHere(task.id, message.text, ChatViewProvider.namedForTask(message.named ?? [], message.pinned));
 					return;
@@ -3258,6 +3261,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			void vscode.window.showInformationMessage(found);
 			return;
 		}
+		// A task's conversation is the task's; aiming it at a function would send the next message
+		// past the task. A new conversation is started for it instead.
+		if (this.tasks?.taskForConversation(this.conversation)) {
+			this.newChat();
+		}
 		this.aimBlueprint(found);
 		try {
 			await vscode.commands.executeCommand('nexusAi.chat.focus');
@@ -3285,7 +3293,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const abort = new AbortController();
 		this.chatAbort = abort;
 		const run = ++this.run;
-		const question: Turn = { role: 'user', text, named: [], id: newId() };
+		if (!text.trim()) {
+			void vscode.window.showInformationMessage(vscode.l10n.t('Say what to change in {0}.', target.name));
+			return;
+		}
+		const question: Turn = { role: 'user', text, named: [], id: newId(), blueprint: target };
 		this.turns.push(question);
 		this.turns.push({ role: 'assistant', text: '', model, of: question.id, mode: this.mode });
 		const answerIndex = this.turns.length - 1;
@@ -3294,7 +3306,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.stream = { raw: '', reply: '', thought: '', blocks: [], tools: [], askedAt: Date.now(), model };
 		this.sendSteps(answerIndex, [readingStep()]);
 
-		const outcome = await proposeChanges(this.provider, model, target, text, abort.signal);
+		let outcome: Awaited<ReturnType<typeof proposeChanges>>;
+		try {
+			outcome = await proposeChanges(this.provider, model, target, text, abort.signal);
+		} catch (error) {
+			outcome = { ok: false, reason: error instanceof Error ? error.message : String(error) };
+		}
 		if (run !== this.run) {
 			return;
 		}
@@ -3309,11 +3326,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.post({ type: 'delta', kind: 'replace', from: 0, blocks: blocksFrom(reply, { final: true }) });
 		this.sendSteps(answerIndex, []);
 		// Ended the way every answer ends, so the panel stops working and draws the foot under it.
-		const ended = { type: 'done' as const, text: reply, cancelled };
+		const ended = { type: 'done' as const, text: reply, cancelled, usage: answer ? this.usageLine(answer) : undefined };
 		this.post(ended);
 		this.sendUsage();
 		// A follow-up in ordinary chat is answered by a model that otherwise knows nothing of this.
-		this.history.push({ role: 'user', content: `${text}\n\n(Asked as changes to ${target.name} on the Blueprint.)` });
+		this.history.push({ role: 'user', content: blueprintAsked(text, target.name) });
 		if (reply) {
 			this.history.push({ role: 'assistant', content: reply });
 		}
@@ -4473,6 +4490,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// it", so the `??` silently stripped the open file, the selection, the enclosing function
 		// and the workspace map from every retry of a question asked through `ask()` - which is
 		// every question the two terminal commands put in the transcript.
+		if (question.blueprint) {
+			await this.blueprintTurn(answer.model ?? this.model ?? '', question.text, question.blueprint);
+			return;
+		}
 		await this.chat(answer.error ? this.model : (answer.model ?? this.model), question.text, question.asked, question.named ?? [], scopesOf(question), question.images, question, question.pinned ?? []);
 	}
 

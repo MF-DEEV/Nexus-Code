@@ -37,6 +37,8 @@ export type BlueprintEdit =
 	| { readonly op: 'addArgument'; readonly node: string }
 	/** Stop handing a call one of the things it is given. */
 	| { readonly op: 'removeArgument'; readonly node: string; readonly pin: string }
+	/** Write a statement again, in place: its comment and its line stay where they are. */
+	| { readonly op: 'replace'; readonly node: string; readonly text: string }
 	/** Remove a node, and with it the statement it stands for. */
 	| { readonly op: 'remove'; readonly node: string }
 	/**
@@ -410,6 +412,7 @@ const STATEMENT_VERBS: Record<string, string> = {
 	move: 'move',
 	insertAfter: 'add anything after',
 	insertBefore: 'add anything before',
+	replace: 'write again',
 	addElse: 'add an else to',
 };
 
@@ -933,6 +936,18 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 
 		case 'remove': {
 			return { ok: true, edits: [removalOf(text, blueprint.fileName, node.span, node.note)] };
+		}
+
+		case 'replace': {
+			// The statement's own bytes and nothing else: the comment above it stays its comment and
+			// the line keeps its indentation; a statement over several lines is indented under it.
+			const written = edit.text.trim();
+			if (written === '') {
+				return { ok: false, reason: 'nothing to write there; remove it instead' };
+			}
+			const indent = indentOf(text, node.span.start);
+			const lines = indented(inFileIndent(written, indentUnitOf(text), blueprint.fileName), indent, lineEndingOf(text), blueprint.fileName);
+			return { ok: true, edits: [{ start: node.span.start, end: node.span.end, newText: lines.slice(indent.length) }] };
 		}
 
 		case 'insertAfter': {

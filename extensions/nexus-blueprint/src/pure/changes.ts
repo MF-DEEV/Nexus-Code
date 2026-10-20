@@ -59,6 +59,8 @@ export function toEdit(change: BlueprintChangeDto): BlueprintEdit {
 			return { op: 'insertAfter', node: change.node, text: change.text };
 		case 'remove':
 			return { op: 'remove', node: change.node };
+		case 'replace':
+			return { op: 'replace', node: change.node, text: change.text };
 		case 'move':
 			return { op: 'move', node: change.node, after: change.after };
 		case 'setNote':
@@ -93,7 +95,17 @@ export function carryOut(blueprint: Blueprint, text: string, change: BlueprintCh
 	// A wrap replaces a whole region, and its edit starts at the line of the first statement going
 	// inside. Nothing before that offset moves, so the same offset in the result is the header the
 	// wrap wrote - which makes the pair read as the statement gaining a block above it.
-	const at = plan.edits[0]?.start ?? 0;
+	const first = plan.edits[0];
+	const at = first?.start ?? 0;
+	// A statement added on a line of its own begins after the line break it writes; read at the
+	// offset itself, both halves were the line it was added after and the review said nothing.
+	const opening = first && first.start === first.end ? /^(\r?\n)/.exec(first.newText) : null;
+	if (opening) {
+		return {
+			verdict: { change, accepted: true, after: lineAt(applied.text, at + opening[1].length) },
+			text: applied.text,
+		};
+	}
 	return {
 		verdict: { change, accepted: true, before: lineAt(text, at), after: lineAt(applied.text, at) },
 		text: applied.text,

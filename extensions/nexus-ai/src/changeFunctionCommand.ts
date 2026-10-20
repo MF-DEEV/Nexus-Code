@@ -19,6 +19,8 @@ import { CHANGE_SCHEMA, numberedFunction, resolveChanges } from './pure/blueprin
 import { ModelProvider } from './providers/modelProvider';
 
 const FUNCTION_BUDGET_CHARS = 8000;
+/** No more than this many of the editor's problems go with a request; past it they are noise. */
+const PROBLEMS_SHOWN = 12;
 const CHANGE_TIMEOUT_MS = 90000;
 /**
  * Room for the twelve changes the schema allows. Measured against `qwen2.5-coder:7b`: twelve
@@ -38,8 +40,9 @@ empty list.
 
 The operations are:
 - setValue: replace one expression on a line. "find" must be one of the values listed for that line, copied exactly; "text" is what to put there.
+- replace: write the whole statement on a line again. "text" is the complete new statement. Use it only where one value cannot say the change.
 - comment: set the comment on a line. "text" is the comment, without slashes. An empty text clears it.
-- insertAfter: add a statement after a line. "text" is the whole statement, ending in a semicolon.
+- insertAfter: add a statement after a line. "text" is the whole statement, ending in a semicolon. After the function's own line it goes first in the body.
 - remove: delete the statement on a line.
 - moveAfter: move the statement on "line" to sit after "afterLine".
 - addElse: give the branch on a line an empty else. Only where the line is listed as having no else yet.
@@ -49,6 +52,7 @@ Rules:
 - Only use line numbers shown in the function. Never invent one.
 - For setValue, "find" must be one of that line's listed values, not the whole statement.
 - Asked to explain, describe, document or comment anything, use "comment" - never setValue.
+- Asked to fix errors, fix the problems listed under "Problems the editor reports"; each names the line it is on.
 - Write comments in the same language the request was written in.
 - Change as little as possible. If nothing needs changing, answer with an empty list.
 - For wrap, "line" and "toLine" must be whole statements, never half of one; a range covering a branch covers its body too.
@@ -74,7 +78,14 @@ line 5: return, values: \`total\`
 {"changes":[{"op":"wrap","line":4,"toLine":4,"kind":"if"}]}
 
 "guard those two lines against a failure" ->
-{"changes":[{"op":"wrap","line":4,"toLine":5,"kind":"try"}]}`;
+{"changes":[{"op":"wrap","line":4,"toLine":5,"kind":"try"}]}
+
+With "Problems the editor reports: line 4: Cannot find name 'total'." and the function on line 3,
+"fix the errors" ->
+{"changes":[{"op":"insertAfter","line":3,"text":"const total = 0;"}]}
+
+"charge twice the total" ->
+{"changes":[{"op":"replace","line":4,"text":"charge(user, total * 2);"}]}`;
 
 /** The function the cursor is in, as the Blueprint sees it. */
 function functionAt(blueprints: readonly BlueprintDto[], line: number): BlueprintDto | undefined {
@@ -90,8 +101,12 @@ function functionAt(blueprints: readonly BlueprintDto[], line: number): Blueprin
  */
 function describeDrawing(blueprint: BlueprintDto): string {
 	return blueprint.nodes
-		.filter(node => node.kind !== 'entry')
 		.map(node => {
+			// The function's own line is where a statement goes to be first in the body: an empty
+			// function, or one whose fix is a declaration it is missing, has no other line to name.
+			if (node.kind === 'entry') {
+				return `line ${node.startLine}: the function itself; insertAfter it puts a statement first in the body`;
+			}
 			const what = node.title === node.kind ? node.kind : `${node.kind} ${node.title}`;
 			const values = node.values.map(value => `\`${value.text}\``).join(', ');
 			const gives = node.produces.join(', ');
@@ -158,6 +173,26 @@ export type Proposal =
  * picks. The verdicts come back as well, so whoever asked can say the same thing where they are.
  */
 export async function proposeChanges(provider: ModelProvider, model: string, target: ChangeTarget, instruction: string, signal: AbortSignal): Promise<Proposal> {
+	try {
+		return await propose(provider, model, target, instruction, signal);
+	} catch (error) {
+		// The file may have gone, or the function changed shape while the model was answering; the
+		// conversation is told rather than left waiting on an answer that will not come.
+		return { ok: false, reason: `Nothing could be proposed: ${error instanceof Error ? error.message : String(error)}` };
+	}
+}
+
+/** What the editor reports in these lines, as the model is told it: one line each, errors first. */
+function problemsIn(uri: string, startLine: number, endLine: number): string {
+	const found = vscode.languages.getDiagnostics(vscode.Uri.parse(uri))
+		.filter(diagnostic => diagnostic.severity <= vscode.DiagnosticSeverity.Warning
+			&& diagnostic.range.start.line + 1 >= startLine && diagnostic.range.start.line + 1 <= endLine)
+		.sort((left, right) => left.severity - right.severity || left.range.start.line - right.range.start.line)
+		.slice(0, PROBLEMS_SHOWN);
+	return found.map(diagnostic => `line ${diagnostic.range.start.line + 1}: ${diagnostic.message.split('\n')[0]}`).join('\n');
+}
+
+async function propose(provider: ModelProvider, model: string, target: ChangeTarget, instruction: string, signal: AbortSignal): Promise<Proposal> {
 	const api = await getBlueprintApi();
 	if (typeof api === 'string') {
 		return { ok: false, reason: describeBlueprintUnavailable(api) };
@@ -171,13 +206,16 @@ export async function proposeChanges(provider: ModelProvider, model: string, tar
 		new vscode.Position(blueprint.startLine - 1, 0),
 		new vscode.Position(blueprint.endLine, 0)));
 
+	// Said to the model in the editor's own words, because "fix the errors" is otherwise a guess at
+	// which errors: the drawing shows that a node has one, the prompt has to say what it is.
+	const problems = problemsIn(target.uri, blueprint.startLine, blueprint.endLine);
 	let reply: string;
 	try {
 		reply = await provider.complete(
 			model,
 			[
 				{ role: 'system', content: SYSTEM_PROMPT },
-				{ role: 'user', content: `${instruction.trim()}\n\nThe function:\n${numberedFunction(source, blueprint.startLine, FUNCTION_BUDGET_CHARS)}\n\nWhat each line does:\n${describeDrawing(blueprint)}` },
+				{ role: 'user', content: `${instruction.trim()}\n\nThe function:\n${numberedFunction(source, blueprint.startLine, FUNCTION_BUDGET_CHARS)}\n\nWhat each line does:\n${describeDrawing(blueprint)}${problems ? `\n\nProblems the editor reports:\n${problems}` : ''}` },
 			],
 			signal,
 			{ json: CHANGE_SCHEMA as unknown as Record<string, unknown>, temperature: 0, maxTokens: CHANGE_MOST_TOKENS, timeoutMs: CHANGE_TIMEOUT_MS },
@@ -186,7 +224,7 @@ export async function proposeChanges(provider: ModelProvider, model: string, tar
 		return { ok: false, reason: `Nexus AI could not answer: ${error instanceof Error ? error.message : String(error)}` };
 	}
 
-	const { changes, unresolved } = resolveChanges(reply, blueprint);
+	const { changes, unresolved } = resolveChanges(reply, blueprint, { text: source, startLine: blueprint.startLine });
 	if (changes.length === 0) {
 		// This changes the function on screen; it cannot write a new one, and saying so is more use
 		// than repeating whichever line the model failed to find.

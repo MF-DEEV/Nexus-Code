@@ -148,7 +148,7 @@ suite('Nexus AI - changes proposed on a Blueprint', () => {
 			required: CHANGE_SCHEMA.properties.changes.items.required,
 			noIdsAsked: Object.keys(properties).every(field => !/id|node|pin/i.test(field)),
 		}, {
-			ops: ['setValue', 'comment', 'insertAfter', 'remove', 'moveAfter', 'addElse', 'wrap'],
+			ops: ['setValue', 'replace', 'comment', 'insertAfter', 'remove', 'moveAfter', 'addElse', 'wrap'],
 			fields: ['op', 'line', 'find', 'text', 'afterLine', 'toLine', 'kind'],
 			required: ['op', 'line'],
 			noIdsAsked: true,
@@ -366,5 +366,25 @@ suite('Nexus AI - restructuring a function from a sentence', () => {
 		});
 		const notes = resolveChanges(reply, DRAWING).changes.filter(change => change.op === 'setNote');
 		assert.deepStrictEqual(notes.map(change => change.op === 'setNote' ? change.text : ''), ['Checks the item. and skips the rest']);
+	});
+
+	test('a value that is the whole statement is read as rewriting the statement, which is what the model meant', () => {
+		const source = 'function report(items) {\n\tconst total = sum(items);\n\tlog(total, "eur");\n\treturn total;\n}';
+		const reply = JSON.stringify({
+			changes: [
+				{ op: 'setValue', line: 2, find: 'const total = sum(items)', text: 'const total = sum(items) * 2;' },
+				{ op: 'replace', line: 3, text: 'log(total, "usd");' },
+			]
+		});
+		assert.deepStrictEqual(resolveChanges(reply, DRAWING, { text: source, startLine: 1 }).changes.map(change => change.op), ['replace', 'replace']);
+	});
+
+	test('a statement added after the function\'s own line goes first in its body', () => {
+		const reply = JSON.stringify({ changes: [{ op: 'insertAfter', line: 1, text: 'let sum = 0;' }, { op: 'remove', line: 1 }] });
+		const resolved = resolveChanges(reply, DRAWING);
+		assert.deepStrictEqual({ changes: resolved.changes, unresolved: resolved.unresolved.map(entry => entry.reason) }, {
+			changes: [{ op: 'insertAfter', node: 'entry1', text: 'let sum = 0;' }],
+			unresolved: ['no statement on line 1'],
+		});
 	});
 });

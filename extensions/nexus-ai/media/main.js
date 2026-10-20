@@ -1709,6 +1709,11 @@
 		// reader means by pasting one - so the pictures count as something to send. The model is
 		// told in as many words that there is an image and that it is what the question is about;
 		// that sentence is built extension-side, in `imageNote`.
+		// Aimed at a function on the Blueprint, a message is an instruction, and a picture is not one.
+		if (blueprintTarget && !trimmed && !working) {
+			say(`Say what to change in ${blueprintTarget.name}`, true);
+			return;
+		}
 		if ((!trimmed && draftImages.length === 0) || working || !current) {
 			if (!current) {
 				say(models.length ? 'Choose a model first' : 'Install a model first', true);
@@ -1870,11 +1875,6 @@
 	}
 
 	/**
-	 * What the editor will hand over, before it is handed over. Each chip is its own switch: one
-	 * press leaves it out, one more takes it back. A file is named by its name alone - the path is on
-	 * the chip's tooltip - because the row has a picture or two to share with it at 170px.
-	 */
-	/**
 	 * The chip naming the function on the Blueprint the conversation is changing. Not one of the
 	 * offered chips that switch on and off: aimed at a function, a message is a request for changes
 	 * to it, so the chip says so plainly and its cross is the way back to talking about the code.
@@ -1904,6 +1904,11 @@
 		refreshEmpty();
 	}
 
+	/**
+	 * What the editor will hand over, before it is handed over. Each chip is its own switch: one
+	 * press leaves it out, one more takes it back. A file is named by its name alone - the path is on
+	 * the chip's tooltip - because the row has a picture or two to share with it at 170px.
+	 */
 	function drawAttachments() {
 		// Redrawn whenever the cursor moves, so a chip that had the focus keeps it by what it is.
 		const focused = attachmentsEl.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement).dataset.part : undefined;

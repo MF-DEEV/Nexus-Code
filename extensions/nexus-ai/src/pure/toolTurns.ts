@@ -57,6 +57,8 @@ export interface ToolTurn {
 export interface Turnish {
 	readonly role: 'user' | 'assistant';
 	readonly text: string;
+	/** A question that asked for changes to a function on the Blueprint, said so in the history. */
+	readonly blueprint?: { readonly name: string };
 	readonly calls?: readonly ToolTurn[];
 	/**
 	 * What the model thought on the way to these calls, where a backend reported it apart from the
@@ -127,6 +129,11 @@ function inProse(turn: Turnish): string {
  * Every assistant turn either carries all of its calls with all of their results, or none of them.
  * There is no middle: a half-replayed exchange is the failure this exists to prevent.
  */
+/** What a Blueprint request is in the history: the sentence, and what it was asked of. */
+export function blueprintAsked(text: string, name: string): string {
+	return `${text}\n\n(Asked as changes to ${name} on the Blueprint.)`;
+}
+
 export function historyFrom(turns: readonly Turnish[], pictures?: ReadonlyMap<string, ChatImage>): HistoryMessage[] {
 	const history: HistoryMessage[] = [];
 	for (const turn of turns) {
@@ -139,7 +146,7 @@ export function historyFrom(turns: readonly Turnish[], pictures?: ReadonlyMap<st
 			const lost = (turn.images ?? []).length - found.length;
 			// What the model was sent, not what was typed: rebuilt from `/test` alone, a follow-up
 			// would be asked of a model that no longer knows what the command said.
-			const asked = turn.said ?? turn.text;
+			const asked = turn.blueprint ? blueprintAsked(turn.text, turn.blueprint.name) : turn.said ?? turn.text;
 			const content = lost > 0
 				? `${asked}\n\n[${lost === 1 ? 'An image' : `${lost} images`} attached to this message ${lost === 1 ? 'is' : 'are'} no longer available.]`
 				: asked;

@@ -810,6 +810,10 @@
 			const from = { ...routeOf(index)[at] };
 			let moved = false;
 			const move = moveEvent => {
+				// The same allowance a node's drag has: a click that trembles is still a click.
+				if (!moved && Math.abs(moveEvent.clientX - start.x) < 2 && Math.abs(moveEvent.clientY - start.y) < 2) {
+					return;
+				}
 				const x = Math.round(from.x + (moveEvent.clientX - start.x) / view.scale);
 				const y = Math.round(from.y + (moveEvent.clientY - start.y) / view.scale);
 				moved = true;
@@ -904,6 +908,8 @@
 	}
 
 	function setRoute(index, points) {
+		// A knot is picked out by its place on its wire, and this changes the places on this one.
+		knotSelection = new Set([...knotSelection].filter(key => !key.startsWith(`${index}:`)));
 		const routes = { ...(current.reroutes || {}) };
 		if (points.length) {
 			routes[String(index)] = points;
@@ -2285,7 +2291,7 @@
 	}
 
 	function askAi() {
-		say('Nexus AI is looking at this function...', false);
+		say('Say what to change in the Nexus AI panel', false);
 		vscode.postMessage({ type: 'ask' });
 	}
 
@@ -3147,14 +3153,17 @@
 			summary.textContent = item.summary;
 			body.appendChild(summary);
 
+			// An added statement has nothing it replaces, so it is shown only as what will be there.
 			if (item.accepted && item.before !== undefined) {
 				const before = document.createElement('code');
 				before.className = 'review-before';
 				before.textContent = item.before;
+				body.appendChild(before);
+			}
+			if (item.accepted && item.after !== undefined) {
 				const after = document.createElement('code');
 				after.className = 'review-after';
 				after.textContent = item.after;
-				body.appendChild(before);
 				body.appendChild(after);
 			}
 			if (item.reason) {

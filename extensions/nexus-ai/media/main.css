@@ -1350,6 +1350,13 @@ the row is not there at all while both are empty. */
 
 /* The function on the Blueprint the conversation is changing: solid and in the accent, because it
 changes what Send does, and with a cross of its own to take it away. */
+/* Aimed at a function, a message is a request for changes to it and carries none of the file's
+context or pictures, so the chips offering them are not shown as though they went with it. */
+body.is-blueprinting #attachments,
+body.is-blueprinting #images {
+	display: none;
+}
+
 .chip.is-blueprint {
 	border-color: var(--vscode-focusBorder);
 	color: var(--vscode-foreground);

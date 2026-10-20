@@ -37,7 +37,7 @@ export const CHANGE_SCHEMA = {
 				type: 'object',
 				required: ['op', 'line'],
 				properties: {
-					op: { type: 'string', enum: ['setValue', 'comment', 'insertAfter', 'remove', 'moveAfter', 'addElse', 'wrap'] },
+					op: { type: 'string', enum: ['setValue', 'replace', 'comment', 'insertAfter', 'remove', 'moveAfter', 'addElse', 'wrap'] },
 					line: { type: 'integer' },
 					find: { type: 'string' },
 					text: { type: 'string' },
@@ -114,7 +114,16 @@ function statements(blueprint: BlueprintDto): BlueprintNodeDto[] {
  * resolve is reported rather than dropped: a proposal the model got wrong is worth seeing, and a
  * silent disappearance would look like the model had said nothing.
  */
-export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution {
+/** How a statement reads with its spacing and its closing semicolon set aside. */
+function bare(code: string): string {
+	return code.replace(/\s+/g, ' ').trim().replace(/;$/, '').trim();
+}
+
+/**
+ * `source` is the function's own text and the line it starts on, where the caller has it: what lets
+ * a `setValue` naming a whole statement be read as the rewrite of that statement it was meant as.
+ */
+export function resolveChanges(raw: string, blueprint: BlueprintDto, source?: { readonly text: string; readonly startLine: number }): Resolution {
 	const text = String(raw ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '');
 	const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
 	const objectText = firstObject(fenced ? fenced[1] : text);
@@ -149,7 +158,10 @@ export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution
 			complain('no line was given');
 			continue;
 		}
-		const node = nodeAt(blueprint, line);
+		// The function's own line is a place too, for one thing: a statement put after it goes first
+		// in the body, which is where a missing declaration belongs.
+		const head = blueprint.nodes.find(candidate => candidate.kind === 'entry');
+		const node = nodeAt(blueprint, line) ?? (op === 'insertAfter' && head?.startLine === line ? head : undefined);
 		if (!node) {
 			complain(`no statement on line ${line}`);
 			continue;
@@ -171,6 +183,16 @@ export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution
 					?? on.find(candidate => candidate.values.some(value => value.text.trim() === find));
 				const pin = holder && (holder.values.find(value => value.text === find)
 					?? holder.values.find(value => value.text.trim() === find));
+				// A model asked to fix a line quotes the whole of it as the value. That is a rewrite of
+				// the statement, which `replace` says; read as one where it is exactly the statement.
+				const statement = nodeAt(blueprint, line);
+				const statementText = source && statement
+					? source.text.split(/\r?\n/).slice(statement.startLine - source.startLine, statement.endLine - source.startLine + 1).join('\n')
+					: undefined;
+				if ((!holder || !pin) && statement && written && statementText !== undefined && bare(statementText) === bare(find)) {
+					changes.push({ op: 'replace', node: statement.id, text: written });
+					break;
+				}
 				if (!holder || !pin) {
 					// Saying what is there turns a dead end into something the reader can act on,
 					// and shows at a glance when the model has quoted the wrong thing entirely.
@@ -186,13 +208,21 @@ export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution
 				changes.push({ op: 'setValue', node: holder.id, pin: pin.pin, text: written });
 				break;
 			}
+			case 'replace':
+				if (!written) {
+					complain('did not say what to write there');
+					break;
+				}
+				changes.push({ op: 'replace', node: node.id, text: written });
+				break;
 			case 'comment': {
 				// A second comment on the same statement is not a second change: applied one after the
 				// other the last would replace the first, and the reader would review two and keep one.
 				const earlier = changes.findIndex(change => change.op === 'setNote' && change.node === node.id);
 				if (earlier >= 0) {
 					const kept = changes[earlier] as { op: 'setNote'; node: string; text: string };
-					changes[earlier] = { ...kept, text: written ? `${kept.text.replace(/[.\s]*$/, '')}. ${written}` : kept.text };
+					const joined = !kept.text ? written : !written || written === kept.text ? kept.text : `${kept.text.replace(/[.\s]*$/, '')}. ${written}`;
+					changes[earlier] = { ...kept, text: joined };
 				} else {
 					changes.push({ op: 'setNote', node: node.id, text: written });
 				}
@@ -343,9 +373,23 @@ const CHANGE_WORDS: Record<BlueprintChangeDto['op'], string> = {
 	remove: 'Remove a statement',
 	move: 'Move a statement',
 	setNote: 'Comment',
+	replace: 'Rewrite a statement',
 	addElse: 'Add an else',
 	wrap: 'Wrap in a block',
 };
+
+/** What a change writes, for the kinds that write something. */
+function textOf(change: BlueprintChangeDto): string | undefined {
+	switch (change.op) {
+		case 'setValue':
+		case 'insertAfter':
+		case 'replace':
+		case 'setNote':
+			return change.text;
+		default:
+			return undefined;
+	}
+}
 
 /** The longest a line of code is quoted in the list before it is cut. */
 const QUOTED_CHARS = 90;
@@ -367,7 +411,7 @@ export function describeProposal(name: string, verdicts: readonly ChangeVerdictD
 		const what = CHANGE_WORDS[verdict.change.op];
 		const shown = verdict.before && verdict.after && verdict.before !== verdict.after
 			? `${quoted(verdict.before)} → ${quoted(verdict.after)}`
-			: verdict.after ? quoted(verdict.after) : verdict.before ? quoted(verdict.before) : '';
+			: verdict.after ? quoted(verdict.after) : verdict.before ? quoted(verdict.before) : textOf(verdict.change) ? quoted(textOf(verdict.change)!) : '';
 		const refused = verdict.accepted ? '' : ` - *refused: ${verdict.reason ?? 'the planner would not take it'}*`;
 		return `${index + 1}. ${what}${shown ? `: ${shown}` : ''}${refused}`;
 	});

@@ -1615,4 +1615,18 @@ suite('Nexus Blueprint - edits that parse and still change what the code does', 
 		assert.strictEqual(edited({ op: 'insertAfter', node: entry.id, text: 'first();' }, source),
 			'function f(a) {\n\t\'use strict\';\n\tfirst();\n\tgo(a);\n}');
 	});
+
+	test('a statement written again keeps its comment and its line, and is held to the compile check', () => {
+		const source = 'function f(a) {\n\t// why\n\tlog(a);\n}';
+		const log = blueprintsFromSource('sample.ts', source)[0].nodes.find(node => node.title === 'log')!;
+		assert.deepStrictEqual([
+			edited({ op: 'replace', node: log.id, text: 'log(a, a);' }, source),
+			edited({ op: 'replace', node: log.id, text: 'continue;' }, source),
+			edited({ op: 'replace', node: log.id, text: '  ' }, source),
+		], [
+			'function f(a) {\n\t// why\n\tlog(a, a);\n}',
+			'refused: that edit would leave code JavaScript refuses to load: Illegal continue statement: no surrounding iteration statement',
+			'refused: nothing to write there; remove it instead',
+		]);
+	});
 });
