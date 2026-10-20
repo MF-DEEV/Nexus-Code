@@ -1266,6 +1266,11 @@ function landingFor(blueprint: Blueprint, text: string, anchor: BlueprintNode, p
 		if (anchor.kind === 'switch' && pin.id === 'unmatched') {
 			return defaultClauseLanding(blueprint, text, anchor);
 		}
+		// A break's out pin is wired to what follows the switch or loop it leaves, but written
+		// straight after the `break;` a step would be the one line that never runs.
+		if (anchor.kind === 'jump') {
+			return { ok: false, reason: `nothing after a ${anchor.title} runs; put the step before it, or after what it leaves` };
+		}
 		return undefined;
 	}
 	const body = pin.body;

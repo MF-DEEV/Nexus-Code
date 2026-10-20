@@ -531,10 +531,15 @@
 		return `var(--family-${source && source !== 'unknown' ? source : (target || 'object')})`;
 	}
 
-	/** Where a pin is, taken from the layout so both sides of the canvas agree on one answer. */
-	function anchor(nodeId, pinId) {
+	/**
+	 * Where a pin is, taken from the layout so both sides of the canvas agree on one answer. Inputs
+	 * and outputs are kept apart there, so the side is part of saying which pin: a wire leaves an
+	 * output and arrives at an input.
+	 */
+	function anchor(nodeId, pinId, side) {
 		const box = geometry.get(nodeId);
-		const place = current.layout.pins[nodeId] && current.layout.pins[nodeId][pinId];
+		const pins = current.layout.pins[nodeId];
+		const place = pins && pins[side] && pins[side][pinId];
 		if (!box || !place) {
 			return { x: 0, y: 0, axis: 'x' };
 		}
@@ -542,7 +547,7 @@
 	}
 
 	function endsOf(wire) {
-		return { from: anchor(wire.from.node, wire.from.pin), to: anchor(wire.to.node, wire.to.pin) };
+		return { from: anchor(wire.from.node, wire.from.pin, 'out'), to: anchor(wire.to.node, wire.to.pin, 'in') };
 	}
 
 	function pathFor(wire) {
@@ -1127,8 +1132,7 @@
 	/** Where a pin's knob sits in graph coordinates, which is where its wire starts. */
 	function knobPoint(element) {
 		const node = current.blueprint.nodes.find(candidate => candidate.id === element.dataset.node);
-		const byId = new Map(current.blueprint.nodes.map(candidate => [candidate.id, candidate]));
-		return node ? anchor(node.id, element.dataset.pin, element.dataset.side === 'input' ? 'in' : 'out', byId) : { x: 0, y: 0 };
+		return node ? anchor(node.id, element.dataset.pin, element.dataset.side === 'input' ? 'in' : 'out') : { x: 0, y: 0 };
 	}
 
 	// --- moving things ------------------------------------------------------------------------
@@ -2497,7 +2501,12 @@
 		}
 	}
 
+	/** A node's pins part of the way between two layouts, inputs and outputs each on their own. */
 	function blendPins(from, to, t) {
+		return to && { in: blendSide(from && from.in, to.in, t), out: blendSide(from && from.out, to.out, t) };
+	}
+
+	function blendSide(from, to, t) {
 		const blended = {};
 		for (const [id, place] of Object.entries(to || {})) {
 			const was = from && from[id];

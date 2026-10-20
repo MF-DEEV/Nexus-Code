@@ -6,6 +6,7 @@
 import * as assert from 'assert';
 import { Blueprint, isValueNode } from '../model';
 import { blueprintsFromSource } from '../fromSource';
+import { applyEdits, planEdit } from '../toEdits';
 import { pinText } from '../layout';
 
 function only(code: string): Blueprint {
@@ -56,7 +57,7 @@ suite('Nexus Blueprint - reading a function', () => {
 				'parse.out -> return.in',
 			],
 			data: [
-				'loadUser.id -> await query.a0',
+				'loadUser.=id -> await query.a0',
 				'await query.result -> parse.a0',
 				'parse.result -> return.value',
 			],
@@ -77,7 +78,7 @@ suite('Nexus Blueprint - reading a function', () => {
 			data: wires(blueprint, 'data'),
 		}, {
 			pins: ['in= target=target a0=1', 'in= target=console a0=2'],
-			data: ['f.client -> send.target'],
+			data: ['f.=client -> send.target'],
 		});
 	});
 
@@ -139,7 +140,7 @@ suite('Nexus Blueprint - reading a function', () => {
 				'for each.completed -> report.in',
 			],
 			data: [
-				'total.items -> for each.over',
+				'total.=items -> for each.over',
 				'for each.element -> add.a0',
 			],
 		});
@@ -188,7 +189,7 @@ suite('Nexus Blueprint - reading a function', () => {
 		]);
 	});
 
-	test('a switch forks once per case, and a value matching none of them falls through', () => {
+	test('a switch forks once per case, a break goes on past it, and a value matching none of them falls through', () => {
 		const blueprint = only(`
 			function route(kind) {
 				switch (kind) {
@@ -211,9 +212,11 @@ suite('Nexus Blueprint - reading a function', () => {
 				'first.out -> break.in',
 				'switch.c1 -> second.in',
 				'second.out -> break.in',
+				'break.out -> done.in',
+				'break.out -> done.in',
 				'switch.unmatched -> done.in',
 			],
-			data: ['route.kind -> switch.value'],
+			data: ['route.=kind -> switch.value'],
 		});
 	});
 
@@ -231,9 +234,9 @@ suite('Nexus Blueprint - reading a function', () => {
 		}, {
 			outputs: ['exec:', 'data:user', 'data:first'],
 			data: [
-				'unpack.payload -> { user, items: [first] }.value',
-				'{ user, items: [first] }.user -> send.a0',
-				'{ user, items: [first] }.first -> send.a1',
+				'unpack.=payload -> { user, items: [first] }.value',
+				'{ user, items: [first] }.=user -> send.a0',
+				'{ user, items: [first] }.=first -> send.a1',
 			],
 		});
 	});
@@ -259,7 +262,7 @@ suite('Nexus Blueprint - reading a function', () => {
 		}, {
 			kinds: ['entry:tally', 'set:total', 'set:index', 'call:weight', 'set:total', 'set:index++', 'return:return'],
 			valuePins: ['0', '0', 'value', 'value'],
-			lastRead: ['total.total -> return.value'],
+			lastRead: ['total.=total -> return.value'],
 		});
 	});
 
@@ -318,7 +321,7 @@ suite('Nexus Blueprint - reading a function', () => {
 			typesHandOutNothing: blueprint.nodes.find(node => node.title === 'type T')!.outputs.map(pin => pin.id),
 		}, {
 			titles: ['f', 'function inner', 'register', 'type T'],
-			handedOut: ['function inner.inner -> register.a0'],
+			handedOut: ['function inner.=inner -> register.a0'],
 			typesHandOutNothing: ['out'],
 		});
 	});
@@ -334,7 +337,7 @@ suite('Nexus Blueprint - reading a function', () => {
 			[
 				['while', ['while=a']],
 				['do while', ['while=a']],
-				['for', ['while=i < a']],
+				['for', ['init0=0', 'while=i < a', 'step=i++']],
 				['for each', ['over=a']],
 			]);
 	});
@@ -423,10 +426,10 @@ suite('Nexus Blueprint - an expression drawn as nodes', () => {
 		}, {
 			shape: ['entry:ring', 'op:-', 'op:*', 'set:offset', 'return:return'],
 			data: [
-				'ring.progress -> -.b',
+				'ring.=progress -> -.b',
 				'-.value -> *.b',
 				'*.value -> offset.value',
-				'offset.offset -> return.value',
+				'offset.=offset -> return.value',
 			],
 			written: ['CIRCUMFERENCE (typed in)', 'b'],
 			noneHoldsCode: true,
@@ -483,8 +486,8 @@ suite('Nexus Blueprint - an expression drawn as nodes', () => {
 			shape: ['entry:Ring', 'element:<svg>', 'element:<div>', 'return:return'],
 			pins: ['className "ring"', 'title', 'child'],
 			propsWiredFromWhereTheyArrive: [
-				'Ring.label -> <div>.p1',
-				'Ring.size -> <svg>.p0',
+				'Ring.=label -> <div>.p1',
+				'Ring.=size -> <svg>.p0',
 				'<svg>.value -> <div>.c0',
 				'<div>.value -> return.value',
 			],
@@ -502,7 +505,7 @@ suite('Nexus Blueprint - an expression drawn as nodes', () => {
 			allWired: wires(blueprint, 'data'),
 		}, {
 			handsOut: ['a', 'c', 'plain'],
-			allWired: ['f.a -> use.a0', 'f.c -> use.a1', 'f.plain -> use.a2'],
+			allWired: ['f.=a -> use.a0', 'f.=c -> use.a1', 'f.=plain -> use.a2'],
 		});
 	});
 
@@ -581,7 +584,7 @@ suite('Nexus Blueprint - which functions there are to draw', () => {
 			wired: concise.wires.map(wire => `${wire.from.node}.${wire.from.pin} -> ${wire.to.node}.${wire.to.pin}`),
 		}, {
 			shape: ['entry:twice', 'op:*', 'return:return'],
-			wired: ['entry1.x -> v3.a', 'v3.value -> n2.value', 'entry1.out -> n2.in'],
+			wired: ['entry1.=x -> v3.a', 'v3.value -> n2.value', 'entry1.out -> n2.in'],
 		});
 	});
 
@@ -608,5 +611,383 @@ suite('Nexus Blueprint - which functions there are to draw', () => {
 			opaque: 0,
 			plainJs: ['entry:host', 'return:return'],
 		});
+	});
+});
+
+suite('Nexus Blueprint - where execution goes on to', () => {
+
+	// A case that does not break runs on into the next one. Both shapes of that were drawn as if
+	// every case stood alone: the empty `case 1:` led nowhere, and `first()` led nowhere either.
+	test('a case without a break runs on into the next one', () => {
+		const shared = only(`
+			function f(x) {
+				switch (x) {
+					case 1:
+					case 2: shared(); break;
+				}
+			}
+		`);
+		const onward = only(`
+			function f(x) {
+				switch (x) {
+					case 1: first();
+					case 2: second(); break;
+				}
+			}
+		`);
+
+		assert.deepStrictEqual({ shared: wires(shared, 'exec'), onward: wires(onward, 'exec') }, {
+			shared: [
+				'f.out -> switch.in',
+				'switch.c0 -> shared.in',
+				'switch.c1 -> shared.in',
+				'shared.out -> break.in',
+			],
+			onward: [
+				'f.out -> switch.in',
+				'switch.c0 -> first.in',
+				'first.out -> second.in',
+				'switch.c1 -> second.in',
+				'second.out -> break.in',
+			],
+		});
+	});
+
+	// The out pin is where the wire leaves from, not a place to write: right after `break;` is the
+	// one line in the case that never runs, so a step pulled from there is refused.
+	test('nothing is written after a break from its out pin', () => {
+		const text = 'function f(x) {\n\tswitch (x) {\n\t\tcase 1: a(); break;\n\t}\n\tdone();\n}';
+		const blueprint = only(text);
+		const jump = blueprint.nodes.find(node => node.kind === 'jump')!.id;
+		const done = blueprint.nodes.find(node => node.title === 'done')!.id;
+		const verdict = (edit: Parameters<typeof planEdit>[2]) => {
+			const plan = planEdit(blueprint, text, edit);
+			return plan.ok ? 'accepted' : plan.reason;
+		};
+
+		assert.deepStrictEqual([
+			verdict({ op: 'insertAfter', node: jump, pin: 'out', text: 'extra();' }),
+			verdict({ op: 'move', node: done, after: jump, pin: 'out' }),
+		], [
+			'nothing after a break runs; put the step before it, or after what it leaves',
+			'nothing after a break runs; put the step before it, or after what it leaves',
+		]);
+	});
+
+	// A finally runs before a break leaves, so a wire straight from the break to the line after the
+	// loop would be a path the code never takes. It is left undrawn, as a return inside one is.
+	test('a break inside a try with a finally does not skip the finally', () => {
+		const blueprint = only(`
+			function f(xs) {
+				for (const x of xs) {
+					try { if (x) break; a(); } finally { fin(); }
+					switch (x) { case 1: try { break; } catch { } }
+				}
+				after();
+			}
+		`);
+
+		assert.deepStrictEqual(blueprint.nodes.filter(node => node.kind === 'jump').map(node => node.outputs.length), [0, 1]);
+	});
+
+	// A break in a loop goes where completed goes; one inside a switch inside the loop leaves only
+	// the switch, and a continue goes back round rather than on.
+	test('a break leaves the innermost switch or loop and nothing further', () => {
+		const blueprint = only(`
+			function f(items) {
+				for (const item of items) {
+					switch (item) {
+						case 1: break;
+					}
+					if (item) continue;
+					if (!item) break;
+					step();
+				}
+				after();
+			}
+		`);
+
+		assert.deepStrictEqual(wires(blueprint, 'exec').filter(wire => /break|continue|after|step/.test(wire)), [
+			'switch.c0 -> break.in',
+			'break.out -> branch.in',
+			'branch.then -> continue.in',
+			'branch.then -> break.in',
+			'branch.else -> step.in',
+			'for each.completed -> after.in',
+			'break.out -> after.in',
+		]);
+	});
+});
+
+suite('Nexus Blueprint - which value a name reads', () => {
+
+	test('a name declared inside a block is gone when the block ends', () => {
+		const shadowed = only(`
+			function f(c) {
+				const x = outer();
+				if (c) {
+					const x = inner();
+					log(x);
+				}
+				use(x);
+			}
+		`);
+		const otherArm = only(`
+			function f(c) {
+				if (c) {
+					const y = thenOnly();
+				} else {
+					use(y);
+				}
+			}
+		`);
+
+		assert.deepStrictEqual({ shadowed: wires(shadowed, 'data'), otherArm: wires(otherArm, 'data') }, {
+			shadowed: ['f.=c -> branch.condition', 'inner.result -> log.a0', 'outer.result -> use.a0'],
+			otherArm: ['f.=c -> branch.condition'],
+		});
+	});
+
+	// A `var` and a nested function outlive the block they are written in, and so does a write to
+	// a name from further out: those three are what the code itself reads after the block.
+	test('what outlives a block in the code outlives it in the drawing', () => {
+		const blueprint = outer(`
+			function f(c) {
+				let total = 0;
+				if (c) {
+					var kept = start();
+					total = more();
+					function helper() {}
+				}
+				use(kept, total, helper);
+			}
+		`);
+
+		assert.deepStrictEqual(wires(blueprint, 'data').filter(wire => /use\.a\d$/.test(wire)), [
+			'start.result -> use.a0',
+			'total.=total -> use.a1',
+			'function helper.=helper -> use.a2',
+		]);
+	});
+
+	test('every name a loop or a catch takes apart is handed out', () => {
+		const blueprint = only(`
+			function f(m) {
+				for (const [k, v] of m) {
+					use(k, v);
+				}
+				try { a(); } catch ({ message, code }) { log(message, code); }
+			}
+		`);
+
+		assert.deepStrictEqual(wires(blueprint, 'data'), [
+			'f.=m -> for each.over',
+			'for each.element -> use.a0',
+			'for each.element1 -> use.a1',
+			'try.error -> log.a0',
+			'try.error1 -> log.a1',
+		]);
+	});
+
+	// A classic for is the loop with the most written in its brackets, and all of it was left out:
+	// where the counter starts, how it steps, and the counter itself for the body to read.
+	test('a classic for has a start and a step, and hands its counter to the body', () => {
+		const blueprint = only(`
+			function f(n) {
+				for (let i = 0; i < n; i++) {
+					use(i);
+				}
+				use(i);
+			}
+		`);
+		const loop = blueprint.nodes.find(node => node.kind === 'loop')!;
+
+		assert.deepStrictEqual({
+			inputs: loop.inputs.map(pin => `${pin.id}=${pin.text ?? ''}`),
+			outputs: loop.outputs.map(pin => `${pin.id}:${pin.name}`),
+			data: wires(blueprint, 'data'),
+		}, {
+			inputs: ['in=', 'init0=0', 'while=i < n', 'step=i++'],
+			outputs: ['body:body', 'completed:completed', '=i:i'],
+			data: ['for.=i -> <.a', 'f.=n -> <.b', '<.value -> for.while', 'for.=i -> ++ after.a', '++ after.value -> for.step', 'for.=i -> use.a0'],
+		});
+	});
+});
+
+suite('Nexus Blueprint - pins that cannot be mistaken for each other', () => {
+
+	// A pin handing out a name had the name as its id, so a parameter called `out` was a second
+	// `out` beside the execution output, and `const value` a second `value` facing the input that
+	// reads it. A wire addressed to one of them landed on whichever came first.
+	test('a name that is also a pin of the node does not take that pin over', () => {
+		const parameter = only('function f(out: string[], value: number) {\n\tout.push(value);\n}');
+		const set = only('function f(a: number) {\n\tconst value = a + 1;\n\tconst out = value;\n\treturn out;\n}');
+		const clashes = (blueprint: Blueprint) => blueprint.nodes.flatMap(node => {
+			const ids = [...node.inputs, ...node.outputs].map(pin => pin.id);
+			return ids.filter((id, index) => ids.indexOf(id) !== index).map(id => `${node.title}.${id}`);
+		});
+
+		assert.deepStrictEqual({
+			clashes: [...clashes(parameter), ...clashes(set)],
+			entry: parameter.nodes[0].outputs.map(pin => `${pin.kind}:${pin.id}`),
+			parameterData: wires(parameter, 'data'),
+			setData: wires(set, 'data'),
+		}, {
+			clashes: [],
+			entry: ['exec:out', 'data:=out', 'data:=value'],
+			parameterData: ['f.=out -> push.target', 'f.=value -> push.a0'],
+			setData: ['f.=a -> +.a', '+.value -> value.value', 'value.=value -> out.value', 'out.=out -> return.value'],
+		});
+	});
+
+	test('a name called out is renamed end to end', () => {
+		const text = 'function f() {\n\tconst out = [] as number[];\n\tout.push(1);\n\treturn out;\n}';
+		const blueprint = only(text);
+		const node = blueprint.nodes.find(candidate => candidate.outputs.some(pin => pin.name === 'out'))!;
+		const pin = node.outputs.find(candidate => candidate.name === 'out')!;
+		const plan = planEdit(blueprint, text, { op: 'rename', node: node.id, pin: pin.id, text: 'sink' });
+
+		assert.deepStrictEqual(plan.ok ? applyEdits(text, plan.edits) : plan, {
+			ok: true,
+			text: 'function f() {\n\tconst sink = [] as number[];\n\tsink.push(1);\n\treturn sink;\n}',
+		});
+	});
+});
+
+suite('Nexus Blueprint - every part of a line has a drawing', () => {
+
+	test('a constructor called on its own line is given its arguments', () => {
+		const blueprint = only('function f() {\n\tnew Worker(compute(), opts);\n}');
+
+		assert.deepStrictEqual({
+			nodes: shape(blueprint),
+			pins: blueprint.nodes.find(node => node.title === 'new Worker')!.inputs.map(pin => `${pin.id}=${pin.text ?? ''}`),
+			data: wires(blueprint, 'data'),
+		}, {
+			nodes: ['entry:f', 'call:compute', 'call:new Worker'],
+			pins: ['in=', 'a0=compute()', 'a1=opts'],
+			data: ['compute.value -> new Worker.a0'],
+		});
+	});
+
+	// What decides which function runs is part of the line too. A function written and called on
+	// the spot is a lambda node like any other, so it opens into a drawing of its own.
+	test('a callee that is worked out rather than named is a pin of its own', () => {
+		const blueprints = blueprintsFromSource('sample.ts', 'function f(k) {\n\tfactory()(k);\n\thandlers[k](k);\n\t(() => { inner(); })();\n}');
+		const [blueprint] = blueprints;
+		const lambda = blueprint.nodes.find(node => node.kind === 'lambda')!;
+
+		assert.deepStrictEqual({
+			callees: wires(blueprint, 'data').filter(wire => wire.endsWith('.callee')),
+			opens: blueprints.filter(other => other.span.start === lambda.span.start && other.span.end === lambda.span.end).map(shape),
+		}, {
+			callees: ['factory.value -> call.callee', 'item.value -> call.callee', 'function.value -> call.callee'],
+			opens: [['entry:function (line 4)', 'call:inner']],
+		});
+	});
+
+	// The pin is the whole argument, dots included, because that is what taking it out removes:
+	// pointed at the name alone, removing it left `g(...)` and the edit was refused.
+	test('a spread reads what is spread, still says it is spread, and can be taken out', () => {
+		const text = 'function f() {\n\tconst args = make();\n\tg(...args);\n\treturn [...args];\n}';
+		const blueprint = only(text);
+		const call = blueprint.nodes.find(node => node.title === 'g')!;
+		const removed = planEdit(blueprint, text, { op: 'removeArgument', node: call.id, pin: 'a0' });
+
+		assert.deepStrictEqual({
+			data: wires(blueprint, 'data'),
+			labels: blueprint.nodes.flatMap(node => node.inputs.filter(pin => pin.kind === 'data').map(pin => `${pin.name}=${pin.text}`)),
+			removed: removed.ok ? applyEdits(text, removed.edits) : removed,
+		}, {
+			data: ['make.result -> g.a0', 'make.result -> make array.e0', 'make array.value -> return.value'],
+			labels: ['...arg 1=...args', '...0=...args', 'value=[...args]'],
+			removed: { ok: true, text: 'function f() {\n\tconst args = make();\n\tg();\n\treturn [...args];\n}' },
+		});
+	});
+
+	// Brackets, a cast or a `!` round a name make it something worked out as far as the title is
+	// concerned, so the name has to be on a pin or it is in no drawing at all.
+	test('a callee written with brackets, a cast or a ! round it still reaches its name', () => {
+		const blueprint = only('function f(cb) {\n\tcb!(1);\n\t(cb)(2);\n\tsuper.x();\n}');
+
+		assert.deepStrictEqual(wires(blueprint, 'data'), ['f.=cb -> call.callee', 'f.=cb -> call.callee']);
+	});
+
+	// Legal outside strict mode, and one name each time: two pins of the same id would be drawn as one.
+	test('a name bound twice is handed out once', () => {
+		const blueprints = blueprintsFromSource('sample.js', 'function f(a, a) {\n\tvar b = 1, b = 2;\n\tvar [c, c] = a;\n}');
+
+		assert.deepStrictEqual(blueprints[0].nodes.map(node => node.outputs.filter(pin => pin.kind === 'data').map(pin => pin.id)), [
+			['=a'], ['=b'], ['=c'],
+		]);
+	});
+
+	// The bracket after the callee was taken to open the arguments, and a type argument holds
+	// brackets of its own: `useState<(() => void) | null>(null)` had arguments starting inside it.
+	test('the arguments are found where the parser put them, whatever the type arguments hold', () => {
+		const text = 'function f() {\n\tconst s = useState<(() => void) | null>(null);\n\tgo<(x: number) => void>(cb, 2);\n}';
+		const blueprint = only(text);
+
+		assert.deepStrictEqual(
+			blueprint.nodes.filter(node => node.argumentsSpan).map(node => text.slice(node.argumentsSpan!.start, node.argumentsSpan!.end)),
+			['null', 'cb, 2']);
+	});
+
+	test('a choice made on a line of its own, and a for await, are drawn as what they are', () => {
+		const blueprint = only('async function f(s) {\n\tfor await (const x of s) { use(x); }\n\tready ? start() : wait();\n}');
+
+		assert.deepStrictEqual(shape(blueprint), [
+			'entry:f', 'loop:for await each', 'call:use', 'call:start', 'call:wait', 'select:select', 'set:ready ? start() : wait()',
+		]);
+	});
+
+	// `if (a) b(); // only when a` ends where b() does, so the comment is after both of them. Given
+	// to both, it was one comment shown as two notes, and editing one rewrote the other.
+	test('a comment after a body written without braces belongs to the body', () => {
+		const blueprint = only('function f(a) {\n\tif (a) b(); // only when a\n\tfor (const x of a) c(x); // each\n}');
+
+		assert.deepStrictEqual(blueprint.nodes.filter(node => node.note).map(node => `${node.title}: ${node.note!.text}`), [
+			'b: only when a',
+			'c: each',
+		]);
+	});
+});
+
+suite('Nexus Blueprint - input the editor must survive', () => {
+
+	// Generated code reaches depths no person writes. Each of these ran the stack out, and a throw
+	// here is a panel that never opens.
+	test('very long expressions, very long else-if chains and very deep nesting never throw', () => {
+		const sum = `function f(a) {\n\treturn ${Array.from({ length: 5000 }, () => 'a').join(' + ')};\n}`;
+		const chain = `function f(x) {\n${Array.from({ length: 3000 }, (_, index) => `${index ? 'else ' : ''}if (x === ${index}) { a${index}(); }`).join('\n')}\n}`;
+		const read = (text: string) => blueprintsFromSource('deep.ts', text).map(blueprint => ({
+			nodes: blueprint.nodes.length,
+			code: blueprint.nodes.filter(node => node.kind === 'code').length,
+		}));
+
+		// The sum stops making nodes at the depth cap and keeps the rest on the pin; the chain is
+		// drawn in full, a branch, a test and a call for each of its links.
+		assert.deepStrictEqual({ sum: read(sum), chain: read(chain) }, {
+			sum: [{ nodes: 27, code: 0 }],
+			chain: [{ nodes: 9001, code: 0 }],
+		});
+	});
+
+	// How deep is too deep depends on the stack the editor was given, so this says only what must
+	// hold at any depth: a drawing or nothing, never a throw. Nested deep enough, the parser itself
+	// gives out and there is nothing to draw from; less deep, the function falls back to its
+	// top-level statements as code rather than taking the panel down.
+	test('nesting deep enough to run any stack out is read as nothing or as code', () => {
+		const nested = (depth: number) => `function f(a) {\n${'if (a) {\n'.repeat(depth)}x();\n${'}\n'.repeat(depth)}}`;
+		const outcome = (depth: number) => {
+			const drawn = blueprintsFromSource('deep.ts', nested(depth));
+			if (!drawn.length) {
+				return 'nothing';
+			}
+			const [entry, first] = drawn[0].nodes;
+			return entry.kind === 'entry' && (first.kind === 'branch' || first.opaqueReason === 'a statement nested too deeply to draw') ? 'drawn' : 'broken';
+		};
+
+		assert.deepStrictEqual([100, 2000, 4000, 8000].map(outcome).filter(result => result === 'broken'), []);
 	});
 });
