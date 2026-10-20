@@ -106,7 +106,9 @@ export const WRAP_TEMPLATES: readonly WrapTemplate[] = [
 	{ id: 'if', label: 'if', header: 'if (condition) {', footer: '}', placeholder: 'condition' },
 	{ id: 'while', label: 'while', header: 'while (condition) {', footer: '}', placeholder: 'condition' },
 	{ id: 'forEach', label: 'for each', header: 'for (const item of items) {', footer: '}', placeholder: 'items', declares: 'item' },
-	{ id: 'try', label: 'try catch', header: 'try {', footer: '} catch (error) {\n}', declares: 'error' },
+	// No `declares`: `catch (error)` names its error inside the catch block alone, which this writes
+	// empty, so the wrapped lines - in the try block - go on reading whatever `error` was before.
+	{ id: 'try', label: 'try catch', header: 'try {', footer: '} catch (error) {\n}' },
 ];
 
 export function wrapById(id: string): WrapTemplate | undefined {

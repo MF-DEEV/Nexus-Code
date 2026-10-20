@@ -14,7 +14,7 @@
 import * as ts from 'typescript';
 import * as vm from 'vm';
 import { Blueprint, BlueprintNode, checksumOf, isValueNode, SourceSpan } from './model';
-import { enclosingStatement, nameIntroducedAfter, namesInScopeAt, occurrencesOf } from './scope';
+import { enclosingStatement, isBindableName, nameClosedOffAt, nameIntroducedAfter, namesInScopeAt, nameTakenAt, renamingOf } from './scope';
 import { scriptKindOf } from './scriptKind';
 import { WrapKind, wrapById } from './templates';
 
@@ -590,7 +590,7 @@ function planWrap(blueprint: Blueprint, text: string, edit: { readonly nodes: re
 	// refusing every wrap in a function that mentions `item` anywhere refuses the useful ones too.
 	if (template.declares) {
 		const reads = new Set(body.match(/[A-Za-z_$][\w$]*/g) ?? []);
-		if (reads.has(template.declares) && namesInScopeAt(blueprint, first.span.start).some(available => available.name === template.declares)) {
+		if (reads.has(template.declares) && namesInScopeAt(blueprint, text, first.span.start).some(available => available.name === template.declares)) {
 			return { ok: false, reason: `these lines read ${template.declares}, and ${template.label} would give that name a different meaning` };
 		}
 	}
@@ -655,9 +655,14 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			// A name that is introduced further down the file parses perfectly well here and then
 			// fails the moment the line runs, which is exactly the kind of break the parser cannot
 			// see. The graph knows which node hands out which name, so it can say no.
-			const tooLate = nameIntroducedAfter(blueprint, edit.text, node.span.start);
+			const reads = text.slice(pin.span.start, pin.span.end);
+			const tooLate = nameIntroducedAfter(blueprint, text, edit.text, node.span.start, reads);
 			if (tooLate) {
 				return { ok: false, reason: `${tooLate} does not exist yet at this point` };
+			}
+			const closedOff = nameClosedOffAt(blueprint, text, edit.text, node.span.start, reads);
+			if (closedOff) {
+				return { ok: false, reason: `${closedOff} only exists inside a block this is not in` };
 			}
 			return { ok: true, edits: [{ start: pin.span.start, end: pin.span.end, newText: asOperand(text, blueprint.fileName, pin.span, edit.text.trim()) }] };
 		}
@@ -684,16 +689,16 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 				return { ok: false, reason: `${node.title} is a step rather than a value, so it already has somewhere to be read from` };
 			}
 			const name = edit.text.trim();
-			if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
+			if (!isBindableName(name)) {
 				return { ok: false, reason: 'that is not a name a value can be given' };
-			}
-			if (nameIntroducedAfter(blueprint, name, 0) || blueprint.nodes.some(candidate => candidate.outputs.some(pin => pin.name === name))
-				|| blueprint.fileNames.includes(name)) {
-				return { ok: false, reason: `${name} is already the name of something here` };
 			}
 			const statement = enclosingStatement(blueprint, node);
 			if (!statement) {
 				return { ok: false, reason: 'there is no statement here to put a name above' };
+			}
+			if (nameTakenAt(blueprint, text, name, statement.span.start) || blueprint.fileNames.includes(name)
+				|| blueprint.nodes.some(candidate => candidate.outputs.some(pin => pin.name === name))) {
+				return { ok: false, reason: `${name} is already the name of something here` };
 			}
 			const context = contextOf(text, blueprint.fileName, statement.span);
 			if (context.braceless) {
@@ -723,23 +728,19 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 				return { ok: false, reason: 'that pin does not hand out a name' };
 			}
 			const written = edit.text.trim();
-			if (!/^[A-Za-z_$][\w$]*$/.test(written)) {
+			if (!isBindableName(written)) {
 				return { ok: false, reason: 'that is not a name a value can be given' };
 			}
 			if (written === pin.name) {
 				return { ok: false, reason: `it is already called ${written}` };
 			}
-			if (namesInScopeAt(blueprint, blueprint.span.end).some(available => available.name === written)) {
-				return { ok: false, reason: `${written} is already the name of something here` };
-			}
 			// Read from the file rather than from the drawing: a pin carries the whole expression it
 			// reads, and a name inside one of those has no span of its own on the canvas.
-			const source = ts.createSourceFile(blueprint.fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(blueprint.fileName));
-			const places = occurrencesOf(source, blueprint.span, pin.name);
-			if (!places.length) {
-				return { ok: false, reason: `nothing here reads ${pin.name}` };
+			const renaming = renamingOf(blueprint, text, node, pin.name, written);
+			if (!renaming.ok) {
+				return renaming;
 			}
-			return { ok: true, edits: places.map(place => ({ start: place.start, end: place.end, newText: place.replacement(written) })) };
+			return { ok: true, edits: renaming.places.map(place => ({ start: place.start, end: place.end, newText: place.replacement(written) })) };
 		}
 
 		case 'addArgument': {
