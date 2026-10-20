@@ -5,7 +5,7 @@
 Instead of relying only on text files and folder trees, Nexus Code treats **code architecture as a first-class object**:
 
 - 🕸️ **Architecture-First Explorer** — an interactive dependency graph that lives alongside the classic file tree, with two-way sync between them.
-- 🧩 **Node-Code** — turn any selection of code into a visual node with named inputs/outputs, expandable inline.
+- 🧩 **Node-Code** — turn any selection of code into a visual node with named inputs/outputs, read from a real parse of the code; nodes nest, expand inline, and stay on their code when the file changes outside the editor.
 - 🤖 **Local-first AI** — a context-aware assistant powered entirely by **your own local models** via [Ollama](https://ollama.com), with one-click model install and automatic detection of models already on your machine.
 
 No telemetry, and nothing leaves your machine by default: your code and your models stay here. A cloud model, a CLI subscription, or a [SearXNG](https://docs.searxng.org) instance for `@web` web search is used only after you connect it yourself in the AI panel's **Cloud** tab.
