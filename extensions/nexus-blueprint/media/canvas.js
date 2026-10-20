@@ -1012,6 +1012,12 @@
 		if (event.button !== 0) {
 			return;
 		}
+		if (event.altKey) {
+			event.preventDefault();
+			event.stopPropagation();
+			breakLink(from);
+			return;
+		}
 		// A wire says "read what that one hands out", and what it writes into the pin is the name.
 		// An expression node hands out no name - it is `a * b`, written in one place - so the only
 		// thing that could be written here is a second copy of it, which would run a call twice.
@@ -1091,6 +1097,31 @@
 
 		from.addEventListener('pointermove', move);
 		from.addEventListener('pointerup', up);
+	}
+
+	/**
+	 * Alt+click, Unreal's way of breaking a pin's links. A value pin that reads from a wire goes back
+	 * to a value written down, the one its type starts from. Nothing else has a text form: a statement
+	 * cannot be made to not run next, and a name cannot be made to be read by nobody, so those say so.
+	 */
+	function breakLink(element) {
+		const model = pinModel(element);
+		const wired = current && current.connected[`${element.dataset.node}:${element.dataset.pin}`];
+		if (!model || element.dataset.side !== 'input' || model.kind !== 'data') {
+			say('Only a value pin can be cut loose: a step runs where it is written, so move it instead', true);
+			return;
+		}
+		if (!wired || model.literal) {
+			say('Nothing is wired into this pin', true);
+			return;
+		}
+		const type = (model.type || '').trim();
+		const value = /^(number|bigint)$/.test(type) ? '0'
+			: type === 'string' ? '\'\''
+				: type === 'boolean' ? 'false'
+					: /\[\]$|^(Readonly)?Array</.test(type) ? '[]'
+						: 'undefined';
+		vscode.postMessage({ type: 'edit', edit: { op: 'setPin', node: element.dataset.node, pin: element.dataset.pin, text: value } });
 	}
 
 	/** Where a pin's knob sits in graph coordinates, which is where its wire starts. */

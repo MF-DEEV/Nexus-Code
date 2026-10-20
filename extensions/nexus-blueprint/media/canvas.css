@@ -483,6 +483,15 @@ glance, it costs the title no contrast, and it works in a light theme. */
 	text-overflow: ellipsis;
 }
 
+/* A pin's knob hangs over the box's edge, where the coloured rail is drawn; the rail is positioned
+and would otherwise sit on top of the knob's inner half, so a press on the middle of an input's knob
+picked up the node instead of starting a wire. */
+.pin-dot,
+.pin-arrow {
+	position: relative;
+	z-index: 1;
+}
+
 /* A value pin is a ring on the edge it faces, filled once something is wired into it. */
 .pin-dot {
 	flex: 0 0 auto;
