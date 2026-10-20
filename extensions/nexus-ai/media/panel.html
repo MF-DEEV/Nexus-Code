@@ -131,6 +131,9 @@
 			the extension like everything else here: the bytes live under their own hash beside the
 			conversation, so a view destroyed by the sidebar hiding it gets them back. -->
 			<div id="chips" role="group" aria-label="Sent with this message">
+				<!-- The function on the Blueprint this conversation is changing, when one is aimed at:
+				every message sent with it becomes changes proposed on the canvas, not a reply. -->
+				<div id="blueprint-target" hidden></div>
 				<div id="attachments" hidden></div>
 				<div id="images" hidden></div>
 			</div>

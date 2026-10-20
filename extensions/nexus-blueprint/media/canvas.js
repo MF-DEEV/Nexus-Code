@@ -102,6 +102,8 @@
 	let places = new Map();
 	/** Every node the reader has picked out. Moving is a canvas gesture, so several is fine. */
 	let selection = new Set();
+	/** Reroute knots picked out, as `wireIndex:position`; a redraw of the file empties it. */
+	let knotSelection = new Set();
 	let current;
 	/** Rebuilt on every render so dragging a node can repaint only the wires that touch it. */
 	let geometry = new Map();
@@ -166,13 +168,15 @@
 		zoomAt(event.clientX, event.clientY, event.deltaY < 0 ? 1.1 : 1 / 1.1);
 	}, { passive: false });
 
-	function frameAll() {
+	function frameAll(onlyChosen) {
 		if (!current || !current.layout.boxes.length) {
 			return;
 		}
 		const rect = surface.getBoundingClientRect();
 		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-		for (const box of current.layout.boxes) {
+		// F frames what is picked out, as in Unreal, and everything when nothing is; Home always all.
+		const chosen = onlyChosen ? current.layout.boxes.filter(box => selection.has(box.id)) : [];
+		for (const box of chosen.length ? chosen : current.layout.boxes) {
 			const at = placeOf(box);
 			minX = Math.min(minX, at.x);
 			minY = Math.min(minY, at.y);
@@ -196,6 +200,11 @@
 		event.preventDefault();
 
 		if (event.button === 0) {
+			// A press on a wire is the first half of a double-click putting a knot on it. A box
+			// started here would capture the pointer and take the double-click for itself.
+			if (event.target.classList && event.target.classList.contains('wire-hit')) {
+				return;
+			}
 			startMarquee(event);
 			return;
 		}
@@ -230,8 +239,12 @@
 
 	function startMarquee(event) {
 		const origin = { x: event.clientX, y: event.clientY };
-		const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+		// Unreal's three: a plain box replaces the selection, Shift adds what it covers, and Ctrl
+		// (Cmd on a Mac) takes it away.
+		const removing = event.ctrlKey || event.metaKey;
+		const additive = event.shiftKey || removing;
 		const before = new Set(selection);
+		const knotsBefore = new Set(knotSelection);
 		let moved = false;
 		capture(surface, event.pointerId);
 
@@ -254,9 +267,21 @@
 			const a = toGraph(Math.min(origin.x, moveEvent.clientX), Math.min(origin.y, moveEvent.clientY));
 			const b = toGraph(Math.max(origin.x, moveEvent.clientX), Math.max(origin.y, moveEvent.clientY));
 			selection = new Set(additive ? before : []);
+			knotSelection = new Set(additive ? knotsBefore : []);
+			for (const [index, points] of Object.entries((!diff && current && current.reroutes) || {})) {
+				points.forEach((point, at) => {
+					if (point.x > a.x && point.x < b.x && point.y > a.y && point.y < b.y) {
+						removing ? knotSelection.delete(`${index}:${at}`) : knotSelection.add(`${index}:${at}`);
+					}
+				});
+			}
 			for (const [id, box] of geometry) {
 				if (box.x < b.x && a.x < box.x + box.width && box.y < b.y && a.y < box.y + box.height) {
-					selection.add(id);
+					if (removing) {
+						selection.delete(id);
+					} else {
+						selection.add(id);
+					}
 				}
 			}
 			paintSelection();
@@ -268,6 +293,7 @@
 			marquee.style.display = 'none';
 			if (!moved && !additive) {
 				selection = new Set();
+				knotSelection = new Set();
 				paintSelection();
 			}
 		};
@@ -309,6 +335,9 @@
 			case 'refused':
 				say(message.reason, true);
 				break;
+			case 'notice':
+				say(message.text, false);
+				break;
 			case 'tour':
 				startTour();
 				break;
@@ -336,6 +365,17 @@
 			case 'focus':
 				openEditorOn(message.node, message.pin);
 				break;
+			case 'readings': {
+				const waiting = pendingReadings;
+				if (!waiting || waiting.node !== message.node || waiting.pin !== message.pin) {
+					break;
+				}
+				pendingReadings = undefined;
+				openPalette(waiting.x, waiting.y, message.entries, {
+					run: entry => vscode.postMessage({ type: 'insertReading', template: entry.id, node: waiting.node, pin: waiting.pin }),
+				});
+				break;
+			}
 			case 'previews': {
 				// Only for the drop still waiting on them; anything else is an answer to a gesture
 				// the reader has already moved on from.
@@ -369,6 +409,18 @@
 		document.body.classList.remove('is-diffing');
 		const first = !current || current.blueprint.name !== message.blueprint.name || current.blueprint.fileName !== message.blueprint.fileName;
 		const showTour = message.showTour && !current;
+		// Node ids are counted out as the function is read, so after an edit the same id names
+		// another node: a selection kept by id would jump, and the next Delete would take a statement
+		// nobody picked. It is carried across by what each node is instead, and dropped with the function.
+		const before = current;
+		if (first || !before || !before.keys || !message.keys) {
+			selection = new Set();
+		} else {
+			const byKey = new Map(Object.entries(message.keys).map(([id, key]) => [key, id]));
+			selection = new Set([...selection].map(id => byKey.get(before.keys[id])).filter(id => !!id));
+		}
+		// Knots are picked out by where they sit on a wire of this reading, which a redraw renumbers.
+		knotSelection = new Set();
 		current = message;
 		places = new Map(Object.entries(message.places || {}));
 
@@ -495,12 +547,30 @@
 			path.dataset.wire = String(index);
 			path.dataset.from = wire.from.node;
 			path.dataset.to = wire.to.node;
+			path.dataset.fromPin = wire.from.pin;
+			path.dataset.toPin = wire.to.pin;
 			path.style.color = wireColor(wire);
 			path.setAttribute('stroke', 'currentColor');
 			path.setAttribute('stroke-width', wire.kind === 'exec' ? '2.2' : '1.6');
-			path.setAttribute('d', pathFor(wire));
+			path.setAttribute('d', pathFor(wire, index));
 			wiresLayer.appendChild(path);
+			// A wire is a stroke a pixel or two wide, which no pointer can be asked to find; a wide clear
+			// copy of it is what a double-click lands on to put a knot there.
+			if (!diff) {
+				const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+				hit.setAttribute('class', 'wire-hit');
+				hit.dataset.wire = String(index);
+				hit.setAttribute('d', path.getAttribute('d'));
+				hit.addEventListener('dblclick', event => {
+					event.stopPropagation();
+					addKnot(index, event.clientX, event.clientY);
+				});
+				path.hitPath = hit;
+				wiresLayer.appendChild(hit);
+			}
 		});
+		drawKnots();
+		drawVariables();
 
 		paintSelection();
 		paintFound();
@@ -518,10 +588,15 @@
 		return `var(--family-${source && source !== 'unknown' ? source : (target || 'object')})`;
 	}
 
-	/** Where a pin is, taken from the layout so both sides of the canvas agree on one answer. */
-	function anchor(nodeId, pinId) {
+	/**
+	 * Where a pin is, taken from the layout so both sides of the canvas agree on one answer. Inputs
+	 * and outputs are kept apart there, so the side is part of saying which pin: a wire leaves an
+	 * output and arrives at an input.
+	 */
+	function anchor(nodeId, pinId, side) {
 		const box = geometry.get(nodeId);
-		const place = current.layout.pins[nodeId] && current.layout.pins[nodeId][pinId];
+		const pins = current.layout.pins[nodeId];
+		const place = pins && pins[side] && pins[side][pinId];
 		if (!box || !place) {
 			return { x: 0, y: 0, axis: 'x' };
 		}
@@ -529,12 +604,325 @@
 	}
 
 	function endsOf(wire) {
-		return { from: anchor(wire.from.node, wire.from.pin), to: anchor(wire.to.node, wire.to.pin) };
+		return { from: anchor(wire.from.node, wire.from.pin, 'out'), to: anchor(wire.to.node, wire.to.pin, 'in') };
 	}
 
-	function pathFor(wire) {
+	/** The points a wire is pulled through, which a comparison never has: its wires are of other readings. */
+	function routeOf(index) {
+		return (!diff && current && current.reroutes && current.reroutes[String(index)]) || [];
+	}
+
+	function pathFor(wire, index) {
 		const { from, to } = endsOf(wire);
-		return spline(from, to, from.axis);
+		const points = index === undefined ? [] : routeOf(index);
+		if (!points.length) {
+			return spline(from, to, from.axis);
+		}
+		// Through each knot in turn, leaving it sideways as a reroute node's pin does, so a wire
+		// pulled round a box still reads left to right.
+		const stops = [from, ...points.map(point => ({ x: point.x, y: point.y, axis: 'x' })), to];
+		let d = '';
+		for (let at = 0; at + 1 < stops.length; at++) {
+			const piece = spline(stops[at], stops[at + 1], at === 0 ? from.axis : 'x');
+			d += at === 0 ? piece : piece.replace(/^M[^C]*/, ' ');
+		}
+		return d;
+	}
+
+	function setWirePath(path) {
+		const index = Number(path.dataset.wire);
+		const d = pathFor(current.blueprint.wires[index], index);
+		path.setAttribute('d', d);
+		if (path.hitPath) {
+			path.hitPath.setAttribute('d', d);
+		}
+	}
+
+	// --- the variables list -------------------------------------------------------------------------
+
+	const variablesList = document.getElementById('variables-list');
+
+	function toggleVariables(open) {
+		document.body.classList.toggle('is-listing', open);
+		if (open) {
+			drawVariables();
+		}
+	}
+
+	/**
+	 * Unreal's My Blueprint list of variables: every name this function works with, coloured by what
+	 * it holds. Dragged onto an input it becomes what that input reads; let go over empty canvas it
+	 * offers what could be done with it; clicked, it shows the node the name comes from.
+	 */
+	function drawVariables() {
+		if (!variablesList || !document.body.classList.contains('is-listing')) {
+			return;
+		}
+		variablesList.replaceChildren();
+		const variables = (current && current.variables) || [];
+		if (!variables.length) {
+			const none = document.createElement('li');
+			none.className = 'palette-empty';
+			none.textContent = 'This function introduces no names';
+			variablesList.appendChild(none);
+			return;
+		}
+		for (const variable of variables) {
+			const row = document.createElement('li');
+			row.className = `variable${variable.node && !variable.settable ? ' is-constant' : ''}`;
+			const family = variable.node ? current.types[`${variable.node}:${variable.pin}`] : undefined;
+			row.style.setProperty('--pin', `var(--family-${family || 'object'})`);
+			const dot = document.createElement('span');
+			dot.className = 'variable-dot';
+			const name = document.createElement('span');
+			name.className = 'variable-name';
+			name.textContent = variable.name;
+			const from = document.createElement('span');
+			from.className = 'variable-from';
+			from.textContent = variable.from;
+			row.append(dot, name, from);
+			row.title = variable.node
+				? 'Drag onto an input to read it there, or onto the canvas to use it'
+				: 'Drag onto an input to read it there';
+			row.addEventListener('pointerdown', event => startVariableDrag(event, variable));
+			variablesList.appendChild(row);
+		}
+	}
+
+	function startVariableDrag(event, variable) {
+		if (event.button !== 0) {
+			return;
+		}
+		event.preventDefault();
+		const start = { x: event.clientX, y: event.clientY };
+		let ghost;
+		let over;
+		const target = (clientX, clientY) => {
+			const under = document.elementFromPoint(clientX, clientY);
+			const pin = under && under.closest ? under.closest('.pin') : undefined;
+			return pin && pin.dataset.side === 'input' && pin.dataset.pinKind === 'data' ? pin : undefined;
+		};
+		const move = moveEvent => {
+			if (!ghost && Math.hypot(moveEvent.clientX - start.x, moveEvent.clientY - start.y) < 4) {
+				return;
+			}
+			if (!ghost) {
+				ghost = document.createElement('div');
+				ghost.className = 'variable-ghost';
+				ghost.textContent = variable.name;
+				document.body.appendChild(ghost);
+			}
+			ghost.style.left = `${moveEvent.clientX + 10}px`;
+			ghost.style.top = `${moveEvent.clientY + 10}px`;
+			const next = target(moveEvent.clientX, moveEvent.clientY);
+			if (over !== next) {
+				if (over) { over.classList.remove('is-hovered'); }
+				over = next;
+				if (over) { over.classList.add('is-hovered'); }
+			}
+		};
+		const up = upEvent => {
+			document.removeEventListener('pointermove', move);
+			document.removeEventListener('pointerup', up);
+			document.removeEventListener('pointercancel', up);
+			if (over) { over.classList.remove('is-hovered'); }
+			if (!ghost) {
+				// A click: show where the name comes from.
+				if (variable.node) {
+					selection = new Set([variable.node]);
+					paintSelection();
+					frameAll(true);
+				}
+				return;
+			}
+			ghost.remove();
+			const pin = target(upEvent.clientX, upEvent.clientY);
+			if (pin) {
+				vscode.postMessage({ type: 'edit', edit: { op: 'setPin', node: pin.dataset.node, pin: pin.dataset.pin, text: variable.name } });
+				return;
+			}
+			const under = document.elementFromPoint(upEvent.clientX, upEvent.clientY);
+			if (under && under.closest && under.closest('#surface') && !under.closest('.node')) {
+				if (variable.node) {
+					openReadingPalette(upEvent.clientX, upEvent.clientY, variable.node, variable.pin);
+				} else {
+					say('A name from the file is read by dropping it on an input', false);
+				}
+			}
+		};
+		// On the document, not the row: a redraw arriving mid-drag replaces the row, and listeners
+		// on it would never hear the release - leaving the dragged name stuck to the screen.
+		document.addEventListener('pointermove', move);
+		document.addEventListener('pointerup', up);
+		document.addEventListener('pointercancel', up);
+	}
+
+	const variablesToggle = document.getElementById('variables-toggle');
+	if (variablesToggle) {
+		variablesToggle.addEventListener('click', () => toggleVariables(!document.body.classList.contains('is-listing')));
+	}
+	const variablesClose = document.getElementById('variables-close');
+	if (variablesClose) {
+		variablesClose.addEventListener('click', () => toggleVariables(false));
+	}
+
+	// --- reroute knots --------------------------------------------------------------------------
+
+	/** As many as the extension keeps for one wire (`MAX_REROUTES`); one more would be shown and lost. */
+	const MAX_KNOTS = 32;
+
+	/** Unreal's reroute nodes: a knot on a wire, dragged to route it round a box. View state only. */
+	function drawKnots() {
+		for (const knot of nodesLayer.querySelectorAll('.reroute')) {
+			knot.remove();
+		}
+		if (diff || !current || !current.reroutes) {
+			return;
+		}
+		for (const [index, points] of Object.entries(current.reroutes)) {
+			const wire = current.blueprint.wires[Number(index)];
+			if (!wire) {
+				continue;
+			}
+			points.forEach((point, at) => nodesLayer.appendChild(knotFor(Number(index), at, point, wire)));
+		}
+	}
+
+	function knotFor(index, at, point, wire) {
+		const knot = document.createElement('div');
+		knot.className = `reroute${wire.kind === 'exec' ? ' is-exec' : ''}${knotSelection.has(`${index}:${at}`) ? ' is-selected' : ''}`;
+		knot.dataset.knot = `${index}:${at}`;
+		knot.style.left = `${point.x}px`;
+		knot.style.top = `${point.y}px`;
+		knot.style.color = wireColor(wire);
+		knot.title = 'Drag to route the wire, double-click to take the knot away';
+		knot.addEventListener('dblclick', event => {
+			event.stopPropagation();
+			setRoute(index, routeOf(index).filter((_, other) => other !== at));
+		});
+		knot.addEventListener('pointerdown', event => {
+			if (event.button !== 0) {
+				return;
+			}
+			event.preventDefault();
+			event.stopPropagation();
+			const start = { x: event.clientX, y: event.clientY };
+			const from = { ...routeOf(index)[at] };
+			let moved = false;
+			const move = moveEvent => {
+				// The same allowance a node's drag has: a click that trembles is still a click.
+				if (!moved && Math.abs(moveEvent.clientX - start.x) < 2 && Math.abs(moveEvent.clientY - start.y) < 2) {
+					return;
+				}
+				const x = Math.round(from.x + (moveEvent.clientX - start.x) / view.scale);
+				const y = Math.round(from.y + (moveEvent.clientY - start.y) / view.scale);
+				moved = true;
+				const points = routeOf(index).slice();
+				points[at] = { x, y };
+				current.reroutes = { ...current.reroutes, [String(index)]: points };
+				knot.style.left = `${x}px`;
+				knot.style.top = `${y}px`;
+				const path = wiresLayer.querySelector(`.wire[data-wire="${index}"]`);
+				if (path) {
+					setWirePath(path);
+				}
+			};
+			const up = () => {
+				document.removeEventListener('pointermove', move);
+				document.removeEventListener('pointerup', up);
+				document.removeEventListener('pointercancel', up);
+				// A knot is picked out as a node is: Shift adds, Ctrl or Cmd toggles, a plain click
+				// takes it alone - and Delete takes what is picked out away.
+				if (!moved) {
+					const key = `${index}:${at}`;
+					if (event.ctrlKey || event.metaKey) {
+						knotSelection.has(key) ? knotSelection.delete(key) : knotSelection.add(key);
+					} else if (event.shiftKey) {
+						knotSelection.add(key);
+					} else {
+						knotSelection = new Set([key]);
+						selection = new Set();
+					}
+					paintSelection();
+					return;
+				}
+				if (moved) {
+					vscode.postMessage({ type: 'reroute', wire: index, points: routeOf(index) });
+					// A redraw may have arrived and replaced this knot; draw them all where they now are.
+					drawKnots();
+				}
+			};
+			// On the document, so a redraw replacing the knot mid-drag does not lose the release.
+			document.addEventListener('pointermove', move);
+			document.addEventListener('pointerup', up);
+			document.addEventListener('pointercancel', up);
+		});
+		return knot;
+	}
+
+	/** Takes the picked-out knots off their wires, one message per wire touched. */
+	function removeSelectedKnots() {
+		if (!knotSelection.size) {
+			return false;
+		}
+		const byWire = new Map();
+		for (const key of knotSelection) {
+			const [index, at] = key.split(':').map(Number);
+			byWire.set(index, [...(byWire.get(index) || []), at]);
+		}
+		knotSelection = new Set();
+		for (const [index, gone] of byWire) {
+			setRoute(index, routeOf(index).filter((_, at) => !gone.includes(at)));
+		}
+		paintSelection();
+		return true;
+	}
+
+	/** A knot where the wire was double-clicked, between the two stops it is nearest the line of. */
+	function addKnot(index, clientX, clientY) {
+		const wire = current.blueprint.wires[index];
+		if (!wire) {
+			return;
+		}
+		const at = toGraph(clientX, clientY);
+		const point = { x: Math.round(at.x), y: Math.round(at.y) };
+		const points = routeOf(index).slice();
+		if (points.length >= MAX_KNOTS) {
+			say(`A wire can be pulled through ${MAX_KNOTS} knots at most`, true);
+			return;
+		}
+		const { from, to } = endsOf(wire);
+		const stops = [from, ...points, to];
+		const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+		let best = 0;
+		let cost = Infinity;
+		for (let between = 0; between + 1 < stops.length; between++) {
+			const detour = distance(stops[between], point) + distance(point, stops[between + 1]) - distance(stops[between], stops[between + 1]);
+			if (detour < cost) {
+				cost = detour;
+				best = between;
+			}
+		}
+		points.splice(best, 0, point);
+		setRoute(index, points);
+	}
+
+	function setRoute(index, points) {
+		// A knot is picked out by its place on its wire, and this changes the places on this one.
+		knotSelection = new Set([...knotSelection].filter(key => !key.startsWith(`${index}:`)));
+		const routes = { ...(current.reroutes || {}) };
+		if (points.length) {
+			routes[String(index)] = points;
+		} else {
+			delete routes[String(index)];
+		}
+		current.reroutes = routes;
+		const path = wiresLayer.querySelector(`.wire[data-wire="${index}"]`);
+		if (path) {
+			setWirePath(path);
+		}
+		drawKnots();
+		vscode.postMessage({ type: 'reroute', wire: index, points });
 	}
 
 	// The tangent grows with the distance the wire has to cover and pulls harder still when it has
@@ -555,7 +943,7 @@
 	function repaintWires(ids) {
 		for (const path of wiresLayer.querySelectorAll('.wire')) {
 			if (ids.has(path.dataset.from) || ids.has(path.dataset.to)) {
-				path.setAttribute('d', pathFor(current.blueprint.wires[Number(path.dataset.wire)]));
+				setWirePath(path);
 			}
 		}
 	}
@@ -695,8 +1083,24 @@
 	function renderNode(node, box) {
 		const at = placeOf(box);
 		const element = document.createElement('div');
-		element.className = `node kind-${node.kind}${node.kind === 'lambda' ? ' opens' : ''}`;
+		const mark = (current.marks || {})[node.id] || {};
+		element.className = `node kind-${node.kind}${node.kind === 'lambda' ? ' opens' : ''}${mark.problem ? ' has-problem' : ''}${mark.breakpoint ? ' has-breakpoint' : ''}`;
 		element.dataset.node = node.id;
+		// What the editor says is wrong here, on the node it is about, the way a Blueprint that does
+		// not compile marks the node that stops it.
+		if (mark.problem) {
+			const problem = document.createElement('div');
+			problem.className = 'node-problem';
+			problem.textContent = '!';
+			problem.title = mark.problem;
+			element.appendChild(problem);
+		}
+		if (mark.breakpoint) {
+			const dot = document.createElement('div');
+			dot.className = 'node-breakpoint';
+			dot.title = 'Stops here when debugging (F9)';
+			element.appendChild(dot);
+		}
 		element.style.left = `${at.x}px`;
 		element.style.top = `${at.y}px`;
 		element.style.width = `${box.width}px`;
@@ -718,7 +1122,6 @@
 		// `a * b`, the name in `user.name`, the function a call calls.
 		title.title = retypable ? 'Double-click to change this' : node.title;
 		if (retypable) {
-			holdLeftButton(title);
 			title.addEventListener('dblclick', event => {
 				event.stopPropagation();
 				editTitle(node, title);
@@ -759,7 +1162,6 @@
 			note.style.height = `${box.note}px`;
 			note.textContent = node.note.text;
 			note.title = 'Double-click to change this comment';
-			holdLeftButton(note);
 			note.addEventListener('dblclick', event => {
 				event.stopPropagation();
 				editNote(node, note);
@@ -793,7 +1195,9 @@
 
 		element.addEventListener('pointerdown', event => startDrag(event, node, element));
 		element.addEventListener('dblclick', event => {
-			if (event.target.closest('.pin.is-editable')) {
+			// A double-click inside a field being typed in selects a word; reaching the node it would
+			// open the code or the callback, and the field would commit half of what was typed.
+			if (event.target.closest('.pin.is-editable') || event.target.closest('input, textarea, select')) {
 				return;
 			}
 			// A function written in place is a graph of its own, and opening it is what a reader
@@ -810,6 +1214,17 @@
 	function lightWires(nodeId, on) {
 		for (const path of wiresLayer.querySelectorAll('.wire')) {
 			if (path.dataset.from === nodeId || path.dataset.to === nodeId) {
+				path.classList.toggle('is-lit', on);
+			}
+		}
+	}
+
+	function lightPinWires(nodeId, pinId, side, on) {
+		for (const path of wiresLayer.querySelectorAll('.wire')) {
+			const mine = side === 'input'
+				? path.dataset.to === nodeId && path.dataset.toPin === pinId
+				: path.dataset.from === nodeId && path.dataset.fromPin === pinId;
+			if (mine) {
 				path.classList.toggle('is-lit', on);
 			}
 		}
@@ -896,6 +1311,10 @@
 		const knob = model.kind === 'exec' ? arrow(connected) : dot();
 		knob.addEventListener('pointerdown', event => startWire(event, element));
 		element.appendChild(knob);
+		// Resting on a pin lights the wires of that pin alone, which on a busy node is the only way
+		// to see which of a dozen wires is the one it reads.
+		element.addEventListener('mouseenter', () => lightPinWires(node.id, model.id, side, true));
+		element.addEventListener('mouseleave', () => lightPinWires(node.id, model.id, side, false));
 
 		// A pin that is for something other than the value it holds says both, the way a Blueprint
 		// pin does: the name it is known by, and beside it the box holding what it is set to.
@@ -967,8 +1386,10 @@
 			return undefined;
 		}
 
+		// Which output the wire leaves from matters as much as which node: from `then` it means
+		// "first inside the branch", from `out` it means "next after the whole statement".
 		if (from.dataset.pinKind === 'exec') {
-			return { op: 'move', node: input.dataset.node, after: output.dataset.node };
+			return { op: 'move', node: input.dataset.node, after: output.dataset.node, pin: output.dataset.pin };
 		}
 		const name = output.dataset.pinName;
 		if (!name) {
@@ -979,6 +1400,12 @@
 
 	function startWire(event, from) {
 		if (event.button !== 0) {
+			return;
+		}
+		if (event.altKey) {
+			event.preventDefault();
+			event.stopPropagation();
+			breakLink(from);
 			return;
 		}
 		// A wire says "read what that one hands out", and what it writes into the pin is the name.
@@ -1027,40 +1454,77 @@
 				vscode.postMessage({ type: 'edit', edit });
 				return;
 			}
+			// Let go over nothing from an execution output: Unreal's list of what could run there,
+			// and whatever is picked goes exactly where that wire would have led.
+			if (from.dataset.side === 'output' && from.dataset.pinKind === 'exec') {
+				openStatementPalette(upEvent.clientX, upEvent.clientY, from.dataset.node, from.dataset.pin);
+				return;
+			}
+			// Let go over nothing from a pin that hands out a name: what could be done with it.
+			if (from.dataset.side === 'output' && from.dataset.pinKind === 'data' && from.dataset.pinName) {
+				openReadingPalette(upEvent.clientX, upEvent.clientY, from.dataset.node, from.dataset.pin);
+				return;
+			}
+			// And from an execution input: what could run first, written just before this step.
+			if (from.dataset.side === 'input' && from.dataset.pinKind === 'exec' && !nodeIs(from.dataset.node, 'entry')) {
+				openStatementPalette(upEvent.clientX, upEvent.clientY, from.dataset.node, undefined, true);
+				return;
+			}
+			// Let go over nothing while holding a wire from something that works a value out. There is
+			// no name to write into another pin, so the offer is to give it one.
+			if (from.dataset.side === 'output' && from.dataset.pinKind === 'data' && !from.dataset.pinName) {
+				askForName(upEvent.clientX, upEvent.clientY, 'value', written =>
+					vscode.postMessage({ type: 'edit', edit: { op: 'extract', node: from.dataset.node, text: written } }));
+				return;
+			}
 			// Let go over nothing, holding the end of a wire that reads a value: the gesture Unreal
 			// answers with a list of what could go there. It is the same question - "what should
 			// this read instead" - so the answer is built around what the pin reads now.
-			// The other end of the same gesture: let go over nothing while holding a wire from something
-		// that works a value out. There is no name to write into another pin, so the offer is to
-		// give it one - which is what the refusal used to only describe.
-		if (from.dataset.side === 'output' && from.dataset.pinKind === 'data' && !from.dataset.pinName) {
-			askForName(upEvent.clientX, upEvent.clientY, 'value', written =>
-				vscode.postMessage({ type: 'edit', edit: { op: 'extract', node: from.dataset.node, text: written } }));
-			return;
-		}
-		if (from.dataset.side === 'input' && from.dataset.pinKind === 'data') {
-			const model = pinModel(from);
-			if (model && typeof model.text === 'string') {
-				// The rows have to say what will actually be written, and working that out needs the
-				// rule about when an expression must be bracketed to keep its meaning. That rule lives
-				// with the templates, so the rows are asked for rather than guessed at here.
-				pendingPreviews = { node: from.dataset.node, pin: from.dataset.pin, x: upEvent.clientX, y: upEvent.clientY };
-				vscode.postMessage({ type: 'askPreviews', node: from.dataset.node, pin: from.dataset.pin });
-				return;
+			if (from.dataset.side === 'input' && from.dataset.pinKind === 'data') {
+				const model = pinModel(from);
+				if (model && typeof model.text === 'string') {
+					// The rows have to say what will actually be written, and working that out needs the
+					// rule about when an expression must be bracketed to keep its meaning. That rule lives
+					// with the templates, so the rows are asked for rather than guessed at here.
+					pendingPreviews = { node: from.dataset.node, pin: from.dataset.pin, x: upEvent.clientX, y: upEvent.clientY };
+					vscode.postMessage({ type: 'askPreviews', node: from.dataset.node, pin: from.dataset.pin });
+					return;
+				}
 			}
-		}
-		say('Drop a wire on a pin of the same kind facing the other way', false);
-	};
+			say('Drop a wire on a pin of the same kind facing the other way', false);
+		};
 
 		from.addEventListener('pointermove', move);
 		from.addEventListener('pointerup', up);
 	}
 
+	/**
+	 * Alt+click, Unreal's way of breaking a pin's links. A value pin that reads from a wire goes back
+	 * to a value written down, the one its type starts from. Nothing else has a text form: a statement
+	 * cannot be made to not run next, and a name cannot be made to be read by nobody, so those say so.
+	 */
+	function breakLink(element) {
+		const model = pinModel(element);
+		const wired = current && current.connected[`${element.dataset.node}:${element.dataset.pin}`];
+		if (!model || element.dataset.side !== 'input' || model.kind !== 'data') {
+			say('Only a value pin can be cut loose: a step runs where it is written, so move it instead', true);
+			return;
+		}
+		if (!wired || model.literal) {
+			say('Nothing is wired into this pin', true);
+			return;
+		}
+		// What the wire carried says what the pin takes: the family of the output it comes from.
+		const wire = current.blueprint.wires.find(candidate => candidate.to.node === element.dataset.node && candidate.to.pin === element.dataset.pin);
+		const family = wire ? current.types[`${wire.from.node}:${wire.from.pin}`] : current.types[`${element.dataset.node}:${element.dataset.pin}`];
+		const value = { integer: '0', number: '0', string: '\'\'', boolean: 'false', array: '[]', struct: '{}' }[family] || 'undefined';
+		vscode.postMessage({ type: 'edit', edit: { op: 'setPin', node: element.dataset.node, pin: element.dataset.pin, text: value } });
+	}
+
 	/** Where a pin's knob sits in graph coordinates, which is where its wire starts. */
 	function knobPoint(element) {
 		const node = current.blueprint.nodes.find(candidate => candidate.id === element.dataset.node);
-		const byId = new Map(current.blueprint.nodes.map(candidate => [candidate.id, candidate]));
-		return node ? anchor(node.id, element.dataset.pin, element.dataset.side === 'input' ? 'in' : 'out', byId) : { x: 0, y: 0 };
+		return node ? anchor(node.id, element.dataset.pin, element.dataset.side === 'input' ? 'in' : 'out') : { x: 0, y: 0 };
 	}
 
 	// --- moving things ------------------------------------------------------------------------
@@ -1086,10 +1550,13 @@
 		event.stopPropagation();
 		closeMenu();
 
-		const additive = event.shiftKey || event.ctrlKey || event.metaKey;
-		if (additive) {
+		// Shift adds, Ctrl (Cmd on a Mac) toggles, as in Unreal.
+		if (event.ctrlKey || event.metaKey) {
 			selection.has(node.id) ? selection.delete(node.id) : selection.add(node.id);
+		} else if (event.shiftKey) {
+			selection.add(node.id);
 		} else if (!selection.has(node.id)) {
+			knotSelection = new Set();
 			selection = new Set([node.id]);
 		}
 		paintSelection();
@@ -1104,7 +1571,11 @@
 		const start = { x: event.clientX, y: event.clientY };
 		let moved = false;
 		let over;
-		capture(element, event.pointerId);
+		// Captured only once the node actually moves. Taken at the press, the capture sends the
+		// click and the double-click to the box rather than to what was under the pointer, so a title
+		// that retypes on double-click had to swallow the press - and clicking a call's name then
+		// neither picked the node out nor moved it, which is most of the places a node is grabbed by.
+		const pointerId = event.pointerId;
 
 		const mark = target => {
 			if (over && over !== target) {
@@ -1121,6 +1592,9 @@
 			const dy = (moveEvent.clientY - start.y) / view.scale;
 			if (!moved && Math.abs(dx) < 2 && Math.abs(dy) < 2) {
 				return;
+			}
+			if (!moved) {
+				capture(element, pointerId);
 			}
 			moved = true;
 			element.classList.add('is-dragging');
@@ -1356,7 +1830,11 @@
 		for (const element of nodesLayer.querySelectorAll('.node')) {
 			element.classList.toggle('is-selected', selection.has(element.dataset.node));
 		}
-		hint.textContent = selection.size > 1 ? `${selection.size} selected` : '';
+		for (const knot of nodesLayer.querySelectorAll('.reroute')) {
+			knot.classList.toggle('is-selected', knotSelection.has(knot.dataset.knot));
+		}
+		const picked = selection.size + knotSelection.size;
+		hint.textContent = picked > 1 ? `${picked} selected` : '';
 		drawMinimap();
 	}
 
@@ -1372,10 +1850,10 @@
 		vscode.postMessage({ type: 'copy', nodes: [...selection] });
 	}
 
-	function pasteAfter(nodeId) {
+	function pasteAfter(nodeId, pin) {
 		const after = nodeId || anchorForInsert();
 		if (after) {
-			vscode.postMessage({ type: 'paste', after });
+			vscode.postMessage({ type: 'paste', after, ...(pin ? { pin } : {}) });
 		}
 	}
 
@@ -1388,6 +1866,10 @@
 		// planned together against one reading there is nothing to go stale, and one undo takes
 		// the whole gesture back.
 		vscode.postMessage({ type: 'removeNodes', nodes: [...selection] });
+		// What was picked out is gone, and carried across the redraw by what it was, the selection
+		// would land on a neighbour of the same name - which the next Delete would then take too.
+		selection = new Set();
+		paintSelection();
 	}
 
 	// --- the menu -----------------------------------------------------------------------------
@@ -1662,14 +2144,32 @@
 		return steps.length ? steps[steps.length - 1].id : undefined;
 	}
 
-	function openStatementPalette(clientX, clientY, after) {
+	function openStatementPalette(clientX, clientY, after, pin, before) {
 		const anchor = after || anchorForInsert();
 		if (!anchor) {
 			return;
 		}
 		openPalette(clientX, clientY, current && current.templates ? current.templates.statements : [], {
-			run: entry => vscode.postMessage({ type: 'insertTemplate', template: entry.id, after: anchor }),
+			run: entry => vscode.postMessage({ type: 'insertTemplate', template: entry.id, after: anchor, ...(pin ? { pin } : {}), ...(before ? { before: true } : {}) }),
 		});
+	}
+
+	/**
+	 * What could read a name, each row showing the line it would write. Asked of the extension: what
+	 * a row writes depends on which names are taken and whether this one can be set, and the row has
+	 * to say exactly what will be written.
+	 */
+	let pendingReadings;
+	function openReadingPalette(clientX, clientY, nodeId, pinId) {
+		pendingReadings = { node: nodeId, pin: pinId, x: clientX, y: clientY };
+		vscode.postMessage({ type: 'askReadings', node: nodeId, pin: pinId });
+	}
+
+	/** An execution output that leads somewhere other than "after the whole node". */
+	function isInnerExecPin(nodeId, pinId) {
+		const node = current && current.blueprint.nodes.find(candidate => candidate.id === nodeId);
+		const pin = node && pinId && node.outputs.find(candidate => candidate.id === pinId);
+		return !!pin && pin.kind === 'exec' && pin.id !== 'out' && pin.id !== 'completed';
 	}
 
 	function openMenu(clientX, clientY, nodeId, pinId) {
@@ -1684,6 +2184,12 @@
 					: []),
 				...(isArgumentPin(nodeId, pinId)
 					? [{ label: 'Remove This Argument', run: () => vscode.postMessage({ type: 'edit', edit: { op: 'removeArgument', node: nodeId, pin: pinId } }) }]
+					: []),
+				...(isInnerExecPin(nodeId, pinId)
+					? [
+						{ label: 'Add Node Here...', run: () => openStatementPalette(clientX, clientY, nodeId, pinId) },
+						{ label: 'Paste Here', run: () => pasteAfter(nodeId, pinId) },
+					]
 					: []),
 				{ label: 'Add Node After...', shortcut: '+', run: () => openStatementPalette(clientX, clientY, nodeId) },
 				{ label: 'Type a Statement After', run: () => {
@@ -1708,6 +2214,12 @@
 				...(groupOf(nodeId) >= 0
 					? [{ label: 'Take the Ring Away', run: () => vscode.postMessage({ type: 'group', at: groupOf(nodeId), title: '', nodes: [] }) }]
 					: []),
+				{ label: 'Collapse to Function', run: () => {
+					// The statements picked out, not the values a box drawn round them also caught.
+					const picked = selection.has(nodeId) ? statementSelection() : [];
+					vscode.postMessage({ type: 'collapse', nodes: picked.length ? picked : [nodeId] });
+				} },
+				{ label: 'Toggle Breakpoint', shortcut: 'F9', run: () => vscode.postMessage({ type: 'toggleBreakpoint', nodes: selection.has(nodeId) ? [...selection] : [nodeId] }) },
 				{ label: 'Copy', shortcut: 'Ctrl+C', run: copySelected },
 				{ label: 'Paste After', shortcut: 'Ctrl+V', run: () => pasteAfter(nodeId) },
 				{ label: 'Delete', shortcut: 'Del', run: removeSelected },
@@ -1718,7 +2230,7 @@
 				...wrapItems(undefined),
 				{ separator: true },
 				{ label: 'Find...', shortcut: 'Ctrl+F', run: openFind },
-				{ label: 'Frame All', shortcut: 'F', run: frameAll },
+				{ label: 'Frame All', shortcut: 'Home', run: () => frameAll() },
 				{ label: 'Reset Zoom', shortcut: 'Ctrl+0', run: () => { view.scale = 1; applyView(); } },
 				{
 					label: document.body.classList.contains('is-mapless') ? 'Show the Minimap' : 'Hide the Minimap',
@@ -1779,12 +2291,17 @@
 	}
 
 	function askAi() {
-		say('Nexus AI is looking at this function...', false);
+		say('Say what to change in the Nexus AI panel', false);
 		vscode.postMessage({ type: 'ask' });
 	}
 
 	function rearrangeAll() {
 		places = new Map();
+		// The extension forgets the knots with the positions; drawn on, they would stay where the old
+		// layout had them while the boxes move, and dragging one would write it back.
+		if (current) {
+			current.reroutes = {};
+		}
 		vscode.postMessage({ type: 'rearrange' });
 		render();
 		frameAll();
@@ -2400,11 +2917,16 @@
 
 	function repaintAllWires() {
 		for (const path of wiresLayer.querySelectorAll('.wire')) {
-			path.setAttribute('d', pathFor(current.blueprint.wires[Number(path.dataset.wire)]));
+			setWirePath(path);
 		}
 	}
 
+	/** A node's pins part of the way between two layouts, inputs and outputs each on their own. */
 	function blendPins(from, to, t) {
+		return to && { in: blendSide(from && from.in, to.in, t), out: blendSide(from && from.out, to.out, t) };
+	}
+
+	function blendSide(from, to, t) {
 		const blended = {};
 		for (const [id, place] of Object.entries(to || {})) {
 			const was = from && from[id];
@@ -2631,14 +3153,17 @@
 			summary.textContent = item.summary;
 			body.appendChild(summary);
 
+			// An added statement has nothing it replaces, so it is shown only as what will be there.
 			if (item.accepted && item.before !== undefined) {
 				const before = document.createElement('code');
 				before.className = 'review-before';
 				before.textContent = item.before;
+				body.appendChild(before);
+			}
+			if (item.accepted && item.after !== undefined) {
 				const after = document.createElement('code');
 				after.className = 'review-after';
 				after.textContent = item.after;
-				body.appendChild(before);
 				body.appendChild(after);
 			}
 			if (item.reason) {
@@ -2698,6 +3223,7 @@
 
 	review.dismiss.addEventListener('click', () => {
 		document.body.classList.remove('is-reviewing');
+		vscode.postMessage({ type: 'reviewDismissed' });
 	});
 
 	// The list covers the graph it is talking about, so it folds away to its title bar and can be
@@ -2944,12 +3470,33 @@
 			openFind();
 			return;
 		}
-		if (event.target instanceof HTMLInputElement) {
+		// The function picker is a select, and typing a letter there jumps through it.
+		if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement
+			|| event.target instanceof HTMLTextAreaElement || event.target.isContentEditable) {
 			return;
 		}
-		if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.code === 'KeyC' || event.code === 'KeyV')) {
+		if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ['KeyC', 'KeyV', 'KeyX', 'KeyD'].includes(event.code)) {
 			event.preventDefault();
-			if (event.code === 'KeyC') { copySelected(); } else { pasteAfter(); }
+			if (event.code === 'KeyC') {
+				copySelected();
+			} else if (event.code === 'KeyV') {
+				pasteAfter();
+			} else if (selection.size === 0) {
+				say(event.code === 'KeyX' ? 'Pick out a statement to cut' : 'Pick out a statement to duplicate', true);
+			} else {
+				vscode.postMessage({ type: event.code === 'KeyX' ? 'cut' : 'duplicate', nodes: [...selection] });
+				if (event.code === 'KeyX') {
+					selection = new Set();
+					paintSelection();
+				}
+			}
+			return;
+		}
+		// Undo is the file's: every change the canvas makes is an edit of the file, so taking one
+		// back is taking that edit back, in the editor's own history.
+		if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.code === 'KeyZ' || event.code === 'KeyY')) {
+			event.preventDefault();
+			vscode.postMessage({ type: 'undo', redo: event.code === 'KeyY' || event.shiftKey });
 			return;
 		}
 		// The one key that opens the palette, in the spirit of every graph editor that has one.
@@ -2973,12 +3520,30 @@
 				return;
 			}
 		}
-		if (event.key === 'Delete') {
-			removeSelected();
+		// A Mac keyboard's delete key is Backspace. Held down it repeats, and every repeat would take
+		// the next statement out from under the reader, so only the press counts.
+		if (event.key === 'Delete' || event.key === 'Backspace') {
+			if (!event.repeat) {
+				removeSelectedKnots();
+				removeSelected();
+			}
+		} else if (event.code === 'KeyC' && !held && !event.altKey && !event.shiftKey) {
+			groupSelected();
+		} else if (event.key === 'Home' && !held) {
+			frameAll();
+		} else if (event.code === 'KeyV' && !held && !event.altKey && !event.shiftKey) {
+			toggleVariables(!document.body.classList.contains('is-listing'));
+		} else if (event.key === 'F9') {
+			if (selection.size) {
+				vscode.postMessage({ type: 'toggleBreakpoint', nodes: [...selection] });
+			} else {
+				say('Pick out a statement to stop on', true);
+			}
 		} else if (event.key === 'Escape') {
 			closeMenu();
 			closeFind();
 			selection = new Set();
+			knotSelection = new Set();
 			paintSelection();
 		} else if (event.code === 'KeyQ' && !held && !event.altKey) {
 			tidy('straighten');
@@ -2986,7 +3551,20 @@
 			document.body.classList.toggle('is-mapless');
 			drawMinimap();
 		} else if ((event.key === 'f' || event.key === 'F') && !held && !event.altKey) {
-			frameAll();
+			frameAll(true);
+		} else if (event.key === 'F2' && selection.size === 1) {
+			const id = [...selection][0];
+			const node = current.blueprint.nodes.find(candidate => candidate.id === id);
+			const title = nodesLayer.querySelector(`.node[data-node="${id}"] .node-title.is-editable`);
+			if (node && title) {
+				editTitle(node, title);
+			} else {
+				say('This node\'s name is not something written in the file that can be retyped', true);
+			}
+		} else if (event.key === 'PageDown' && selection.size === 1 && nodeIs([...selection][0], 'lambda')) {
+			vscode.postMessage({ type: 'drill', node: [...selection][0] });
+		} else if (event.key === 'PageUp' && current.trail && current.trail.length > 1) {
+			vscode.postMessage({ type: 'climb', index: current.trail[current.trail.length - 2] });
 		} else if (event.key === '0' && held) {
 			view.scale = 1;
 			applyView();

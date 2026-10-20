@@ -5,7 +5,7 @@
 
 import * as assert from 'assert';
 import { blueprintsFromSource } from '../fromSource';
-import { applyEdits, BlueprintEdit, planEdit, planRemovals } from '../toEdits';
+import { applyEdits, BlueprintEdit, planEdit, planRemovals, statementRun } from '../toEdits';
 import { WrapKind } from '../templates';
 
 const SOURCE = [
@@ -67,13 +67,25 @@ suite('Nexus Blueprint - writing an edit back', () => {
 	});
 
 	test('moving a node lifts the statement out and puts it back verbatim', () => {
-		assert.strictEqual(edited({ op: 'move', node: id('log'), after: id('return') }), [
+		const source = 'function report(user, items) {\n\tconst total = sum(items);\n\tlog(total, user);\n\taudit(user);\n\treturn total;\n}';
+		assert.strictEqual(edited({ op: 'move', node: id('log', source), after: id('audit', source) }, source), [
 			'function report(user, items) {',
 			'\tconst total = sum(items);',
-			'\treturn total;',
+			'\taudit(user);',
 			'\tlog(total, user);',
+			'\treturn total;',
 			'}',
 		].join('\n'));
+	});
+
+	test('nothing is moved or added after a return, where it would never run', () => {
+		assert.deepStrictEqual([
+			edited({ op: 'move', node: id('log'), after: id('return') }),
+			edited({ op: 'insertAfter', node: id('return'), text: 'f();' }),
+		], [
+			'refused: nothing after a return runs; put the step before it, or after what it leaves',
+			'refused: nothing after a return runs; put the step before it, or after what it leaves',
+		]);
 	});
 
 	test('an edit leaves the file parsing, and changes only the bytes it claimed', () => {
@@ -105,7 +117,7 @@ suite('Nexus Blueprint - writing an edit back', () => {
 		assert.strictEqual(edited({ op: 'remove', node: id('first', source) }, source), 'function f() {  second(); }');
 	});
 
-	test('removing an else-if empties the else rather than leaving it dangling', () => {
+	test('removing an else-if takes the else with it rather than leaving it dangling', () => {
 		const source = [
 			'function classify(n) {',
 			'\tif (n < 0) {',
@@ -121,7 +133,7 @@ suite('Nexus Blueprint - writing an edit back', () => {
 			'function classify(n) {',
 			'\tif (n < 0) {',
 			'\t\tnegative();',
-			'\t} else ;',
+			'\t}',
 			'}',
 		].join('\n'));
 	});
@@ -223,8 +235,8 @@ suite('Nexus Blueprint - writing an edit back', () => {
 					{ op: 'insertAfter', node: id('open', 'function order() {\n\topen(); close();\n}\n'), text: 'write();' },
 					'function order() {\n\topen(); close();\n}\n'),
 			}, {
-				body: 'function f() { a();\nb(); }\n',
-				sharedLine: 'function order() {\n\topen();\n\twrite(); close();\n}\n',
+				body: 'function f() { a();\nb();\n}\n',
+				sharedLine: 'function order() {\n\topen();\n\twrite();\n\tclose();\n}\n',
 			});
 		});
 
@@ -286,6 +298,42 @@ suite('Nexus Blueprint - writing an edit back', () => {
 				insideAnExpression: 'later does not exist yet at this point',
 				fromAbove: 'allowed',
 				somethingTheGraphNeverMade: 'allowed',
+			});
+		});
+
+		// A name declared inside a block is gone once the block closes, and read after it is the same
+		// throw as reading one too early. What only looks like a later name is not one: assigning to
+		// `n` further down is the `n` already there, and `user.total` reads `user`.
+		test('a pin is not given a name from a block that has closed, and is always given back what it read', () => {
+			const source = [
+				'function f(user, xs) {',
+				'\tlet n = 0;',
+				'\tfor (const x of xs) {',
+				'\t\tconst doubled = x * 2;',
+				'\t}',
+				'\tlog(n);',
+				'\tn = 1;',
+				'\tconst total = 2;',
+				'\treturn total;',
+				'}',
+			].join('\n');
+			const blueprint = blueprintsFromSource('x.ts', source)[0];
+			const log = blueprint.nodes.find(node => node.title === 'log')!;
+			const attempt = (text: string) => {
+				const plan = planEdit(blueprint, source, { op: 'setPin', node: log.id, pin: 'a0', text });
+				return plan.ok ? 'allowed' : plan.reason;
+			};
+
+			assert.deepStrictEqual({
+				itsOwnText: attempt('n'),
+				aField: attempt('user.total'),
+				theLoopsElement: attempt('x'),
+				declaredInTheLoop: attempt('doubled'),
+			}, {
+				itsOwnText: 'allowed',
+				aField: 'allowed',
+				theLoopsElement: 'x only exists inside a block this is not in',
+				declaredInTheLoop: 'doubled only exists inside a block this is not in',
 			});
 		});
 
@@ -525,6 +573,22 @@ suite('Nexus Blueprint - giving a worked-out value a name', () => {
 		]);
 	});
 
+	// `const await = ...` and `const eval = ...` have the shape of a name and are refused by the
+	// engine; `const fetch = ...` is legal and turns the `fetch(size)` below into a call of a number.
+	test('a word that cannot be declared, or that would hide something read below, is refused', () => {
+		const reading = 'function ring(items) {\n\tconst size = items.length * 2;\n\treturn fetch(size);\n}';
+
+		assert.deepStrictEqual([
+			edited({ op: 'extract', node: node('*', RING).id, text: 'await' }, RING),
+			edited({ op: 'extract', node: node('*', RING).id, text: 'eval' }, RING),
+			edited({ op: 'extract', node: node('*', reading).id, text: 'fetch' }, reading),
+		], [
+			'refused: that is not a name a value can be given',
+			'refused: that is not a name a value can be given',
+			'refused: fetch is already the name of something here',
+		]);
+	});
+
 	test('what comes out still parses and draws the same way', () => {
 		const after = edited({ op: 'extract', node: node('length', RING).id, text: 'count' }, RING);
 
@@ -676,6 +740,81 @@ suite('Nexus Blueprint - giving a name a different one', () => {
 		].join('\n'));
 	});
 
+	// `const { total } = obj` is a shorthand the other way round: renaming the binding alone reads a
+	// field called `sum` that is not there, and the value quietly becomes undefined.
+	test('a destructured name keeps reading the field it was read from', () => {
+		const destructured = 'function f(obj) {\n\tconst { total, size = 0 } = obj;\n\treturn total + size;\n}';
+		const where = producer('total', destructured);
+
+		assert.strictEqual(edited({ op: 'rename', node: where.node, pin: where.pin, text: 'sum' }, destructured),
+			'function f(obj) {\n\tconst { total: sum, size = 0 } = obj;\n\treturn sum + size;\n}');
+	});
+
+	// A declaration is about its own block, not the whole function it is written in: the `total`
+	// inside the `if` is another value there and only there, and the callback's last line still
+	// reads the outer one.
+	test('a block that declares the name again hides it only inside that block', () => {
+		const shadowed = [
+			'function outer(rows) {',
+			'\tconst total = rows.length;',
+			'\treturn rows.map(row => {',
+			'\t\tif (row.big) {',
+			'\t\t\tconst total = 0;',
+			'\t\t\tuse(total);',
+			'\t\t}',
+			'\t\treturn row.size + total;',
+			'\t});',
+			'}',
+		].join('\n');
+		const where = producer('total', shadowed);
+
+		assert.strictEqual(edited({ op: 'rename', node: where.node, pin: where.pin, text: 'sum' }, shadowed),
+			shadowed.replace('const total = rows', 'const sum = rows').replace('row.size + total', 'row.size + sum'));
+	});
+
+	// Each of these is written `total` and names something other than the value: an attribute, a
+	// method, an accessor, a class field, a key, a label, `new.target`, a member of a type and a
+	// word in a string. None of them is renamed.
+	test('something else spelled the same way is never renamed', () => {
+		const source = [
+			'function f() {',
+			'\tconst target = 1;',
+			'\tconst total = target;',
+			'\tclass K { total = 1; get total2() { return total; } }',
+			'\tconst o: { total: number } = { total: total, total() { return 2; } };',
+			'\ttotal: for (;;) { break total; }',
+			'\tif (new.target) { log(\'total\'); }',
+			'\treturn <Bar total={total} />;',
+			'}',
+		].join('\n');
+		const blueprint = blueprintsFromSource('sample.tsx', source)[0];
+		const rename = (name: string, text: string) => {
+			const node = blueprint.nodes.find(candidate => candidate.outputs.some(pin => pin.name === name))!;
+			const plan = planEdit(blueprint, source, { op: 'rename', node: node.id, pin: node.outputs.find(pin => pin.name === name)!.id, text });
+			const applied = plan.ok ? applyEdits(source, plan.edits) : undefined;
+			return applied?.ok ? applied.text.split('\n').slice(2, 8) : plan;
+		};
+
+		assert.deepStrictEqual({ total: rename('total', 'sum'), target: rename('target', 'goal') }, {
+			total: [
+				'\tconst sum = target;',
+				'\tclass K { total = 1; get total2() { return sum; } }',
+				'\tconst o: { total: number } = { total: sum, total() { return 2; } };',
+				'\ttotal: for (;;) { break total; }',
+				'\tif (new.target) { log(\'total\'); }',
+				'\treturn <Bar total={sum} />;',
+			],
+			target: [
+				'\tconst total = goal;',
+				'\tclass K { total = 1; get total2() { return total; } }',
+				'\tconst o: { total: number } = { total: total, total() { return 2; } };',
+				'\ttotal: for (;;) { break total; }',
+				'\tif (new.target) { log(\'total\'); }',
+				'\treturn <Bar total={total} />;',
+			],
+		});
+	});
+
 	test('a field that happens to share the spelling is not a reading of it', () => {
 		const field = 'function f(user) {\n\tconst total = 1;\n\tsend(user.total, total);\n}';
 		const where = producer('total', field);
@@ -696,6 +835,38 @@ suite('Nexus Blueprint - giving a name a different one', () => {
 			'refused: that is not a name a value can be given',
 			'refused: it is already called total',
 		]);
+	});
+
+	// Legal code, different program, every one: an inner `y` around a reading of `x` would answer
+	// it instead; a callback's local named after the function around it hides that one from the
+	// line that reads it; `Math` stops being Math; and `let`, `eval` and `arguments` are not names a
+	// value can be given at all.
+	test('a new name that would capture, hide, or not be a name is refused', () => {
+		const inner = 'function f(a) {\n\tconst x = a + 1;\n\tconst g = () => {\n\t\tconst y = 2;\n\t\treturn x + y;\n\t};\n\treturn g();\n}';
+		const callback = 'function outer(items) {\n\tconst limit = 3;\n\treturn items.map(item => {\n\t\tconst v = item + limit;\n\t\treturn v;\n\t});\n}';
+		const callbackBlueprint = blueprintsFromSource('sample.ts', callback)[1];
+		const v = callbackBlueprint.nodes.find(node => node.outputs.some(pin => pin.name === 'v'))!;
+		const renamedV = planEdit(callbackBlueprint, callback, { op: 'rename', node: v.id, pin: v.outputs.find(pin => pin.name === 'v')!.id, text: 'limit' });
+		const x = producer('x', inner);
+		const total = producer('total', TALLY);
+
+		assert.deepStrictEqual({
+			capturedByAnInnerOne: edited({ op: 'rename', node: x.node, pin: x.pin, text: 'y' }, inner),
+			hidingTheOuterFunctionsOwn: renamedV.ok ? 'allowed' : renamedV.reason,
+			hidingAGlobal: edited({ op: 'rename', node: x.node, pin: x.pin, text: 'Math' }, inner),
+			theFunctionsOwnName: edited({ op: 'rename', node: total.node, pin: total.pin, text: 'tally' }, TALLY),
+			notNames: ['let', 'eval', 'arguments'].map(text => edited({ op: 'rename', node: x.node, pin: x.pin, text }, inner)),
+		}, {
+			capturedByAnInnerOne: 'refused: y is already the name of something here',
+			hidingTheOuterFunctionsOwn: 'limit is already the name of something here',
+			hidingAGlobal: 'refused: Math already means something everywhere in JavaScript, and this would hide it',
+			theFunctionsOwnName: 'refused: tally is already the name of something here',
+			notNames: [
+				'refused: that is not a name a value can be given',
+				'refused: that is not a name a value can be given',
+				'refused: that is not a name a value can be given',
+			],
+		});
 	});
 });
 
@@ -819,17 +990,18 @@ suite('Nexus Blueprint - putting statements inside a block', () => {
 		return edited({ op: 'wrap', nodes: nodes(titles, source), kind }, source);
 	}
 
-	test('a run of statements goes inside the block, indented by one tab', () => {
-		assert.strictEqual(wrapped(['one', 'two', 'send'], 'if'), [
-			'function h(items) {',
-			'\tif (condition) {',
-			'\t\tconst a = one(items);',
-			'\t\tconst b = two(a);',
-			'\t\tsend(b);',
-			'\t}',
-			'\treturn b;',
-			'}',
-		].join('\n'));
+	test('a run whose name is read after it is refused, because the block would end that name', () => {
+		assert.strictEqual(wrapped(['one', 'two', 'send'], 'if'),
+			'refused: return reads b after these lines, and inside a block it would no longer be there to read');
+	});
+
+	test('a run of statements goes inside the block, indented by one step of the file', () => {
+		const source = 'function h(items) {\n    const a = one(items);\n    send(a);\n    send(a);\n}';
+		const blueprint = blueprintsFromSource('sample.ts', source)[0];
+		const plan = planEdit(blueprint, source, { op: 'wrap', nodes: blueprint.nodes.filter(node => node.title === 'send').map(node => node.id), kind: 'if' });
+		assert.ok(plan.ok);
+		assert.strictEqual(applyEdits(source, plan.edits).ok && (applyEdits(source, plan.edits) as { text: string }).text,
+			'function h(items) {\n    const a = one(items);\n    if (condition) {\n        send(a);\n        send(a);\n    }\n}');
 	});
 
 	test('one statement is a run of one, and a try closes with a whole catch clause', () => {
@@ -844,6 +1016,15 @@ suite('Nexus Blueprint - putting statements inside a block', () => {
 			'\treturn b;',
 			'}',
 		].join('\n'));
+	});
+
+	// `catch (error)` names its error inside the catch block, which is written empty, so lines that
+	// read an `error` of their own go on reading it inside the try block.
+	test('a try is written round lines that read an error, which its catch does not reach', () => {
+		const reads = ['function h(error) {', '\tlog(error);', '}'].join('\n');
+
+		assert.strictEqual(wrapped(['log'], 'try', reads),
+			['function h(error) {', '\ttry {', '\t\tlog(error);', '\t} catch (error) {', '\t}', '}'].join('\n'));
 	});
 
 	// The reason this is not done by looking for nodes written between the ones picked out. Between
@@ -1150,5 +1331,302 @@ suite('Nexus Blueprint - what a statement takes with it', () => {
 		assert.ok(applied.ok);
 
 		assert.strictEqual(applied.text, ['function h(x) {', '\tthird(x);', '}'].join('\n'));
+	});
+});
+
+suite('Nexus Blueprint - running from an execution output', () => {
+
+	/** The first node of this kind, or titled this. */
+	function node(source: string, which: string): string {
+		const found = blueprintsFromSource('sample.ts', source)[0].nodes.find(candidate => candidate.kind === which || candidate.title === which);
+		assert.ok(found, `no node ${which}`);
+		return found.id;
+	}
+
+	const BRANCH = [
+		'function f(c: boolean) {',
+		'\tif (c) {',
+		'\t}',
+		'\tlater();',
+		'\tx();',
+		'}',
+	].join('\n');
+
+	test('a wire from then puts the step inside the branch, and one from else writes the else it needs', () => {
+		assert.deepStrictEqual({
+			then: edited({ op: 'move', node: node(BRANCH, 'x'), after: node(BRANCH, 'branch'), pin: 'then' }, BRANCH),
+			else: edited({ op: 'move', node: node(BRANCH, 'x'), after: node(BRANCH, 'branch'), pin: 'else' }, BRANCH),
+			out: edited({ op: 'move', node: node(BRANCH, 'x'), after: node(BRANCH, 'branch'), pin: 'out' }, BRANCH),
+		}, {
+			then: 'function f(c: boolean) {\n\tif (c) {\n\t\tx();\n\t}\n\tlater();\n}',
+			else: 'function f(c: boolean) {\n\tif (c) {\n\t} else {\n\t\tx();\n\t}\n\tlater();\n}',
+			out: 'refused: branch has no execution output out',
+		});
+	});
+
+	const SPACED = [
+		'class K {',
+		'    m(c: boolean) {',
+		'        a();',
+		'        if (c) b();',
+		'        for (const i of xs) {',
+		'            use(i);',
+		'        }',
+		'        switch (c) {',
+		'            case true:',
+		'                one();',
+		'                break;',
+		'        }',
+		'    }',
+		'}',
+	].join('\n');
+
+	test('each body is entered where its statements start, in the file\'s own indentation', () => {
+		const into = (which: string, pin: string) => edited({ op: 'insertAfter', node: node(SPACED, which), pin, text: 'first();' }, SPACED).split('\n');
+		assert.deepStrictEqual({
+			entry: into('entry', 'out').slice(1, 4),
+			braceless: into('branch', 'then').slice(3, 7),
+			loop: into('loop', 'body').slice(4, 7),
+			case: into('switch', 'c0').slice(8, 11),
+			unmatched: into('switch', 'unmatched').slice(9, 14),
+		}, {
+			entry: ['    m(c: boolean) {', '        first();', '        a();'],
+			braceless: ['        if (c) {', '            first();', '            b();', '        }'],
+			loop: ['        for (const i of xs) {', '            first();', '            use(i);'],
+			case: ['            case true:', '                first();', '                one();'],
+			unmatched: ['                one();', '                break;', '            default:', '                first();', '        }'],
+		});
+	});
+
+	test('a template written with tabs lands in a file indented with spaces as spaces', () => {
+		const lines = edited({ op: 'insertAfter', node: node(SPACED, 'a'), text: 'switch (value) {\n\tcase 0:\n\t\tbreak;\n}' }, SPACED).split('\n');
+		assert.deepStrictEqual(lines.slice(3, 6), ['        switch (value) {', '            case 0:', '                break;']);
+	});
+
+	test('a wire from the entry makes the step the first one, inside the function rather than after it', () => {
+		assert.strictEqual(edited({ op: 'move', node: node(SPACED, 'one'), after: node(SPACED, 'entry'), pin: 'out' }, SPACED).split('\n').slice(1, 4).join('\n'),
+			'    m(c: boolean) {\n        one();\n        a();');
+	});
+
+	test('a step is not moved where whatever reads its name could no longer reach it', () => {
+		const source = 'function f(z: boolean) {\n\tconst a = g();\n\tuse(a);\n\tif (z) {\n\t}\n}';
+		assert.deepStrictEqual([
+			edited({ op: 'move', node: node(source, 'g'), after: node(source, 'use') }, source),
+			edited({ op: 'move', node: node(source, 'g'), after: node(source, 'branch'), pin: 'then' }, source),
+			edited({ op: 'move', node: node(source, 'branch'), after: node(source, 'branch'), pin: 'then' }, source),
+		], [
+			'refused: use reads what g hands out, and would no longer be able to',
+			'refused: use reads what g hands out, and would no longer be able to',
+			'refused: a node cannot be moved inside itself',
+		]);
+	});
+
+	test('a default that a case above would run on into is refused rather than written', () => {
+		const source = 'function f(v: number) {\n\tswitch (v) {\n\t\tcase 1:\n\t\t\tone();\n\t}\n}';
+		assert.strictEqual(edited({ op: 'insertAfter', node: node(source, 'switch'), pin: 'unmatched', text: 'other();' }, source),
+			'refused: the last case runs on into whatever is written after it, so a default there would run for it too');
+	});
+});
+
+suite('Nexus Blueprint - edits that parse and still change what the code does', () => {
+
+	/** The node whose box says this, in the first function of that text. */
+	function at(source: string, title: string): string {
+		const found = blueprintsFromSource('sample.ts', source)[0].nodes.find(candidate => candidate.title === title || candidate.kind === title);
+		assert.ok(found, `no node ${title}`);
+		return found.id;
+	}
+
+	test('a file JavaScript would refuse to load is refused even though it parses', () => {
+		const loop = 'function f() {\n\tfor (const x of y) {\n\t\tgo(x);\n\t}\n\tafter();\n}';
+		const param = 'function f(value) {\n\tgo(value);\n}';
+		assert.deepStrictEqual([
+			edited({ op: 'insertAfter', node: at(loop, 'after'), text: 'continue;' }, loop),
+			edited({ op: 'insertAfter', node: at(param, 'go'), text: 'const value = 0;' }, param),
+		], [
+			'refused: that edit would leave code JavaScript refuses to load: Illegal continue statement: no surrounding iteration statement',
+			'refused: that edit would leave code JavaScript refuses to load: Identifier \'value\' has already been declared',
+		]);
+	});
+
+	test('a pin or an operator retyped keeps the sum the box shows', () => {
+		const product = 'function f(a, b, c, d) {\n\treturn a * b;\n}';
+		const mixed = 'function f(a, b, c) {\n\treturn a - b * c;\n}';
+		const line = (result: string) => result.split('\n')[1] ?? result;
+		const times = blueprintsFromSource('sample.ts', product)[0].nodes.find(node => node.title === '*')!;
+		assert.deepStrictEqual([
+			line(edited({ op: 'setPin', node: times.id, pin: times.inputs.find(pin => pin.text === 'b')!.id, text: 'c + d' }, product)),
+			line(edited({ op: 'setTitle', node: at(mixed, '*'), text: '+' }, mixed)),
+			line(edited({ op: 'setTitle', node: at(mixed, '-'), text: '+' }, mixed)),
+			edited({ op: 'setTitle', node: at('function f(a, b, c) {\n\treturn a + b * c;\n}', '+'), text: '**' }, 'function f(a, b, c) {\n\treturn a + b * c;\n}'),
+		], [
+			'\treturn a * (c + d);',
+			'\treturn a - (b + c);',
+			'\treturn a + b * c;',
+			'refused: ** would take its operands apart here; put brackets round them in the text first',
+		]);
+	});
+
+	test('what is added after a statement sharing its line does not swallow its neighbour', () => {
+		const source = 'function f(a) {\n\tfirst(a); second(a);\n\tthird(a); // why\n}';
+		assert.strictEqual(edited({ op: 'move', node: at(source, 'third'), after: at(source, 'first') }, source),
+			'function f(a) {\n\tfirst(a);\n\tthird(a); // why\n\tsecond(a);\n}');
+	});
+
+	test('a string over several lines is not indented on the way in', () => {
+		const source = 'function f() {\n\tgo();\n}';
+		assert.strictEqual(edited({ op: 'insertAfter', node: at(source, 'go'), text: 'const s = `one\ntwo`;' }, source),
+			'function f() {\n\tgo();\n\tconst s = `one\ntwo`;\n}');
+	});
+
+	test('a value worked out only some of the time is not given a name above the statement', () => {
+		const cases = [
+			['function f(user) {\n\treturn user && load(user.id);\n}', 'load'],
+			['function f(c) {\n\treturn c ? big() : 0;\n}', 'big'],
+			['function f(q) {\n\twhile (q.size() > 0) {\n\t\tq.pop();\n\t}\n}', '>'],
+		];
+		assert.deepStrictEqual(cases.map(([source, title]) => edited({ op: 'extract', node: at(source, title), text: 'v' }, source)), [
+			'refused: load is only worked out when what is on the left of it does not already decide the answer, and a name above the statement would work it out every time',
+			'refused: big is only worked out on one side of a choice, and a name above the statement would work it out every time',
+			'refused: > is only worked out when the loop checks whether to go round again, and a name above the statement would work it out every time',
+		]);
+	});
+
+	test('a name the file already gives is not given again by extracting', () => {
+		const source = 'import { limit } from "x";\nfunction f(a) {\n\treturn g(a * 2);\n}';
+		assert.strictEqual(edited({ op: 'extract', node: at(source, '*'), text: 'limit' }, source), 'refused: limit is already the name of something here');
+	});
+
+	test('a note stays one comment, on the statement it was written for', () => {
+		const shared = 'function f(a) {\n\ta(); b();\n}';
+		const single = 'function f(a) {\n\tfirst(a);\n}';
+		assert.deepStrictEqual([
+			edited({ op: 'setNote', node: at(single, 'first'), text: 'line one\nsecond()' }, single),
+			edited({ op: 'setNote', node: at(shared, 'b'), text: 'about b' }, shared),
+		], [
+			'function f(a) {\n\t// line one second()\n\tfirst(a);\n}',
+			'function f(a) {\n\ta(); b(); // about b\n}',
+		]);
+	});
+
+	test('an else that would belong to an inner if is refused', () => {
+		const source = 'function f(a, b) {\n\tif (a)\n\t\tif (b) x();\n}';
+		assert.strictEqual(edited({ op: 'addElse', node: at(source, 'branch') }, source),
+			'refused: the branch it runs ends in an if of its own, which an else written here would belong to');
+	});
+
+	test('a call written with a trailing comma takes and gives up arguments around it', () => {
+		const source = 'function f(a, b) {\n\tgo(a, b,);\n}';
+		assert.deepStrictEqual([
+			edited({ op: 'addArgument', node: at(source, 'go') }, source),
+			edited({ op: 'removeArgument', node: at(source, 'go'), pin: 'a1' }, source),
+		], [
+			'function f(a, b) {\n\tgo(a, b, 0,);\n}',
+			'function f(a, b) {\n\tgo(a,);\n}',
+		]);
+	});
+
+	test('a loop is not written round a break that belongs to the loop outside it', () => {
+		const source = 'function f(v) {\n\twhile (v) {\n\t\tgo();\n\t\tbreak;\n\t}\n}';
+		const blueprint = blueprintsFromSource('sample.ts', source)[0];
+		const run = blueprint.nodes.filter(node => node.title === 'go' || node.title === 'break').map(node => node.id);
+		assert.strictEqual(edited({ op: 'wrap', nodes: run, kind: 'while' }, source),
+			'refused: these lines leave what they are in with a break or continue, and while would make it leave the new loop instead');
+	});
+
+	test('a parameter is renamed everywhere it is read, its default values included', () => {
+		const source = 'function f(total: number, x = total) {\n\tconst o = { total };\n\treturn total + o.total;\n}';
+		const entry = blueprintsFromSource('sample.ts', source)[0].nodes.find(node => node.kind === 'entry')!;
+		assert.strictEqual(edited({ op: 'rename', node: entry.id, pin: entry.outputs.find(pin => pin.name === 'total')!.id, text: 'sum' }, source),
+			'function f(sum: number, x = sum) {\n\tconst o = { total: sum };\n\treturn sum + o.total;\n}');
+	});
+
+	test('a statement is moved up past the values it carries with it', () => {
+		const source = 'function f(a) {\n\tconst b = 1;\n\tlog(a * 2);\n}';
+		assert.strictEqual(edited({ op: 'move', node: at(source, 'log'), after: at(source, 'entry') }, source),
+			'function f(a) {\n\tlog(a * 2);\n\tconst b = 1;\n}');
+	});
+
+	test('the edge cases a second audit proved: each keeps what the code does, or is refused', () => {
+		const planned = (fileName: string, source: string, pick: (node: { id: string; kind: string; title: string; outputs: readonly { id: string; name: string }[] }) => boolean, make: (id: string, outputs: readonly { id: string; name: string }[]) => BlueprintEdit) => {
+			const blueprint = blueprintsFromSource(fileName, source).find(candidate => candidate.nodes.some(pick))!;
+			const node = blueprint.nodes.find(pick)!;
+			const plan = planEdit(blueprint, source, make(node.id, node.outputs));
+			return plan.ok ? (applyEdits(source, plan.edits) as { text: string }).text : `refused: ${plan.reason}`;
+		};
+		const titled = (title: string) => (node: { title: string }) => node.title === title;
+		assert.deepStrictEqual({
+			optionalCallArgument: planned('a.ts', 'function f(a) {\n\ta?.run(make());\n}', titled('make'), id => ({ op: 'extract', node: id, text: 'made' })),
+			loopInitializer: planned('a.ts', 'function f(n) {\n\tfor (let i = 0, j = twice(i); i < n; i++) {\n\t\tgo(j);\n\t}\n}', titled('twice'), id => ({ op: 'extract', node: id, text: 'tw' })),
+			spread: planned('a.ts', 'function f(xs, ys) {\n\tgo(...xs);\n}', titled('go'), id => ({ op: 'setPin', node: id, pin: 'a0', text: 'ys' })),
+			parameterProperty: planned('a.ts', 'class K {\n\tconstructor(private readonly total: number) {\n\t\tuse(total);\n\t}\n}', node => node.kind === 'entry',
+				(id, outputs) => ({ op: 'rename', node: id, pin: outputs.find(pin => pin.name === 'total')!.id, text: 'sum' })),
+			lowerCaseTag: planned('a.tsx', 'function F(props) {\n\tconst Item = pick(props);\n\treturn <Item />;\n}', node => node.outputs.some(pin => pin.name === 'Item'),
+				(id, outputs) => ({ op: 'rename', node: id, pin: outputs.find(pin => pin.name === 'Item')!.id, text: 'item' })),
+			directiveKept: planned('a.ts', 'function f() {\n\t// why\n\t// @ts-expect-error\n\tgo(1);\n}', titled('go'), id => ({ op: 'setNote', node: id, text: 'because' })),
+			moduleFile: planned('a.mts', 'const u = import.meta.url;\nexport function f() {\n\tconst a = 1;\n\tgo(a);\n}', titled('go'), id => ({ op: 'insertAfter', node: id, text: 'const a = 2;' })),
+			emptyBlock: planned('a.ts', 'function f(c) {\n\tif (c) {}\n}', node => node.kind === 'branch', id => ({ op: 'insertAfter', node: id, pin: 'then', text: 'x();' })),
+			loopStep: planned('a.ts', 'function f(n) {\n\tfor (let i = 0, j = n; i < n; j--) {\n\t\tgo(i);\n\t}\n}', node => node.kind === 'loop', id => ({ op: 'setPin', node: id, pin: 'step', text: 'i++' })),
+		}, {
+			optionalCallArgument: 'refused: make is only worked out as part of a chain that stops at the first missing value, and a name above the statement would work it out every time',
+			loopInitializer: 'refused: twice reads i, which does not exist yet above the statement',
+			spread: 'function f(xs, ys) {\n\tgo(...ys);\n}',
+			parameterProperty: 'refused: total is also a field of the class, read as this.total wherever it is used',
+			lowerCaseTag: 'refused: Item is used as a tag, and a tag starting in lower case is an HTML element rather than Item',
+			directiveKept: 'function f() {\n\t// because\n\t// @ts-expect-error\n\tgo(1);\n}',
+			moduleFile: 'refused: that edit would leave code JavaScript refuses to load: Identifier \'a\' has already been declared',
+			emptyBlock: 'function f(c) {\n\tif (c) {\n\t\tx();\n\t}\n}',
+			loopStep: 'function f(n) {\n\tfor (let i = 0, j = n; i < n; i++) {\n\t\tgo(i);\n\t}\n}',
+		});
+	});
+
+	test('a step written before another goes above its comment and directives, or in front of it on a shared line', () => {
+		const own = 'function f() {\n\t// why\n\t// eslint-disable-next-line\n\tgo();\n}';
+		const shared = 'function f(v) {\n\tswitch (v) {\n\t\tcase 1: go(); break;\n\t}\n}';
+		const at = (source: string, title: string) => blueprintsFromSource('sample.ts', source)[0].nodes.find(node => node.title === title)!.id;
+		assert.deepStrictEqual([
+			edited({ op: 'insertBefore', node: at(own, 'go'), text: 'first();' }, own),
+			edited({ op: 'insertBefore', node: at(shared, 'go'), text: 'first();' }, shared),
+		], [
+			'function f() {\n\tfirst();\n\t// why\n\t// eslint-disable-next-line\n\tgo();\n}',
+			'function f(v) {\n\tswitch (v) {\n\t\tcase 1: first();\n\t\tgo(); break;\n\t}\n}',
+		]);
+	});
+
+	test('a selection holding a branch and its body is a run of one, for wrapping and for collapsing alike', () => {
+		const source = 'function f(c) {\n\tif (c) {\n\t\tgo();\n\t}\n\tafter();\n}';
+		const blueprint = blueprintsFromSource('sample.ts', source)[0];
+		const all = blueprint.nodes.map(node => node.id);
+		const plan = planEdit(blueprint, source, { op: 'wrap', nodes: blueprint.nodes.filter(node => node.kind !== 'entry').map(node => node.id), kind: 'try' });
+		assert.deepStrictEqual({
+			wrapped: plan.ok ? (applyEdits(source, plan.edits) as { text: string }).text : plan.reason,
+			collapsed: statementRun(blueprint, source, all),
+			stale: statementRun(blueprint, `${source}\n`, all),
+		}, {
+			wrapped: 'function f(c) {\n\ttry {\n\t\tif (c) {\n\t\t\tgo();\n\t\t}\n\t\tafter();\n\t} catch (error) {\n\t}\n}',
+			collapsed: { ok: true, start: source.indexOf('if'), end: source.indexOf('after();') + 'after();'.length },
+			stale: { ok: false, reason: 'the file changed since this drawing was made' },
+		});
+	});
+
+	test('first in a body means after its directives, so the function stays strict', () => {
+		const source = 'function f(a) {\n\t\'use strict\';\n\tgo(a);\n}';
+		const entry = blueprintsFromSource('sample.ts', source)[0].nodes.find(node => node.kind === 'entry')!;
+		assert.strictEqual(edited({ op: 'insertAfter', node: entry.id, text: 'first();' }, source),
+			'function f(a) {\n\t\'use strict\';\n\tfirst();\n\tgo(a);\n}');
+	});
+
+	test('a statement written again keeps its comment and its line, and is held to the compile check', () => {
+		const source = 'function f(a) {\n\t// why\n\tlog(a);\n}';
+		const log = blueprintsFromSource('sample.ts', source)[0].nodes.find(node => node.title === 'log')!;
+		assert.deepStrictEqual([
+			edited({ op: 'replace', node: log.id, text: 'log(a, a);' }, source),
+			edited({ op: 'replace', node: log.id, text: 'continue;' }, source),
+			edited({ op: 'replace', node: log.id, text: '  ' }, source),
+		], [
+			'function f(a) {\n\t// why\n\tlog(a, a);\n}',
+			'refused: that edit would leave code JavaScript refuses to load: Illegal continue statement: no surrounding iteration statement',
+			'refused: nothing to write there; remove it instead',
+		]);
 	});
 });

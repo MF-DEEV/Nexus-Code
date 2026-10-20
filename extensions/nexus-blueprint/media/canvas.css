@@ -223,6 +223,37 @@ button {
 	opacity: 0.85;
 }
 
+/* What a double-click on a wire lands on: the same line, wide and clear. */
+.wire-hit {
+	fill: none;
+	stroke: transparent;
+	stroke-width: 12;
+	pointer-events: stroke;
+	cursor: copy;
+}
+
+/* A reroute knot: Unreal's small round node a wire is pulled through. */
+.reroute {
+	position: absolute;
+	width: 10px;
+	height: 10px;
+	margin: -5px 0 0 -5px;
+	border-radius: 50%;
+	background: currentColor;
+	box-shadow: 0 0 0 2px var(--surface);
+	cursor: move;
+	z-index: 2;
+}
+
+.reroute.is-selected {
+	box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+}
+
+.reroute.is-exec {
+	border-radius: 2px;
+	transform: rotate(45deg);
+}
+
 .wire.is-lit {
 	opacity: 1;
 	filter: drop-shadow(0 0 3px currentColor);
@@ -325,6 +356,37 @@ glance, it costs the title no contrast, and it works in a light theme. */
 
 .node.kind-code {
 	border-style: dashed;
+}
+
+/* A node the editor reports an error in, marked where Unreal marks a node that will not compile. */
+.node.has-problem {
+	border-color: var(--vscode-editorError-foreground, #f14c4c);
+}
+
+.node-problem {
+	position: absolute;
+	top: -8px;
+	right: -8px;
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	background: var(--vscode-editorError-foreground, #f14c4c);
+	color: var(--vscode-editor-background, #1e1e1e);
+	font: 700 11px/16px var(--vscode-font-family);
+	text-align: center;
+	cursor: help;
+}
+
+/* A breakpoint on the statement's line: the gutter's own red dot, on the node's corner. */
+.node-breakpoint {
+	position: absolute;
+	top: -6px;
+	left: -6px;
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	background: var(--vscode-debugIcon-breakpointForeground, #e51400);
+	box-shadow: 0 0 0 2px var(--vscode-editor-background, #1e1e1e);
 }
 
 /* The comment the code was written with, under the title, where the line's own comment would be. */
@@ -450,6 +512,15 @@ glance, it costs the title no contrast, and it works in a light theme. */
 .pin-label {
 	overflow: hidden;
 	text-overflow: ellipsis;
+}
+
+/* A pin's knob hangs over the box's edge, where the coloured rail is drawn; the rail is positioned
+and would otherwise sit on top of the knob's inner half, so a press on the middle of an input's knob
+picked up the node instead of starting a wire. */
+.pin-dot,
+.pin-arrow {
+	position: relative;
+	z-index: 1;
 }
 
 /* A value pin is a ring on the edge it faces, filled once something is wired into it. */
@@ -978,6 +1049,113 @@ result list has to be readable without covering the node it is about to send you
 
 body.is-finding #find {
 	display: flex;
+}
+
+/* The names the function works with, docked where Unreal's My Blueprint panel is. A search open at
+the same time sits beside it rather than on top of it. */
+#variables {
+	position: absolute;
+	left: 10px;
+	top: 41px;
+	z-index: 5;
+	display: none;
+	flex-direction: column;
+	width: 220px;
+	max-height: calc(100% - 90px);
+	background: var(--card);
+	border: 1px solid var(--card-border);
+	border-radius: 6px;
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+	overflow: hidden;
+}
+
+body.is-listing #variables {
+	display: flex;
+}
+
+body.is-listing.is-finding #find {
+	left: 240px;
+}
+
+#variables-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 4px 6px 4px 10px;
+	font-weight: 600;
+}
+
+#variables-list {
+	flex: 1 1 auto;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	overflow-y: auto;
+	border-top: 1px solid var(--card-border);
+}
+
+.variable {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-height: 26px;
+	padding: 0 10px;
+	cursor: grab;
+	white-space: nowrap;
+	user-select: none;
+}
+
+.variable:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.variable-dot {
+	flex: 0 0 auto;
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	background: var(--pin);
+}
+
+.variable-name {
+	flex: 0 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-weight: 600;
+}
+
+.variable-from {
+	flex: 1 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	text-align: right;
+	color: var(--muted);
+	font-size: 0.9em;
+}
+
+.variable.is-constant .variable-name::after {
+	content: ' const';
+	font-weight: 400;
+	color: var(--muted);
+	font-size: 0.85em;
+}
+
+/* What is being carried out of the list while it is dragged to a pin. */
+.variable-ghost {
+	position: fixed;
+	z-index: 20;
+	padding: 2px 8px;
+	border-radius: 10px;
+	background: var(--card);
+	border: 1px solid var(--accent);
+	pointer-events: none;
+	font-weight: 600;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.variable {
+		transition: background-color 120ms ease-out;
+	}
 }
 
 #find-bar {

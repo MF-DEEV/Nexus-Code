@@ -28,6 +28,11 @@ import { CompletionStats } from './providers/modelProvider';
 export interface Turn {
 	readonly role: 'user' | 'assistant';
 	text: string;
+	/**
+	 * For a question: the function on the Blueprint it asked for changes to. Kept on the question so
+	 * asking it again asks for changes again, rather than putting the sentence to the chat.
+	 */
+	blueprint?: { readonly uri: string; readonly fn: string; readonly name: string; readonly path: string };
 	/** For a question: what the editor handed over with it, as the reader reads it. */
 	attached?: readonly string[];
 	/**

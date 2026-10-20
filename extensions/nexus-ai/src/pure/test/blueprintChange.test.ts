@@ -7,7 +7,7 @@ import * as assert from 'assert';
 import { BlueprintDto } from '../../api/nexusBlueprint';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { CHANGE_SCHEMA, numberedFunction, resolveChanges, WRAP_KINDS } from '../blueprintChange';
+import { CHANGE_SCHEMA, describeProposal, numberedFunction, resolveChanges, WRAP_KINDS } from '../blueprintChange';
 
 /** A stand-in for one function's drawing: three statements over lines 2, 3 and 4. */
 const DRAWING: BlueprintDto = {
@@ -148,7 +148,7 @@ suite('Nexus AI - changes proposed on a Blueprint', () => {
 			required: CHANGE_SCHEMA.properties.changes.items.required,
 			noIdsAsked: Object.keys(properties).every(field => !/id|node|pin/i.test(field)),
 		}, {
-			ops: ['setValue', 'comment', 'insertAfter', 'remove', 'moveAfter', 'addElse', 'wrap'],
+			ops: ['setValue', 'replace', 'comment', 'insertAfter', 'remove', 'moveAfter', 'addElse', 'wrap'],
 			fields: ['op', 'line', 'find', 'text', 'afterLine', 'toLine', 'kind'],
 			required: ['op', 'line'],
 			noIdsAsked: true,
@@ -341,5 +341,50 @@ suite('Nexus AI - restructuring a function from a sentence', () => {
 		assert.deepStrictEqual(
 			declared[1].split('|').map(one => one.trim().replace(/'/g, '')).sort(),
 			[...WRAP_KINDS].sort());
+	});
+
+	test('a proposal is written as the list the canvas shows, refusals and all', () => {
+		assert.strictEqual(describeProposal('total', [
+			{ change: { op: 'setNote', node: 'n2', text: 'why' }, accepted: true, before: 'let sum = 0;', after: '// why' },
+			{ change: { op: 'remove', node: 'n4' }, accepted: false, reason: 'nothing after a return runs' },
+		], ['line 40 is not in total']), [
+			'Proposed 2 changes to **total**, 1 of which can be applied. They are on the Blueprint for review: nothing is applied until you pick them there.',
+			'',
+			'1. Comment: `let sum = 0;` → `// why`',
+			'2. Remove a statement - *refused: nothing after a return runs*',
+			'',
+			'One more could not be placed in total: line 40 is not in total.',
+		].join('\n'));
+	});
+
+	test('two comments on one statement become one, rather than one replacing the other', () => {
+		const reply = JSON.stringify({
+			changes: [
+				{ op: 'comment', line: 2, text: 'Checks the item' },
+				{ op: 'comment', line: 2, text: 'and skips the rest' },
+			]
+		});
+		const notes = resolveChanges(reply, DRAWING).changes.filter(change => change.op === 'setNote');
+		assert.deepStrictEqual(notes.map(change => change.op === 'setNote' ? change.text : ''), ['Checks the item. and skips the rest']);
+	});
+
+	test('a value that is the whole statement is read as rewriting the statement, which is what the model meant', () => {
+		const source = 'function report(items) {\n\tconst total = sum(items);\n\tlog(total, "eur");\n\treturn total;\n}';
+		const reply = JSON.stringify({
+			changes: [
+				{ op: 'setValue', line: 2, find: 'const total = sum(items)', text: 'const total = sum(items) * 2;' },
+				{ op: 'replace', line: 3, text: 'log(total, "usd");' },
+			]
+		});
+		assert.deepStrictEqual(resolveChanges(reply, DRAWING, { text: source, startLine: 1 }).changes.map(change => change.op), ['replace', 'replace']);
+	});
+
+	test('a statement added after the function\'s own line goes first in its body', () => {
+		const reply = JSON.stringify({ changes: [{ op: 'insertAfter', line: 1, text: 'let sum = 0;' }, { op: 'remove', line: 1 }] });
+		const resolved = resolveChanges(reply, DRAWING);
+		assert.deepStrictEqual({ changes: resolved.changes, unresolved: resolved.unresolved.map(entry => entry.reason) }, {
+			changes: [{ op: 'insertAfter', node: 'entry1', text: 'let sum = 0;' }],
+			unresolved: ['no statement on line 1'],
+		});
 	});
 });

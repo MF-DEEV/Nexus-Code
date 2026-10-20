@@ -45,10 +45,20 @@ export interface PinPlace {
 	readonly axis: 'x' | 'y';
 }
 
+/**
+ * Where each of one node's pins is, its inputs apart from its outputs. A wire leaves an output and
+ * arrives at an input, so that is always known; kept in one map, an output sharing an id with an
+ * input took its place, and the wire into that input was drawn from the other side of the box.
+ */
+export interface NodePins {
+	readonly in: Record<string, PinPlace>;
+	readonly out: Record<string, PinPlace>;
+}
+
 export interface Layout {
 	readonly boxes: readonly Box[];
-	/** `nodeId` to `pinId` to where that pin is, so the canvas never works it out again. */
-	readonly pins: Record<string, Record<string, PinPlace>>;
+	/** `nodeId` to where its pins are, so the canvas never works it out again. */
+	readonly pins: Record<string, NodePins>;
 	readonly width: number;
 	readonly height: number;
 }
@@ -109,7 +119,9 @@ export function nodeSize(node: BlueprintNode): { width: number; height: number }
 		rows.push((left ? pinText(left).length : 0) + (right ? pinText(right).length : 0) + 6);
 	}
 
-	const widest = Math.max(...rows);
+	// Folded rather than spread: an array literal of a hundred thousand numbers is a node with as
+	// many rows, and spreading that many arguments runs the stack out.
+	const widest = rows.reduce((most, row) => Math.max(most, row), 0);
 	const floor = isValueNode(node) ? MIN_VALUE_WIDTH : MIN_WIDTH;
 	const width = Math.min(MAX_WIDTH, Math.max(floor, Math.round(widest * CHAR_WIDTH) + 40));
 	const codeLines = node.kind === 'code' && node.text ? node.text.split('\n').length : 0;
@@ -133,14 +145,31 @@ export function noteHeight(node: BlueprintNode, width: number): number {
 
 /** Where a pin sits, measured from its box's own top-left corner: in on the left, out on the right. */
 export function pinOffset(node: BlueprintNode, pinId: string, side: 'in' | 'out'): PinPlace {
-	const size = nodeSize(node);
 	const pins = side === 'in' ? node.inputs : node.outputs;
-	const index = Math.max(0, pins.findIndex(pin => pin.id === pinId));
+	return placeAt(node, Math.max(0, pins.findIndex(pin => pin.id === pinId)), side, nodeSize(node).width);
+}
+
+function placeAt(node: BlueprintNode, index: number, side: 'in' | 'out', width: number): PinPlace {
 	return {
-		x: side === 'in' ? 0 : size.width,
-		y: noteHeight(node, size.width) + HEADER_HEIGHT + PIN_PADDING + index * PIN_ROW_HEIGHT + PIN_ROW_HEIGHT / 2,
+		x: side === 'in' ? 0 : width,
+		y: noteHeight(node, width) + HEADER_HEIGHT + PIN_PADDING + index * PIN_ROW_HEIGHT + PIN_ROW_HEIGHT / 2,
 		axis: 'x',
 	};
+}
+
+/**
+ * Where every pin on one side of a node is, as pinOffset would say, in one pass: asked pin by pin,
+ * each answer measured the whole box again and searched for its own row, which on a node of a
+ * hundred thousand pins is a hundred thousand squared.
+ */
+function placesOf(node: BlueprintNode, side: 'in' | 'out', width: number): Record<string, PinPlace> {
+	const places: Record<string, PinPlace> = {};
+	(side === 'in' ? node.inputs : node.outputs).forEach((pin, index) => {
+		if (!Object.prototype.hasOwnProperty.call(places, pin.id)) {
+			places[pin.id] = placeAt(node, index, side, width);
+		}
+	});
+	return places;
 }
 
 /** A statement and whatever is written inside it. */
@@ -242,7 +271,7 @@ function clusterOf(node: BlueprintNode, feeders: Map<string, BlueprintNode[]>, t
 	}
 
 	const size = nodeSize(node);
-	const widths = columns.map(column => Math.max(...column.map(each => nodeSize(each).width)));
+	const widths = columns.map(column => column.reduce((most, each) => Math.max(most, nodeSize(each).width), 0));
 	const dx = widths.reduce((total, width) => total + width + VALUE_GAP, 0);
 
 	const parts: { node: BlueprintNode; dx: number; dy: number }[] = [{ node, dx, dy: 0 }];
@@ -269,26 +298,25 @@ function clusterOf(node: BlueprintNode, feeders: Map<string, BlueprintNode[]>, t
  */
 export function layoutBlueprint(blueprint: Blueprint): Layout {
 	const boxes: Box[] = [];
-	const pins: Record<string, Record<string, PinPlace>> = {};
+	const pins: Record<string, NodePins> = {};
 	let widest = 0;
 
 	const feeders = feedersOf(blueprint);
 	const taken = new Set<string>();
 
-	const place = (items: readonly Item[], left: number, top: number, depth: number): number => {
+	// The run itself: one statement after another, straight across - and wrapping to a new line
+	// when it runs out of room, the way a paragraph does. Without wrapping, a run of thirty
+	// statements is thirty columns, which is how this reached 36915px at its worst.
+	const run = (items: readonly Item[], left: number, top: number, depth: number): Band => {
 		let x = left;
 		let y = top;
-		let bandBottom = top;
-
-		// The run itself: one statement after another, straight across - and wrapping to a new line
-		// when it runs out of room, the way a paragraph does. Without wrapping, a run of thirty
-		// statements is thirty columns, which is how this reached 36915px at its worst.
+		let bottom = top;
 		const placed: { item: Item; x: number }[] = [];
 		for (const item of items) {
 			const cluster = clusterOf(item.node, feeders, taken);
 			if (x > left && x + cluster.width > left + WRAP_WIDTH) {
 				x = left;
-				y = bandBottom + ROW_GAP;
+				y = bottom + ROW_GAP;
 			}
 			let statementX = x;
 			for (const part of cluster.parts) {
@@ -302,30 +330,52 @@ export function layoutBlueprint(blueprint: Blueprint): Layout {
 					depth,
 					note: noteHeight(part.node, size.width),
 				});
-				pins[part.node.id] = Object.fromEntries([
-					...part.node.inputs.map(pin => [pin.id, pinOffset(part.node, pin.id, 'in')] as const),
-					...part.node.outputs.map(pin => [pin.id, pinOffset(part.node, pin.id, 'out')] as const),
-				]);
+				pins[part.node.id] = {
+					in: placesOf(part.node, 'in', size.width),
+					out: placesOf(part.node, 'out', size.width),
+				};
 				if (part.node === item.node) {
 					statementX = x + part.dx;
 				}
 			}
 			widest = Math.max(widest, x + cluster.width);
-			bandBottom = Math.max(bandBottom, y + cluster.height);
+			bottom = Math.max(bottom, y + cluster.height);
 			placed.push({ item, x: statementX });
 			x += cluster.width + COLUMN_GAP;
 		}
-
-		// Then whatever any of them contains, each under the statement that opened it and each in
-		// its own band, so no two nested bodies can ever land on top of one another.
-		for (const { item, x: at } of placed) {
-			if (item.children.length) {
-				bandBottom = place(item.children, at + INDENT, bandBottom + ROW_GAP, depth + 1);
-			}
-		}
-		return bandBottom;
+		return { placed, next: 0, bottom, depth };
 	};
 
-	const bottom = place(tree(blueprint), MARGIN, MARGIN, 0);
+	// Then whatever any of them contains, each under the statement that opened it and each in its
+	// own band, so no two nested bodies can ever land on top of one another. Walked with a stack
+	// of its own rather than by recursion, because an `else if` is a body inside the one before
+	// and generated code chains thousands of them, which is as many bands deep.
+	const open: Band[] = [run(tree(blueprint), MARGIN, MARGIN, 0)];
+	let bottom = MARGIN;
+	while (open.length) {
+		const band = open[open.length - 1];
+		if (band.next < band.placed.length) {
+			const { item, x } = band.placed[band.next++];
+			if (item.children.length) {
+				open.push(run(item.children, x + INDENT, band.bottom + ROW_GAP, band.depth + 1));
+			}
+			continue;
+		}
+		open.pop();
+		if (open.length) {
+			open[open.length - 1].bottom = band.bottom;
+		} else {
+			bottom = band.bottom;
+		}
+	}
 	return { boxes, pins, width: widest + MARGIN, height: bottom + MARGIN };
+}
+
+/** A run laid out, with how many of its statements have had their bodies placed under it. */
+interface Band {
+	readonly placed: readonly { item: Item; x: number }[];
+	next: number;
+	/** The lowest edge anything in this band, or under it so far, reaches. */
+	bottom: number;
+	readonly depth: number;
 }

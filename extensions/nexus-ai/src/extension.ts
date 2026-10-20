@@ -32,7 +32,7 @@ import { TerminalPromptService } from './terminalPrompt';
 import { ProjectRules } from './projectRules';
 import { CloudConnections } from './cloudConnections';
 import { filterGraphFromDescription, resolveModel } from './filterCommand';
-import { ChangeTarget, changeFunction } from './changeFunctionCommand';
+import { ChangeTarget } from './changeFunctionCommand';
 import { mapFileIntoNodes } from './mapFileCommand';
 import { ModelCatalog } from './modelCatalog';
 import { ModelInstaller } from './modelInstaller';
@@ -354,7 +354,8 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nexusAi.showHistory', () => chatView.toggleHistory()),
 		vscode.commands.registerCommand('nexusAi.filterGraph', () => filterGraphFromDescription(provider)),
 		vscode.commands.registerCommand('nexusAi.mapFileIntoNodes', () => mapFileIntoNodes(provider, () => resolveModel(provider))),
-		vscode.commands.registerCommand('nexusAi.changeFunction', (target?: ChangeTarget) => changeFunction(provider, () => resolveModel(provider), target)),
+		// The panel is where it is asked: the function is aimed at there and the reader says what to change.
+		vscode.commands.registerCommand('nexusAi.changeFunction', (target?: ChangeTarget) => chatView.aimAtBlueprint(target)),
 	);
 }
 

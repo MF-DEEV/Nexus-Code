@@ -14,6 +14,8 @@ import { DiffChange, DiffCounts, DiffNode, DiffSide, DiffWire } from './diffMode
 import { Hit } from './find';
 import { BlueprintEdit } from './toEdits';
 import { Layout } from './layout';
+import { pointsFrom } from './reroutes';
+import { Variable } from './variables';
 import { Blueprint } from './model';
 import { AvailableName } from './scope';
 import { Template, WRAP_TEMPLATES, WrapKind, WrapTemplate } from './templates';
@@ -39,6 +41,21 @@ export interface DrawingContext {
 	readonly types: Record<string, string>;
 	/** `nodeId:pinId` for every pin a wire actually reaches, which is drawn filled. */
 	readonly connected: Record<string, true>;
+	/**
+	 * What each node is, by id for this reading: the key its position is remembered under. What lets
+	 * the canvas keep a selection across a redraw that renumbered every node.
+	 */
+	readonly keys: Record<string, string>;
+	/**
+	 * What the editor knows about a statement that the drawing cannot: the first error reported in
+	 * it, and whether a breakpoint stops on its line. Unreal shows both on the node, and without them
+	 * a graph that compiles nothing looks exactly like one that compiles.
+	 */
+	readonly marks: Record<string, { readonly problem?: string; readonly breakpoint?: boolean }>;
+	/** The names this function works with, as Unreal's My Blueprint panel lists its variables. */
+	readonly variables: readonly Variable[];
+	/** The points each wire is pulled through, by its index in this reading: Unreal's reroute nodes. */
+	readonly reroutes: Record<string, readonly { readonly x: number; readonly y: number }[]>;
 	/** Where the reader last put each node, for the nodes they have moved. */
 	readonly places: Record<string, { readonly x: number; readonly y: number }>;
 	/**
@@ -58,6 +75,8 @@ export interface DrawingContext {
 		readonly expressions: readonly Template[];
 		/** The blocks a run of statements can be put inside. Sent for the same reason as the rest. */
 		readonly wraps: readonly WrapTemplate[];
+		/** What can be done with a name, offered when a wire off the pin handing it out is let go. */
+		readonly readings: readonly Template[];
 	};
 }
 
@@ -79,6 +98,8 @@ export type ToCanvas =
 	| { readonly type: 'highlight'; readonly node: string | undefined }
 	/** An edit was refused; say so where the user asked for it rather than in a corner. */
 	| { readonly type: 'refused'; readonly reason: string }
+	/** Something worth saying about an edit that did happen, which is not a refusal. */
+	| { readonly type: 'notice'; readonly text: string }
 	/**
 	 * Open the editor on this pin, or on the node's title when no pin is named. Sent after the
 	 * palette writes a template that left a placeholder: a word nobody declared, sitting in the
@@ -109,6 +130,8 @@ export type ToCanvas =
 		 */
 		readonly names: readonly AvailableName[];
 	}
+	/** What could be done with the name this pin hands out, each with the line it would write. */
+	| { readonly type: 'readings'; readonly node: string; readonly pin: string; readonly entries: readonly TemplatePreview[] }
 	/** The statements that mention what was typed in the search box. */
 	| { readonly type: 'found'; readonly query: string; readonly hits: readonly Hit[] }
 	/** Where these nodes now sit, after a tidying gesture. Moves nothing in the file. */
@@ -193,6 +216,8 @@ export type FromCanvas =
 	| { readonly type: 'reveal'; readonly node: string }
 	/** Remember where a node was dragged to. This moves nothing in the file. */
 	| { readonly type: 'place'; readonly node: string; readonly x: number; readonly y: number }
+	/** Draw this wire through these points, or straight again when there are none. Moves nothing in the file. */
+	| { readonly type: 'reroute'; readonly wire: number; readonly points: readonly { readonly x: number; readonly y: number }[] }
 	/** Forget every remembered position and lay the function out again. */
 	| { readonly type: 'rearrange' }
 	/** The walkthrough was finished or skipped, so it should not open itself again. */
@@ -207,8 +232,15 @@ export type FromCanvas =
 	| { readonly type: 'find'; readonly query: string }
 	/** Tidy these nodes up against each other. This moves nothing in the file. */
 	| { readonly type: 'arrange'; readonly mode: ArrangeMode; readonly nodes: readonly string[] }
-	/** Put a statement from the palette after this node. The entry node means "first in the body". */
-	| { readonly type: 'insertTemplate'; readonly template: string; readonly after: string }
+	/**
+	 * Put a statement from the palette after this node. The entry node means "first in the body",
+	 * and `pin` - an execution output - means wherever that output leads, as a wire from it would.
+	 */
+	| { readonly type: 'insertTemplate'; readonly template: string; readonly after: string; readonly pin?: string; readonly before?: boolean }
+	/** Write something that reads the name this output pin hands out, where the name can first be read. */
+	| { readonly type: 'insertReading'; readonly template: string; readonly node: string; readonly pin: string }
+	/** What could be done with the name this output hands out? Answered with `readings`. */
+	| { readonly type: 'askReadings'; readonly node: string; readonly pin: string }
 	/** What would each expression template write on this pin? Answered with `previews`. */
 	| { readonly type: 'askPreviews'; readonly node: string; readonly pin: string }
 	/** Build a template around what this pin already reads. */
@@ -222,8 +254,20 @@ export type FromCanvas =
 	 * worked out together against one reading, which the canvas has no way to do for itself.
 	 */
 	| { readonly type: 'removeNodes'; readonly nodes: readonly string[] }
-	/** Put whatever is on the clipboard into the file after this node. */
-	| { readonly type: 'paste'; readonly after: string }
+	/** Copy these statements and take them out, as one gesture. */
+	| { readonly type: 'cut'; readonly nodes: readonly string[] }
+	/** Write these statements again after the last of them, leaving the clipboard alone. */
+	| { readonly type: 'duplicate'; readonly nodes: readonly string[] }
+	/** Stop, or stop stopping, on the line of each of these statements when the code runs under a debugger. */
+	| { readonly type: 'toggleBreakpoint'; readonly nodes: readonly string[] }
+	/** Put these statements into a function of their own and call it where they were. */
+	| { readonly type: 'collapse'; readonly nodes: readonly string[] }
+	/** Take back the last change to the file, or put it back. */
+	| { readonly type: 'undo'; readonly redo: boolean }
+	/** The review was put away without an answer, so nothing is waiting on it any more. */
+	| { readonly type: 'reviewDismissed' }
+	/** Put whatever is on the clipboard into the file after this node, or where `pin` leads. */
+	| { readonly type: 'paste'; readonly after: string; readonly pin?: string }
 	/** Draw the function this node stands for, which is written inside the one on screen. */
 	| { readonly type: 'drill'; readonly node: string }
 	/** Draw one of the functions named in the trail, on the way back out of a callback. */
@@ -259,6 +303,10 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 				: undefined;
 		case 'rearrange':
 			return { type: 'rearrange' };
+		case 'reroute': {
+			const points = pointsFrom(message.points);
+			return Number.isInteger(message.wire) && points ? { type: 'reroute', wire: message.wire as number, points } : undefined;
+		}
 		case 'tourDone':
 			return { type: 'tourDone' };
 		case 'applyChanges':
@@ -272,8 +320,17 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 		case 'ask':
 			return { type: 'ask' };
 		case 'insertTemplate':
-			return typeof message.template === 'string' && typeof message.after === 'string'
-				? { type: 'insertTemplate', template: message.template, after: message.after }
+			return typeof message.template === 'string' && typeof message.after === 'string' && optionalString(message.pin)
+				&& (message.before === undefined || typeof message.before === 'boolean')
+				? { type: 'insertTemplate', template: message.template, after: message.after, ...pinOf(message), ...(message.before ? { before: true } : {}) }
+				: undefined;
+		case 'insertReading':
+			return typeof message.template === 'string' && typeof message.node === 'string' && typeof message.pin === 'string'
+				? { type: 'insertReading', template: message.template, node: message.node, pin: message.pin }
+				: undefined;
+		case 'askReadings':
+			return typeof message.node === 'string' && typeof message.pin === 'string'
+				? { type: 'askReadings', node: message.node, pin: message.pin }
 				: undefined;
 		case 'askPreviews':
 			return typeof message.node === 'string' && typeof message.pin === 'string'
@@ -292,12 +349,23 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 			return Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
 				? { type: 'copy', nodes: message.nodes as string[] }
 				: undefined;
+		case 'cut':
+		case 'duplicate':
+		case 'toggleBreakpoint':
+		case 'collapse':
+			return Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
+				? { type: message.type, nodes: message.nodes as string[] }
+				: undefined;
+		case 'undo':
+			return typeof message.redo === 'boolean' ? { type: 'undo', redo: message.redo } : undefined;
+		case 'reviewDismissed':
+			return { type: 'reviewDismissed' };
 		case 'removeNodes':
 			return Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
 				? { type: 'removeNodes', nodes: message.nodes as string[] }
 				: undefined;
 		case 'paste':
-			return typeof message.after === 'string' ? { type: 'paste', after: message.after } : undefined;
+			return typeof message.after === 'string' && optionalString(message.pin) ? { type: 'paste', after: message.after, ...pinOf(message) } : undefined;
 		case 'drill':
 			return typeof message.node === 'string' ? { type: 'drill', node: message.node } : undefined;
 		case 'climb':
@@ -317,6 +385,15 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 		default:
 			return undefined;
 	}
+}
+
+function optionalString(raw: unknown): boolean {
+	return raw === undefined || typeof raw === 'string';
+}
+
+/** The execution output a gesture names, where it names one. Left out entirely otherwise. */
+function pinOf(message: Record<string, unknown>): { pin?: string } {
+	return typeof message.pin === 'string' ? { pin: message.pin } : {};
 }
 
 const ARRANGE_MODES: readonly ArrangeMode[] = [
@@ -367,9 +444,11 @@ function parseEdit(raw: unknown): BlueprintEdit | undefined {
 		case 'addElse':
 			return { op: 'addElse', node };
 		case 'insertAfter':
-			return typeof edit.text === 'string' ? { op: 'insertAfter', node, text: edit.text } : undefined;
+			return typeof edit.text === 'string' && optionalString(edit.pin) ? { op: 'insertAfter', node, text: edit.text, ...pinOf(edit) } : undefined;
+		case 'insertBefore':
+			return typeof edit.text === 'string' ? { op: 'insertBefore', node, text: edit.text } : undefined;
 		case 'move':
-			return typeof edit.after === 'string' ? { op: 'move', node, after: edit.after } : undefined;
+			return typeof edit.after === 'string' && optionalString(edit.pin) ? { op: 'move', node, after: edit.after, ...pinOf(edit) } : undefined;
 		case 'setNote':
 			return typeof edit.text === 'string' ? { op: 'setNote', node, text: edit.text } : undefined;
 		default:

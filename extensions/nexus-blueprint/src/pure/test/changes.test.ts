@@ -112,12 +112,12 @@ suite('Nexus Blueprint - what a caller may ask for', () => {
 		};
 
 		assert.deepStrictEqual({
-			wrap: verdict({ op: 'wrap', nodes: [id('price')], kind: 'try' }),
+			wrap: verdict({ op: 'wrap', nodes: [id('branch')], kind: 'try' }),
 			addElse: verdict({ op: 'addElse', node: id('branch') }),
 			elseTwice: verdict({ op: 'addElse', node: id('collect') }),
 			wrapNothing: verdict({ op: 'wrap', nodes: [], kind: 'if' }),
 		}, {
-			wrap: 'const total = price(items); -> try {',
+			wrap: 'if (user) { -> try {',
 			addElse: '} -> } else {',
 			elseTwice: 'refused: collect is not a branch, so there is no else to add',
 			wrapNothing: 'refused: nothing to wrap',
@@ -134,18 +134,18 @@ suite('Nexus Blueprint - what a caller may ask for', () => {
 		};
 
 		assert.deepStrictEqual({
-			wrapped: through({ op: 'wrap', nodes: [id('collect'), id('price')], kind: 'try' }),
+			wrapped: through({ op: 'wrap', nodes: [id('branch')], kind: 'try' }),
 			elsed: through({ op: 'addElse', node: id('branch') }),
 		}, {
 			wrapped: [
 				'function checkout(cart, user) {',
+				'\tconst items = collect(cart);',
+				'\tconst total = price(items);',
 				'\ttry {',
-				'\t\tconst items = collect(cart);',
-				'\t\tconst total = price(items);',
+				'\t\tif (user) {',
+				'\t\t\tnotify(user);',
+				'\t\t}',
 				'\t} catch (error) {',
-				'\t}',
-				'\tif (user) {',
-				'\t\tnotify(user);',
 				'\t}',
 				'\treturn total;',
 				'}',
@@ -181,5 +181,16 @@ suite('Nexus Blueprint - what a caller may ask for', () => {
 			with: [true],
 			notBranches: true,
 		});
+	});
+
+	test('a proposal applied after another is found again by what it was written against, not by its old id', () => {
+		const base = 'function f(a: number) {\n\tlog(a);\n\tsave(2);\n\tsend(4);\n}';
+		const reviewed = read(base).blueprint;
+		const save = reviewed.nodes.find(node => node.title === 'save')!;
+		const second: BlueprintChangeDto = { op: 'setValue', node: save.id, pin: 'a0', text: '3' };
+		const firstApplied = after(base, { op: 'remove', node: reviewed.nodes.find(node => node.title === 'log')!.id });
+		const now = read(firstApplied).blueprint;
+		const rebound = rebind(now, second, keysOf(reviewed, second))!;
+		assert.strictEqual(after(firstApplied, toEdit(rebound)), 'function f(a: number) {\n\tsave(3);\n\tsend(4);\n}');
 	});
 });

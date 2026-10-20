@@ -36,6 +36,16 @@ export interface Template {
 	 * nobody declared and then leaves it sitting there has written code that only looks like code.
 	 */
 	readonly placeholder?: string;
+	/**
+	 * It gives the name a new value. Offered only for one that can take one: written over a `const`
+	 * it compiles and throws the first time it runs.
+	 */
+	readonly assigns?: boolean;
+	/**
+	 * A name the template declares around the one it reads. Written over a name spelled the same -
+	 * `for (const item of item)` - it compiles and throws, so another is chosen for it then.
+	 */
+	readonly declares?: string;
 }
 
 /** A statement stands on its own, so its pattern has nothing to build around. */
@@ -78,6 +88,23 @@ export const EXPRESSION_TEMPLATES: readonly Template[] = [
 	{ id: 'object', label: 'put in an object', kind: 'make', pattern: '{ value: {0} }' },
 ];
 
+/**
+ * What can be done with a name, offered when a wire is pulled off the pin that hands it out and
+ * let go over nothing: Unreal's list of what could read that value. `{0}` is the name, which is
+ * always a bare identifier and so never needs brackets. Each is written after the statement that
+ * introduces the name, which is the first place it can be read.
+ */
+export const READING_TEMPLATES: readonly Template[] = [
+	{ id: 'readPass', label: 'pass it to a call', kind: 'call', pattern: 'doSomething({0});', placeholder: 'doSomething' },
+	{ id: 'readMethod', label: 'call a method on it', kind: 'call', pattern: '{0}.doSomething();', placeholder: 'doSomething' },
+	{ id: 'readField', label: 'read a field of it', kind: 'set', pattern: 'const value = {0}.field;', placeholder: 'field', declares: 'value' },
+	{ id: 'readIf', label: 'branch on it', kind: 'branch', pattern: 'if ({0}) {\n}' },
+	{ id: 'readForEach', label: 'for each item in it', kind: 'loop', pattern: 'for (const item of {0}) {\n}', declares: 'item' },
+	{ id: 'readLog', label: 'log it', kind: 'call', pattern: 'console.log({0});' },
+	{ id: 'readReturn', label: 'return it', kind: 'return', pattern: 'return {0};' },
+	{ id: 'readSet', label: 'set it', kind: 'set', pattern: '{0} = value;', placeholder: 'value', assigns: true },
+];
+
 /** The kinds of block a set of statements can be put inside. */
 export type WrapKind = 'if' | 'try' | 'forEach' | 'while';
 
@@ -106,7 +133,9 @@ export const WRAP_TEMPLATES: readonly WrapTemplate[] = [
 	{ id: 'if', label: 'if', header: 'if (condition) {', footer: '}', placeholder: 'condition' },
 	{ id: 'while', label: 'while', header: 'while (condition) {', footer: '}', placeholder: 'condition' },
 	{ id: 'forEach', label: 'for each', header: 'for (const item of items) {', footer: '}', placeholder: 'items', declares: 'item' },
-	{ id: 'try', label: 'try catch', header: 'try {', footer: '} catch (error) {\n}', declares: 'error' },
+	// No `declares`: `catch (error)` names its error inside the catch block alone, which this writes
+	// empty, so the wrapped lines - in the try block - go on reading whatever `error` was before.
+	{ id: 'try', label: 'try catch', header: 'try {', footer: '} catch (error) {\n}' },
 ];
 
 export function wrapById(id: string): WrapTemplate | undefined {
@@ -114,7 +143,8 @@ export function wrapById(id: string): WrapTemplate | undefined {
 }
 
 export function templateById(id: string): Template | undefined {
-	return STATEMENT_TEMPLATES.find(one => one.id === id) ?? EXPRESSION_TEMPLATES.find(one => one.id === id);
+	return STATEMENT_TEMPLATES.find(one => one.id === id) ?? EXPRESSION_TEMPLATES.find(one => one.id === id)
+		?? READING_TEMPLATES.find(one => one.id === id);
 }
 
 /**
@@ -124,6 +154,23 @@ export function templateById(id: string): Template | undefined {
  */
 export function expand(template: Template, current = ''): string {
 	return template.pattern.replace('{0}', bracketed(current));
+}
+
+/**
+ * A reading template written for this name. Where the name is the one the template declares, the
+ * declared one becomes another - `for (const item2 of item)` - rather than a loop over itself.
+ */
+export function expandReading(template: Template, name: string, taken: ReadonlySet<string> = new Set()): string {
+	let written = template.pattern;
+	const declared = template.declares;
+	if (declared && (declared === name || taken.has(declared))) {
+		let fresh = 2;
+		while (`${declared}${fresh}` === name || taken.has(`${declared}${fresh}`)) {
+			fresh++;
+		}
+		written = written.replace(new RegExp(`\\b${declared}\\b`, 'g'), `${declared}${fresh}`);
+	}
+	return written.replace('{0}', name);
 }
 
 /** Whether an expression can sit inside another one without brackets changing what it means. */

@@ -309,7 +309,7 @@ suite('Nexus Blueprint - what a difference is drawn with', () => {
 		const panel = read('src', 'canvasPanel.ts');
 		const start = panel.indexOf('onDidChangeTextDocument(event =>');
 		const body = panel.slice(start, panel.indexOf('}));', start));
-		assert.ok(body.indexOf('this.endDiff(') < body.indexOf('this.render();'),
+		assert.ok(body.indexOf('this.endDiff(') < body.indexOf('this.renderSoon();'),
 			'a text change redraws the canvas before it ends the comparison');
 	});
 });

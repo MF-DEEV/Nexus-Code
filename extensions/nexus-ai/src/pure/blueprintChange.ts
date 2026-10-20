@@ -11,7 +11,7 @@
 // number, and the expression written there. Pure code resolves those against the drawing, and a
 // line that names nothing resolves to nothing rather than to whatever happened to be nearby.
 
-import { BlueprintChangeDto, BlueprintDiffOutcome, BlueprintDto, BlueprintNodeDto } from '../api/nexusBlueprint';
+import { BlueprintChangeDto, BlueprintDiffOutcome, BlueprintDto, BlueprintNodeDto, ChangeVerdictDto } from '../api/nexusBlueprint';
 
 /** The blocks a run of statements can be put inside. Held against the blueprint API by a test. */
 export type WrapKind = 'if' | 'try' | 'forEach' | 'while';
@@ -37,7 +37,7 @@ export const CHANGE_SCHEMA = {
 				type: 'object',
 				required: ['op', 'line'],
 				properties: {
-					op: { type: 'string', enum: ['setValue', 'comment', 'insertAfter', 'remove', 'moveAfter', 'addElse', 'wrap'] },
+					op: { type: 'string', enum: ['setValue', 'replace', 'comment', 'insertAfter', 'remove', 'moveAfter', 'addElse', 'wrap'] },
 					line: { type: 'integer' },
 					find: { type: 'string' },
 					text: { type: 'string' },
@@ -114,7 +114,16 @@ function statements(blueprint: BlueprintDto): BlueprintNodeDto[] {
  * resolve is reported rather than dropped: a proposal the model got wrong is worth seeing, and a
  * silent disappearance would look like the model had said nothing.
  */
-export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution {
+/** How a statement reads with its spacing and its closing semicolon set aside. */
+function bare(code: string): string {
+	return code.replace(/\s+/g, ' ').trim().replace(/;$/, '').trim();
+}
+
+/**
+ * `source` is the function's own text and the line it starts on, where the caller has it: what lets
+ * a `setValue` naming a whole statement be read as the rewrite of that statement it was meant as.
+ */
+export function resolveChanges(raw: string, blueprint: BlueprintDto, source?: { readonly text: string; readonly startLine: number }): Resolution {
 	const text = String(raw ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '');
 	const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
 	const objectText = firstObject(fenced ? fenced[1] : text);
@@ -149,7 +158,10 @@ export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution
 			complain('no line was given');
 			continue;
 		}
-		const node = nodeAt(blueprint, line);
+		// The function's own line is a place too, for one thing: a statement put after it goes first
+		// in the body, which is where a missing declaration belongs.
+		const head = blueprint.nodes.find(candidate => candidate.kind === 'entry');
+		const node = nodeAt(blueprint, line) ?? (op === 'insertAfter' && head?.startLine === line ? head : undefined);
 		if (!node) {
 			complain(`no statement on line ${line}`);
 			continue;
@@ -171,6 +183,16 @@ export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution
 					?? on.find(candidate => candidate.values.some(value => value.text.trim() === find));
 				const pin = holder && (holder.values.find(value => value.text === find)
 					?? holder.values.find(value => value.text.trim() === find));
+				// A model asked to fix a line quotes the whole of it as the value. That is a rewrite of
+				// the statement, which `replace` says; read as one where it is exactly the statement.
+				const statement = nodeAt(blueprint, line);
+				const statementText = source && statement
+					? source.text.split(/\r?\n/).slice(statement.startLine - source.startLine, statement.endLine - source.startLine + 1).join('\n')
+					: undefined;
+				if ((!holder || !pin) && statement && written && statementText !== undefined && bare(statementText) === bare(find)) {
+					changes.push({ op: 'replace', node: statement.id, text: written });
+					break;
+				}
 				if (!holder || !pin) {
 					// Saying what is there turns a dead end into something the reader can act on,
 					// and shows at a glance when the model has quoted the wrong thing entirely.
@@ -186,9 +208,26 @@ export function resolveChanges(raw: string, blueprint: BlueprintDto): Resolution
 				changes.push({ op: 'setValue', node: holder.id, pin: pin.pin, text: written });
 				break;
 			}
-			case 'comment':
-				changes.push({ op: 'setNote', node: node.id, text: written });
+			case 'replace':
+				if (!written) {
+					complain('did not say what to write there');
+					break;
+				}
+				changes.push({ op: 'replace', node: node.id, text: written });
 				break;
+			case 'comment': {
+				// A second comment on the same statement is not a second change: applied one after the
+				// other the last would replace the first, and the reader would review two and keep one.
+				const earlier = changes.findIndex(change => change.op === 'setNote' && change.node === node.id);
+				if (earlier >= 0) {
+					const kept = changes[earlier] as { op: 'setNote'; node: string; text: string };
+					const joined = !kept.text ? written : !written || written === kept.text ? kept.text : `${kept.text.replace(/[.\s]*$/, '')}. ${written}`;
+					changes[earlier] = { ...kept, text: joined };
+				} else {
+					changes.push({ op: 'setNote', node: node.id, text: written });
+				}
+				break;
+			}
 			case 'insertAfter':
 				if (!written) {
 					complain('did not say what to add');
@@ -325,4 +364,62 @@ export function describeDiffRefusal(reason: Exclude<BlueprintDiffOutcome, 'shown
 		case 'noChange':
 			return 'nothing in the graph of that function would be different';
 	}
+}
+
+/** What each kind of change is called where a person reads the list. */
+const CHANGE_WORDS: Record<BlueprintChangeDto['op'], string> = {
+	setValue: 'Change a value',
+	insertAfter: 'Add a statement',
+	remove: 'Remove a statement',
+	move: 'Move a statement',
+	setNote: 'Comment',
+	replace: 'Rewrite a statement',
+	addElse: 'Add an else',
+	wrap: 'Wrap in a block',
+};
+
+/** What a change writes, for the kinds that write something. */
+function textOf(change: BlueprintChangeDto): string | undefined {
+	switch (change.op) {
+		case 'setValue':
+		case 'insertAfter':
+		case 'replace':
+		case 'setNote':
+			return change.text;
+		default:
+			return undefined;
+	}
+}
+
+/** The longest a line of code is quoted in the list before it is cut. */
+const QUOTED_CHARS = 90;
+
+function quoted(code: string): string {
+	const line = code.replace(/\s+/g, ' ').trim();
+	const cut = line.length > QUOTED_CHARS ? `${line.slice(0, QUOTED_CHARS - 1)}…` : line;
+	return `\`${cut.replace(/`/g, '\'')}\``;
+}
+
+/**
+ * The answer a Blueprint request leaves in the conversation: what was proposed, which of it the
+ * planner would refuse and why, and where to say yes. The same list the canvas shows, so the two
+ * places cannot tell the reader different things about one set of changes.
+ */
+export function describeProposal(name: string, verdicts: readonly ChangeVerdictDto[], unresolved: readonly string[]): string {
+	const usable = verdicts.filter(verdict => verdict.accepted).length;
+	const lines = verdicts.map((verdict, index) => {
+		const what = CHANGE_WORDS[verdict.change.op];
+		const shown = verdict.before && verdict.after && verdict.before !== verdict.after
+			? `${quoted(verdict.before)} → ${quoted(verdict.after)}`
+			: verdict.after ? quoted(verdict.after) : verdict.before ? quoted(verdict.before) : textOf(verdict.change) ? quoted(textOf(verdict.change)!) : '';
+		const refused = verdict.accepted ? '' : ` - *refused: ${verdict.reason ?? 'the planner would not take it'}*`;
+		return `${index + 1}. ${what}${shown ? `: ${shown}` : ''}${refused}`;
+	});
+	const head = usable === verdicts.length
+		? `Proposed ${verdicts.length === 1 ? 'one change' : `${verdicts.length} changes`} to **${name}**. They are on the Blueprint for review: nothing is applied until you pick them there.`
+		: `Proposed ${verdicts.length === 1 ? 'one change' : `${verdicts.length} changes`} to **${name}**, ${usable === 0 ? 'none' : usable} of which can be applied. They are on the Blueprint for review: nothing is applied until you pick them there.`;
+	const missed = unresolved.length
+		? [`\n${unresolved.length === 1 ? 'One more could' : `${unresolved.length} more could`} not be placed in ${name}: ${unresolved.join('; ')}.`]
+		: [];
+	return [head, '', ...lines, ...missed].join('\n');
 }

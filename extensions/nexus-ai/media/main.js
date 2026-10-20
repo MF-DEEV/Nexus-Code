@@ -25,6 +25,9 @@
 	const prompt = $('prompt');
 	const composer = $('composer');
 	const attachmentsEl = $('attachments');
+	const blueprintTargetEl = $('blueprint-target');
+	/** The function on the Blueprint the conversation is aimed at, or nothing. */
+	let blueprintTarget;
 	const imagesEl = $('images');
 	const imagesBlind = $('images-blind');
 	const attachButton = $('attach');
@@ -901,7 +904,9 @@
 		// in a folder that is not this one - which is worth saying before somebody presses it.
 		prompt.dataset.placeholder = taskPlaceholder
 			? taskPlaceholder
-			: draftImages.length
+			: blueprintTarget
+				? `Say what to change in ${blueprintTarget.name}`
+				: draftImages.length
 				? 'Ask about the image, or just send it'
 				: 'Ask about this file';
 	}
@@ -1704,6 +1709,11 @@
 		// reader means by pasting one - so the pictures count as something to send. The model is
 		// told in as many words that there is an image and that it is what the question is about;
 		// that sentence is built extension-side, in `imageNote`.
+		// Aimed at a function on the Blueprint, a message is an instruction, and a picture is not one.
+		if (blueprintTarget && !trimmed && !working) {
+			say(`Say what to change in ${blueprintTarget.name}`, true);
+			return;
+		}
 		if ((!trimmed && draftImages.length === 0) || working || !current) {
 			if (!current) {
 				say(models.length ? 'Choose a model first' : 'Install a model first', true);
@@ -1862,6 +1872,36 @@
 			return mark;
 		}
 		return glyph(part.id === 'function' ? 'fn' : part.id === 'workspace' ? 'graph' : part.id === 'selection' ? 'code' : 'file');
+	}
+
+	/**
+	 * The chip naming the function on the Blueprint the conversation is changing. Not one of the
+	 * offered chips that switch on and off: aimed at a function, a message is a request for changes
+	 * to it, so the chip says so plainly and its cross is the way back to talking about the code.
+	 */
+	function drawBlueprintTarget(target) {
+		blueprintTarget = target || undefined;
+		blueprintTargetEl.replaceChildren();
+		blueprintTargetEl.hidden = !blueprintTarget;
+		document.body.classList.toggle('is-blueprinting', !!blueprintTarget);
+		if (blueprintTarget) {
+			const chip = document.createElement('span');
+			chip.className = 'chip is-blueprint';
+			chip.title = `Every message is a change to ${blueprintTarget.name} in ${blueprintTarget.path}, proposed on the Blueprint for you to review`;
+			const drop = document.createElement('button');
+			drop.type = 'button';
+			drop.className = 'chip-drop';
+			drop.title = 'Stop changing this function and talk about the code again';
+			drop.setAttribute('aria-label', `Stop changing ${blueprintTarget.name}`);
+			drop.append(glyph('close'));
+			drop.addEventListener('click', () => {
+				vscode.postMessage({ type: 'dropBlueprintTarget' });
+				prompt.focus();
+			});
+			chip.append(glyph('blueprint'), text('chip-label', `Blueprint · ${blueprintTarget.name}`), drop);
+			blueprintTargetEl.append(chip);
+		}
+		refreshEmpty();
 	}
 
 	/**
@@ -4186,6 +4226,15 @@
 
 			case 'stage':
 				stagePinned(message.parts);
+				break;
+
+			case 'blueprintTarget':
+				drawBlueprintTarget(message.target);
+				if (message.focus) {
+					prompt.focus();
+					caretAtEnd();
+					announce(`Changing ${message.target.name} on the Blueprint. Say what to change.`);
+				}
 				break;
 
 			case 'commands':

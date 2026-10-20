@@ -17,6 +17,7 @@ import { diffTexts } from './pure/diffTexts';
 import { blueprintsFromSource } from './pure/fromSource';
 import { Blueprint } from './pure/model';
 import { planEdit } from './pure/toEdits';
+import { sourceNameOf } from './sourceName';
 
 export function createBlueprintApi(context: vscode.ExtensionContext): NexusBlueprintApi {
 	const api: NexusBlueprintApi = {
@@ -97,7 +98,7 @@ export function createBlueprintApi(context: vscode.ExtensionContext): NexusBluep
 			// Everything about which function and whether there is one is worked out from the two
 			// texts the caller handed over, so this side needs to know nothing about what kind of
 			// change it is showing - and nothing about whether the buffer already holds one of them.
-			const answer = diffTexts(document.fileName, request.before, request.after);
+			const answer = diffTexts(sourceNameOf(document), request.before, request.after);
 			if (!answer.ok) {
 				return answer.reason;
 			}
@@ -126,5 +127,5 @@ export function createBlueprintApi(context: vscode.ExtensionContext): NexusBluep
 
 async function open(uri: string): Promise<{ document: vscode.TextDocument; blueprints: Blueprint[] }> {
 	const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(uri));
-	return { document, blueprints: blueprintsFromSource(document.fileName, document.getText()) };
+	return { document, blueprints: blueprintsFromSource(sourceNameOf(document), document.getText()) };
 }

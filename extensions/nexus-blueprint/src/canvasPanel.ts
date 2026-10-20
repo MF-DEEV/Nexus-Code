@@ -16,17 +16,21 @@ import { findInBlueprint } from './pure/find';
 import { BlueprintDiff, slideMsFor } from './pure/diff';
 import { DiffSide } from './pure/diffModel';
 import { describeDiffRefusal, diffTexts } from './pure/diffTexts';
+import { reroutesFor, reroutesFrom, withRoute } from './pure/reroutes';
+import { variablesOf } from './pure/variables';
 import { simulateChanges } from './pure/simulate';
+import { sourceNameOf } from './sourceName';
+import { keysOf, lookUp, rebind, refuse } from './pure/changes';
 import { blueprintsFromSource } from './pure/fromSource';
 import { GROUPS_VERSION, Group, groupsFrom, prune } from './pure/groups';
 import { blueprintKey, nodeKey, PLACES_VERSION, placesFrom } from './pure/identity';
 import { HEADER_HEIGHT, layoutBlueprint, PIN_PADDING, PIN_ROW_HEIGHT } from './pure/layout';
-import { Blueprint, isValueNode, SourceSpan } from './pure/model';
+import { Blueprint, checksumOf, isValueNode, SourceSpan } from './pure/model';
 import { connectedIn, HEADER_FAMILIES, pinTypesOf } from './pure/palette';
 import { DiffDrawing, DrawingContext, FromCanvas, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
 import { AvailableName, enclosingStatement, namesInScopeAt } from './pure/scope';
-import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, templateById, wrapById, WRAP_TEMPLATES } from './pure/templates';
-import { applyEdits, planEdit, planRemovals, TextEdit } from './pure/toEdits';
+import { EXPRESSION_TEMPLATES, expand, expandReading, READING_TEMPLATES, STATEMENT_TEMPLATES, templateById, wrapById, WRAP_TEMPLATES } from './pure/templates';
+import { applyEdits, planEdit, planRemovals, standingAlone, statementRun, TextEdit, whatBreaks } from './pure/toEdits';
 
 /**
  * How many names the palette will offer at once. The editor's own completions run to hundreds at a
@@ -51,6 +55,9 @@ const WORTH_OFFERING: ReadonlySet<vscode.CompletionItemKind> = new Set([
 /** Once anyone has been shown the walkthrough, it stops opening itself. */
 const TOUR_SEEN = 'nexusBlueprint.walkthroughSeen';
 
+/** How long typing has to stop before the canvas reads the file again. */
+const RENDER_DELAY_MS = 100;
+
 /** Carries out whichever of a reviewed set the reader accepted, and says how each one went. */
 export type ApplyChanges = (changes: readonly BlueprintChangeDto[]) => Promise<readonly ChangeVerdictDto[]>;
 
@@ -63,6 +70,8 @@ function summarise(change: BlueprintChangeDto): string {
 			return `add ${change.text}`;
 		case 'remove':
 			return 'remove this statement';
+		case 'replace':
+			return `write it as ${change.text}`;
 		case 'move':
 			return 'move this statement';
 		case 'setNote':
@@ -149,7 +158,14 @@ export class CanvasPanel {
 	private active = 0;
 	private blueprints: Blueprint[] = [];
 	/** A set of proposals waiting on the reader, and what to do with the ones they accept. */
-	private pending?: { verdicts: readonly ChangeVerdictDto[]; apply: ApplyChanges; fn: string; label: string };
+	private pending?: {
+		verdicts: readonly ChangeVerdictDto[]; apply: ApplyChanges; fn: string; label: string;
+		/**
+		 * The reading the proposals were written against. Their node ids are ordinals of that reading,
+		 * so once anything has been applied - or the file typed in - the same id names another node.
+		 */
+		base?: Blueprint;
+	};
 	/**
 	 * A difference on screen, and the way back to whoever proposed the change it shows.
 	 *
@@ -174,7 +190,7 @@ export class CanvasPanel {
 	private constructor(
 		private readonly context: vscode.ExtensionContext,
 		private readonly panel: vscode.WebviewPanel,
-		private readonly document: vscode.TextDocument,
+		private known: vscode.TextDocument,
 		selection: vscode.Position,
 	) {
 		this.panel.webview.html = this.html(context.extensionUri);
@@ -200,12 +216,32 @@ export class CanvasPanel {
 				this.endDiff(vscode.l10n.t('The file changed, so this comparison is out of date.'));
 				return;
 			}
-			this.render();
+			this.renderSoon();
 		}));
 
 		this.disposables.push(vscode.window.onDidChangeTextEditorSelection(event => {
 			if (event.textEditor.document.uri.toString() === this.document.uri.toString()) {
 				this.followCursor(event.selections[0].active);
+			}
+		}));
+
+		// Closing the file's tab and opening it again makes a new document; the old one stays readable
+		// but frozen. Read off the new one at once, or the canvas would stop following the file.
+		this.disposables.push(vscode.workspace.onDidOpenTextDocument(opened => {
+			if (opened.uri.toString() === this.known.uri.toString() && opened !== this.known && !this.diff) {
+				this.render();
+			}
+		}));
+
+		// Errors and breakpoints are drawn on the nodes, and both change without the text changing.
+		this.disposables.push(vscode.languages.onDidChangeDiagnostics(event => {
+			if (event.uris.some(uri => uri.toString() === this.known.uri.toString()) && !this.diff) {
+				this.renderSoon();
+			}
+		}));
+		this.disposables.push(vscode.debug.onDidChangeBreakpoints(() => {
+			if (!this.diff) {
+				this.renderSoon();
 			}
 		}));
 
@@ -225,7 +261,22 @@ export class CanvasPanel {
 		this.panel.reveal(undefined, true);
 	}
 
+	/**
+	 * The file as the editor holds it now. Looked up every time rather than kept: a document closed
+	 * and opened again is a different object, and the one kept from before is frozen at whatever it
+	 * said when it was closed - offsets worked out against it land on bytes that have since moved.
+	 */
+	private get document(): vscode.TextDocument {
+		const uri = this.known.uri.toString();
+		const live = vscode.workspace.textDocuments.find(candidate => candidate.uri.toString() === uri);
+		if (live) {
+			this.known = live;
+		}
+		return this.known;
+	}
+
 	private dispose(): void {
+		clearTimeout(this.renderTimer);
 		CanvasPanel.open.delete(this.document.uri.toString());
 		for (const disposable of this.disposables.splice(0)) {
 			disposable.dispose();
@@ -233,9 +284,24 @@ export class CanvasPanel {
 	}
 
 	private read(): void {
-		this.blueprints = blueprintsFromSource(this.document.fileName, this.document.getText());
+		this.blueprints = blueprintsFromSource(sourceNameOf(this.document), this.document.getText());
 		this.active = Math.min(this.active, Math.max(0, this.blueprints.length - 1));
 	}
+
+	/**
+	 * A redraw for a change to the file, put off until the typing stops. Reading the whole file again
+	 * costs 300-400ms on the largest ones here, on the extension host every other extension shares,
+	 * and doing it on every keystroke is what made typing beside an open canvas stutter.
+	 */
+	private renderSoon(): void {
+		clearTimeout(this.renderTimer);
+		this.renderTimer = setTimeout(() => {
+			this.renderTimer = undefined;
+			this.render();
+		}, RENDER_DELAY_MS);
+	}
+
+	private renderTimer: ReturnType<typeof setTimeout> | undefined;
 
 	private post(message: ToCanvas): void {
 		void this.panel.webview.postMessage(message);
@@ -322,32 +388,233 @@ export class CanvasPanel {
 	 * from the text can be pasted here - which a private buffer would have made two clipboards that
 	 * look like one.
 	 */
-	private async copy(nodes: readonly string[]): Promise<void> {
+	private async copy(nodes: readonly string[]): Promise<boolean> {
+		const written = this.sourceOf(nodes);
+		if (!written) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('Only statements can be copied; an expression is part of one.') });
+			return false;
+		}
+		await vscode.env.clipboard.writeText(written.text);
+		this.post({ type: 'copied', count: written.count });
+		return true;
+	}
+
+	/**
+	 * The source of the statements picked out, as one piece of code to write somewhere else. A
+	 * statement inside another picked one is already in that one's source, and copied twice it would
+	 * paste twice - which select-all, holding every node, always did. Each is written as though it
+	 * started in column zero: its own lines keep their depth relative to it, and wherever it lands
+	 * gives it that place's indentation instead of this one's on top.
+	 */
+	private sourceOf(nodes: readonly string[]): { text: string; count: number; last: string } | undefined {
+		const blueprint = this.blueprints[this.active];
+		if (!blueprint) {
+			return undefined;
+		}
+		const text = this.document.getText();
+		// Typed into in the moment before the redraw, the spans would cut the wrong bytes out.
+		if (checksumOf(text) !== blueprint.checksum) {
+			return undefined;
+		}
+		const statements = blueprint.nodes
+			.filter(node => nodes.includes(node.id) && node.kind !== 'entry' && !isValueNode(node));
+		const picked = statements
+			.filter(node => !statements.some(other => other !== node && other.span.start <= node.span.start && node.span.end <= other.span.end))
+			.sort((left, right) => left.span.start - right.span.start);
+		if (!picked.length) {
+			return undefined;
+		}
+		const lines = picked.map(node => {
+			const indent = /^[ \t]*/.exec(text.slice(text.lastIndexOf('\n', node.span.start - 1) + 1, node.span.start))![0];
+			return standingAlone(text.slice(node.span.start, node.span.end), indent, blueprint.fileName);
+		});
+		return { text: lines.join('\n'), count: picked.length, last: picked[picked.length - 1].id };
+	}
+
+	/** The statements written again after the last of them, as Unreal's Ctrl+D: the clipboard is not touched. */
+	private async duplicate(nodes: readonly string[]): Promise<void> {
+		const written = this.sourceOf(nodes);
+		if (!written) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('Only statements can be duplicated; an expression is part of one.') });
+			return;
+		}
+		await this.apply({ op: 'insertAfter', node: written.last, text: written.text });
+	}
+
+	/**
+	 * The statement an offset in the file belongs to: the innermost one holding it, since an error in
+	 * the condition of an `if` is about the `if` and one inside its body is about the line it is on.
+	 */
+	private statementAt(blueprint: Blueprint, offset: number): Blueprint['nodes'][number] | undefined {
+		return blueprint.nodes
+			.filter(node => node.kind !== 'entry' && !isValueNode(node) && node.span.start <= offset && offset <= node.span.end)
+			.sort((left, right) => (left.span.end - left.span.start) - (right.span.end - right.span.start))[0];
+	}
+
+	/** The breakpoints set in this file, by the line they stop on, counted from zero. */
+	private breakpointsHere(): vscode.SourceBreakpoint[] {
+		const uri = this.document.uri.toString();
+		return vscode.debug.breakpoints.filter((breakpoint): breakpoint is vscode.SourceBreakpoint =>
+			breakpoint instanceof vscode.SourceBreakpoint && breakpoint.location.uri.toString() === uri);
+	}
+
+	private marksFor(blueprint: Blueprint): DrawingContext['marks'] {
+		const marks: Record<string, { problem?: string; breakpoint?: boolean }> = {};
+		const document = this.document;
+		for (const diagnostic of vscode.languages.getDiagnostics(document.uri)) {
+			if (diagnostic.severity !== vscode.DiagnosticSeverity.Error) {
+				continue;
+			}
+			const offset = document.offsetAt(diagnostic.range.start);
+			if (offset < blueprint.span.start || offset > blueprint.span.end) {
+				continue;
+			}
+			const node = this.statementAt(blueprint, offset) ?? blueprint.nodes.find(candidate => candidate.kind === 'entry');
+			if (node && !marks[node.id]?.problem) {
+				marks[node.id] = { ...marks[node.id], problem: diagnostic.message };
+			}
+		}
+		for (const breakpoint of this.breakpointsHere()) {
+			if (!breakpoint.enabled) {
+				continue;
+			}
+			const line = breakpoint.location.range.start.line + 1;
+			// The first statement on that line, which is where a debugger stops on it.
+			const node = blueprint.nodes
+				.filter(candidate => candidate.kind !== 'entry' && !isValueNode(candidate) && candidate.span.startLine === line)
+				.sort((left, right) => left.span.start - right.span.start)[0];
+			if (node) {
+				marks[node.id] = { ...marks[node.id], breakpoint: true };
+			}
+		}
+		return marks;
+	}
+
+	/**
+	 * F9, as in Unreal: a breakpoint on the line each statement starts on, or none where there is one.
+	 * They are the editor's own breakpoints, so the gutter, the debugger and the canvas agree.
+	 */
+	private toggleBreakpoints(nodes: readonly string[]): void {
 		const blueprint = this.blueprints[this.active];
 		if (!blueprint) {
 			return;
 		}
-		const text = this.document.getText();
-		const picked = blueprint.nodes
-			.filter(node => nodes.includes(node.id) && node.kind !== 'entry' && !isValueNode(node))
-			.sort((left, right) => left.span.start - right.span.start);
-		if (!picked.length) {
-			this.post({ type: 'refused', reason: vscode.l10n.t('Only statements can be copied; an expression is part of one.') });
+		if (checksumOf(this.document.getText()) !== blueprint.checksum) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('The file changed since this drawing was made.') });
 			return;
 		}
-		const written = picked.map(node => text.slice(node.span.start, node.span.end)).join('\n');
-		await vscode.env.clipboard.writeText(written);
-		this.post({ type: 'copied', count: picked.length });
+		const lines = new Set(blueprint.nodes
+			.filter(node => nodes.includes(node.id) && node.kind !== 'entry' && !isValueNode(node))
+			.map(node => node.span.startLine - 1));
+		if (!lines.size) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('A breakpoint stops on a statement; pick one out first.') });
+			return;
+		}
+		const existing = this.breakpointsHere();
+		const removing = existing.filter(breakpoint => lines.has(breakpoint.location.range.start.line));
+		const adding = [...lines]
+			.filter(line => !existing.some(breakpoint => breakpoint.location.range.start.line === line))
+			.map(line => new vscode.SourceBreakpoint(new vscode.Location(this.document.uri, new vscode.Position(line, 0))));
+		if (removing.length) {
+			vscode.debug.removeBreakpoints(removing);
+		}
+		if (adding.length) {
+			vscode.debug.addBreakpoints(adding);
+		}
+	}
+
+	/**
+	 * Unreal's Collapse to Function: the statements become a function of their own, called where they
+	 * were. Working out what it takes and hands back is TypeScript's own refactoring - the one the
+	 * lightbulb offers - asked about exactly the run's bytes, rather than a second guess at it here.
+	 * Its edit is still held to the rule every edit from the canvas is: it has to leave the file
+	 * loading. A method is preferred, as a Blueprint's function belongs to its class, then a function
+	 * beside this one, then one inside it; TypeScript then opens the rename on the name it made up.
+	 */
+	private async collapse(nodes: readonly string[]): Promise<void> {
+		const blueprint = this.blueprints[this.active];
+		const document = this.document;
+		const text = document.getText();
+		if (!blueprint) {
+			return;
+		}
+		const run = statementRun(blueprint, text, nodes);
+		if (!run.ok) {
+			this.post({ type: 'refused', reason: run.reason });
+			return;
+		}
+		const range = new vscode.Range(document.positionAt(run.start), document.positionAt(run.end));
+		let actions: vscode.CodeAction[] | undefined;
+		try {
+			actions = await vscode.commands.executeCommand<vscode.CodeAction[]>(
+				'vscode.executeCodeActionProvider', document.uri, range, vscode.CodeActionKind.RefactorExtract.append('function').value, 8);
+		} catch {
+			actions = undefined;
+		}
+		// Only actions that can be taken come back from the provider; a refusal says why where it can.
+		const offered = (actions ?? []).filter(action => !action.disabled && action.edit);
+		// By what the title starts with: "Extract to inner function in method 'total'" names a method too.
+		const rank = (action: vscode.CodeAction) => /^Extract to method\b/i.test(action.title) ? 0
+			: /\b(module|global) scope\b/i.test(action.title) ? 1 : 2;
+		const chosen = offered.sort((left, right) => rank(left) - rank(right))[0];
+		if (!chosen?.edit) {
+			const why = (actions ?? []).find(action => action.disabled)?.disabled?.reason;
+			this.post({ type: 'refused', reason: why ?? vscode.l10n.t('TypeScript cannot make a function of these statements.') });
+			return;
+		}
+		const changes = chosen.edit.entries();
+		if (!changes.length) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('TypeScript cannot make a function of these statements.') });
+			return;
+		}
+		if (changes.length !== 1 || changes[0][0].toString() !== document.uri.toString()) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('Collapsing these would change other files too.') });
+			return;
+		}
+		const planned = applyEdits(text, changes[0][1].map(change => ({
+			start: document.offsetAt(change.range.start), end: document.offsetAt(change.range.end), newText: change.newText,
+		})));
+		const broken = planned.ok ? whatBreaks(text, planned.text, blueprint.fileName, 'collapsing these') : planned.reason;
+		if (broken) {
+			this.post({ type: 'refused', reason: broken });
+			return;
+		}
+		if (!await vscode.workspace.applyEdit(chosen.edit)) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('The editor would not accept that change.') });
+			return;
+		}
+		// The rename it ends with opens on whatever editor has the focus; the file's own one, not a
+		// second copy of it beside the canvas.
+		if (chosen.command) {
+			const uri = document.uri.toString();
+			const shown = vscode.window.visibleTextEditors.find(editor => editor.document.uri.toString() === uri);
+			await vscode.window.showTextDocument(document, { viewColumn: shown?.viewColumn ?? vscode.ViewColumn.One, preserveFocus: false });
+			await vscode.commands.executeCommand(chosen.command.command, ...(chosen.command.arguments ?? []));
+		}
+	}
+
+	/**
+	 * Takes back the last change to the file, in the editor's own history - where every edit the
+	 * canvas made already is, one gesture to one step. Undo is a command of whatever has the focus,
+	 * and here that is the canvas, which has no history of its own; so the file's editor is given the
+	 * focus for the moment it takes, and the canvas takes it back.
+	 */
+	private async undo(redo: boolean): Promise<void> {
+		const uri = this.document.uri.toString();
+		const shown = vscode.window.visibleTextEditors.find(editor => editor.document.uri.toString() === uri);
+		await vscode.window.showTextDocument(this.document, { viewColumn: shown?.viewColumn ?? vscode.ViewColumn.One, preserveFocus: false });
+		await vscode.commands.executeCommand(redo ? 'redo' : 'undo');
+		this.panel.reveal(undefined, false);
 	}
 
 	/** Whatever is on the clipboard, put after a statement - and refused if it does not belong there. */
-	private async paste(after: string): Promise<void> {
+	private async paste(after: string, pin?: string): Promise<void> {
 		const written = (await vscode.env.clipboard.readText()).trim();
 		if (!written) {
 			this.post({ type: 'refused', reason: vscode.l10n.t('There is nothing on the clipboard.') });
 			return;
 		}
-		await this.apply({ op: 'insertAfter', node: after, text: written });
+		await this.apply({ op: 'insertAfter', node: after, text: written, pin });
 	}
 
 	/** Opens the function a node stands for: the one written exactly where that node was read from. */
@@ -381,10 +648,14 @@ export class CanvasPanel {
 			metrics: { headerHeight: HEADER_HEIGHT, pinRowHeight: PIN_ROW_HEIGHT, pinPadding: PIN_PADDING },
 			types: pinTypesOf(blueprint),
 			connected: connectedIn(blueprint),
+			keys: Object.fromEntries(blueprint.nodes.map(node => [node.id, nodeKey(blueprint, node)])),
+			reroutes: reroutesFor(blueprint, reroutesFrom(this.context.workspaceState.get(this.reroutesKey()))),
+			variables: variablesOf(blueprint, this.document.getText()),
+			marks: this.marksFor(blueprint),
 			places,
 			showTour: !this.context.globalState.get(TOUR_SEEN, false),
 			groups: this.groupsFor(blueprint),
-			templates: { statements: STATEMENT_TEMPLATES, expressions: EXPRESSION_TEMPLATES, wraps: WRAP_TEMPLATES },
+			templates: { statements: STATEMENT_TEMPLATES, expressions: EXPRESSION_TEMPLATES, wraps: WRAP_TEMPLATES, readings: READING_TEMPLATES },
 		};
 	}
 
@@ -399,7 +670,7 @@ export class CanvasPanel {
 		if (index !== this.active) {
 			this.show(index);
 		}
-		this.pending = { verdicts, apply, fn, label };
+		this.pending = { verdicts, apply, fn, label, base: lookUp(this.blueprints, fn) };
 		this.post({ type: 'review', label, items: verdicts.map((verdict, at) => this.toItem(verdict, at)) });
 	}
 
@@ -421,11 +692,15 @@ export class CanvasPanel {
 			return;
 		}
 		const text = this.document.getText();
+		const changes = this.reboundChanges(pending, wanted);
+		if (changes.some(change => !change)) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('A statement one of these was written against is no longer there.') });
+			return;
+		}
 		// Worked out through the same loop that would carry them out, so the drawing is of what would
 		// really happen rather than of what each change would do on its own.
-		const simulated = simulateChanges(this.document.fileName, text, pending.fn,
-			wanted.map(index => pending.verdicts[index].change));
-		const answer = diffTexts(this.document.fileName, text, simulated.text);
+		const simulated = simulateChanges(sourceNameOf(this.document), text, pending.fn, changes as BlueprintChangeDto[]);
+		const answer = diffTexts(sourceNameOf(this.document), text, simulated.text);
 		if (!answer.ok) {
 			this.post({ type: 'refused', reason: describeDiffRefusal(answer.reason) });
 			return;
@@ -561,14 +836,38 @@ export class CanvasPanel {
 			return;
 		}
 		const wanted = indexes.filter(index => pending.verdicts[index]?.accepted);
-		const results = await pending.apply(wanted.map(index => pending.verdicts[index].change));
-		const outcome = new Map(wanted.map((index, at) => [index, results[at]]));
+		const changes = this.reboundChanges(pending, wanted);
+		const kept = wanted.filter((_, at) => !!changes[at]);
+		const results = await pending.apply(changes.filter((change): change is BlueprintChangeDto => !!change));
+		const outcome = new Map<number, ChangeVerdictDto>(kept.map((index, at) => [index, results[at]]));
+		wanted.forEach((index, at) => {
+			if (!changes[at]) {
+				outcome.set(index, refuse(pending.verdicts[index].change, 'the statement it was written against is no longer there'));
+			}
+		});
 		this.post({
 			type: 'reviewed',
 			items: pending.verdicts.map((verdict, index) => {
 				const result = outcome.get(index);
 				return this.toItem(result ?? verdict, index, result ? (result.accepted ? 'applied' : 'refused') : undefined);
 			}),
+		});
+	}
+
+	/**
+	 * The proposals as ids of the file as it reads now. Written against the reading they were
+	 * reviewed on, and found again by structure: the first one applied renumbers every node after
+	 * it, and an Apply pressed a second time would otherwise land on whatever now holds the ordinal.
+	 */
+	private reboundChanges(pending: NonNullable<CanvasPanel['pending']>, indexes: readonly number[]): (BlueprintChangeDto | undefined)[] {
+		this.read();
+		const now = lookUp(this.blueprints, pending.fn);
+		return indexes.map(index => {
+			const change = pending.verdicts[index].change;
+			if (!pending.base) {
+				return change;
+			}
+			return now ? rebind(now, change, keysOf(pending.base, change)) : undefined;
 		});
 	}
 
@@ -621,6 +920,20 @@ export class CanvasPanel {
 		const blueprint = this.blueprints[this.active];
 		const key = blueprint ? blueprintKey(this.blueprints, blueprint) : '';
 		return `nexusBlueprint.places:${this.document.uri.toString()}:${key}`;
+	}
+
+	private reroutesKey(): string {
+		return this.storageKey().replace('nexusBlueprint.places:', 'nexusBlueprint.reroutes:');
+	}
+
+	/** One wire's knots, kept by what its two ends are so an edit that renumbers the nodes keeps them. */
+	private keepRoute(wireIndex: number, points: readonly { x: number; y: number }[]): void {
+		const blueprint = this.blueprints[this.active];
+		if (!blueprint || wireIndex < 0 || wireIndex >= blueprint.wires.length) {
+			return;
+		}
+		const routes = withRoute(blueprint, reroutesFrom(this.context.workspaceState.get(this.reroutesKey())), wireIndex, points);
+		void this.context.workspaceState.update(this.reroutesKey(), Object.keys(routes).length ? { version: PLACES_VERSION, wires: routes } : undefined);
 	}
 
 	private remembered(): Record<string, { x: number; y: number }> {
@@ -692,7 +1005,8 @@ export class CanvasPanel {
 	 * one thing a reader can still reach from a list that a comparison is covering.
 	 */
 	private static readonly WRITES: ReadonlySet<FromCanvas['type']> = new Set<FromCanvas['type']>([
-		'edit', 'insertTemplate', 'wrapPin', 'removeNodes', 'paste', 'applyChanges', 'arrange', 'place', 'rearrange',
+		'edit', 'insertTemplate', 'insertReading', 'wrapPin', 'removeNodes', 'paste', 'applyChanges', 'arrange', 'place', 'rearrange',
+		'cut', 'duplicate', 'undo', 'reroute', 'collapse',
 		// A ring writes to workspace state and draws again. It is safe today only because a comparison
 		// names its nodes `u1..` and a ring is kept under the file's own names, so nothing matches and
 		// nothing is written - which is a coincidence of two id schemes rather than a rule.
@@ -734,6 +1048,11 @@ export class CanvasPanel {
 				return;
 			case 'rearrange':
 				void this.context.workspaceState.update(this.storageKey(), undefined);
+				// Knots were placed among the boxes as they stood, and the boxes are about to move.
+				void this.context.workspaceState.update(this.reroutesKey(), undefined);
+				return;
+			case 'reroute':
+				this.keepRoute(message.wire, message.points);
 				return;
 			case 'tourDone':
 				void this.context.globalState.update(TOUR_SEEN, true);
@@ -745,7 +1064,13 @@ export class CanvasPanel {
 				await this.ask();
 				return;
 			case 'insertTemplate':
-				await this.insertTemplate(message.template, message.after);
+				await this.insertTemplate(message.template, message.after, message.pin, message.before);
+				return;
+			case 'insertReading':
+				await this.insertReading(message.template, message.node, message.pin);
+				return;
+			case 'askReadings':
+				this.sendReadings(message.node, message.pin);
 				return;
 			case 'askPreviews':
 				await this.sendPreviews(message.node, message.pin);
@@ -762,8 +1087,28 @@ export class CanvasPanel {
 			case 'removeNodes':
 				await this.removeNodes(message.nodes);
 				return;
+			case 'cut':
+				if (await this.copy(message.nodes)) {
+					await this.removeNodes(message.nodes);
+				}
+				return;
+			case 'duplicate':
+				await this.duplicate(message.nodes);
+				return;
+			case 'undo':
+				await this.undo(message.redo);
+				return;
+			case 'toggleBreakpoint':
+				this.toggleBreakpoints(message.nodes);
+				return;
+			case 'collapse':
+				await this.collapse(message.nodes);
+				return;
+			case 'reviewDismissed':
+				this.pending = undefined;
+				return;
 			case 'paste':
-				await this.paste(message.after);
+				await this.paste(message.after, message.pin);
 				return;
 			case 'drill':
 				this.drill(message.node);
@@ -805,7 +1150,7 @@ export class CanvasPanel {
 		// name `size` is not yet a thing that can be read, and offering it would offer a value that
 		// does not exist until the line it is on has finished running.
 		const statement = enclosingStatement(blueprint, node) ?? node;
-		const offered = await this.namesAt(pin.span, namesInScopeAt(blueprint, statement.span.start));
+		const offered = await this.namesAt(pin.span, namesInScopeAt(blueprint, this.document.getText(), statement.span.start));
 		this.post({
 			type: 'previews',
 			node: nodeId,
@@ -821,13 +1166,69 @@ export class CanvasPanel {
 	}
 
 	/** Puts a statement from the palette into the file, as its template writes it. */
-	private async insertTemplate(id: string, after: string): Promise<void> {
+	private async insertTemplate(id: string, after: string, pin?: string, before?: boolean): Promise<void> {
 		const template = templateById(id);
 		if (!template) {
 			this.post({ type: 'refused', reason: vscode.l10n.t('That is not something the palette can add.') });
 			return;
 		}
-		await this.applyTemplate(template, { op: 'insertAfter', node: after, text: expand(template) });
+		await this.applyTemplate(template, before
+			? { op: 'insertBefore', node: after, text: expand(template) }
+			: { op: 'insertAfter', node: after, text: expand(template), pin });
+	}
+
+	/**
+	 * The rows of the palette for a name, worked out here because what a row writes depends on the
+	 * names already taken and on whether this one can be assigned - the same answer insertReading
+	 * gives, so a row never says one line and writes another.
+	 */
+	private sendReadings(nodeId: string, pinId: string): void {
+		const reading = this.readingFor(nodeId, pinId);
+		if (!reading) {
+			return;
+		}
+		this.post({
+			type: 'readings',
+			node: nodeId,
+			pin: pinId,
+			entries: READING_TEMPLATES.filter(template => !template.assigns || reading.settable).map(template => ({
+				id: template.id, label: template.label, kind: template.kind, preview: expandReading(template, reading.name, reading.taken),
+			})),
+		});
+	}
+
+	private readingFor(nodeId: string, pinId: string): { name: string; settable: boolean; taken: Set<string> } | undefined {
+		const blueprint = this.blueprints[this.active];
+		const pin = blueprint?.nodes.find(candidate => candidate.id === nodeId)?.outputs.find(candidate => candidate.id === pinId);
+		if (!blueprint || !pin || pin.kind !== 'data' || !pin.name) {
+			return undefined;
+		}
+		const variables = variablesOf(blueprint, this.document.getText());
+		const taken = new Set(variables.map(variable => variable.name));
+		taken.delete(pin.name);
+		const settable = variables.some(variable => variable.node === nodeId && variable.pin === pinId && variable.settable);
+		return { name: pin.name, settable, taken };
+	}
+
+	/**
+	 * Writes something that reads a name, where the name can first be read: after the statement that
+	 * introduces it, first in the body for a parameter, and inside the body for a loop's element or a
+	 * catch's error, which exist nowhere else.
+	 */
+	private async insertReading(id: string, nodeId: string, pinId: string): Promise<void> {
+		const template = READING_TEMPLATES.find(one => one.id === id);
+		const node = this.blueprints[this.active]?.nodes.find(candidate => candidate.id === nodeId);
+		const reading = this.readingFor(nodeId, pinId);
+		if (!template || !node || !reading) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('That pin hands out no name to read.') });
+			return;
+		}
+		if (template.assigns && !reading.settable) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('{0} is a const, so it cannot be given a new value.', reading.name) });
+			return;
+		}
+		const inside = node.kind === 'loop' ? 'body' : node.kind === 'try' ? 'catch' : undefined;
+		await this.applyTemplate(template, { op: 'insertAfter', node: nodeId, text: expandReading(template, reading.name, reading.taken), pin: inside });
 	}
 
 	/**
@@ -892,7 +1293,10 @@ export class CanvasPanel {
 			return;
 		}
 		const range = new vscode.Range(this.document.positionAt(node.span.start), this.document.positionAt(node.span.end));
-		void vscode.window.showTextDocument(this.document, { viewColumn: vscode.ViewColumn.One, preserveFocus: false, selection: range });
+		// Where the file is already open, so it is not opened a second time in another group.
+		const uri = this.document.uri.toString();
+		const shown = vscode.window.visibleTextEditors.find(editor => editor.document.uri.toString() === uri);
+		void vscode.window.showTextDocument(this.document, { viewColumn: shown?.viewColumn ?? vscode.ViewColumn.One, preserveFocus: false, selection: range });
 	}
 
 	/**
@@ -912,31 +1316,43 @@ export class CanvasPanel {
 		if (!blueprint) {
 			return;
 		}
-		const plan = planRemovals(blueprint, this.document.getText(), nodes);
+		const text = this.document.getText();
+		const plan = planRemovals(blueprint, text, nodes);
 		if (!plan.ok) {
 			this.post({ type: 'refused', reason: plan.reason });
 			return;
 		}
-		if (!await this.write(plan.edits)) {
+		if (!await this.write(plan.edits, text)) {
 			return;
 		}
 		// A statement inside a branch that is going too was never going to survive, so saying so is
 		// the difference between "that worked" and the reader counting what is left and wondering.
 		if (plan.nested > 0) {
 			this.post({
-				type: 'refused',
-				reason: vscode.l10n.t('Removed {0}; {1} of them went with a branch that already took it.', plan.removed, plan.nested),
+				type: 'notice',
+				text: vscode.l10n.t('Removed {0}; {1} of them went with a branch that already took it.', plan.removed, plan.nested),
 			});
 		}
 	}
 
 	/** One workspace edit, so the whole gesture is a single undo step whatever it took to work out. */
-	private async write(edits: readonly TextEdit[]): Promise<boolean> {
+	private async write(edits: readonly TextEdit[], planned: string): Promise<boolean> {
+		// Offsets become positions against the document the edits were planned on, and only while it
+		// still says what it said then. A file closed in the meantime is opened again to find out.
+		let document = this.document;
+		if (document.isClosed) {
+			document = await vscode.workspace.openTextDocument(document.uri);
+		}
+		if (document.getText() !== planned) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('The file changed since this drawing was made.') });
+			this.render();
+			return false;
+		}
 		const workspaceEdit = new vscode.WorkspaceEdit();
 		for (const change of edits) {
 			workspaceEdit.replace(
-				this.document.uri,
-				new vscode.Range(this.document.positionAt(change.start), this.document.positionAt(change.end)),
+				document.uri,
+				new vscode.Range(document.positionAt(change.start), document.positionAt(change.end)),
 				change.newText,
 			);
 		}
@@ -960,7 +1376,7 @@ export class CanvasPanel {
 
 		// Applied as one workspace edit so the whole gesture is a single undo step, and so it goes
 		// through the same path as typing rather than around it.
-		if (!await this.write(plan.edits)) {
+		if (!await this.write(plan.edits, text)) {
 			return false;
 		}
 		// applyEdits is what the plan was checked against; if the document now disagrees with it the
@@ -1073,6 +1489,7 @@ export class CanvasPanel {
 <nav id="trail" aria-label="Enclosing functions"></nav>
 <button id="ask" class="bar-button is-primary" title="Describe a change and see what it would do before it happens">Ask AI...</button>
 <button id="rearrange" class="bar-button" title="Lay the function out again">Rearrange</button>
+<button id="variables-toggle" class="bar-button" title="The names this function works with (V)">Variables</button>
 <button id="help" class="bar-button" title="Show the walkthrough">?</button>
 <span id="status"></span>
 </header>
@@ -1105,6 +1522,10 @@ export class CanvasPanel {
 <button id="find-close" class="find-button" title="Close (Escape)">&#10005;</button>
 </header>
 <ol id="find-list"></ol>
+</aside>
+<aside id="variables" aria-label="Variables">
+<header id="variables-head"><span>Variables</span><button id="variables-close" class="find-button" title="Close (V)">&#10005;</button></header>
+<ul id="variables-list"></ul>
 </aside>
 <nav id="menu"></nav>
 <div id="palette" role="dialog" aria-label="Add a node">

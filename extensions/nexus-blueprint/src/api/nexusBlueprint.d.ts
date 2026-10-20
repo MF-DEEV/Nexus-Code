@@ -65,6 +65,8 @@ export type BlueprintChangeDto =
 	| { readonly op: 'setValue'; readonly node: string; readonly pin: string; readonly text: string }
 	| { readonly op: 'insertAfter'; readonly node: string; readonly text: string }
 	| { readonly op: 'remove'; readonly node: string }
+	/** Write the whole statement again: the one change a single value or a comment cannot say. */
+	| { readonly op: 'replace'; readonly node: string; readonly text: string }
 	| { readonly op: 'move'; readonly node: string; readonly after: string }
 	| { readonly op: 'setNote'; readonly node: string; readonly text: string }
 	/** Give a branch that has none an empty else. Refused where the file already writes one. */
