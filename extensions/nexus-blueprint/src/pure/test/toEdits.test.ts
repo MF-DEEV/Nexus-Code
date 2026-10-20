@@ -289,6 +289,42 @@ suite('Nexus Blueprint - writing an edit back', () => {
 			});
 		});
 
+		// A name declared inside a block is gone once the block closes, and read after it is the same
+		// throw as reading one too early. What only looks like a later name is not one: assigning to
+		// `n` further down is the `n` already there, and `user.total` reads `user`.
+		test('a pin is not given a name from a block that has closed, and is always given back what it read', () => {
+			const source = [
+				'function f(user, xs) {',
+				'\tlet n = 0;',
+				'\tfor (const x of xs) {',
+				'\t\tconst doubled = x * 2;',
+				'\t}',
+				'\tlog(n);',
+				'\tn = 1;',
+				'\tconst total = 2;',
+				'\treturn total;',
+				'}',
+			].join('\n');
+			const blueprint = blueprintsFromSource('x.ts', source)[0];
+			const log = blueprint.nodes.find(node => node.title === 'log')!;
+			const attempt = (text: string) => {
+				const plan = planEdit(blueprint, source, { op: 'setPin', node: log.id, pin: 'a0', text });
+				return plan.ok ? 'allowed' : plan.reason;
+			};
+
+			assert.deepStrictEqual({
+				itsOwnText: attempt('n'),
+				aField: attempt('user.total'),
+				theLoopsElement: attempt('x'),
+				declaredInTheLoop: attempt('doubled'),
+			}, {
+				itsOwnText: 'allowed',
+				aField: 'allowed',
+				theLoopsElement: 'x only exists inside a block this is not in',
+				declaredInTheLoop: 'doubled only exists inside a block this is not in',
+			});
+		});
+
 		test('a comment written against a statement goes with it', () => {
 			const trailing = 'function pay(order) {\n\tcheck(order); // TODO: retry on 429\n\treturn order;\n}\n';
 			const directive = 'function scan(list) {\n\t// eslint-disable-next-line no-console\n\tconsole.log(list);\n\teval(list);\n}\n';
@@ -525,6 +561,22 @@ suite('Nexus Blueprint - giving a worked-out value a name', () => {
 		]);
 	});
 
+	// `const await = ...` and `const eval = ...` have the shape of a name and are refused by the
+	// engine; `const fetch = ...` is legal and turns the `fetch(size)` below into a call of a number.
+	test('a word that cannot be declared, or that would hide something read below, is refused', () => {
+		const reading = 'function ring(items) {\n\tconst size = items.length * 2;\n\treturn fetch(size);\n}';
+
+		assert.deepStrictEqual([
+			edited({ op: 'extract', node: node('*', RING).id, text: 'await' }, RING),
+			edited({ op: 'extract', node: node('*', RING).id, text: 'eval' }, RING),
+			edited({ op: 'extract', node: node('*', reading).id, text: 'fetch' }, reading),
+		], [
+			'refused: that is not a name a value can be given',
+			'refused: that is not a name a value can be given',
+			'refused: fetch is already the name of something here',
+		]);
+	});
+
 	test('what comes out still parses and draws the same way', () => {
 		const after = edited({ op: 'extract', node: node('length', RING).id, text: 'count' }, RING);
 
@@ -676,6 +728,81 @@ suite('Nexus Blueprint - giving a name a different one', () => {
 		].join('\n'));
 	});
 
+	// `const { total } = obj` is a shorthand the other way round: renaming the binding alone reads a
+	// field called `sum` that is not there, and the value quietly becomes undefined.
+	test('a destructured name keeps reading the field it was read from', () => {
+		const destructured = 'function f(obj) {\n\tconst { total, size = 0 } = obj;\n\treturn total + size;\n}';
+		const where = producer('total', destructured);
+
+		assert.strictEqual(edited({ op: 'rename', node: where.node, pin: where.pin, text: 'sum' }, destructured),
+			'function f(obj) {\n\tconst { total: sum, size = 0 } = obj;\n\treturn sum + size;\n}');
+	});
+
+	// A declaration is about its own block, not the whole function it is written in: the `total`
+	// inside the `if` is another value there and only there, and the callback's last line still
+	// reads the outer one.
+	test('a block that declares the name again hides it only inside that block', () => {
+		const shadowed = [
+			'function outer(rows) {',
+			'\tconst total = rows.length;',
+			'\treturn rows.map(row => {',
+			'\t\tif (row.big) {',
+			'\t\t\tconst total = 0;',
+			'\t\t\tuse(total);',
+			'\t\t}',
+			'\t\treturn row.size + total;',
+			'\t});',
+			'}',
+		].join('\n');
+		const where = producer('total', shadowed);
+
+		assert.strictEqual(edited({ op: 'rename', node: where.node, pin: where.pin, text: 'sum' }, shadowed),
+			shadowed.replace('const total = rows', 'const sum = rows').replace('row.size + total', 'row.size + sum'));
+	});
+
+	// Each of these is written `total` and names something other than the value: an attribute, a
+	// method, an accessor, a class field, a key, a label, `new.target`, a member of a type and a
+	// word in a string. None of them is renamed.
+	test('something else spelled the same way is never renamed', () => {
+		const source = [
+			'function f() {',
+			'\tconst target = 1;',
+			'\tconst total = target;',
+			'\tclass K { total = 1; get total2() { return total; } }',
+			'\tconst o: { total: number } = { total: total, total() { return 2; } };',
+			'\ttotal: for (;;) { break total; }',
+			'\tif (new.target) { log(\'total\'); }',
+			'\treturn <Bar total={total} />;',
+			'}',
+		].join('\n');
+		const blueprint = blueprintsFromSource('sample.tsx', source)[0];
+		const rename = (name: string, text: string) => {
+			const node = blueprint.nodes.find(candidate => candidate.outputs.some(pin => pin.name === name))!;
+			const plan = planEdit(blueprint, source, { op: 'rename', node: node.id, pin: node.outputs.find(pin => pin.name === name)!.id, text });
+			const applied = plan.ok ? applyEdits(source, plan.edits) : undefined;
+			return applied?.ok ? applied.text.split('\n').slice(2, 8) : plan;
+		};
+
+		assert.deepStrictEqual({ total: rename('total', 'sum'), target: rename('target', 'goal') }, {
+			total: [
+				'\tconst sum = target;',
+				'\tclass K { total = 1; get total2() { return sum; } }',
+				'\tconst o: { total: number } = { total: sum, total() { return 2; } };',
+				'\ttotal: for (;;) { break total; }',
+				'\tif (new.target) { log(\'total\'); }',
+				'\treturn <Bar total={sum} />;',
+			],
+			target: [
+				'\tconst total = goal;',
+				'\tclass K { total = 1; get total2() { return total; } }',
+				'\tconst o: { total: number } = { total: total, total() { return 2; } };',
+				'\ttotal: for (;;) { break total; }',
+				'\tif (new.target) { log(\'total\'); }',
+				'\treturn <Bar total={total} />;',
+			],
+		});
+	});
+
 	test('a field that happens to share the spelling is not a reading of it', () => {
 		const field = 'function f(user) {\n\tconst total = 1;\n\tsend(user.total, total);\n}';
 		const where = producer('total', field);
@@ -696,6 +823,38 @@ suite('Nexus Blueprint - giving a name a different one', () => {
 			'refused: that is not a name a value can be given',
 			'refused: it is already called total',
 		]);
+	});
+
+	// Legal code, different program, every one: an inner `y` around a reading of `x` would answer
+	// it instead; a callback's local named after the function around it hides that one from the
+	// line that reads it; `Math` stops being Math; and `let`, `eval` and `arguments` are not names a
+	// value can be given at all.
+	test('a new name that would capture, hide, or not be a name is refused', () => {
+		const inner = 'function f(a) {\n\tconst x = a + 1;\n\tconst g = () => {\n\t\tconst y = 2;\n\t\treturn x + y;\n\t};\n\treturn g();\n}';
+		const callback = 'function outer(items) {\n\tconst limit = 3;\n\treturn items.map(item => {\n\t\tconst v = item + limit;\n\t\treturn v;\n\t});\n}';
+		const callbackBlueprint = blueprintsFromSource('sample.ts', callback)[1];
+		const v = callbackBlueprint.nodes.find(node => node.outputs.some(pin => pin.name === 'v'))!;
+		const renamedV = planEdit(callbackBlueprint, callback, { op: 'rename', node: v.id, pin: v.outputs.find(pin => pin.name === 'v')!.id, text: 'limit' });
+		const x = producer('x', inner);
+		const total = producer('total', TALLY);
+
+		assert.deepStrictEqual({
+			capturedByAnInnerOne: edited({ op: 'rename', node: x.node, pin: x.pin, text: 'y' }, inner),
+			hidingTheOuterFunctionsOwn: renamedV.ok ? 'allowed' : renamedV.reason,
+			hidingAGlobal: edited({ op: 'rename', node: x.node, pin: x.pin, text: 'Math' }, inner),
+			theFunctionsOwnName: edited({ op: 'rename', node: total.node, pin: total.pin, text: 'tally' }, TALLY),
+			notNames: ['let', 'eval', 'arguments'].map(text => edited({ op: 'rename', node: x.node, pin: x.pin, text }, inner)),
+		}, {
+			capturedByAnInnerOne: 'refused: y is already the name of something here',
+			hidingTheOuterFunctionsOwn: 'limit is already the name of something here',
+			hidingAGlobal: 'refused: Math already means something everywhere in JavaScript, and this would hide it',
+			theFunctionsOwnName: 'refused: tally is already the name of something here',
+			notNames: [
+				'refused: that is not a name a value can be given',
+				'refused: that is not a name a value can be given',
+				'refused: that is not a name a value can be given',
+			],
+		});
 	});
 });
 

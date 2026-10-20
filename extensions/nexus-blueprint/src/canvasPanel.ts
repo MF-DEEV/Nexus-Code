@@ -805,7 +805,7 @@ export class CanvasPanel {
 		// name `size` is not yet a thing that can be read, and offering it would offer a value that
 		// does not exist until the line it is on has finished running.
 		const statement = enclosingStatement(blueprint, node) ?? node;
-		const offered = await this.namesAt(pin.span, namesInScopeAt(blueprint, statement.span.start));
+		const offered = await this.namesAt(pin.span, namesInScopeAt(blueprint, this.document.getText(), statement.span.start));
 		this.post({
 			type: 'previews',
 			node: nodeId,
