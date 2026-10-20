@@ -134,11 +134,16 @@ const DECLARATION_PATTERNS = [
 	/\b(?:const|let|var)\s*\{([^}]*)\}/g,
 	/\b(?:const|let|var)\s*\[([^\]]*)\]/g,
 	// The languages Node-Code does not parse fall back to this: Lua's locals and functions,
-	// Ruby's and Python's definitions, the many `name = value` of scripting languages.
+	// and the definitions of Ruby, Perl, Kotlin, Swift and the like.
 	/\blocal\s+(?:function\s+)?([A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*)/g,
 	/\b(?:def|fn|func|fun|sub|proc)\s+([A-Za-z_$][\w$]*)/g,
-	/^[ \t]*([A-Za-z_$][\w$]*)[ \t]*=(?!=)/gm,
 ];
+
+/**
+ * `name = value` at the start of a line, which is how most scripting languages make a variable -
+ * and also how every language changes one. It declares only a name the code above never mentions.
+ */
+const ASSIGNMENT = /^[ \t]*([A-Za-z_$][\w$]*)[ \t]*=(?!=)/gm;
 
 const KEYWORDS = new Set([
 	'await', 'async', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default',
@@ -147,22 +152,37 @@ const KEYWORDS = new Set([
 	'protected', 'public', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try',
 	'typeof', 'undefined', 'var', 'void', 'while', 'with', 'yield', 'of', 'as', 'from', 'type',
 	'string', 'number', 'boolean', 'any', 'unknown', 'never', 'readonly', 'console',
-	'local', 'end', 'then', 'do', 'nil', 'not', 'and', 'or', 'elseif', 'elsif', 'unless', 'until', 'repeat',
-	'def', 'fn', 'func', 'fun', 'self', 'None', 'True', 'False', 'pass', 'lambda', 'begin', 'puts', 'print',
 ]);
+
+/** Words that are keywords only in some languages, and an ordinary name in others. */
+const KEYWORDS_BY_LANGUAGE: Readonly<Record<string, readonly string[]>> = {
+	lua: ['local', 'end', 'then', 'nil', 'not', 'and', 'or', 'elseif', 'repeat', 'until', 'goto', 'self', 'print'],
+	ruby: ['def', 'end', 'then', 'nil', 'not', 'and', 'or', 'elsif', 'unless', 'until', 'begin', 'rescue', 'ensure', 'self', 'puts', 'module', 'require'],
+	python: ['def', 'None', 'True', 'False', 'pass', 'lambda', 'not', 'and', 'or', 'elif', 'self', 'print', 'global', 'nonlocal', 'is', 'raise', 'except'],
+	shellscript: ['then', 'fi', 'elif', 'done', 'esac', 'local', 'echo', 'export'],
+	perl: ['my', 'our', 'sub', 'unless', 'until', 'elsif', 'print', 'use'],
+	kotlin: ['fun', 'val', 'is', 'when', 'object', 'it'],
+	swift: ['func', 'guard', 'self', 'inout', 'some'],
+	php: ['echo', 'array', 'fn', 'self', 'parent'],
+};
+
+const HASH_COMMENTS = new Set(['python', 'ruby', 'shellscript', 'perl', 'r', 'powershell', 'coffeescript', 'elixir', 'julia', 'yaml', 'makefile', 'dockerfile']);
+const DASH_COMMENTS = new Set(['lua', 'sql', 'haskell', 'elm']);
 
 /**
  * Blanks out comments and string bodies so identifiers found in prose or in literals do not
  * become ports. Replaces with spaces to keep every offset stable.
  */
-export function stripNonCode(text: string): string {
+export function stripNonCode(text: string, languageId?: string): string {
+	const hashComments = !!languageId && HASH_COMMENTS.has(languageId);
+	const dashComments = !!languageId && DASH_COMMENTS.has(languageId);
 	let result = '';
 	let index = 0;
 	while (index < text.length) {
 		const char = text[index];
 		const next = text[index + 1];
 
-		if (char === '/' && next === '/') {
+		if ((char === '/' && next === '/') || (hashComments && char === '#') || (dashComments && char === '-' && next === '-')) {
 			while (index < text.length && text[index] !== '\n') {
 				result += ' ';
 				index++;
@@ -201,7 +221,7 @@ export function stripNonCode(text: string): string {
 	return result;
 }
 
-function collectIdentifiers(code: string): string[] {
+function collectIdentifiers(code: string, keywords: ReadonlySet<string>): string[] {
 	const found: string[] = [];
 	const seen = new Set<string>();
 	IDENTIFIER.lastIndex = 0;
@@ -211,7 +231,7 @@ function collectIdentifiers(code: string): string[] {
 			continue; // property access — belongs to the object, not the scope
 		}
 		const name = match[2];
-		if (KEYWORDS.has(name) || seen.has(name)) {
+		if (KEYWORDS.has(name) || keywords.has(name) || seen.has(name)) {
 			continue;
 		}
 		seen.add(name);
@@ -220,9 +240,9 @@ function collectIdentifiers(code: string): string[] {
 	return found;
 }
 
-function collectDeclarations(code: string): Set<string> {
+function collectDeclarations(code: string, patterns: readonly RegExp[] = DECLARATION_PATTERNS): Set<string> {
 	const declared = new Set<string>();
-	for (const pattern of DECLARATION_PATTERNS) {
+	for (const pattern of patterns) {
 		pattern.lastIndex = 0;
 		let match: RegExpExecArray | null;
 		while ((match = pattern.exec(code)) !== null) {
@@ -243,19 +263,27 @@ function mentions(code: string, name: string): boolean {
 
 /**
  * Infers the ports of a code range by comparing it with the code around it: names it uses but
- * does not declare are inputs, names it declares and the code below still uses are outputs.
- * A deliberately syntax-free heuristic — good enough to label a node, and language agnostic.
+ * does not declare are inputs, names it declares or assigns that the code below still uses are
+ * outputs. A syntax-free guess, for the languages Node-Code does not parse; `languageId` tells it
+ * that language's comments and keywords.
  */
-export function analyzePorts(before: string, selection: string, after: string): INodeCodePorts {
-	const beforeCode = stripNonCode(before);
-	const selectionCode = stripNonCode(selection);
-	const afterCode = stripNonCode(after);
+export function analyzePorts(before: string, selection: string, after: string, languageId?: string): INodeCodePorts {
+	const beforeCode = stripNonCode(before, languageId);
+	const selectionCode = stripNonCode(selection, languageId);
+	const afterCode = stripNonCode(after, languageId);
+	const keywords = new Set(languageId ? KEYWORDS_BY_LANGUAGE[languageId] ?? [] : []);
 
+	const assigned = collectDeclarations(selectionCode, [ASSIGNMENT]);
 	const declared = collectDeclarations(selectionCode);
-	const used = collectIdentifiers(selectionCode);
+	for (const name of assigned) {
+		if (!mentions(beforeCode, name)) {
+			declared.add(name);
+		}
+	}
+	const used = collectIdentifiers(selectionCode, keywords);
 
 	const inputs = used.filter(name => !declared.has(name) && mentions(beforeCode, name));
-	const outputs = [...declared].filter(name => mentions(afterCode, name));
+	const outputs = [...new Set([...declared, ...assigned])].filter(name => !keywords.has(name) && mentions(afterCode, name));
 
 	return { inputs, outputs };
 }

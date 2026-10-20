@@ -212,6 +212,17 @@ export function accordionEnter(element: HTMLElement): Animation | undefined {
 }
 
 /**
+ * The same section closing: content fades as it sinks 20px, over 350ms eased in and out. For the
+ * copy `removeWithExit` and `leaveWithExit` hand over.
+ */
+export function accordionExit(copy: HTMLElement): Animation {
+	return copy.animate([
+		{ opacity: 1, translate: '0 0' },
+		{ opacity: 0, translate: `0 ${nexusMotion.accordionRise}px` },
+	], { duration: nexusMotion.durationMs.accordion, easing: nexusMotion.easing.easeInOut, fill: 'forwards' });
+}
+
+/**
  * Takes a window over the workbench away the way Animate UI's dialog leaves: the ground clears as the
  * box tips back, shrinks and blurs out. The window is gone at once, for focus and for anything that
  * asks; what the reader sees go is an inert copy of it. `boxOf` finds the box in the ground, and in

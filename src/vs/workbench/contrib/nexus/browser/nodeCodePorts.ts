@@ -12,8 +12,11 @@ import { analyzePorts, INodeCodeLines, INodeCodePorts } from '../common/nodeCode
 import { analyzeScopes, IScopeAnalysis, portsFromScopes, readSyntaxTree } from '../common/nodeCodeScope.js';
 import { GRAMMAR_BY_LANGUAGE, scopeRulesFor } from '../common/nodeCodeScopeRules.js';
 
-/** Past this a file is not parsed on every pause in typing; its ports are guessed instead. */
-const MAX_PARSED_LENGTH = 2_000_000;
+/**
+ * Past this a file is not parsed on every pause in typing, and its ports are guessed instead: a
+ * parse runs on the UI thread, and half a megabyte of TypeScript already takes some 200ms.
+ */
+export const MAX_PARSED_LENGTH = 512 * 1024;
 
 export interface INodeCodePortsResult {
 	readonly ports: INodeCodePorts[];
@@ -47,7 +50,11 @@ export class NodeCodePortAnalyzer extends Disposable {
 
 	async analyze(model: ITextModel, ranges: readonly INodeCodeLines[]): Promise<INodeCodePortsResult> {
 		const analysis = await this.scopes(model);
-		if (!analysis || model.isDisposed()) {
+		if (model.isDisposed()) {
+			// The editor moved on during the parse; whoever asked checks that and drops this.
+			return { ports: ranges.map(() => ({ inputs: [], outputs: [] })), source: 'guessed' };
+		}
+		if (!analysis) {
 			return { ports: ranges.map(range => guessPorts(model, range)), source: 'guessed' };
 		}
 		return {
@@ -116,5 +123,6 @@ export function guessPorts(model: ITextModel, range: INodeCodeLines): INodeCodeP
 		startLineNumber > 1 ? model.getValueInRange(new Range(1, 1, startLineNumber - 1, model.getLineMaxColumn(startLineNumber - 1))) : '',
 		model.getValueInRange(new Range(startLineNumber, 1, endLineNumber, model.getLineMaxColumn(endLineNumber))),
 		endLineNumber < lastLine ? model.getValueInRange(new Range(endLineNumber + 1, 1, lastLine, model.getLineMaxColumn(lastLine))) : '',
+		model.getLanguageId(),
 	);
 }

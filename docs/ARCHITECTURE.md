@@ -81,7 +81,7 @@ ModelProvider (interfejs)      ← cała reszta kodu rozmawia TYLKO z tym
 
 ## 7. Otwarte pytania (do rozstrzygnięcia w trakcie)
 
-- TS Compiler API vs. Tree-sitter jako pierwszy analizator? (skłaniamy się ku TS Compiler API na start)
+- TS Compiler API vs. Tree-sitter jako pierwszy analizator? Rozstrzygnięte dla Node-Code: tree-sitter (gramatyki są już w rdzeniu, działa bez rozszerzeń i dla wielu języków); graf ma własne leksery.
 - Cytoscape vs. inne biblioteki grafowe — po prototypie wydajnościowym.
-- Format przechowywania metadanych Node (w pliku? sidecar? pamięć sesji?).
+- Format przechowywania metadanych Node — rozstrzygnięte: storage workspace per plik, z tekstem, który Node obejmuje.
 - Konkretny tag/wersja `microsoft/vscode` do zpinowania.

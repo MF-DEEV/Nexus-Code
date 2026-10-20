@@ -56,6 +56,17 @@ suite('Nexus - Node-Code anchor', () => {
 		assert.deepStrictEqual(at(locateLines(file, NODE, 1)), [3, 7]);
 	});
 
+	test('blank lines and braces far above do not stretch a node upwards', () => {
+		const snapshot = ['', 'const alpha = 1;', 'const beta = 2;', 'const gamma = 3;', 'return alpha + beta;'];
+		const file = ['x();', '', 'y();', '', 'z();', '', 'const alpha = 1;', 'const beta = 2;', 'const gamma = 30;', 'return alpha + beta;'];
+		assert.deepStrictEqual(at(locateLines(file, snapshot, 1)), [6, 10]);
+	});
+
+	test('of six identical lines, a node of four stays where it was', () => {
+		const file = Array(6).fill('alpha = 1;');
+		assert.deepStrictEqual(at(locateLines(file, Array(4).fill('alpha = 1;'), 2)), [2, 5]);
+	});
+
 	test('code re-indented by a formatter is the same code', () => {
 		const file = ['class Orders {', ...NODE.map(line => `    ${line.replace('\t', '    ')}`), '}'];
 		assert.deepStrictEqual(at(locateLines(file, NODE, 1)), [2, 5]);

@@ -57,7 +57,7 @@ suite('Nexus - Node-Code API', () => {
 		]);
 	});
 
-	test('rejects a node crossing an existing one or another in the batch, naming which', () => {
+	test('rejects a node crossing an existing one or another in the batch, or repeating one, naming which', () => {
 		assert.deepStrictEqual(reasons(100, [existing(10, 20, 'loader')], [
 			{ startLineNumber: 15, endLineNumber: 25 },
 			{ startLineNumber: 30, endLineNumber: 40 },
@@ -66,7 +66,7 @@ suite('Nexus - Node-Code API', () => {
 		]), [
 			'0: crosses the existing node "loader"',
 			'2: crosses another node in the same request',
-			'3: crosses the existing node "loader"',
+			'3: the existing node "loader" already covers these lines',
 		]);
 	});
 
@@ -77,6 +77,18 @@ suite('Nexus - Node-Code API', () => {
 			{ startLineNumber: 13, endLineNumber: 14 },
 			{ startLineNumber: 10, endLineNumber: 11 },
 		]), []);
+	});
+
+	test('rejects a name or ports of the wrong shape, which come from a model over the wire', () => {
+		assert.deepStrictEqual(reasons(20, [], [
+			{ startLineNumber: 1, endLineNumber: 2, name: 7 },
+			{ startLineNumber: 3, endLineNumber: 4, inputs: 'a, b' },
+			{ startLineNumber: 5, endLineNumber: 6, outputs: [1] },
+		]), [
+			'0: a name must be a string',
+			'1: inputs and outputs must be lists of names',
+			'2: inputs and outputs must be lists of names',
+		]);
 	});
 
 	test('the boundaries of the file are usable', () => {

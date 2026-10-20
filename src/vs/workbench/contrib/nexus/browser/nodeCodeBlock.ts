@@ -106,7 +106,7 @@ export class NodeCodeBlock extends Disposable {
 		this._register(this.hoverService.setupDelayedHover(this.sourceTag, () => ({
 			content: this.state?.node.ports === 'manual'
 				? localize('nexus.nodeCode.manualHover', "You set these inputs and outputs yourself, so they stay as they are when the code changes.")
-				: localize('nexus.nodeCode.guessedHover', "Nexus doesn't parse this language, so these inputs and outputs are guessed from the text and may be wrong."),
+				: localize('nexus.nodeCode.guessedHover', "These inputs and outputs are guessed from the text, not read from a parse of the code, so they may be wrong."),
 		}), { setupKeyboardEvents: true }));
 
 		this.flow = append(kind === 'card' ? this.card : header, $('.nexus-node-code-flow'));

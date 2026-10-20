@@ -107,6 +107,11 @@ export interface IRole {
 	};
 	/** How the name is used; a declaration is a write unless this says otherwise. */
 	readonly access?: Access;
+	/**
+	 * Where a write takes effect, when that is after the name: `x = x + 1` reads `x` before it
+	 * writes it, though the written `x` comes first in the text.
+	 */
+	readonly writtenAt?: number;
 	/** The name is not a variable here: a property, a label, a path, an alias of something else. */
 	readonly ignore?: true;
 	/** Python's `global` and `nonlocal`: the name lives in another scope from here on. */
@@ -129,6 +134,11 @@ export interface IScopeRules {
 	roleOf(top: ISyntaxNode, name: ISyntaxNode, source: string): IRole | undefined;
 	/** Python: a class body's names are not visible to the functions defined inside it. */
 	readonly classScopesHidden?: boolean;
+	/**
+	 * Whether a subtree inside a function's own scope is evaluated outside it, as Python reads a
+	 * parameter's default where the function is defined.
+	 */
+	evaluatedOutside?(node: ISyntaxNode): boolean;
 }
 
 interface IScope {
@@ -163,7 +173,7 @@ const OUTPUT_KINDS = new Set([BindingKind.Variable, BindingKind.Parameter, Bindi
 /** Resolves every name in the tree to the binding it means. */
 export function analyzeScopes(root: ISyntaxNode, source: string, rules: IScopeRules): IScopeAnalysis {
 	const bindings: IBinding[] = [];
-	const pending: { name: string; scope: IScope; start: number; access: Access }[] = [];
+	const pending: { name: string; scope: IScope; start: number; access: Access; at: number }[] = [];
 
 	const newScope = (node: ISyntaxNode, kind: ScopeKind, parent: IScope | undefined): IScope =>
 		({ node, kind, parent, bindings: new Map(), redirects: new Map() });
@@ -184,7 +194,7 @@ export function analyzeScopes(root: ISyntaxNode, source: string, rules: IScopeRu
 		return current;
 	};
 
-	const declare = (scope: IScope, name: string, at: number, role: NonNullable<IRole['declare']>, access: Access): void => {
+	const declare = (scope: IScope, name: string, at: number, role: NonNullable<IRole['declare']>, access: Access, writtenAt: number): void => {
 		let target = role.target === 'function' ? functionScope(scope) : scope;
 		if (role.target === 'outside' && target.parent) {
 			target = target.parent;
@@ -193,13 +203,13 @@ export function analyzeScopes(root: ISyntaxNode, source: string, rules: IScopeRu
 		if (redirect === 'global') {
 			target = moduleScope(target);
 		} else if (redirect === 'nonlocal' && target.parent) {
-			pending.push({ name, scope: target.parent, start: at, access });
+			pending.push({ name, scope: target.parent, start: at, access, at: writtenAt });
 			return;
 		}
 
 		const existing = target.bindings.get(name);
 		if (existing && !role.shadow) {
-			existing[0].references.push({ start: at, access });
+			existing[0].references.push({ start: writtenAt, access });
 			return;
 		}
 		const binding: IBinding = {
@@ -207,7 +217,7 @@ export function analyzeScopes(root: ISyntaxNode, source: string, rules: IScopeRu
 			kind: role.kind,
 			declaredAt: at,
 			visibleFrom: role.visibleFrom ?? target.node.start,
-			references: [{ start: at, access }],
+			references: [{ start: writtenAt, access }],
 		};
 		bindings.push(binding);
 		if (existing) {
@@ -232,10 +242,10 @@ export function analyzeScopes(root: ISyntaxNode, source: string, rules: IScopeRu
 			return;
 		}
 		if (role?.declare) {
-			declare(scope, name, node.start, role.declare, role.access ?? Access.Write);
+			declare(scope, name, node.start, role.declare, role.access ?? Access.Write, role.writtenAt ?? node.start);
 			return;
 		}
-		pending.push({ name, scope, start: node.start, access: role?.access ?? Access.Read });
+		pending.push({ name, scope, start: node.start, access: role?.access ?? Access.Read, at: role?.writtenAt ?? node.start });
 	};
 
 	// Iterative, because generated code nests deeper than the stack would like.
@@ -250,7 +260,7 @@ export function analyzeScopes(root: ISyntaxNode, source: string, rules: IScopeRu
 			continue;
 		}
 		const kind = rules.scopeOf(node);
-		const scope = kind ? newScope(node, kind, outer) : outer;
+		const scope = kind ? newScope(node, kind, outer) : (rules.evaluatedOutside?.(node) && outer.parent ? outer.parent : outer);
 		if (rules.isName(node)) {
 			visitName(node, scope);
 		}
@@ -260,7 +270,7 @@ export function analyzeScopes(root: ISyntaxNode, source: string, rules: IScopeRu
 	}
 
 	for (const reference of pending) {
-		resolve(reference.scope, reference.name, reference.start, rules)?.references.push({ start: reference.start, access: reference.access });
+		resolve(reference.scope, reference.name, reference.start, rules)?.references.push({ start: reference.at, access: reference.access });
 	}
 	for (const binding of bindings) {
 		binding.references.sort((a, b) => a.start - b.start);

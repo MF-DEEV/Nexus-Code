@@ -117,19 +117,23 @@ export function locateLines(file: readonly string[], snapshot: readonly string[]
 
 	// The lines outside the first and last match - typically a closing brace - are looked for
 	// close by, so a line added or removed among them is counted; when none of them is found
-	// they are taken to sit as far from the matched line as they did.
+	// they are taken to sit as far from the matched line as they did. Of the lines found, the one
+	// nearest the match places them: blank lines and braces match far away too.
 	const head = wanted.slice(0, first.inSnapshot);
 	const headFrom = Math.max(0, first.inFile - 2 * head.length - 4);
-	const headPairs = longestCommonSubsequence(head, lines.slice(headFrom, first.inFile));
-	const start = headPairs.length > 0
-		? headFrom + headPairs[0][1] - headPairs[0][0]
+	// Matched from the far end, so that of equal alignments the one ending nearest the match wins.
+	const headWindow = lines.slice(headFrom, first.inFile);
+	const [nearestHead] = longestCommonSubsequence([...head].reverse(), [...headWindow].reverse());
+	const start = nearestHead
+		? headFrom + (headWindow.length - 1 - nearestHead[1]) - (head.length - 1 - nearestHead[0])
 		: first.inFile - first.inSnapshot;
 
 	const tail = wanted.slice(last.inSnapshot + 1);
 	const tailFrom = last.inFile + 1;
 	const tailPairs = longestCommonSubsequence(tail, lines.slice(tailFrom, tailFrom + 2 * tail.length + 4));
-	const end = tailPairs.length > 0
-		? tailFrom + tailPairs[tailPairs.length - 1][1] + (tail.length - 1 - tailPairs[tailPairs.length - 1][0])
+	const nearestTail = tailPairs[0];
+	const end = nearestTail
+		? tailFrom + nearestTail[1] + (tail.length - 1 - nearestTail[0])
 		: last.inFile + tail.length;
 
 	const clampedStart = Math.max(0, start);

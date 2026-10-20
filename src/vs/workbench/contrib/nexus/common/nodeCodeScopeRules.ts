@@ -34,12 +34,16 @@ function declare(kind: BindingKind, target: 'current' | 'function' | 'outside' =
 }
 
 const IGNORE: IRole = { ignore: true };
-const WRITE: IRole = { access: Access.Write };
 const READ_WRITE: IRole = { access: Access.ReadWrite };
+
+/** A plain write by `assignment`, which happens once its value has been read. */
+function write(assignment: ISyntaxNode): IRole {
+	return { access: Access.Write, writtenAt: assignment.end };
+}
 
 /** Compound assignments read the old value: `+=`, `||=` and the like. */
 function assignmentAccess(node: ISyntaxNode): IRole {
-	return hasToken(node, ['=']) ? WRITE : READ_WRITE;
+	return hasToken(node, ['=']) ? write(node) : READ_WRITE;
 }
 
 function scopes(map: Record<string, ScopeKind>): (node: ISyntaxNode) => ScopeKind | undefined {
@@ -52,6 +56,8 @@ const JS_FUNCTION_LITERALS = new Set(['arrow_function', 'function_expression', '
 const JS_TYPE_NODES = new Set([
 	'type_annotation', 'type_arguments', 'type_parameters', 'interface_declaration', 'type_alias_declaration',
 	'type_query', 'implements_clause', 'ambient_declaration', 'abstract_method_signature', 'index_signature',
+	// Overloads and interface members declare parameters that no code ever reads.
+	'function_signature', 'method_signature', 'call_signature', 'construct_signature',
 ]);
 const JS_PATTERN_FIELDS: Record<string, string | true> = {
 	array_pattern: true,
@@ -111,10 +117,10 @@ function jsRole(top: ISyntaxNode): IRole | undefined {
 				return undefined;
 			}
 			const keyword = hasToken(parent, ['var', 'let', 'const']);
-			return keyword ? declare(BindingKind.Variable, keyword === 'var' ? 'function' : 'current') : WRITE;
+			return keyword ? declare(BindingKind.Variable, keyword === 'var' ? 'function' : 'current') : { access: Access.Write };
 		}
 		case 'assignment_expression':
-			return top.field === 'left' ? WRITE : undefined;
+			return top.field === 'left' ? write(parent) : undefined;
 		case 'augmented_assignment_expression':
 			return top.field === 'left' ? READ_WRITE : undefined;
 		case 'update_expression':
@@ -172,7 +178,7 @@ function pythonRole(top: ISyntaxNode, name: ISyntaxNode): IRole | undefined {
 			if (top.field !== 'left') {
 				return undefined;
 			}
-			return declare(child(parent, 'right')?.type === 'lambda' ? BindingKind.Function : BindingKind.Variable, 'function');
+			return { ...declare(child(parent, 'right')?.type === 'lambda' ? BindingKind.Function : BindingKind.Variable, 'function'), writtenAt: parent.end };
 		case 'augmented_assignment':
 			return top.field === 'left' ? { ...declare(BindingKind.Variable, 'function'), access: Access.ReadWrite } : undefined;
 		case 'for_statement':
@@ -227,11 +233,30 @@ const PYTHON_RULES: IScopeRules = {
 	inPattern: node => !!node.parent && PYTHON_PATTERNS.has(node.parent.type) && node.field !== 'type',
 	roleOf: (top, name) => pythonRole(top, name),
 	classScopesHidden: true,
+	// A default is evaluated where the function is defined, so it reads the names around it.
+	evaluatedOutside: node => node.field === 'value'
+		&& (node.parent?.type === 'default_parameter' || node.parent?.type === 'typed_default_parameter')
+		&& node.parent.parent?.type === 'parameters',
 };
 
 // --- Go -----------------------------------------------------------------------------------------
 
 const GO_FUNCTIONS = new Set(['function_declaration', 'method_declaration', 'func_literal']);
+
+/**
+ * The field names of a struct literal, `S{Name: x}`, which are not variables; the keys of a map
+ * literal, `map[string]int{key: v}`, are. A literal nested in another takes its outer one's type.
+ */
+function isStructKey(node: ISyntaxNode): boolean {
+	if (node.field !== 'key' || node.type !== 'literal_element') {
+		return false;
+	}
+	let literal = node.parent?.parent;
+	while (literal && literal.type !== 'composite_literal') {
+		literal = literal.parent;
+	}
+	return child(literal ?? node, 'type')?.type !== 'map_type';
+}
 
 function goRole(top: ISyntaxNode): IRole | undefined {
 	const parent = top.parent;
@@ -244,7 +269,7 @@ function goRole(top: ISyntaxNode): IRole | undefined {
 				return undefined;
 			}
 			const values = child(parent, 'right')?.children.filter(candidate => candidate.named);
-			return declare(values?.length === 1 && values[0].type === 'func_literal' ? BindingKind.Function : BindingKind.Variable);
+			return { ...declare(values?.length === 1 && values[0].type === 'func_literal' ? BindingKind.Function : BindingKind.Variable), writtenAt: parent.end };
 		}
 		case 'var_spec':
 		case 'const_spec':
@@ -258,7 +283,7 @@ function goRole(top: ISyntaxNode): IRole | undefined {
 			if (top.field !== 'left') {
 				return undefined;
 			}
-			return hasToken(parent, [':=']) ? declare(BindingKind.Variable) : WRITE;
+			return hasToken(parent, [':=']) ? declare(BindingKind.Variable) : write(parent);
 		case 'assignment_statement':
 			return top.field === 'left' ? assignmentAccess(parent) : undefined;
 		case 'inc_statement':
@@ -290,11 +315,11 @@ const GO_RULES: IScopeRules = {
 	}),
 	isName: node => node.type === 'identifier',
 	skips: node => node.field === 'type'
-		|| node.field === 'result'
+		// A bare result type names nothing; a list of named results declares them.
+		|| (node.field === 'result' && node.type !== 'parameter_list')
 		|| node.type === 'package_clause'
 		|| node.type === 'import_declaration'
-		// The field names of a struct literal: `S{Name: x}`.
-		|| (node.field === 'key' && node.type === 'literal_element'),
+		|| isStructKey(node),
 	inPattern: node => node.parent?.type === 'expression_list',
 	roleOf: top => goRole(top),
 };
@@ -342,7 +367,7 @@ function rustRole(top: ISyntaxNode, name: ISyntaxNode, source: string): IRole | 
 		case 'static_item':
 			return top.field === 'name' ? declare(BindingKind.Variable) : undefined;
 		case 'assignment_expression':
-			return top.field === 'left' ? WRITE : undefined;
+			return top.field === 'left' ? write(parent) : undefined;
 		case 'compound_assignment_expr':
 			return top.field === 'left' ? READ_WRITE : undefined;
 	}

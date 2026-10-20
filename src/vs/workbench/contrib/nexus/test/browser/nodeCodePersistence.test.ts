@@ -86,6 +86,7 @@ suite('Nexus - Node-Code persistence', () => {
 			{ startLineNumber: 1, endLineNumber: 2 },
 			{ startLineNumber: 2, endLineNumber: 4 }, // overlaps the one above
 		]);
+		const nodesAfterRejection = controller.getNodes().length;
 		const accepted = await controller.createNodes([
 			{ startLineNumber: 1, endLineNumber: 2 },
 			{ startLineNumber: 3, endLineNumber: 5 },
@@ -94,7 +95,7 @@ suite('Nexus - Node-Code persistence', () => {
 		assert.deepStrictEqual({
 			rejectedCreated: rejected.created.length,
 			rejectedReasons: rejected.rejected.map(entry => entry.reason),
-			nodesAfterRejection: 0 + accepted.created.length - accepted.created.length, // nothing was left behind
+			nodesAfterRejection, // nothing was left behind
 			acceptedCount: accepted.created.length,
 			ranges: controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber]),
 		}, {
@@ -193,6 +194,65 @@ suite('Nexus - Node-Code persistence', () => {
 		].join('\n'));
 
 		assert.deepStrictEqual(controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[3, 5]]);
+	});
+
+	test('an expanded node cut into by a reload follows its code too', async () => {
+		const controller = store.add(instantiationService.createInstance(NodeCodeController, editor));
+		await controller.createNodes([{ startLineNumber: 3, endLineNumber: 5, collapsed: false }]);
+
+		// A line added at the top and the node's first line changed: the reload's one edit runs from
+		// line 2 into the node and stops inside it.
+		instantiationService.get(IModelService).updateModel(model, [
+			'const source = load();',
+			'const extra = 1;',
+			'',
+			'function work(input, options) {',
+			'\treturn transform(input);',
+			'}',
+			'',
+			'export const result = work(source);',
+		].join('\n'));
+
+		assert.deepStrictEqual(controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[4, 6]]);
+	});
+
+	function useLines(lines: string[]): ITextModel {
+		const other = store.add(instantiateTextModel(instantiationService, lines.join('\n'), null, {}, URI.parse('file:///workspace/other.ts')));
+		editor.setModel(other);
+		return other;
+	}
+
+	test('a nested node edited into its parent\'s lines goes, and the parent keeps following edits', async () => {
+		const other = useLines(Array.from({ length: 12 }, (_, index) => `const v${index + 1} = ${index + 1};`));
+		const controller = store.add(instantiationService.createInstance(NodeCodeController, editor));
+		await controller.createNodes([
+			{ startLineNumber: 5, endLineNumber: 10, collapsed: false, name: 'outer' },
+			{ startLineNumber: 5, endLineNumber: 8, collapsed: false, name: 'inner' },
+		]);
+
+		other.applyEdits([{ range: new Range(8, other.getLineMaxColumn(8), 10, other.getLineMaxColumn(10)), text: '' }]);
+		other.applyEdits([{ range: new Range(1, 1, 1, 1), text: 'a();\nb();\nc();\n' }]);
+
+		assert.deepStrictEqual(controller.getNodes().map(node => [node.name, node.startLineNumber, node.endLineNumber]), [['outer', 8, 11]]);
+	});
+
+	test('replacing the whole file never leaves two nodes on the same lines', async () => {
+		const other = useLines(Array(6).fill('alpha = 1;'));
+		const controller = store.add(instantiationService.createInstance(NodeCodeController, editor));
+		await controller.createNodes([{ startLineNumber: 1, endLineNumber: 6 }, { startLineNumber: 3, endLineNumber: 6 }]);
+
+		other.setValue(Array(4).fill('alpha = 1;').join('\n'));
+
+		assert.deepStrictEqual(controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[1, 4]]);
+	});
+
+	test('a node whose code is deleted down to one line goes', async () => {
+		const controller = store.add(instantiationService.createInstance(NodeCodeController, editor));
+		await controller.createNodes([{ startLineNumber: 3, endLineNumber: 6, collapsed: false }]);
+
+		model.applyEdits([{ range: new Range(3, 5, 6, 1), text: '' }]);
+
+		assert.deepStrictEqual(controller.getNodes(), []);
 	});
 
 	test('a node whose lines are deleted does not survive in storage', async () => {

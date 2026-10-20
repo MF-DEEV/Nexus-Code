@@ -31,9 +31,31 @@ suite('Nexus - Node-Code ports', () => {
 		const selection = 'local total = 0\nfor _, item in ipairs(items) do\n  total = total + item.price\nend\n';
 		const after = 'print(total)\n';
 
-		assert.deepStrictEqual(analyzePorts(before, selection, after), {
+		assert.deepStrictEqual(analyzePorts(before, selection, after, 'lua'), {
 			inputs: ['items'],
 			outputs: ['total'],
+		});
+	});
+
+	test('in a language that is not parsed, a running total assigned from itself comes in and goes out', () => {
+		const before = 'total = 0\nitems = load\n';
+		const selection = 'items.each do |v|\n  total = total + v\nend\n';
+		const after = 'puts total\n';
+
+		assert.deepStrictEqual(analyzePorts(before, selection, after, 'ruby'), {
+			inputs: ['items', 'total'],
+			outputs: ['total'],
+		});
+	});
+
+	test('a word that is a keyword in one language is a name in another, and # starts a comment only where it does', () => {
+		const before = 'int begin = 0;\nint end = 10;\n';
+		const selection = 'for (int i = begin; i < end; i++) { # not a comment in C\n}\n';
+		const python = analyzePorts('a = 1\nb = 2\n', 'c = a  # b is only mentioned here\n', 'print(c)\n', 'python');
+
+		assert.deepStrictEqual({ c: analyzePorts(before, selection, '', 'c').inputs.filter(name => name !== 'int'), python }, {
+			c: ['begin', 'end'],
+			python: { inputs: ['a'], outputs: ['c'] },
 		});
 	});
 

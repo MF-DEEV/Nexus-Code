@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { accordionEnter } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js';
+import { isHTMLElement } from '../../../../base/browser/dom.js';
+import { accordionEnter, accordionExit, removeWithExit } from '../../../../base/browser/ui/nexusMotion/nexusMotion.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { firstNonWhitespaceIndex } from '../../../../base/common/strings.js';
@@ -27,7 +28,7 @@ import { containsLines, crossesLines, INodeCode, INodeCodeLines, INodeCodePorts,
 import { locateLines } from '../common/nodeCodeAnchor.js';
 import { INodeCodeCreateResult, INodeCodeCreateSpec, INodeCodeDto, MIN_NODE_LINES, toDto, validateCreateSpecs } from '../common/nodeCodeApi.js';
 import { NodeCodeBlock, NodeCodeBlockKind } from './nodeCodeBlock.js';
-import { NodeCodePortAnalyzer } from './nodeCodePorts.js';
+import { MAX_PARSED_LENGTH, NodeCodePortAnalyzer } from './nodeCodePorts.js';
 import { NodeCodeZone } from './nodeCodeZone.js';
 
 const STORAGE_PREFIX = 'nexus.nodeCode:';
@@ -87,6 +88,8 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 	private nodes: INodeCode[] = [];
 	private selectedId: string | undefined;
 	private portsRequest = 0;
+	/** The model the nodes belong to; the editor's model has already changed when it says so. */
+	private boundModel: ITextModel | undefined;
 	private readonly ranges: IEditorDecorationsCollection;
 	private readonly markers: IEditorDecorationsCollection;
 	private readonly zones = this._register(new DisposableMap<string, NodeCodeZone>());
@@ -146,6 +149,11 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 
 		if (endLineNumber - startLineNumber + 1 < MIN_NODE_LINES) {
 			this.explain(localize('nexus.nodeCode.tooShort', "Select at least two lines to make a node."), startLineNumber);
+			return;
+		}
+		const same = this.nodes.find(node => node.startLineNumber === startLineNumber && node.endLineNumber === endLineNumber);
+		if (same) {
+			this.explain(localize('nexus.nodeCode.same', "These lines are already the node \"{0}\".", same.name), startLineNumber);
 			return;
 		}
 		const crossed = this.nodes.find(node => crossesLines(node, lines));
@@ -239,8 +247,7 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 	}
 
 	private add(nodes: readonly INodeCode[]): void {
-		this.nodes.push(...nodes);
-		this.nodes.sort((a, b) => a.startLineNumber - b.startLineNumber || b.endLineNumber - a.endLineNumber);
+		this.nodes = normalize([...this.nodes, ...nodes]);
 	}
 
 	// --- reading ---------------------------------------------------------------------------------
@@ -319,6 +326,11 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 	// --- editing a node --------------------------------------------------------------------------
 
 	private remove(node: INodeCode): void {
+		// The block sinks away where it was; its zone, and the overlay it sits in, go at once.
+		const block = this.zones.get(node.id)?.block.domNode.firstElementChild;
+		if (isHTMLElement(block)) {
+			removeWithExit(block, copy => [accordionExit(copy)], { lift: true });
+		}
 		this.removeNodes([node.id]);
 	}
 
@@ -408,7 +420,7 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 		if (event.isFlush) {
 			// A new value for the whole model, and decorations with it: only the text can tell.
 			const relocated = this.relocate(model, this.nodes.map(node => ({ node, region: { startLineNumber: 1, endLineNumber: model.getLineCount() } })));
-			this.nodes = relocated;
+			this.nodes = normalize(relocated);
 			this.render();
 			this.settler.schedule();
 			return;
@@ -419,8 +431,9 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 		for (const node of this.nodes) {
 			for (const change of changes) {
 				const covers = change.before.startLineNumber <= node.startLineNumber && change.before.endLineNumber >= node.endLineNumber;
-				// Nobody types into lines they cannot see, so a change cutting into a collapsed node came from elsewhere.
-				const cuts = node.collapsed && crossesLines(change.before, node);
+				// A change across a node's edge leaves the decoration holding only the part of the node
+				// outside it, wherever the rest of the code went: the node's text says where that is.
+				const cuts = crossesLines(change.before, node);
 				if (covers || cuts) {
 					hits.set(node, [...(hits.get(node) ?? []), change.after]);
 				}
@@ -454,9 +467,9 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 			kept.push(node);
 		});
 
-		this.nodes = kept.filter((node, index) => !kept.slice(0, index).some(other => crossesLines(other, node)));
-		this.nodes.sort((a, b) => a.startLineNumber - b.startLineNumber || b.endLineNumber - a.endLineNumber);
-		if (structural) {
+		// An edit can leave a node too short to be one, or two nodes on the same lines.
+		this.nodes = normalize(kept);
+		if (structural || this.nodes.length !== kept.length) {
 			this.render();
 		} else {
 			this.keepZonesOnTheirLines();
@@ -520,8 +533,7 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 		void this.refreshPorts();
 	}
 
-	private takeSnapshots(): void {
-		const model = this.editor.getModel();
+	private takeSnapshots(model = this.editor.getModel()): void {
 		if (model) {
 			for (const node of this.nodes) {
 				node.text = this.textOf(model, node);
@@ -529,9 +541,14 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 		}
 	}
 
+	/**
+	 * Reads the ports of every node that has not been given its own. A file too large to parse on
+	 * every pause is only read for nodes that ask for it: guessing over it costs as much per node.
+	 */
 	private async refreshPorts(): Promise<void> {
 		const model = this.editor.getModel();
-		const targets = this.nodes.filter(node => node.ports !== 'manual');
+		const large = !!model && model.getValueLength() > MAX_PARSED_LENGTH;
+		const targets = this.nodes.filter(node => node.ports !== 'manual' && (!large || node.ports === undefined));
 		if (!model || targets.length === 0) {
 			return;
 		}
@@ -564,12 +581,18 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 	// --- storage ---------------------------------------------------------------------------------
 
 	private load(): void {
+		// A file left within the settle delay of an edit keeps where its nodes moved to.
+		if (this.settler.isScheduled() && this.boundModel && !this.boundModel.isDisposed()) {
+			this.takeSnapshots(this.boundModel);
+			this.persist(this.boundModel);
+		}
 		this.clearRendering();
 		this.settler.cancel();
 		this.nodes = [];
 		this.selectedId = undefined;
 
 		const model = this.editor.getModel();
+		this.boundModel = model ?? undefined;
 		if (!model) {
 			return;
 		}
@@ -610,7 +633,7 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 			}
 		}
 
-		this.add(placed.filter((node, index) => !placed.slice(0, index).some(other => crossesLines(other, node))));
+		this.add(placed);
 		this.render();
 		if (moved || this.nodes.length !== stored.length || this.nodes.some(node => node.text === undefined)) {
 			this.takeSnapshots();
@@ -619,8 +642,7 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 		void this.refreshPorts();
 	}
 
-	private persist(): void {
-		const model = this.editor.getModel();
+	private persist(model = this.editor.getModel()): void {
 		if (!model) {
 			return;
 		}
@@ -800,6 +822,23 @@ export class NodeCodeController extends Disposable implements IEditorContributio
 	}
 }
 
+/**
+ * The nodes in the order the controller keeps them - by first line, a node before those inside
+ * it - without any too short to be a node or crossing one before it.
+ */
+function normalize(nodes: readonly INodeCode[]): INodeCode[] {
+	const sorted = nodes
+		.filter(node => node.endLineNumber - node.startLineNumber + 1 >= MIN_NODE_LINES)
+		.sort((a, b) => a.startLineNumber - b.startLineNumber || b.endLineNumber - a.endLineNumber);
+	const kept: INodeCode[] = [];
+	for (const node of sorted) {
+		if (!kept.some(other => crossesLines(other, node))) {
+			kept.push(node);
+		}
+	}
+	return kept;
+}
+
 /** The lines each change covered before it, and the lines its text covers after all of them. */
 function changedLines(event: IModelContentChangedEvent): IChangedLines[] {
 	const sorted = [...event.changes].sort((a, b) => a.range.startLineNumber - b.range.startLineNumber);
@@ -851,5 +890,6 @@ function isStoredNode(value: unknown): value is INodeCode {
 		&& node.startLineNumber! <= node.endLineNumber!
 		&& Array.isArray(node.inputs)
 		&& Array.isArray(node.outputs)
-		&& (node.text === undefined || typeof node.text === 'string');
+		&& (node.text === undefined || typeof node.text === 'string')
+		&& (node.ports === undefined || node.ports === 'parsed' || node.ports === 'guessed' || node.ports === 'manual');
 }

@@ -81,6 +81,14 @@ export function validateCreateSpecs(
 			rejections.push({ index, reason: 'line numbers must be integers' });
 			continue;
 		}
+		if (spec.name !== undefined && typeof spec.name !== 'string') {
+			rejections.push({ index, reason: 'a name must be a string' });
+			continue;
+		}
+		if ([spec.inputs, spec.outputs].some(names => names !== undefined && !(Array.isArray(names) && names.every(name => typeof name === 'string')))) {
+			rejections.push({ index, reason: 'inputs and outputs must be lists of names' });
+			continue;
+		}
 		if (start < 1 || end > lineCount) {
 			rejections.push({ index, reason: `lines ${start}-${end} are outside the file (1-${lineCount})` });
 			continue;
@@ -96,6 +104,11 @@ export function validateCreateSpecs(
 
 		// A node can sit inside another, or hold others, but never take half of one.
 		const lines = { startLineNumber: start, endLineNumber: end };
+		const same = existing.find(node => node.startLineNumber === start && node.endLineNumber === end);
+		if (same) {
+			rejections.push({ index, reason: `the existing node "${same.name}" already covers these lines` });
+			continue;
+		}
 		const clash = existing.find(node => crossesLines(node, lines));
 		if (clash) {
 			rejections.push({ index, reason: `crosses the existing node "${clash.name}"` });

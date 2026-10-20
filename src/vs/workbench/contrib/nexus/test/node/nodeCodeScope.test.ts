@@ -189,6 +189,18 @@ suite('Nexus - Node-Code ports from a parse', () => {
 			assert.deepStrictEqual(await ports('tsx', lines, 2, 2), { inputs: ['user', 'onSave'], outputs: ['label'] });
 		});
 
+		test('an overload\'s parameters are not variables of the code around it', async () => {
+			const lines = [
+				'function g(input: string): void;',
+				'function g(input: unknown) { use(input); }',
+				'function h() {',
+				'\tconst copy = input;',
+				'\treturn copy;',
+				'}',
+			];
+			assert.deepStrictEqual(await ports('typescript', lines, 4, 4), { inputs: [], outputs: ['copy'] });
+		});
+
 		test('JavaScript hoists var to the function', async () => {
 			const lines = [
 				'function f(list) {',
@@ -241,6 +253,17 @@ suite('Nexus - Node-Code ports from a parse', () => {
 			assert.deepStrictEqual(await ports('python', lines, 2, 4), { inputs: ['path'], outputs: ['size'] });
 		});
 
+		test('a default value reads the names where the function is defined', async () => {
+			const lines = [
+				'limit = 5',
+				'def f(a=limit):',
+				'    limit = 10',
+				'    return a + limit',
+				'print(f())',
+			];
+			assert.deepStrictEqual(await ports('python', lines, 2, 4), { inputs: ['limit'], outputs: ['f'] });
+		});
+
 		test('global sends a name to the module', async () => {
 			const lines = [
 				'counter = 0',
@@ -269,6 +292,21 @@ suite('Nexus - Node-Code ports from a parse', () => {
 				'}',
 			];
 			assert.deepStrictEqual(await ports('go', lines, 3, 7), { inputs: ['base', 'xs'], outputs: ['err', 's'] });
+		});
+
+		test('named results are declared, and the keys of a map literal are read', async () => {
+			const lines = [
+				'package main',
+				'func f(a int, key string, v int) (total int, err error) {',
+				'\ttotal = a * 2',
+				'\tif total > 10 {',
+				'\t\tm := map[string]int{key: v}',
+				'\t\terr = check(m)',
+				'\t}',
+				'\treturn',
+				'}',
+			];
+			assert.deepStrictEqual(await ports('go', lines, 4, 7), { inputs: ['total', 'key', 'v'], outputs: [] });
 		});
 
 		test('a function literal is a function, not data', async () => {
@@ -338,6 +376,34 @@ suite('Nexus - Node-Code ports from a parse', () => {
 				'}',
 			];
 			assert.deepStrictEqual(await ports('java', lines, 3, 4), { inputs: ['item'], outputs: ['name'] });
+		});
+	});
+	suite('In every language', () => {
+
+		const selfAssignments: [string, string[]][] = [
+			['typescript', ['function f(step: number) {', '\tlet total = 0;', '\ttotal = total + step;', '\treturn total;', '}']],
+			['python', ['def f(step):', '    total = 0', '    total = total + step', '    return total']],
+			['go', ['package main', 'func f(step int) int {', '\ttotal := 0', '\ttotal = total + step', '\treturn total', '}']],
+			['java', ['class A {', '  int f(int step) {', '    int total = 0;', '    total = total + step;', '    return total;', '  }', '}']],
+			['rust', ['fn f(step: i32) -> i32 {', '    let mut total = 0;', '    total = total + step;', '    total', '}']],
+		];
+		for (const [grammar, lines] of selfAssignments) {
+			test(`${grammar}: a name assigned from itself comes in before it goes out`, async () => {
+				const line = lines.findIndex(text => text.includes('total = total + step')) + 1;
+				assert.deepStrictEqual(await ports(grammar, lines, line, line), { inputs: ['total', 'step'], outputs: ['total'] });
+			});
+		}
+
+		test('a name the code after the node reads before assigning again is an output', async () => {
+			const lines = [
+				'function f(a: number) {',
+				'\tlet count = a;',
+				'\tcount = count * 2;',
+				'\tcount = count + 1;',
+				'\treturn count;',
+				'}',
+			];
+			assert.deepStrictEqual(await ports('typescript', lines, 3, 3), { inputs: ['count'], outputs: ['count'] });
 		});
 	});
 });
