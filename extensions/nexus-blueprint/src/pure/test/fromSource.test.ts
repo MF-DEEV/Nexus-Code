@@ -651,3 +651,78 @@ suite('Nexus Blueprint - pins that cannot be mistaken for each other', () => {
 		});
 	});
 });
+
+suite('Nexus Blueprint - every part of a line has a drawing', () => {
+
+	test('a constructor called on its own line is given its arguments', () => {
+		const blueprint = only('function f() {\n\tnew Worker(compute(), opts);\n}');
+
+		assert.deepStrictEqual({
+			nodes: shape(blueprint),
+			pins: blueprint.nodes.find(node => node.title === 'new Worker')!.inputs.map(pin => `${pin.id}=${pin.text ?? ''}`),
+			data: wires(blueprint, 'data'),
+		}, {
+			nodes: ['entry:f', 'call:compute', 'call:new Worker'],
+			pins: ['in=', 'a0=compute()', 'a1=opts'],
+			data: ['compute.value -> new Worker.a0'],
+		});
+	});
+
+	// What decides which function runs is part of the line too. A function written and called on
+	// the spot is a lambda node like any other, so it opens into a drawing of its own.
+	test('a callee that is worked out rather than named is a pin of its own', () => {
+		const blueprints = blueprintsFromSource('sample.ts', 'function f(k) {\n\tfactory()(k);\n\thandlers[k](k);\n\t(() => { inner(); })();\n}');
+		const [blueprint] = blueprints;
+		const lambda = blueprint.nodes.find(node => node.kind === 'lambda')!;
+
+		assert.deepStrictEqual({
+			callees: wires(blueprint, 'data').filter(wire => wire.endsWith('.callee')),
+			opens: blueprints.filter(other => other.span.start === lambda.span.start && other.span.end === lambda.span.end).map(shape),
+		}, {
+			callees: ['factory.value -> call.callee', 'item.value -> call.callee', 'function.value -> call.callee'],
+			opens: [['entry:function (line 4)', 'call:inner']],
+		});
+	});
+
+	test('a spread reads what is spread, and still says it is spread', () => {
+		const blueprint = only('function f() {\n\tconst args = make();\n\tg(...args);\n\treturn [...args];\n}');
+
+		assert.deepStrictEqual({
+			data: wires(blueprint, 'data'),
+			labels: blueprint.nodes.flatMap(node => node.inputs.filter(pin => pin.kind === 'data').map(pin => `${pin.name}=${pin.text}`)),
+		}, {
+			data: ['make.result -> g.a0', 'make.result -> make array.e0', 'make array.value -> return.value'],
+			labels: ['...arg 1=args', '...0=args', 'value=[...args]'],
+		});
+	});
+
+	// The bracket after the callee was taken to open the arguments, and a type argument holds
+	// brackets of its own: `useState<(() => void) | null>(null)` had arguments starting inside it.
+	test('the arguments are found where the parser put them, whatever the type arguments hold', () => {
+		const text = 'function f() {\n\tconst s = useState<(() => void) | null>(null);\n\tgo<(x: number) => void>(cb, 2);\n}';
+		const blueprint = only(text);
+
+		assert.deepStrictEqual(
+			blueprint.nodes.filter(node => node.argumentsSpan).map(node => text.slice(node.argumentsSpan!.start, node.argumentsSpan!.end)),
+			['null', 'cb, 2']);
+	});
+
+	test('a choice made on a line of its own, and a for await, are drawn as what they are', () => {
+		const blueprint = only('async function f(s) {\n\tfor await (const x of s) { use(x); }\n\tready ? start() : wait();\n}');
+
+		assert.deepStrictEqual(shape(blueprint), [
+			'entry:f', 'loop:for await each', 'call:use', 'call:start', 'call:wait', 'select:select', 'set:ready ? start() : wait()',
+		]);
+	});
+
+	// `if (a) b(); // only when a` ends where b() does, so the comment is after both of them. Given
+	// to both, it was one comment shown as two notes, and editing one rewrote the other.
+	test('a comment after a body written without braces belongs to the body', () => {
+		const blueprint = only('function f(a) {\n\tif (a) b(); // only when a\n\tfor (const x of a) c(x); // each\n}');
+
+		assert.deepStrictEqual(blueprint.nodes.filter(node => node.note).map(node => `${node.title}: ${node.note!.text}`), [
+			'b: only when a',
+			'c: each',
+		]);
+	});
+});

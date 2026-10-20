@@ -94,17 +94,39 @@ class Builder {
 	}
 
 	/**
-	 * The room inside a call's brackets. Found from the end of what it is called on rather than by
-	 * searching for a bracket: the callee may hold any number of them itself, in a type argument or
-	 * in a call of its own, and the first one found would be the wrong one.
+	 * The room inside a call's brackets. Taken from where the parser put the argument list rather
+	 * than by searching for a bracket: the callee may hold any number of them itself, and so may a
+	 * type argument - `useState<(() => void) | null>(null)` - and the first one found after the
+	 * callee was the one inside `<...>`. The list starts right after its `(`, and a call ends on
+	 * its `)`.
 	 */
 	bracketsOf(call: ts.CallExpression | ts.NewExpression): SourceSpan | undefined {
-		const open = this.source.text.indexOf('(', call.expression.getEnd());
-		const close = call.getEnd() - 1;
-		if (open < 0 || open >= close || this.source.text[close] !== ')') {
+		if (!call.arguments) {
 			return undefined;
 		}
-		return this.spanAt(open + 1, close);
+		const open = call.arguments.pos;
+		const close = call.getEnd() - 1;
+		if (this.source.text[open - 1] !== '(' || open > close || this.source.text[close] !== ')') {
+			return undefined;
+		}
+		return this.spanAt(open, close);
+	}
+
+	/**
+	 * What a call is made on or made of. A method is called on something, which is a pin of its own;
+	 * a callee that is worked out rather than named - `factory()(k)`, `handlers[k](k)`, a function
+	 * written and called on the spot - is one too, or the part of the line that decides what runs
+	 * would be the one part with no drawing. `alwaysTarget` keeps a statement's pin for a free name
+	 * such as `console`, which the statement form has always shown.
+	 */
+	calleePins(call: ts.CallExpression | ts.NewExpression, node: string, depth: number, alwaysTarget: boolean): Pin[] {
+		const callee = call.expression;
+		if (ts.isPropertyAccessExpression(callee)) {
+			return alwaysTarget || !isFreeName(this, callee.expression)
+				? [this.input('target', 'target', callee.expression, node, depth)]
+				: [];
+		}
+		return isNamedCallee(callee) ? [] : [this.input('callee', 'callee', callee, node, depth)];
 	}
 
 	/**
@@ -113,6 +135,12 @@ class Builder {
 	 * the whole of the difference between a Blueprint and a picture of some code.
 	 */
 	input(id: string, role: string, expression: ts.Expression, node: string, depth = 0): Pin {
+		if (ts.isSpreadElement(expression)) {
+			// `g(...args)` reads args. The pin points at the name, so a wire reaches it and a retype
+			// keeps the spread, and its label keeps the dots so the box still says it is spread.
+			const inner = this.input(id, role, expression.expression, node, depth);
+			return { ...inner, name: `...${inner.name}` };
+		}
 		const text = this.textOf(expression);
 		const span = this.spanOf(expression);
 		const producer = this.value(expression, depth);
@@ -212,9 +240,7 @@ class Builder {
 		const named = !awaited && !ts.isNewExpression(call) ? calleeToken(callee) : undefined;
 		const brackets = this.bracketsOf(call);
 		return this.valueNode('call', awaited ? `await ${written}` : written, call, id => [
-			...(ts.isPropertyAccessExpression(callee) && !isFreeName(this, callee.expression)
-				? [this.input('target', 'target', callee.expression, id, depth)]
-				: []),
+			...this.calleePins(call, id, depth, false),
 			...(call.arguments ?? []).map((argument, index) => this.input(`a${index}`, argumentRole(index), argument, id, depth)),
 		], undefined, named, brackets);
 	}
@@ -303,6 +329,12 @@ class Builder {
 			return { text: readComment(this.source.text.slice(start, end)), span: this.spanAt(start, end) };
 		}
 
+		// `if (a) b(); // only when a` ends where its body does, so the comment after it is after
+		// both. It goes to the innermost, the line it is written on: given to both, one comment was
+		// two notes, and editing either rewrote the other's.
+		if (endsInItsBody(statement)) {
+			return undefined;
+		}
 		const lineEnd = this.source.text.indexOf('\n', statement.getEnd());
 		const rest = lineEnd < 0 ? this.source.text.slice(statement.getEnd()) : this.source.text.slice(statement.getEnd(), lineEnd);
 		const trailing = /^[ \t]*(\/\/[^\r\n]*)/.exec(rest);
@@ -335,6 +367,21 @@ class Builder {
 			this.wires.push({ from: end, to: { node: toNode, pin: 'in' }, kind: 'exec' });
 		}
 	}
+}
+
+/** A statement whose body is written without braces and is the last thing in it. */
+function endsInItsBody(statement: ts.Node): boolean {
+	const body = ts.isIfStatement(statement) ? statement.elseStatement ?? statement.thenStatement
+		: ts.isIterationStatement(statement, false) ? statement.statement : undefined;
+	return !!body && !ts.isBlock(body) && body.getEnd() === statement.getEnd();
+}
+
+/** A callee that is a name rather than something worked out, so the title says all there is. */
+function isNamedCallee(callee: ts.Expression): boolean {
+	const inner = peelValue(callee);
+	return ts.isIdentifier(inner) || ts.isPrivateIdentifier(inner)
+		|| inner.kind === ts.SyntaxKind.SuperKeyword || inner.kind === ts.SyntaxKind.ImportKeyword
+		|| inner.kind === ts.SyntaxKind.ThisKeyword;
 }
 
 /** A comment as prose: the slashes and the indentation between lines are punctuation, not words. */
@@ -543,31 +590,27 @@ function declaredWhat(statement: ts.Statement): string {
 }
 
 /** A call becomes one node whose arguments are input pins and whose result is an output pin. */
-function emitCall(builder: Builder, call: ts.CallExpression, statement: ts.Statement, resultName: string | undefined, awaited: boolean): BlueprintNode {
+function emitCall(builder: Builder, call: ts.CallExpression | ts.NewExpression, statement: ts.Statement, resultName: string | undefined, awaited: boolean): BlueprintNode {
 	const id = builder.nextId('n');
-	const inputs: Pin[] = [execPin('in')];
-	const outputs: Pin[] = [execPin('out')];
-
+	const created = ts.isNewExpression(call);
 	// Most calls in real code are made on something rather than free-standing, so what they are
 	// called on is a pin of its own: wireable, and editable without retyping the whole statement.
-	const callee = call.expression;
-	if (ts.isPropertyAccessExpression(callee)) {
-		inputs.push(builder.input('target', 'target', callee.expression, id));
-	}
-
-	call.arguments.forEach((argument, index) => {
-		inputs.push(builder.input(`a${index}`, argumentRole(index), argument, id));
-	});
-
-	if (resultName) {
-		outputs.push(dataPin('result', resultName));
-	}
+	// `new Worker(compute(), opts)` is a call like any other and gets the same pins; on its own line
+	// it used to get none, so what it was given was the one part of it the drawing left out.
+	const inputs: Pin[] = [
+		execPin('in'),
+		...builder.calleePins(call, id, 0, !created),
+		...(call.arguments ?? []).map((argument, index) => builder.input(`a${index}`, argumentRole(index), argument, id)),
+	];
+	const outputs: Pin[] = [execPin('out'), ...(resultName ? [dataPin('result', resultName)] : [])];
+	const title = created ? `new ${builder.textOf(call.expression).slice(0, TITLE_LENGTH)}` : callTitle(call);
 
 	const node = builder.add({
 		id,
 		kind: 'call',
-		title: awaited ? `await ${callTitle(call)}` : callTitle(call),
-		titleSpan: awaited ? undefined : builder.spanOfMaybe(calleeToken(call.expression)),
+		title: awaited ? `await ${title}` : title,
+		// `new X` says two things and only one of them is a token in the file.
+		titleSpan: awaited || created ? undefined : builder.spanOfMaybe(calleeToken(call.expression)),
 		argumentsSpan: builder.bracketsOf(call),
 		inputs,
 		outputs,
@@ -672,7 +715,7 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 
 		} else if (ts.isExpressionStatement(statement)) {
 			const { expression, awaited } = peel(statement.expression);
-			if (ts.isCallExpression(expression)) {
+			if (ts.isCallExpression(expression) || ts.isNewExpression(expression)) {
 				emitted = emitCall(builder, expression, statement, undefined, awaited);
 			} else if (ts.isBinaryExpression(expression) && isAssignment(expression.operatorToken.kind)) {
 				// `x = v` and `x += v` alike: a node that writes one place, reading one value.
@@ -681,15 +724,6 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 			} else if (ts.isPrefixUnaryExpression(expression) || ts.isPostfixUnaryExpression(expression)) {
 				const names = ts.isIdentifier(expression.operand) ? [expression.operand.text] : [];
 				emitted = emitSet(builder, statement, builder.textOf(expression).slice(0, PIN_LABEL_LENGTH), names, expression.operand);
-			} else if (ts.isNewExpression(expression)) {
-				emitted = builder.add({
-					id: builder.nextId('n'),
-					kind: 'call',
-					title: `new ${builder.textOf(expression.expression).slice(0, TITLE_LENGTH)}`,
-					inputs: [execPin('in')],
-					outputs: [execPin('out')],
-					span: builder.spanOf(statement),
-				});
 			} else if (ts.isDeleteExpression(expression)) {
 				// Taking a property off an object is a write like any other, and the thing being
 				// taken off is the one part of it worth having as a pin.
@@ -721,6 +755,11 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				// `void x` where x is not a call is the idiom for "this value is deliberately not
 				// used". It reads a value and hands nothing on, which is what a set with no names is.
 				emitted = emitSet(builder, statement, `void ${builder.textOf(expression).slice(0, TITLE_LENGTH)}`, [], expression);
+			} else if (ts.isConditionalExpression(expression) || ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)) {
+				// `ready ? start() : wait()` as a line of its own runs one of two calls, and
+				// `el.offsetWidth` on its own is read for what reading it does. Both are values worked
+				// out and dropped, the same as `void x`, and the choice or the read is a node feeding it.
+				emitted = emitSet(builder, statement, builder.textOf(expression).slice(0, TITLE_LENGTH), [], expression);
 			} else {
 				emitted = emitOpaque(builder, statement, 'an expression that is neither a call nor a write');
 			}
@@ -926,7 +965,7 @@ function loopElementName(statement: ts.Statement): string | undefined {
 }
 
 function loopTitle(statement: ts.Statement): string {
-	if (ts.isForOfStatement(statement)) { return 'for each'; }
+	if (ts.isForOfStatement(statement)) { return statement.awaitModifier ? 'for await each' : 'for each'; }
 	if (ts.isForInStatement(statement)) { return 'for in'; }
 	if (ts.isWhileStatement(statement)) { return 'while'; }
 	if (ts.isDoStatement(statement)) { return 'do while'; }
