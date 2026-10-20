@@ -3,169 +3,412 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+/*
+ * A node reads like a node in a graph: what comes in on the left, what goes out on the right, a
+ * wire between. Inputs take the blue a node feeding the selection is lit in, outputs the green of
+ * one reading from it, and each side also says `in` and `out` and has its own pin shape - a ring
+ * going in, a dot coming out - so colour is never the only thing telling them apart.
+ */
+
 .monaco-editor .nexus-node-code-overlay {
+	--nexus-node-accent: var(--vscode-focusBorder);
+	--nexus-node-in: var(--vscode-charts-blue, var(--vscode-focusBorder));
+	--nexus-node-out: var(--vscode-charts-green, var(--vscode-focusBorder));
+	--nexus-node-border: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-editorWidget-border)));
 	box-sizing: border-box;
-	padding: 2px 14px 2px 12px;
+	padding: 3px 16px 3px 0;
 	pointer-events: none;
+	container: nexus-node / inline-size;
 }
 
 .monaco-editor .nexus-node-code {
 	display: flex;
-	flex-direction: column;
-	justify-content: center;
-	gap: 2px;
 	box-sizing: border-box;
-	height: 100%;
-	padding: 4px 10px;
+	width: max-content;
+	max-width: 100%;
+	min-width: 0;
 	pointer-events: auto;
-	border: 1px solid var(--vscode-widget-border, var(--vscode-editorWidget-border));
-	border-left: 3px solid var(--vscode-focusBorder);
-	border-radius: 6px;
-	background-color: var(--vscode-editorWidget-background);
 	color: var(--vscode-editorWidget-foreground);
 	font-size: 12px;
-	overflow: hidden;
 	cursor: pointer;
+	outline: none;
 }
 
-.monaco-editor .nexus-node-code:hover {
-	border-color: var(--vscode-focusBorder);
+.monaco-editor .nexus-node-code:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
 }
+
+.monaco-editor .nexus-node-code .is-hidden {
+	display: none !important;
+}
+
+/* --- The card: a collapsed node, standing in for its lines ----------------------------------- */
+
+.monaco-editor .nexus-node-code.is-card {
+	flex-direction: column;
+	justify-content: center;
+	gap: 4px;
+	height: 100%;
+	min-width: min(100%, 280px);
+	padding: 4px 8px 5px 6px;
+	border: 1px solid var(--nexus-node-border);
+	border-left: 3px solid var(--nexus-node-accent);
+	border-radius: 6px;
+	background-color: var(--vscode-editorWidget-background);
+	box-shadow: 0 1px 3px var(--vscode-widget-shadow, transparent);
+}
+
+.monaco-editor .nexus-node-code.is-card:hover {
+	border-color: var(--vscode-focusBorder);
+	border-left-color: var(--nexus-node-accent);
+}
+
+/* --- The header: an expanded node, a tab sitting on top of its code ---------------------------- */
+
+.monaco-editor .nexus-node-code-overlay:has(.is-header) {
+	padding-top: 2px;
+	padding-bottom: 0;
+}
+
+.monaco-editor .nexus-node-code.is-header {
+	align-items: center;
+	height: 100%;
+	padding: 0 6px 0 4px;
+	border-left: 2px solid var(--nexus-node-accent);
+	border-radius: 5px 5px 0 0;
+	background-color: color-mix(in srgb, var(--nexus-node-accent) 9%, transparent);
+	color: var(--vscode-descriptionForeground);
+}
+
+.monaco-editor .nexus-node-code.is-header:hover,
+.monaco-editor .nexus-node-code.is-header:focus-within {
+	background-color: color-mix(in srgb, var(--nexus-node-accent) 16%, transparent);
+	color: var(--vscode-editorWidget-foreground);
+}
+
+.monaco-editor .nexus-node-code.is-header .nexus-node-code-header {
+	flex: 1 1 auto;
+}
+
+/* The actions of an expanded node show when it is pointed at or tabbed into, so open code stays quiet. */
+.monaco-editor .nexus-node-code.is-header .nexus-node-code-actions {
+	opacity: 0;
+}
+
+.monaco-editor .nexus-node-code.is-header:hover .nexus-node-code-actions,
+.monaco-editor .nexus-node-code.is-header:focus-within .nexus-node-code-actions {
+	opacity: 1;
+}
+
+/* --- Relations to the selected node ------------------------------------------------------------ */
+
+.monaco-editor .nexus-node-code.is-card.is-selected {
+	border-color: var(--vscode-focusBorder);
+	box-shadow: 0 0 0 1px var(--vscode-focusBorder) inset, 0 1px 3px var(--vscode-widget-shadow, transparent);
+}
+
+.monaco-editor .nexus-node-code.is-upstream {
+	--nexus-node-accent: var(--nexus-node-in);
+}
+
+.monaco-editor .nexus-node-code.is-downstream {
+	--nexus-node-accent: var(--nexus-node-out);
+}
+
+.monaco-editor .nexus-node-code.is-header.is-selected {
+	background-color: color-mix(in srgb, var(--vscode-focusBorder) 22%, transparent);
+	color: var(--vscode-editorWidget-foreground);
+}
+
+/* --- The first row ------------------------------------------------------------------------------ */
 
 .monaco-editor .nexus-node-code-header {
 	display: flex;
+	flex: 0 0 auto;
 	align-items: center;
-	gap: 8px;
+	gap: 6px;
 	min-width: 0;
+	white-space: nowrap;
 }
 
 .monaco-editor .nexus-node-code-title {
-	font-weight: 600;
-	white-space: nowrap;
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
+	font-family: var(--nexus-node-code-font, monospace);
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--vscode-editorWidget-foreground);
 }
 
 .monaco-editor .nexus-node-code-rename {
 	flex: 1 1 auto;
-	min-width: 0;
+	min-width: 120px;
 	padding: 1px 4px;
 	border: 1px solid var(--vscode-focusBorder);
 	border-radius: 3px;
 	background-color: var(--vscode-input-background);
 	color: var(--vscode-input-foreground);
-	font-family: inherit;
-	font-size: inherit;
+	font-family: var(--nexus-node-code-font, monospace);
+	font-size: 12.5px;
+	outline: none;
 }
 
-.monaco-editor .nexus-node-code-lines {
+.monaco-editor .nexus-node-code-meta {
 	flex: 0 0 auto;
-	opacity: 0.7;
+	color: var(--vscode-descriptionForeground);
 	font-size: 11px;
+}
+
+.monaco-editor .nexus-node-code-meta + .nexus-node-code-meta::before {
+	content: '·';
+	margin-right: 6px;
+}
+
+.monaco-editor .nexus-node-code-meta.is-lines[tabindex] {
+	border-radius: 3px;
+	text-decoration: underline dotted;
+	text-underline-offset: 3px;
+	text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+	cursor: help;
+}
+
+.monaco-editor .nexus-node-code-meta.is-lines[tabindex]:hover {
+	color: var(--vscode-editorWidget-foreground);
+}
+
+.monaco-editor :is(.nexus-node-code-meta, .nexus-node-code-source, .nexus-node-code-pin):focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.monaco-editor .nexus-node-code-relation,
+.monaco-editor .nexus-node-code-source {
+	flex: 0 0 auto;
+	padding: 0 6px;
+	border-radius: 8px;
+	font-size: 10.5px;
+	line-height: 16px;
+}
+
+.monaco-editor .nexus-node-code-relation {
+	max-width: 28ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	background-color: color-mix(in srgb, var(--nexus-node-accent) 22%, transparent);
+	color: var(--vscode-editorWidget-foreground);
+}
+
+.monaco-editor .nexus-node-code-source {
+	border: 1px dashed var(--vscode-descriptionForeground);
+	color: var(--vscode-descriptionForeground);
+	cursor: help;
+}
+
+.monaco-editor .nexus-node-code:not(.is-guessed) .nexus-node-code-source {
+	border-style: solid;
 }
 
 .monaco-editor .nexus-node-code-actions {
 	display: flex;
 	align-items: center;
-	gap: 4px;
+	gap: 2px;
 	margin-left: auto;
+	padding-left: 12px;
 }
 
 .monaco-editor .nexus-node-code-action {
 	display: flex;
+	flex: 0 0 auto;
 	align-items: center;
 	justify-content: center;
-	width: 20px;
-	height: 20px;
+	width: 22px;
+	height: 22px;
 	border-radius: 4px;
 	color: inherit;
 	opacity: 0.75;
 	cursor: pointer;
 }
 
-.monaco-editor .nexus-node-code-action:hover {
+.monaco-editor .nexus-node-code-action:hover,
+.monaco-editor .nexus-node-code-action:focus-visible {
 	opacity: 1;
 	background-color: var(--vscode-toolbar-hoverBackground);
+	outline: none;
 }
 
-.monaco-editor .nexus-node-code-ports {
+.monaco-editor .nexus-node-code-action:focus-visible {
+	box-shadow: 0 0 0 1px var(--vscode-focusBorder) inset;
+}
+
+.monaco-editor .nexus-node-code-toggle {
+	width: 18px;
+	opacity: 0.9;
+}
+
+/* --- The flow: pins in, a wire, pins out ------------------------------------------------------- */
+
+.monaco-editor .nexus-node-code-flow {
 	display: flex;
+	flex: 0 0 auto;
 	align-items: center;
-	gap: 10px;
+	gap: 6px;
 	min-width: 0;
+	min-height: 21px;
 	overflow: hidden;
 	white-space: nowrap;
 }
 
-.monaco-editor .nexus-node-code-ports-group {
+.monaco-editor .nexus-node-code.is-card .nexus-node-code-flow {
+	padding-left: 24px;
+}
+
+.monaco-editor .nexus-node-code.is-header .nexus-node-code-flow {
+	flex: 0 1 auto;
+	margin-left: 4px;
+}
+
+.monaco-editor .nexus-node-code-pins {
 	display: flex;
 	align-items: center;
 	gap: 4px;
 	min-width: 0;
 }
 
-.monaco-editor .nexus-node-code-ports-label {
-	opacity: 0.6;
-	font-size: 10px;
-	text-transform: uppercase;
-	letter-spacing: 0.04em;
+.monaco-editor .nexus-node-code-pins-label,
+.monaco-editor .nexus-node-code-pins-none,
+.monaco-editor .nexus-node-code-flow-empty {
+	color: var(--vscode-descriptionForeground);
+	font-size: 10.5px;
 }
 
-.monaco-editor .nexus-node-code-ports-empty {
-	opacity: 0.5;
-	font-size: 11px;
+.monaco-editor .nexus-node-code-pins-label {
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	font-size: 9.5px;
+}
+
+.monaco-editor .nexus-node-code-pins-none,
+.monaco-editor .nexus-node-code-flow-empty {
 	font-style: italic;
 }
 
-.monaco-editor .nexus-node-code-port {
-	padding: 0 6px;
-	border-radius: 8px;
-	background-color: var(--vscode-badge-background);
-	color: var(--vscode-badge-foreground);
-	font-size: 11px;
-	line-height: 16px;
+.monaco-editor .nexus-node-code-pin {
+	--nexus-node-pin: var(--nexus-node-in);
+	display: inline-flex;
+	flex: 0 1 auto;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	max-width: 18ch;
+	padding: 0 7px;
+	overflow: hidden;
+	border: 1px solid color-mix(in srgb, var(--nexus-node-pin) 50%, transparent);
+	border-radius: 9px;
+	background-color: color-mix(in srgb, var(--nexus-node-pin) 14%, transparent);
+	color: var(--vscode-editorWidget-foreground);
+	font-family: var(--nexus-node-code-font, monospace);
+	font-size: 11.5px;
+	line-height: 17px;
+	text-overflow: ellipsis;
 }
 
-.monaco-editor .nexus-node-code-port.is-output {
-	background-color: var(--vscode-charts-green, var(--vscode-badge-background));
-	color: var(--vscode-editor-background);
+.monaco-editor .nexus-node-code-pin.is-output {
+	--nexus-node-pin: var(--nexus-node-out);
 }
 
-.monaco-editor .nexus-node-code.is-selected {
-	border-color: var(--vscode-focusBorder);
-	border-left-color: var(--vscode-focusBorder);
-	box-shadow: 0 0 0 1px var(--vscode-focusBorder) inset;
+.monaco-editor .nexus-node-code-pin.is-input::before,
+.monaco-editor .nexus-node-code-pin.is-output::after {
+	content: '';
+	flex: 0 0 auto;
+	box-sizing: border-box;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
 }
 
-.monaco-editor .nexus-node-code.is-upstream {
-	border-left-color: var(--vscode-charts-blue, var(--vscode-focusBorder));
+/* A ring for what comes in, a dot for what goes out. */
+.monaco-editor .nexus-node-code-pin.is-input::before {
+	border: 1.5px solid var(--nexus-node-pin);
 }
 
-.monaco-editor .nexus-node-code.is-downstream {
-	border-left-color: var(--vscode-charts-green, var(--vscode-focusBorder));
+.monaco-editor .nexus-node-code-pin.is-output::after {
+	background-color: var(--nexus-node-pin);
 }
 
-.monaco-editor .nexus-node-code.is-upstream,
-.monaco-editor .nexus-node-code.is-downstream,
-.monaco-editor .nexus-node-code.is-selected {
-	opacity: 1;
+.monaco-editor .nexus-node-code-pin.is-more {
+	border-style: dotted;
+	background-color: transparent;
+	font-family: inherit;
+	cursor: help;
 }
 
-.monaco-editor .nexus-node-code-port.is-matched {
-	outline: 1px solid var(--vscode-focusBorder);
-	outline-offset: 1px;
+.monaco-editor .nexus-node-code-pin.is-more::before,
+.monaco-editor .nexus-node-code-pin.is-more::after {
+	display: none;
+}
+
+.monaco-editor .nexus-node-code.is-guessed .nexus-node-code-pin {
+	border-style: dashed;
+}
+
+.monaco-editor .nexus-node-code-pin.is-matched {
+	border-color: var(--nexus-node-pin);
+	background-color: color-mix(in srgb, var(--nexus-node-pin) 32%, transparent);
 	font-weight: 600;
+	box-shadow: 0 0 0 1px var(--nexus-node-pin);
 }
 
-.monaco-editor .margin-view-overlays .nexus-node-code-margin {
-	width: 3px !important;
-	margin-left: 3px;
-	background-color: var(--vscode-focusBorder);
+.monaco-editor .nexus-node-code-wire {
+	display: flex;
+	flex: 1 1 28px;
+	align-items: center;
+	min-width: 18px;
+	max-width: 120px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.monaco-editor .nexus-node-code-wire::before {
+	content: '';
+	flex: 1 1 auto;
+	border-top: 1px dashed currentColor;
 	opacity: 0.6;
 }
 
+.monaco-editor .nexus-node-code-wire .codicon {
+	margin-left: -2px;
+	font-size: 12px;
+}
+
+.monaco-editor .nexus-node-code.is-header .nexus-node-code-wire {
+	flex-basis: 18px;
+	max-width: 40px;
+}
+
+/* --- The margin of an expanded node: one bar per level of nesting ----------------------------- */
+
+.monaco-editor .margin-view-overlays .nexus-node-code-margin {
+	width: 2px !important;
+	margin-left: 3px;
+	background-color: var(--vscode-focusBorder);
+	opacity: 0.55;
+}
+
+.monaco-editor .margin-view-overlays .nexus-node-code-margin.depth-1 {
+	margin-left: 6px;
+}
+
+.monaco-editor .margin-view-overlays .nexus-node-code-margin.depth-2 {
+	margin-left: 9px;
+}
+
+.monaco-editor .margin-view-overlays .nexus-node-code-margin.depth-3 {
+	margin-left: 12px;
+}
+
 .monaco-editor .margin-view-overlays .nexus-node-code-margin.is-selected {
-	width: 4px !important;
+	width: 3px !important;
 	opacity: 1;
 }
 
@@ -177,4 +420,71 @@
 .monaco-editor .margin-view-overlays .nexus-node-code-margin.is-downstream {
 	background-color: var(--vscode-charts-green, var(--vscode-focusBorder));
 	opacity: 1;
+}
+
+/* --- An expanded node's header holds everything on one line, so it is set lighter --------------
+ * Its code is right below it, so the pins are named rather than drawn, and what does not fit goes
+ * in order of how little it tells: the counts first, then the pins.
+ */
+
+.monaco-editor .nexus-node-code.is-header .nexus-node-code-title {
+	order: 1;
+	max-width: 32ch;
+	font-size: 12px;
+}
+
+.monaco-editor .nexus-node-code.is-header .nexus-node-code-flow {
+	order: 2;
+	min-height: 0;
+}
+
+.monaco-editor .nexus-node-code.is-header :is(.nexus-node-code-meta, .nexus-node-code-relation, .nexus-node-code-source) {
+	order: 3;
+}
+
+.monaco-editor .nexus-node-code.is-header .nexus-node-code-actions {
+	order: 4;
+}
+
+.monaco-editor .nexus-node-code.is-header .nexus-node-code-pin {
+	gap: 4px;
+	padding: 0 2px;
+	border-color: transparent;
+	background-color: transparent;
+	font-size: 11px;
+	line-height: 15px;
+}
+
+.monaco-editor .nexus-node-code.is-header .nexus-node-code-pin.is-matched {
+	padding: 0 6px;
+}
+
+.monaco-editor .nexus-node-code.is-header .nexus-node-code-pin.is-input::before,
+.monaco-editor .nexus-node-code.is-header .nexus-node-code-pin.is-output::after {
+	width: 6px;
+	height: 6px;
+}
+
+@container nexus-node (max-width: 760px) {
+	.monaco-editor .nexus-node-code.is-header .nexus-node-code-meta {
+		display: none;
+	}
+}
+
+@container nexus-node (max-width: 520px) {
+	.monaco-editor .nexus-node-code.is-header .nexus-node-code-flow,
+	.monaco-editor .nexus-node-code.is-card .nexus-node-code-wire,
+	.monaco-editor .nexus-node-code.is-card .nexus-node-code-meta.is-nested,
+	.monaco-editor .nexus-node-code-relation {
+		display: none;
+	}
+
+	.monaco-editor .nexus-node-code.is-card {
+		min-width: 0;
+	}
+
+	.monaco-editor .nexus-node-code.is-card .nexus-node-code-flow {
+		gap: 4px;
+		padding-left: 4px;
+	}
 }

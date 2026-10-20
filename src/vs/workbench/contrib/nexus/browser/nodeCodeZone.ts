@@ -6,7 +6,8 @@
 import { $ } from '../../../../base/browser/dom.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ICodeEditor, IOverlayWidget, IViewZone } from '../../../../editor/browser/editorBrowser.js';
-import { INodeCodeBlock } from './nodeCodeBlock.js';
+import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
+import { NodeCodeBlock } from './nodeCodeBlock.js';
 
 let zoneCounter = 0;
 
@@ -18,8 +19,11 @@ let zoneCounter = 0;
 export class NodeCodeZone extends Disposable {
 
 	readonly viewZone: IViewZone;
+	/** The id the editor gave the view zone, once it is added. */
+	zoneId: string | undefined;
+	private indent = 0;
 
-	constructor(editor: ICodeEditor, afterLineNumber: number, block: INodeCodeBlock) {
+	constructor(private readonly editor: ICodeEditor, afterLineNumber: number, readonly block: NodeCodeBlock, heightInPx: number, ordinal: number) {
 		super();
 		this._register(block);
 
@@ -35,22 +39,41 @@ export class NodeCodeZone extends Disposable {
 		editor.addOverlayWidget(overlay);
 		this._register(toDisposable(() => editor.removeOverlayWidget(overlay)));
 
-		const layout = () => {
-			const info = editor.getLayoutInfo();
-			element.style.left = `${info.contentLeft}px`;
-			element.style.width = `${Math.max(0, info.width - info.contentLeft - info.verticalScrollbarWidth)}px`;
-		};
-		this._register(editor.onDidLayoutChange(layout));
-		layout();
+		this._register(editor.onDidLayoutChange(() => this.layout()));
+		this._register(editor.onDidScrollChange(event => {
+			if (event.scrollLeftChanged) {
+				this.layout();
+			}
+		}));
 
 		this.viewZone = {
 			afterLineNumber,
 			showInHiddenAreas: true,
-			heightInLines: block.heightInLines,
+			heightInPx,
 			domNode: $('.nexus-node-code-placeholder'),
-			ordinal: 10000,
+			ordinal,
 			onDomNodeTop: top => { element.style.top = `${top}px`; },
 			onComputedHeight: height => { element.style.height = `${height}px`; },
 		};
+		this.layout();
+	}
+
+	/** Lines the block up with the code it stands for: indented as far as that code is. */
+	setIndent(indentInPx: number): void {
+		if (indentInPx !== this.indent) {
+			this.indent = indentInPx;
+			this.layout();
+		}
+	}
+
+	layout(): void {
+		const info = this.editor.getLayoutInfo();
+		const element = this.block.domNode;
+		const right = info.width - info.verticalScrollbarWidth;
+		const left = info.contentLeft + Math.max(0, this.indent - this.editor.getScrollLeft());
+		// Names in a block are the code's names, so they are set in the code's font.
+		element.style.setProperty('--nexus-node-code-font', this.editor.getOption(EditorOption.fontInfo).fontFamily);
+		element.style.left = `${left}px`;
+		element.style.width = `${Math.max(0, right - left)}px`;
 	}
 }

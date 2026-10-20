@@ -197,6 +197,21 @@ export function popoverEnter(element: HTMLElement, origin = 'top left'): Animati
 }
 
 /**
+ * Content arriving as a collapsible section opens, from `primitives-radix-accordion`: it fades in
+ * as it rises the last 20px, over 350ms eased in and out. For content drawn by code as something
+ * folds or unfolds - a Node-Code block standing in for the lines it hides.
+ */
+export function accordionEnter(element: HTMLElement): Animation | undefined {
+	if (!isMotionEnabled(element)) {
+		return undefined;
+	}
+	return element.animate([
+		{ opacity: 0, translate: `0 ${nexusMotion.accordionRise}px` },
+		{ opacity: 1, translate: '0 0' },
+	], { duration: nexusMotion.durationMs.accordion, easing: nexusMotion.easing.easeInOut });
+}
+
+/**
  * Takes a window over the workbench away the way Animate UI's dialog leaves: the ground clears as the
  * box tips back, shrinks and blurs out. The window is gone at once, for focus and for anything that
  * asks; what the reader sees go is an inert copy of it. `boxOf` finds the box in the ground, and in

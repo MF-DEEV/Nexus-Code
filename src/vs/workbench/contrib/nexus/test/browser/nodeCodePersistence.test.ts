@@ -8,6 +8,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
+import { IModelService } from '../../../../../editor/common/services/model.js';
 import { ITestCodeEditor, instantiateTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { instantiateTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -46,21 +47,21 @@ suite('Nexus - Node-Code persistence', () => {
 		return raw ? JSON.parse(raw) as INodeCode[] : [];
 	}
 
-	function createNodeOverFunction(): NodeCodeController {
+	async function createNodeOverFunction(): Promise<NodeCodeController> {
 		const controller = store.add(instantiationService.createInstance(NodeCodeController, editor));
 		editor.setSelection(new Range(3, 1, 5, 2));
-		controller.createFromSelection();
+		await controller.createFromSelection();
 		return controller;
 	}
 
-	test('a node is stored with the lines it was made from', () => {
-		createNodeOverFunction();
+	test('a node is stored with the lines it was made from', async () => {
+		await createNodeOverFunction();
 
 		assert.deepStrictEqual(storedNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[3, 5]]);
 	});
 
-	test('inserting lines above a node moves what is stored with it', () => {
-		const controller = createNodeOverFunction();
+	test('inserting lines above a node moves what is stored with it', async () => {
+		const controller = await createNodeOverFunction();
 
 		// Three lines land above the node, so it now covers 6-8 rather than 3-5.
 		model.applyEdits([{ range: new Range(1, 1, 1, 1), text: 'const a = 1;\nconst b = 2;\nconst c = 3;\n' }]);
@@ -69,8 +70,8 @@ suite('Nexus - Node-Code persistence', () => {
 		assert.deepStrictEqual(storedNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[6, 8]]);
 	});
 
-	test('collapsing a node after an edit stores where the node actually is', () => {
-		const controller = createNodeOverFunction();
+	test('collapsing a node after an edit stores where the node actually is', async () => {
+		const controller = await createNodeOverFunction();
 
 		model.applyEdits([{ range: new Range(1, 1, 1, 1), text: 'const a = 1;\n' }]);
 		controller.toggleAtLine(4); // the node moved down by one, so it now covers 4-6
@@ -78,14 +79,14 @@ suite('Nexus - Node-Code persistence', () => {
 		assert.deepStrictEqual(storedNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[4, 6]]);
 	});
 
-	test('a batch of nodes is created whole or not at all', () => {
+	test('a batch of nodes is created whole or not at all', async () => {
 		const controller = store.add(instantiationService.createInstance(NodeCodeController, editor));
 
-		const rejected = controller.createNodes([
+		const rejected = await controller.createNodes([
 			{ startLineNumber: 1, endLineNumber: 2 },
 			{ startLineNumber: 2, endLineNumber: 4 }, // overlaps the one above
 		]);
-		const accepted = controller.createNodes([
+		const accepted = await controller.createNodes([
 			{ startLineNumber: 1, endLineNumber: 2 },
 			{ startLineNumber: 3, endLineNumber: 5 },
 		]);
@@ -98,25 +99,25 @@ suite('Nexus - Node-Code persistence', () => {
 			ranges: controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber]),
 		}, {
 			rejectedCreated: 0,
-			rejectedReasons: ['overlaps another node in the same request'],
+			rejectedReasons: ['crosses another node in the same request'],
 			nodesAfterRejection: 0,
 			acceptedCount: 2,
 			ranges: [[1, 2], [3, 5]],
 		});
 	});
 
-	test('listing nodes reports where they are now, not where they were made', () => {
-		const controller = createNodeOverFunction();
+	test('listing nodes reports where they are now, not where they were made', async () => {
+		const controller = await createNodeOverFunction();
 
 		model.applyEdits([{ range: new Range(1, 1, 1, 1), text: 'const a = 1;\nconst b = 2;\n' }]);
 
 		assert.deepStrictEqual(controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[5, 7]]);
 	});
 
-	test('ports can be inferred for a range without creating anything', () => {
+	test('ports can be inferred for a range without creating anything', async () => {
 		const controller = store.add(instantiationService.createInstance(NodeCodeController, editor));
 
-		const ports = controller.portsForRange(model, 3, 5);
+		const ports = await controller.portsForRange(3, 5);
 
 		assert.deepStrictEqual({ ...ports, nodes: controller.getNodes().length }, {
 			inputs: [],
@@ -125,8 +126,77 @@ suite('Nexus - Node-Code persistence', () => {
 		});
 	});
 
-	test('a node whose lines are deleted does not survive in storage', () => {
-		const controller = createNodeOverFunction();
+	test('a node keeps its code when the file is rewritten around it from outside', async () => {
+		const controller = await createNodeOverFunction();
+
+		// What a git checkout or an agent writing the file does to an open editor: the model service
+		// replaces everything from the first changed line to the last in one edit, node included.
+		instantiationService.get(IModelService).updateModel(model, [
+			'// generated',
+			'const source = load();',
+			'',
+			'function work(input) {',
+			'\treturn transform(input);',
+			'}',
+			'',
+			'export const result = work(source) ?? fallback;',
+		].join('\n'));
+		controller.dispose();
+
+		assert.deepStrictEqual(storedNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[4, 6]]);
+	});
+
+	test('a node finds its code again when the file changed while it was not open', async () => {
+		(await createNodeOverFunction()).dispose();
+
+		model.setValue(['import { load } from "./load";', '', SOURCE].join('\n'));
+		const reopened = store.add(instantiationService.createInstance(NodeCodeController, editor));
+
+		assert.deepStrictEqual(reopened.getNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[5, 7]]);
+	});
+
+	test('nodes nest, never cross, and the cursor folds the innermost one it can see', async () => {
+		const controller = store.add(instantiationService.createInstance(NodeCodeController, editor));
+		await controller.createNodes([{ startLineNumber: 3, endLineNumber: 5, collapsed: false, name: 'work' }]);
+		editor.setSelection(new Range(1, 1, 7, 1));
+		await controller.createFromSelection();
+		editor.setSelection(new Range(4, 1, 7, 5));
+		await controller.createFromSelection(); // would cut both in half
+
+		const states = [controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber, node.collapsed])];
+		controller.toggleAtLine(4); // only the outer node can be seen, so it opens
+		states.push(controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber, node.collapsed]));
+		controller.toggleAtLine(4); // now the inner one is the innermost under the cursor
+		states.push(controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber, node.collapsed]));
+
+		assert.deepStrictEqual(states, [
+			[[1, 6, true], [3, 5, false]],
+			[[1, 6, false], [3, 5, false]],
+			[[1, 6, false], [3, 5, true]],
+		]);
+	});
+
+	test('a collapsed node cut into by a reload follows its code', async () => {
+		const controller = await createNodeOverFunction();
+
+		// The body changed and a line was added at the end, so the reload's single edit runs from
+		// the node's first line to the end of the file.
+		instantiationService.get(IModelService).updateModel(model, [
+			'const source = load();',
+			'',
+			'function work(input) {',
+			'\treturn transform(input) ?? input;',
+			'}',
+			'',
+			'export const result = work(source);',
+			'export default result;',
+		].join('\n'));
+
+		assert.deepStrictEqual(controller.getNodes().map(node => [node.startLineNumber, node.endLineNumber]), [[3, 5]]);
+	});
+
+	test('a node whose lines are deleted does not survive in storage', async () => {
+		const controller = await createNodeOverFunction();
 
 		model.applyEdits([{ range: new Range(3, 1, 6, 1), text: '' }]);
 		controller.dispose();

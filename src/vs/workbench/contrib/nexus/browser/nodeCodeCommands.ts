@@ -55,13 +55,13 @@ CommandsRegistry.registerCommand({
 CommandsRegistry.registerCommand({
 	id: 'nexus.nodeCode.create',
 	metadata: {
-		description: 'Creates Node-Code nodes over a file. All of them, or none.',
+		description: 'Creates Node-Code nodes over a file, inside or around existing ones but never across them. All of them, or none.',
 		args: [
 			{ name: 'resource', description: 'The file URI as a string.' },
 			{ name: 'specs', description: 'The ranges to collapse.' },
 		],
 	},
-	handler(accessor: ServicesAccessor, resource: unknown, specs: unknown): INodeCodeCreateResult {
+	async handler(accessor: ServicesAccessor, resource: unknown, specs: unknown): Promise<INodeCodeCreateResult> {
 		const controller = controllerFor(accessor, resource);
 		if (!controller) {
 			return { created: [], rejected: [{ index: 0, reason: 'that file is not open in an editor' }] };
@@ -113,7 +113,7 @@ CommandsRegistry.registerCommand({
 			{ name: 'endLineNumber', description: 'Last line, 1-based.' },
 		],
 	},
-	handler(accessor: ServicesAccessor, resource: unknown, startLineNumber: unknown, endLineNumber: unknown): INodeCodePorts {
+	async handler(accessor: ServicesAccessor, resource: unknown, startLineNumber: unknown, endLineNumber: unknown): Promise<INodeCodePorts> {
 		const controller = controllerFor(accessor, resource);
 		const model = controller?.getModel();
 		if (!controller || !model || !Number.isInteger(startLineNumber) || !Number.isInteger(endLineNumber)) {
@@ -121,6 +121,6 @@ CommandsRegistry.registerCommand({
 		}
 		const start = Math.max(1, startLineNumber as number);
 		const end = Math.min(model.getLineCount(), endLineNumber as number);
-		return end < start ? { inputs: [], outputs: [] } : controller.portsForRange(model, start, end);
+		return end < start ? { inputs: [], outputs: [] } : controller.portsForRange(start, end);
 	},
 });
