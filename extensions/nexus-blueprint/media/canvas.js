@@ -2130,7 +2130,11 @@
 				...(groupOf(nodeId) >= 0
 					? [{ label: 'Take the Ring Away', run: () => vscode.postMessage({ type: 'group', at: groupOf(nodeId), title: '', nodes: [] }) }]
 					: []),
-				{ label: 'Collapse to Function', run: () => vscode.postMessage({ type: 'collapse', nodes: selection.has(nodeId) ? [...selection] : [nodeId] }) },
+				{ label: 'Collapse to Function', run: () => {
+					// The statements picked out, not the values a box drawn round them also caught.
+					const picked = selection.has(nodeId) ? statementSelection() : [];
+					vscode.postMessage({ type: 'collapse', nodes: picked.length ? picked : [nodeId] });
+				} },
 				{ label: 'Toggle Breakpoint', shortcut: 'F9', run: () => vscode.postMessage({ type: 'toggleBreakpoint', nodes: selection.has(nodeId) ? [...selection] : [nodeId] }) },
 				{ label: 'Copy', shortcut: 'Ctrl+C', run: copySelected },
 				{ label: 'Paste After', shortcut: 'Ctrl+V', run: () => pasteAfter(nodeId) },
@@ -2209,6 +2213,11 @@
 
 	function rearrangeAll() {
 		places = new Map();
+		// The extension forgets the knots with the positions; drawn on, they would stay where the old
+		// layout had them while the boxes move, and dragging one would write it back.
+		if (current) {
+			current.reroutes = {};
+		}
 		vscode.postMessage({ type: 'rearrange' });
 		render();
 		frameAll();

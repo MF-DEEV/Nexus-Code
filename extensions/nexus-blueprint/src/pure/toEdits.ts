@@ -552,7 +552,13 @@ export function statementRun(blueprint: Blueprint, text: string, ids: readonly s
 	if (checksumOf(text) !== blueprint.checksum) {
 		return { ok: false, reason: 'the file changed since this drawing was made' };
 	}
-	const run = runOf(blueprint, text, ids, 'collapse');
+	// A box drawn round statements also catches the values they work out and, with select-all, the
+	// entry; those are part of the statements or the signature, not more of the run.
+	const statements = ids.filter(id => {
+		const node = findNode(blueprint, id);
+		return !node || (node.kind !== 'entry' && !isValueNode(node));
+	});
+	const run = runOf(blueprint, text, statements.length ? statements : ids, 'collapse');
 	return run.ok ? { ok: true, start: run.picked[0].span.start, end: run.picked[run.picked.length - 1].span.end } : run;
 }
 

@@ -5,7 +5,7 @@
 
 import * as assert from 'assert';
 import { blueprintsFromSource } from '../fromSource';
-import { applyEdits, BlueprintEdit, planEdit, planRemovals } from '../toEdits';
+import { applyEdits, BlueprintEdit, planEdit, planRemovals, statementRun } from '../toEdits';
 import { WrapKind } from '../templates';
 
 const SOURCE = [
@@ -1591,5 +1591,21 @@ suite('Nexus Blueprint - edits that parse and still change what the code does', 
 			'function f() {\n\tfirst();\n\t// why\n\t// eslint-disable-next-line\n\tgo();\n}',
 			'function f(v) {\n\tswitch (v) {\n\t\tcase 1: first();\n\t\tgo(); break;\n\t}\n}',
 		]);
+	});
+
+	test('a selection holding a branch and its body is a run of one, for wrapping and for collapsing alike', () => {
+		const source = 'function f(c) {\n\tif (c) {\n\t\tgo();\n\t}\n\tafter();\n}';
+		const blueprint = blueprintsFromSource('sample.ts', source)[0];
+		const all = blueprint.nodes.map(node => node.id);
+		const plan = planEdit(blueprint, source, { op: 'wrap', nodes: blueprint.nodes.filter(node => node.kind !== 'entry').map(node => node.id), kind: 'try' });
+		assert.deepStrictEqual({
+			wrapped: plan.ok ? (applyEdits(source, plan.edits) as { text: string }).text : plan.reason,
+			collapsed: statementRun(blueprint, source, all),
+			stale: statementRun(blueprint, `${source}\n`, all),
+		}, {
+			wrapped: 'function f(c) {\n\ttry {\n\t\tif (c) {\n\t\t\tgo();\n\t\t}\n\t\tafter();\n\t} catch (error) {\n\t}\n}',
+			collapsed: { ok: true, start: source.indexOf('if'), end: source.indexOf('after();') + 'after();'.length },
+			stale: { ok: false, reason: 'the file changed since this drawing was made' },
+		});
 	});
 });

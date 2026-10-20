@@ -38,7 +38,8 @@ export function variablesOf(blueprint: Blueprint, text: string): Variable[] {
 		names.forEach((name, index) => {
 			// `seen += item` hands `seen` on as well, but it is the same variable given a new value,
 			// not a new one: only a node that declares the name lists it.
-			const settable = assignable(source, name.name, node.span.start, node.span.end);
+			const where = declaredIn(source, node);
+			const settable = assignable(source, name.name, where.start, where.end);
 			if (settable !== undefined) {
 				own.push({ name: name.name, from: name.from, node: node.id, pin: pins[index].id, settable });
 			}
@@ -49,6 +50,34 @@ export function variablesOf(blueprint: Blueprint, text: string): Variable[] {
 		.filter(name => !taken.has(name))
 		.map(name => ({ name, from: 'from the file', settable: false }));
 	return [...own, ...file];
+}
+
+/**
+ * Where the declaration a pin's name comes from is written. For most nodes that is the node itself;
+ * a loop's element is declared in its header and a try's error in its catch, and their bodies may
+ * declare the same name again - `try { const e = 1; } catch (e) {}` - which is a different value.
+ */
+function declaredIn(source: ts.SourceFile, node: Blueprint['nodes'][number]): { start: number; end: number } {
+	let found: { start: number; end: number } | undefined;
+	const visit = (candidate: ts.Node): void => {
+		if (found || candidate.getEnd() < node.span.end || candidate.getStart(source) > node.span.start) {
+			return;
+		}
+		if (candidate.getStart(source) === node.span.start && candidate.getEnd() === node.span.end) {
+			if (ts.isTryStatement(candidate) && candidate.catchClause?.variableDeclaration && node.kind === 'try') {
+				const declaration = candidate.catchClause.variableDeclaration;
+				found = { start: declaration.getStart(source), end: declaration.getEnd() };
+			} else if ((ts.isForOfStatement(candidate) || ts.isForInStatement(candidate) || ts.isForStatement(candidate)) && candidate.initializer && node.kind === 'loop') {
+				found = { start: candidate.initializer.getStart(source), end: candidate.initializer.getEnd() };
+			}
+			return;
+		}
+		ts.forEachChild(candidate, visit);
+	};
+	if (node.kind === 'try' || node.kind === 'loop') {
+		visit(source);
+	}
+	return found ?? { start: node.span.start, end: node.span.end };
 }
 
 /**
