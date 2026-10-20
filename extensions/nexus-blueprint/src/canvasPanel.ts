@@ -29,7 +29,7 @@ import { Blueprint, checksumOf, isValueNode, SourceSpan } from './pure/model';
 import { connectedIn, HEADER_FAMILIES, pinTypesOf } from './pure/palette';
 import { DiffDrawing, DrawingContext, FromCanvas, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
 import { AvailableName, enclosingStatement, namesInScopeAt } from './pure/scope';
-import { EXPRESSION_TEMPLATES, expand, READING_TEMPLATES, STATEMENT_TEMPLATES, templateById, wrapById, WRAP_TEMPLATES } from './pure/templates';
+import { EXPRESSION_TEMPLATES, expand, expandReading, READING_TEMPLATES, STATEMENT_TEMPLATES, templateById, wrapById, WRAP_TEMPLATES } from './pure/templates';
 import { applyEdits, planEdit, planRemovals, standingAlone, statementRun, TextEdit, whatBreaks } from './pure/toEdits';
 
 /**
@@ -549,6 +549,7 @@ export class CanvasPanel {
 		} catch {
 			actions = undefined;
 		}
+		// Only actions that can be taken come back from the provider; a refusal says why where it can.
 		const offered = (actions ?? []).filter(action => !action.disabled && action.edit);
 		// By what the title starts with: "Extract to inner function in method 'total'" names a method too.
 		const rank = (action: vscode.CodeAction) => /^Extract to method\b/i.test(action.title) ? 0
@@ -560,6 +561,10 @@ export class CanvasPanel {
 			return;
 		}
 		const changes = chosen.edit.entries();
+		if (!changes.length) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('TypeScript cannot make a function of these statements.') });
+			return;
+		}
 		if (changes.length !== 1 || changes[0][0].toString() !== document.uri.toString()) {
 			this.post({ type: 'refused', reason: vscode.l10n.t('Collapsing these would change other files too.') });
 			return;
@@ -1062,6 +1067,9 @@ export class CanvasPanel {
 			case 'insertReading':
 				await this.insertReading(message.template, message.node, message.pin);
 				return;
+			case 'askReadings':
+				this.sendReadings(message.node, message.pin);
+				return;
 			case 'askPreviews':
 				await this.sendPreviews(message.node, message.pin);
 				return;
@@ -1168,25 +1176,57 @@ export class CanvasPanel {
 	}
 
 	/**
+	 * The rows of the palette for a name, worked out here because what a row writes depends on the
+	 * names already taken and on whether this one can be assigned - the same answer insertReading
+	 * gives, so a row never says one line and writes another.
+	 */
+	private sendReadings(nodeId: string, pinId: string): void {
+		const reading = this.readingFor(nodeId, pinId);
+		if (!reading) {
+			return;
+		}
+		this.post({
+			type: 'readings',
+			node: nodeId,
+			pin: pinId,
+			entries: READING_TEMPLATES.filter(template => !template.assigns || reading.settable).map(template => ({
+				id: template.id, label: template.label, kind: template.kind, preview: expandReading(template, reading.name, reading.taken),
+			})),
+		});
+	}
+
+	private readingFor(nodeId: string, pinId: string): { name: string; settable: boolean; taken: Set<string> } | undefined {
+		const blueprint = this.blueprints[this.active];
+		const pin = blueprint?.nodes.find(candidate => candidate.id === nodeId)?.outputs.find(candidate => candidate.id === pinId);
+		if (!blueprint || !pin || pin.kind !== 'data' || !pin.name) {
+			return undefined;
+		}
+		const variables = variablesOf(blueprint, this.document.getText());
+		const taken = new Set(variables.map(variable => variable.name));
+		taken.delete(pin.name);
+		const settable = variables.some(variable => variable.node === nodeId && variable.pin === pinId && variable.settable);
+		return { name: pin.name, settable, taken };
+	}
+
+	/**
 	 * Writes something that reads a name, where the name can first be read: after the statement that
 	 * introduces it, first in the body for a parameter, and inside the body for a loop's element or a
 	 * catch's error, which exist nowhere else.
 	 */
 	private async insertReading(id: string, nodeId: string, pinId: string): Promise<void> {
 		const template = READING_TEMPLATES.find(one => one.id === id);
-		const blueprint = this.blueprints[this.active];
-		const node = blueprint?.nodes.find(candidate => candidate.id === nodeId);
-		const pin = node?.outputs.find(candidate => candidate.id === pinId);
-		if (!template || !blueprint || !node || !pin || pin.kind !== 'data' || !pin.name) {
+		const node = this.blueprints[this.active]?.nodes.find(candidate => candidate.id === nodeId);
+		const reading = this.readingFor(nodeId, pinId);
+		if (!template || !node || !reading) {
 			this.post({ type: 'refused', reason: vscode.l10n.t('That pin hands out no name to read.') });
 			return;
 		}
-		if (template.assigns && !variablesOf(blueprint, this.document.getText()).some(variable => variable.node === nodeId && variable.pin === pinId && variable.settable)) {
-			this.post({ type: 'refused', reason: vscode.l10n.t('{0} is a const, so it cannot be given a new value.', pin.name) });
+		if (template.assigns && !reading.settable) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('{0} is a const, so it cannot be given a new value.', reading.name) });
 			return;
 		}
 		const inside = node.kind === 'loop' ? 'body' : node.kind === 'try' ? 'catch' : undefined;
-		await this.applyTemplate(template, { op: 'insertAfter', node: nodeId, text: expand(template, pin.name), pin: inside });
+		await this.applyTemplate(template, { op: 'insertAfter', node: nodeId, text: expandReading(template, reading.name, reading.taken), pin: inside });
 	}
 
 	/**

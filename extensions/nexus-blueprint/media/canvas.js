@@ -353,6 +353,17 @@
 			case 'focus':
 				openEditorOn(message.node, message.pin);
 				break;
+			case 'readings': {
+				const waiting = pendingReadings;
+				if (!waiting || waiting.node !== message.node || waiting.pin !== message.pin) {
+					break;
+				}
+				pendingReadings = undefined;
+				openPalette(waiting.x, waiting.y, message.entries, {
+					run: entry => vscode.postMessage({ type: 'insertReading', template: entry.id, node: waiting.node, pin: waiting.pin }),
+				});
+				break;
+			}
 			case 'previews': {
 				// Only for the drop still waiting on them; anything else is an answer to a gesture
 				// the reader has already moved on from.
@@ -659,17 +670,16 @@
 			row.title = variable.node
 				? 'Drag onto an input to read it there, or onto the canvas to use it'
 				: 'Drag onto an input to read it there';
-			row.addEventListener('pointerdown', event => startVariableDrag(event, variable, row));
+			row.addEventListener('pointerdown', event => startVariableDrag(event, variable));
 			variablesList.appendChild(row);
 		}
 	}
 
-	function startVariableDrag(event, variable, row) {
+	function startVariableDrag(event, variable) {
 		if (event.button !== 0) {
 			return;
 		}
 		event.preventDefault();
-		capture(row, event.pointerId);
 		const start = { x: event.clientX, y: event.clientY };
 		let ghost;
 		let over;
@@ -698,8 +708,9 @@
 			}
 		};
 		const up = upEvent => {
-			row.removeEventListener('pointermove', move);
-			row.removeEventListener('pointerup', up);
+			document.removeEventListener('pointermove', move);
+			document.removeEventListener('pointerup', up);
+			document.removeEventListener('pointercancel', up);
 			if (over) { over.classList.remove('is-hovered'); }
 			if (!ghost) {
 				// A click: show where the name comes from.
@@ -719,14 +730,17 @@
 			const under = document.elementFromPoint(upEvent.clientX, upEvent.clientY);
 			if (under && under.closest && under.closest('#surface') && !under.closest('.node')) {
 				if (variable.node) {
-					openReadingPalette(upEvent.clientX, upEvent.clientY, variable.node, variable.pin, variable.name);
+					openReadingPalette(upEvent.clientX, upEvent.clientY, variable.node, variable.pin);
 				} else {
 					say('A name from the file is read by dropping it on an input', false);
 				}
 			}
 		};
-		row.addEventListener('pointermove', move);
-		row.addEventListener('pointerup', up);
+		// On the document, not the row: a redraw arriving mid-drag replaces the row, and listeners
+		// on it would never hear the release - leaving the dragged name stuck to the screen.
+		document.addEventListener('pointermove', move);
+		document.addEventListener('pointerup', up);
+		document.addEventListener('pointercancel', up);
 	}
 
 	const variablesToggle = document.getElementById('variables-toggle');
@@ -739,6 +753,9 @@
 	}
 
 	// --- reroute knots --------------------------------------------------------------------------
+
+	/** As many as the extension keeps for one wire (`MAX_REROUTES`); one more would be shown and lost. */
+	const MAX_KNOTS = 32;
 
 	/** Unreal's reroute nodes: a knot on a wire, dragged to route it round a box. View state only. */
 	function drawKnots() {
@@ -774,7 +791,6 @@
 			}
 			event.preventDefault();
 			event.stopPropagation();
-			capture(knot, event.pointerId);
 			const start = { x: event.clientX, y: event.clientY };
 			const from = { ...routeOf(index)[at] };
 			let moved = false;
@@ -793,14 +809,19 @@
 				}
 			};
 			const up = () => {
-				knot.removeEventListener('pointermove', move);
-				knot.removeEventListener('pointerup', up);
+				document.removeEventListener('pointermove', move);
+				document.removeEventListener('pointerup', up);
+				document.removeEventListener('pointercancel', up);
 				if (moved) {
 					vscode.postMessage({ type: 'reroute', wire: index, points: routeOf(index) });
+					// A redraw may have arrived and replaced this knot; draw them all where they now are.
+					drawKnots();
 				}
 			};
-			knot.addEventListener('pointermove', move);
-			knot.addEventListener('pointerup', up);
+			// On the document, so a redraw replacing the knot mid-drag does not lose the release.
+			document.addEventListener('pointermove', move);
+			document.addEventListener('pointerup', up);
+			document.addEventListener('pointercancel', up);
 		});
 		return knot;
 	}
@@ -814,6 +835,10 @@
 		const at = toGraph(clientX, clientY);
 		const point = { x: Math.round(at.x), y: Math.round(at.y) };
 		const points = routeOf(index).slice();
+		if (points.length >= MAX_KNOTS) {
+			say(`A wire can be pulled through ${MAX_KNOTS} knots at most`, true);
+			return;
+		}
 		const { from, to } = endsOf(wire);
 		const stops = [from, ...points, to];
 		const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -1383,7 +1408,7 @@
 			}
 			// Let go over nothing from a pin that hands out a name: what could be done with it.
 			if (from.dataset.side === 'output' && from.dataset.pinKind === 'data' && from.dataset.pinName) {
-				openReadingPalette(upEvent.clientX, upEvent.clientY, from.dataset.node, from.dataset.pin, from.dataset.pinName);
+				openReadingPalette(upEvent.clientX, upEvent.clientY, from.dataset.node, from.dataset.pin);
 				return;
 			}
 			// And from an execution input: what could run first, written just before this step.
@@ -2070,15 +2095,15 @@
 		});
 	}
 
-	/** What could read a name, each row showing the line it would write with that name in it. */
-	function openReadingPalette(clientX, clientY, nodeId, pinId, name) {
-		const readings = current && current.templates && current.templates.readings ? current.templates.readings : [];
-		// "Set it" only where the name can take a new value: over a const it compiles and throws.
-		const variable = (current.variables || []).find(one => one.node === nodeId && one.pin === pinId);
-		const offered = readings.filter(entry => !entry.assigns || (variable && variable.settable));
-		openPalette(clientX, clientY, offered.map(entry => ({ ...entry, preview: entry.pattern.replace('{0}', name) })), {
-			run: entry => vscode.postMessage({ type: 'insertReading', template: entry.id, node: nodeId, pin: pinId }),
-		});
+	/**
+	 * What could read a name, each row showing the line it would write. Asked of the extension: what
+	 * a row writes depends on which names are taken and whether this one can be set, and the row has
+	 * to say exactly what will be written.
+	 */
+	let pendingReadings;
+	function openReadingPalette(clientX, clientY, nodeId, pinId) {
+		pendingReadings = { node: nodeId, pin: pinId, x: clientX, y: clientY };
+		vscode.postMessage({ type: 'askReadings', node: nodeId, pin: pinId });
 	}
 
 	/** An execution output that leads somewhere other than "after the whole node". */

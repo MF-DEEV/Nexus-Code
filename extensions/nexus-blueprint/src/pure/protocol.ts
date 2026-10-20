@@ -130,6 +130,8 @@ export type ToCanvas =
 		 */
 		readonly names: readonly AvailableName[];
 	}
+	/** What could be done with the name this pin hands out, each with the line it would write. */
+	| { readonly type: 'readings'; readonly node: string; readonly pin: string; readonly entries: readonly TemplatePreview[] }
 	/** The statements that mention what was typed in the search box. */
 	| { readonly type: 'found'; readonly query: string; readonly hits: readonly Hit[] }
 	/** Where these nodes now sit, after a tidying gesture. Moves nothing in the file. */
@@ -237,6 +239,8 @@ export type FromCanvas =
 	| { readonly type: 'insertTemplate'; readonly template: string; readonly after: string; readonly pin?: string; readonly before?: boolean }
 	/** Write something that reads the name this output pin hands out, where the name can first be read. */
 	| { readonly type: 'insertReading'; readonly template: string; readonly node: string; readonly pin: string }
+	/** What could be done with the name this output hands out? Answered with `readings`. */
+	| { readonly type: 'askReadings'; readonly node: string; readonly pin: string }
 	/** What would each expression template write on this pin? Answered with `previews`. */
 	| { readonly type: 'askPreviews'; readonly node: string; readonly pin: string }
 	/** Build a template around what this pin already reads. */
@@ -323,6 +327,10 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 		case 'insertReading':
 			return typeof message.template === 'string' && typeof message.node === 'string' && typeof message.pin === 'string'
 				? { type: 'insertReading', template: message.template, node: message.node, pin: message.pin }
+				: undefined;
+		case 'askReadings':
+			return typeof message.node === 'string' && typeof message.pin === 'string'
+				? { type: 'askReadings', node: message.node, pin: message.pin }
 				: undefined;
 		case 'askPreviews':
 			return typeof message.node === 'string' && typeof message.pin === 'string'

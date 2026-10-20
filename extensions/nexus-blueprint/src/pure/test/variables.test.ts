@@ -42,6 +42,14 @@ suite('Nexus Blueprint - the names a function works with', () => {
 		]);
 	});
 
+	test('a parameter named as its function is still a parameter that can be set', () => {
+		const source = 'function x(x) {\n\treturn x;\n}';
+		const blueprint = blueprintsFromSource('sample.ts', source)[0];
+		assert.deepStrictEqual(variablesOf(blueprint, source).map(variable => `${variable.name}:${variable.from}:${variable.settable}`), [
+			'x:parameter:true',
+		]);
+	});
+
 	test('a caught error and a loop element are read from where they are declared, not from a body that reuses the name', () => {
 		const source = 'function g(xs) {\n\ttry {\n\t\tconst e = 1;\n\t} catch (e) {\n\t\tuse(e);\n\t}\n\tfor (let x of xs) {\n\t\tconst x2 = x;\n\t}\n}';
 		const blueprint = blueprintsFromSource('sample.ts', source)[0];

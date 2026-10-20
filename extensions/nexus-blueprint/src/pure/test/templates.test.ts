@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import * as ts from 'typescript';
 import { blueprintsFromSource } from '../fromSource';
-import { EXPRESSION_TEMPLATES, expand, READING_TEMPLATES, STATEMENT_TEMPLATES, Template, templateById, WRAP_TEMPLATES } from '../templates';
+import { EXPRESSION_TEMPLATES, expand, expandReading, READING_TEMPLATES, STATEMENT_TEMPLATES, Template, templateById, WRAP_TEMPLATES } from '../templates';
 import { applyEdits, planEdit } from '../toEdits';
 
 const HOST = [
@@ -70,6 +70,20 @@ suite('Nexus Blueprint - what the palette can add', () => {
 			return plan.ok ? undefined : `${template.id}: ${plan.reason}`;
 		}).filter(reason => !!reason);
 		assert.deepStrictEqual(refused, []);
+	});
+
+	test('a template never declares the name it reads, or one already taken', () => {
+		const forEach = READING_TEMPLATES.find(template => template.id === 'readForEach')!;
+		const field = READING_TEMPLATES.find(template => template.id === 'readField')!;
+		assert.deepStrictEqual([
+			expandReading(forEach, 'items'),
+			expandReading(forEach, 'item'),
+			expandReading(field, 'value', new Set(['value2'])),
+		], [
+			'for (const item of items) {\n}',
+			'for (const item2 of item) {\n}',
+			'const value3 = value.field;',
+		]);
 	});
 
 	test('every expression keeps what the pin already read', () => {

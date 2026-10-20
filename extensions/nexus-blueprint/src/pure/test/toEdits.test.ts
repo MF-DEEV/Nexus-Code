@@ -1608,4 +1608,11 @@ suite('Nexus Blueprint - edits that parse and still change what the code does', 
 			stale: { ok: false, reason: 'the file changed since this drawing was made' },
 		});
 	});
+
+	test('first in a body means after its directives, so the function stays strict', () => {
+		const source = 'function f(a) {\n\t\'use strict\';\n\tgo(a);\n}';
+		const entry = blueprintsFromSource('sample.ts', source)[0].nodes.find(node => node.kind === 'entry')!;
+		assert.strictEqual(edited({ op: 'insertAfter', node: entry.id, text: 'first();' }, source),
+			'function f(a) {\n\t\'use strict\';\n\tfirst();\n\tgo(a);\n}');
+	});
 });

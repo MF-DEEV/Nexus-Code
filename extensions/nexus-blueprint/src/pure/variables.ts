@@ -69,12 +69,18 @@ function declaredIn(source: ts.SourceFile, node: Blueprint['nodes'][number]): { 
 				found = { start: declaration.getStart(source), end: declaration.getEnd() };
 			} else if ((ts.isForOfStatement(candidate) || ts.isForInStatement(candidate) || ts.isForStatement(candidate)) && candidate.initializer && node.kind === 'loop') {
 				found = { start: candidate.initializer.getStart(source), end: candidate.initializer.getEnd() };
+			} else if (ts.isFunctionLike(candidate) && node.kind === 'entry' && candidate.parameters.length) {
+				// A parameter, not the function's own name: `function x(x)` takes a new x.
+				found = { start: candidate.parameters.pos, end: candidate.parameters.end };
 			}
-			return;
+			// A function that is the whole file shares its bytes with the file itself, which is not it.
+			if (found) {
+				return;
+			}
 		}
 		ts.forEachChild(candidate, visit);
 	};
-	if (node.kind === 'try' || node.kind === 'loop') {
+	if (node.kind === 'try' || node.kind === 'loop' || node.kind === 'entry') {
 		visit(source);
 	}
 	return found ?? { start: node.span.start, end: node.span.end };

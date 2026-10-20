@@ -41,6 +41,11 @@ export interface Template {
 	 * it compiles and throws the first time it runs.
 	 */
 	readonly assigns?: boolean;
+	/**
+	 * A name the template declares around the one it reads. Written over a name spelled the same -
+	 * `for (const item of item)` - it compiles and throws, so another is chosen for it then.
+	 */
+	readonly declares?: string;
 }
 
 /** A statement stands on its own, so its pattern has nothing to build around. */
@@ -92,9 +97,9 @@ export const EXPRESSION_TEMPLATES: readonly Template[] = [
 export const READING_TEMPLATES: readonly Template[] = [
 	{ id: 'readPass', label: 'pass it to a call', kind: 'call', pattern: 'doSomething({0});', placeholder: 'doSomething' },
 	{ id: 'readMethod', label: 'call a method on it', kind: 'call', pattern: '{0}.doSomething();', placeholder: 'doSomething' },
-	{ id: 'readField', label: 'read a field of it', kind: 'set', pattern: 'const value = {0}.field;', placeholder: 'field' },
+	{ id: 'readField', label: 'read a field of it', kind: 'set', pattern: 'const value = {0}.field;', placeholder: 'field', declares: 'value' },
 	{ id: 'readIf', label: 'branch on it', kind: 'branch', pattern: 'if ({0}) {\n}' },
-	{ id: 'readForEach', label: 'for each item in it', kind: 'loop', pattern: 'for (const item of {0}) {\n}' },
+	{ id: 'readForEach', label: 'for each item in it', kind: 'loop', pattern: 'for (const item of {0}) {\n}', declares: 'item' },
 	{ id: 'readLog', label: 'log it', kind: 'call', pattern: 'console.log({0});' },
 	{ id: 'readReturn', label: 'return it', kind: 'return', pattern: 'return {0};' },
 	{ id: 'readSet', label: 'set it', kind: 'set', pattern: '{0} = value;', placeholder: 'value', assigns: true },
@@ -149,6 +154,23 @@ export function templateById(id: string): Template | undefined {
  */
 export function expand(template: Template, current = ''): string {
 	return template.pattern.replace('{0}', bracketed(current));
+}
+
+/**
+ * A reading template written for this name. Where the name is the one the template declares, the
+ * declared one becomes another - `for (const item2 of item)` - rather than a loop over itself.
+ */
+export function expandReading(template: Template, name: string, taken: ReadonlySet<string> = new Set()): string {
+	let written = template.pattern;
+	const declared = template.declares;
+	if (declared && (declared === name || taken.has(declared))) {
+		let fresh = 2;
+		while (`${declared}${fresh}` === name || taken.has(`${declared}${fresh}`)) {
+			fresh++;
+		}
+		written = written.replace(new RegExp(`\\b${declared}\\b`, 'g'), `${declared}${fresh}`);
+	}
+	return written.replace('{0}', name);
 }
 
 /** Whether an expression can sit inside another one without brackets changing what it means. */

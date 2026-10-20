@@ -1351,10 +1351,17 @@ function landingFor(blueprint: Blueprint, text: string, anchor: BlueprintNode, p
 	// than by counting braces, because the signature may hold any number in default values and
 	// type arguments - found as the last thing the declaration holds before its statements.
 	if (anchor.kind === 'entry') {
-		const open = bodyOpenOf(text, blueprint);
-		if (open === undefined) {
+		const body = bodyOpenOf(text, blueprint);
+		if (body === undefined) {
 			return { ok: false, reason: 'this function has no body to add anything to' };
 		}
+		// First in the body means after its directives: put above `'use strict'`, a step would make
+		// the directive an ordinary string and the function would quietly stop being strict.
+		if (body.prologueEnd !== undefined) {
+			const at = endOfLine(text, { start: body.prologueEnd, end: body.prologueEnd, startLine: 0, endLine: 0 });
+			return { ok: true, start: at, end: at, indent: indentOf(text, body.prologueStart!), prefix: lineEnding, suffix: '' };
+		}
+		const open = body.open;
 		const indent = innerIndent(text, open + 1, blueprint.span.end, indentOf(text, blueprint.span.start));
 		return { ok: true, start: open + 1, end: open + 1, indent, prefix: lineEnding, suffix: '' };
 	}
@@ -1448,24 +1455,32 @@ function isParameterProperty(text: string, blueprint: Blueprint, name: string): 
 }
 
 /** The `{` that opens a function's body, read from the file. */
-function bodyOpenOf(text: string, blueprint: Blueprint): number | undefined {
+function bodyOpenOf(text: string, blueprint: Blueprint): { open: number; prologueStart?: number; prologueEnd?: number } | undefined {
 	const source = ts.createSourceFile(blueprint.fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(blueprint.fileName));
-	let open: number | undefined;
+	let found: { open: number; prologueStart?: number; prologueEnd?: number } | undefined;
 	const visit = (node: ts.Node): void => {
-		if (open !== undefined || node.getEnd() < blueprint.span.end || node.getStart(source) > blueprint.span.start) {
+		if (found !== undefined || node.getEnd() < blueprint.span.end || node.getStart(source) > blueprint.span.start) {
 			return;
 		}
 		if (ts.isFunctionLike(node) && node.getStart(source) === blueprint.span.start && node.getEnd() === blueprint.span.end) {
 			const body = (node as ts.FunctionLikeDeclaration).body;
 			if (body && ts.isBlock(body)) {
-				open = body.getStart(source);
+				const prologue: ts.Statement[] = [];
+				for (const statement of body.statements) {
+					if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) {
+						break;
+					}
+					prologue.push(statement);
+				}
+				const last = prologue[prologue.length - 1];
+				found = { open: body.getStart(source), prologueStart: last?.getStart(source), prologueEnd: last?.getEnd() };
 			}
 			return;
 		}
 		ts.forEachChild(node, visit);
 	};
 	ts.forEachChild(source, visit);
-	return open;
+	return found;
 }
 
 /**
