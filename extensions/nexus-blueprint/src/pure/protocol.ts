@@ -39,6 +39,11 @@ export interface DrawingContext {
 	readonly types: Record<string, string>;
 	/** `nodeId:pinId` for every pin a wire actually reaches, which is drawn filled. */
 	readonly connected: Record<string, true>;
+	/**
+	 * What each node is, by id for this reading: the key its position is remembered under. What lets
+	 * the canvas keep a selection across a redraw that renumbered every node.
+	 */
+	readonly keys: Record<string, string>;
 	/** Where the reader last put each node, for the nodes they have moved. */
 	readonly places: Record<string, { readonly x: number; readonly y: number }>;
 	/**
@@ -79,6 +84,8 @@ export type ToCanvas =
 	| { readonly type: 'highlight'; readonly node: string | undefined }
 	/** An edit was refused; say so where the user asked for it rather than in a corner. */
 	| { readonly type: 'refused'; readonly reason: string }
+	/** Something worth saying about an edit that did happen, which is not a refusal. */
+	| { readonly type: 'notice'; readonly text: string }
 	/**
 	 * Open the editor on this pin, or on the node's title when no pin is named. Sent after the
 	 * palette writes a template that left a placeholder: a word nobody declared, sitting in the
@@ -225,6 +232,14 @@ export type FromCanvas =
 	 * worked out together against one reading, which the canvas has no way to do for itself.
 	 */
 	| { readonly type: 'removeNodes'; readonly nodes: readonly string[] }
+	/** Copy these statements and take them out, as one gesture. */
+	| { readonly type: 'cut'; readonly nodes: readonly string[] }
+	/** Write these statements again after the last of them, leaving the clipboard alone. */
+	| { readonly type: 'duplicate'; readonly nodes: readonly string[] }
+	/** Take back the last change to the file, or put it back. */
+	| { readonly type: 'undo'; readonly redo: boolean }
+	/** The review was put away without an answer, so nothing is waiting on it any more. */
+	| { readonly type: 'reviewDismissed' }
 	/** Put whatever is on the clipboard into the file after this node, or where `pin` leads. */
 	| { readonly type: 'paste'; readonly after: string; readonly pin?: string }
 	/** Draw the function this node stands for, which is written inside the one on screen. */
@@ -295,6 +310,15 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 			return Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
 				? { type: 'copy', nodes: message.nodes as string[] }
 				: undefined;
+		case 'cut':
+		case 'duplicate':
+			return Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
+				? { type: message.type, nodes: message.nodes as string[] }
+				: undefined;
+		case 'undo':
+			return typeof message.redo === 'boolean' ? { type: 'undo', redo: message.redo } : undefined;
+		case 'reviewDismissed':
+			return { type: 'reviewDismissed' };
 		case 'removeNodes':
 			return Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
 				? { type: 'removeNodes', nodes: message.nodes as string[] }

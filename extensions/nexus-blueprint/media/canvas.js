@@ -309,6 +309,9 @@
 			case 'refused':
 				say(message.reason, true);
 				break;
+			case 'notice':
+				say(message.text, false);
+				break;
 			case 'tour':
 				startTour();
 				break;
@@ -369,6 +372,16 @@
 		document.body.classList.remove('is-diffing');
 		const first = !current || current.blueprint.name !== message.blueprint.name || current.blueprint.fileName !== message.blueprint.fileName;
 		const showTour = message.showTour && !current;
+		// Node ids are counted out as the function is read, so after an edit the same id names
+		// another node: a selection kept by id would jump, and the next Delete would take a statement
+		// nobody picked. It is carried across by what each node is instead, and dropped with the function.
+		const before = current;
+		if (first || !before || !before.keys || !message.keys) {
+			selection = new Set();
+		} else {
+			const byKey = new Map(Object.entries(message.keys).map(([id, key]) => [key, id]));
+			selection = new Set([...selection].map(id => byKey.get(before.keys[id])).filter(id => !!id));
+		}
 		current = message;
 		places = new Map(Object.entries(message.places || {}));
 
@@ -718,7 +731,6 @@
 		// `a * b`, the name in `user.name`, the function a call calls.
 		title.title = retypable ? 'Double-click to change this' : node.title;
 		if (retypable) {
-			holdLeftButton(title);
 			title.addEventListener('dblclick', event => {
 				event.stopPropagation();
 				editTitle(node, title);
@@ -759,7 +771,6 @@
 			note.style.height = `${box.note}px`;
 			note.textContent = node.note.text;
 			note.title = 'Double-click to change this comment';
-			holdLeftButton(note);
 			note.addEventListener('dblclick', event => {
 				event.stopPropagation();
 				editNote(node, note);
@@ -793,7 +804,9 @@
 
 		element.addEventListener('pointerdown', event => startDrag(event, node, element));
 		element.addEventListener('dblclick', event => {
-			if (event.target.closest('.pin.is-editable')) {
+			// A double-click inside a field being typed in selects a word; reaching the node it would
+			// open the code or the callback, and the field would commit half of what was typed.
+			if (event.target.closest('.pin.is-editable') || event.target.closest('input, textarea, select')) {
 				return;
 			}
 			// A function written in place is a graph of its own, and opening it is what a reader
@@ -1112,7 +1125,11 @@
 		const start = { x: event.clientX, y: event.clientY };
 		let moved = false;
 		let over;
-		capture(element, event.pointerId);
+		// Captured only once the node actually moves. Taken at the press, the capture sends the
+		// click and the double-click to the box rather than to what was under the pointer, so a title
+		// that retypes on double-click had to swallow the press - and clicking a call's name then
+		// neither picked the node out nor moved it, which is most of the places a node is grabbed by.
+		const pointerId = event.pointerId;
 
 		const mark = target => {
 			if (over && over !== target) {
@@ -1129,6 +1146,9 @@
 			const dy = (moveEvent.clientY - start.y) / view.scale;
 			if (!moved && Math.abs(dx) < 2 && Math.abs(dy) < 2) {
 				return;
+			}
+			if (!moved) {
+				capture(element, pointerId);
 			}
 			moved = true;
 			element.classList.add('is-dragging');
@@ -1396,6 +1416,10 @@
 		// planned together against one reading there is nothing to go stale, and one undo takes
 		// the whole gesture back.
 		vscode.postMessage({ type: 'removeNodes', nodes: [...selection] });
+		// What was picked out is gone, and carried across the redraw by what it was, the selection
+		// would land on a neighbour of the same name - which the next Delete would then take too.
+		selection = new Set();
+		paintSelection();
 	}
 
 	// --- the menu -----------------------------------------------------------------------------
@@ -2719,6 +2743,7 @@
 
 	review.dismiss.addEventListener('click', () => {
 		document.body.classList.remove('is-reviewing');
+		vscode.postMessage({ type: 'reviewDismissed' });
 	});
 
 	// The list covers the graph it is talking about, so it folds away to its title bar and can be
@@ -2965,12 +2990,33 @@
 			openFind();
 			return;
 		}
-		if (event.target instanceof HTMLInputElement) {
+		// The function picker is a select, and typing a letter there jumps through it.
+		if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement
+			|| event.target instanceof HTMLTextAreaElement || event.target.isContentEditable) {
 			return;
 		}
-		if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.code === 'KeyC' || event.code === 'KeyV')) {
+		if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ['KeyC', 'KeyV', 'KeyX', 'KeyD'].includes(event.code)) {
 			event.preventDefault();
-			if (event.code === 'KeyC') { copySelected(); } else { pasteAfter(); }
+			if (event.code === 'KeyC') {
+				copySelected();
+			} else if (event.code === 'KeyV') {
+				pasteAfter();
+			} else if (selection.size === 0) {
+				say(event.code === 'KeyX' ? 'Pick out a statement to cut' : 'Pick out a statement to duplicate', true);
+			} else {
+				vscode.postMessage({ type: event.code === 'KeyX' ? 'cut' : 'duplicate', nodes: [...selection] });
+				if (event.code === 'KeyX') {
+					selection = new Set();
+					paintSelection();
+				}
+			}
+			return;
+		}
+		// Undo is the file's: every change the canvas makes is an edit of the file, so taking one
+		// back is taking that edit back, in the editor's own history.
+		if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.code === 'KeyZ' || event.code === 'KeyY')) {
+			event.preventDefault();
+			vscode.postMessage({ type: 'undo', redo: event.code === 'KeyY' || event.shiftKey });
 			return;
 		}
 		// The one key that opens the palette, in the spirit of every graph editor that has one.
@@ -2994,8 +3040,16 @@
 				return;
 			}
 		}
-		if (event.key === 'Delete') {
-			removeSelected();
+		// A Mac keyboard's delete key is Backspace. Held down it repeats, and every repeat would take
+		// the next statement out from under the reader, so only the press counts.
+		if (event.key === 'Delete' || event.key === 'Backspace') {
+			if (!event.repeat) {
+				removeSelected();
+			}
+		} else if (event.code === 'KeyC' && !held && !event.altKey && !event.shiftKey) {
+			groupSelected();
+		} else if (event.key === 'Home' && !held) {
+			frameAll();
 		} else if (event.key === 'Escape') {
 			closeMenu();
 			closeFind();

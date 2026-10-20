@@ -52,6 +52,22 @@ const WORTH_OFFERING: ReadonlySet<vscode.CompletionItemKind> = new Set([
 /** Once anyone has been shown the walkthrough, it stops opening itself. */
 const TOUR_SEEN = 'nexusBlueprint.walkthroughSeen';
 
+/** How long typing has to stop before the canvas reads the file again. */
+const RENDER_DELAY_MS = 100;
+
+/**
+ * The name the file is parsed under. What kind of script it is comes from its extension, and an
+ * untitled buffer has none: read as `.ts`, a `<div>` typed into an untitled React buffer drew as a
+ * less-than and an object. Its language says what it is instead.
+ */
+function sourceNameOf(document: vscode.TextDocument): string {
+	if (!document.isUntitled) {
+		return document.fileName;
+	}
+	const extension = { typescriptreact: '.tsx', javascriptreact: '.jsx', javascript: '.js' }[document.languageId as string] ?? '.ts';
+	return `${document.fileName}${extension}`;
+}
+
 /** Carries out whichever of a reviewed set the reader accepted, and says how each one went. */
 export type ApplyChanges = (changes: readonly BlueprintChangeDto[]) => Promise<readonly ChangeVerdictDto[]>;
 
@@ -208,7 +224,7 @@ export class CanvasPanel {
 				this.endDiff(vscode.l10n.t('The file changed, so this comparison is out of date.'));
 				return;
 			}
-			this.render();
+			this.renderSoon();
 		}));
 
 		this.disposables.push(vscode.window.onDidChangeTextEditorSelection(event => {
@@ -256,6 +272,7 @@ export class CanvasPanel {
 	}
 
 	private dispose(): void {
+		clearTimeout(this.renderTimer);
 		CanvasPanel.open.delete(this.document.uri.toString());
 		for (const disposable of this.disposables.splice(0)) {
 			disposable.dispose();
@@ -263,9 +280,24 @@ export class CanvasPanel {
 	}
 
 	private read(): void {
-		this.blueprints = blueprintsFromSource(this.document.fileName, this.document.getText());
+		this.blueprints = blueprintsFromSource(sourceNameOf(this.document), this.document.getText());
 		this.active = Math.min(this.active, Math.max(0, this.blueprints.length - 1));
 	}
+
+	/**
+	 * A redraw for a change to the file, put off until the typing stops. Reading the whole file again
+	 * costs 300-400ms on the largest ones here, on the extension host every other extension shares,
+	 * and doing it on every keystroke is what made typing beside an open canvas stutter.
+	 */
+	private renderSoon(): void {
+		clearTimeout(this.renderTimer);
+		this.renderTimer = setTimeout(() => {
+			this.renderTimer = undefined;
+			this.render();
+		}, RENDER_DELAY_MS);
+	}
+
+	private renderTimer: ReturnType<typeof setTimeout> | undefined;
 
 	private post(message: ToCanvas): void {
 		void this.panel.webview.postMessage(message);
@@ -352,22 +384,69 @@ export class CanvasPanel {
 	 * from the text can be pasted here - which a private buffer would have made two clipboards that
 	 * look like one.
 	 */
-	private async copy(nodes: readonly string[]): Promise<void> {
+	private async copy(nodes: readonly string[]): Promise<boolean> {
+		const written = this.sourceOf(nodes);
+		if (!written) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('Only statements can be copied; an expression is part of one.') });
+			return false;
+		}
+		await vscode.env.clipboard.writeText(written.text);
+		this.post({ type: 'copied', count: written.count });
+		return true;
+	}
+
+	/**
+	 * The source of the statements picked out, as one piece of code to write somewhere else. A
+	 * statement inside another picked one is already in that one's source, and copied twice it would
+	 * paste twice - which select-all, holding every node, always did. Each is written as though it
+	 * started in column zero: its own lines keep their depth relative to it, and wherever it lands
+	 * gives it that place's indentation instead of this one's on top.
+	 */
+	private sourceOf(nodes: readonly string[]): { text: string; count: number; last: string } | undefined {
 		const blueprint = this.blueprints[this.active];
 		if (!blueprint) {
-			return;
+			return undefined;
 		}
 		const text = this.document.getText();
-		const picked = blueprint.nodes
-			.filter(node => nodes.includes(node.id) && node.kind !== 'entry' && !isValueNode(node))
+		const statements = blueprint.nodes
+			.filter(node => nodes.includes(node.id) && node.kind !== 'entry' && !isValueNode(node));
+		const picked = statements
+			.filter(node => !statements.some(other => other !== node && other.span.start <= node.span.start && node.span.end <= other.span.end))
 			.sort((left, right) => left.span.start - right.span.start);
 		if (!picked.length) {
-			this.post({ type: 'refused', reason: vscode.l10n.t('Only statements can be copied; an expression is part of one.') });
+			return undefined;
+		}
+		const lines = picked.map(node => {
+			const indent = /^[ \t]*/.exec(text.slice(text.lastIndexOf('\n', node.span.start - 1) + 1, node.span.start))![0];
+			return text.slice(node.span.start, node.span.end).split(/\r?\n/)
+				.map((line, index) => index > 0 && line.startsWith(indent) ? line.slice(indent.length) : line)
+				.join('\n');
+		});
+		return { text: lines.join('\n'), count: picked.length, last: picked[picked.length - 1].id };
+	}
+
+	/** The statements written again after the last of them, as Unreal's Ctrl+D: the clipboard is not touched. */
+	private async duplicate(nodes: readonly string[]): Promise<void> {
+		const written = this.sourceOf(nodes);
+		if (!written) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('Only statements can be duplicated; an expression is part of one.') });
 			return;
 		}
-		const written = picked.map(node => text.slice(node.span.start, node.span.end)).join('\n');
-		await vscode.env.clipboard.writeText(written);
-		this.post({ type: 'copied', count: picked.length });
+		await this.apply({ op: 'insertAfter', node: written.last, text: written.text });
+	}
+
+	/**
+	 * Takes back the last change to the file, in the editor's own history - where every edit the
+	 * canvas made already is, one gesture to one step. Undo is a command of whatever has the focus,
+	 * and here that is the canvas, which has no history of its own; so the file's editor is given the
+	 * focus for the moment it takes, and the canvas takes it back.
+	 */
+	private async undo(redo: boolean): Promise<void> {
+		const uri = this.document.uri.toString();
+		const shown = vscode.window.visibleTextEditors.find(editor => editor.document.uri.toString() === uri);
+		await vscode.window.showTextDocument(this.document, { viewColumn: shown?.viewColumn ?? vscode.ViewColumn.One, preserveFocus: false });
+		await vscode.commands.executeCommand(redo ? 'redo' : 'undo');
+		this.panel.reveal(undefined, false);
 	}
 
 	/** Whatever is on the clipboard, put after a statement - and refused if it does not belong there. */
@@ -411,6 +490,7 @@ export class CanvasPanel {
 			metrics: { headerHeight: HEADER_HEIGHT, pinRowHeight: PIN_ROW_HEIGHT, pinPadding: PIN_PADDING },
 			types: pinTypesOf(blueprint),
 			connected: connectedIn(blueprint),
+			keys: Object.fromEntries(blueprint.nodes.map(node => [node.id, nodeKey(blueprint, node)])),
 			places,
 			showTour: !this.context.globalState.get(TOUR_SEEN, false),
 			groups: this.groupsFor(blueprint),
@@ -458,8 +538,8 @@ export class CanvasPanel {
 		}
 		// Worked out through the same loop that would carry them out, so the drawing is of what would
 		// really happen rather than of what each change would do on its own.
-		const simulated = simulateChanges(this.document.fileName, text, pending.fn, changes as BlueprintChangeDto[]);
-		const answer = diffTexts(this.document.fileName, text, simulated.text);
+		const simulated = simulateChanges(sourceNameOf(this.document), text, pending.fn, changes as BlueprintChangeDto[]);
+		const answer = diffTexts(sourceNameOf(this.document), text, simulated.text);
 		if (!answer.ok) {
 			this.post({ type: 'refused', reason: describeDiffRefusal(answer.reason) });
 			return;
@@ -751,6 +831,7 @@ export class CanvasPanel {
 	 */
 	private static readonly WRITES: ReadonlySet<FromCanvas['type']> = new Set<FromCanvas['type']>([
 		'edit', 'insertTemplate', 'wrapPin', 'removeNodes', 'paste', 'applyChanges', 'arrange', 'place', 'rearrange',
+		'cut', 'duplicate', 'undo',
 		// A ring writes to workspace state and draws again. It is safe today only because a comparison
 		// names its nodes `u1..` and a ring is kept under the file's own names, so nothing matches and
 		// nothing is written - which is a coincidence of two id schemes rather than a rule.
@@ -819,6 +900,20 @@ export class CanvasPanel {
 				return;
 			case 'removeNodes':
 				await this.removeNodes(message.nodes);
+				return;
+			case 'cut':
+				if (await this.copy(message.nodes)) {
+					await this.removeNodes(message.nodes);
+				}
+				return;
+			case 'duplicate':
+				await this.duplicate(message.nodes);
+				return;
+			case 'undo':
+				await this.undo(message.redo);
+				return;
+			case 'reviewDismissed':
+				this.pending = undefined;
 				return;
 			case 'paste':
 				await this.paste(message.after, message.pin);
@@ -950,7 +1045,10 @@ export class CanvasPanel {
 			return;
 		}
 		const range = new vscode.Range(this.document.positionAt(node.span.start), this.document.positionAt(node.span.end));
-		void vscode.window.showTextDocument(this.document, { viewColumn: vscode.ViewColumn.One, preserveFocus: false, selection: range });
+		// Where the file is already open, so it is not opened a second time in another group.
+		const uri = this.document.uri.toString();
+		const shown = vscode.window.visibleTextEditors.find(editor => editor.document.uri.toString() === uri);
+		void vscode.window.showTextDocument(this.document, { viewColumn: shown?.viewColumn ?? vscode.ViewColumn.One, preserveFocus: false, selection: range });
 	}
 
 	/**
@@ -983,8 +1081,8 @@ export class CanvasPanel {
 		// the difference between "that worked" and the reader counting what is left and wondering.
 		if (plan.nested > 0) {
 			this.post({
-				type: 'refused',
-				reason: vscode.l10n.t('Removed {0}; {1} of them went with a branch that already took it.', plan.removed, plan.nested),
+				type: 'notice',
+				text: vscode.l10n.t('Removed {0}; {1} of them went with a branch that already took it.', plan.removed, plan.nested),
 			});
 		}
 	}
