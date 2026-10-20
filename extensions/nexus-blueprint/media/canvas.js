@@ -166,13 +166,15 @@
 		zoomAt(event.clientX, event.clientY, event.deltaY < 0 ? 1.1 : 1 / 1.1);
 	}, { passive: false });
 
-	function frameAll() {
+	function frameAll(onlyChosen) {
 		if (!current || !current.layout.boxes.length) {
 			return;
 		}
 		const rect = surface.getBoundingClientRect();
 		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-		for (const box of current.layout.boxes) {
+		// F frames what is picked out, as in Unreal, and everything when nothing is; Home always all.
+		const chosen = onlyChosen ? current.layout.boxes.filter(box => selection.has(box.id)) : [];
+		for (const box of chosen.length ? chosen : current.layout.boxes) {
 			const at = placeOf(box);
 			minX = Math.min(minX, at.x);
 			minY = Math.min(minY, at.y);
@@ -508,6 +510,8 @@
 			path.dataset.wire = String(index);
 			path.dataset.from = wire.from.node;
 			path.dataset.to = wire.to.node;
+			path.dataset.fromPin = wire.from.pin;
+			path.dataset.toPin = wire.to.pin;
 			path.style.color = wireColor(wire);
 			path.setAttribute('stroke', 'currentColor');
 			path.setAttribute('stroke-width', wire.kind === 'exec' ? '2.2' : '1.6');
@@ -849,6 +853,17 @@
 		}
 	}
 
+	function lightPinWires(nodeId, pinId, side, on) {
+		for (const path of wiresLayer.querySelectorAll('.wire')) {
+			const mine = side === 'input'
+				? path.dataset.to === nodeId && path.dataset.toPin === pinId
+				: path.dataset.from === nodeId && path.dataset.fromPin === pinId;
+			if (mine) {
+				path.classList.toggle('is-lit', on);
+			}
+		}
+	}
+
 	function icon(kind) {
 		const glyphs = {
 			entry: 'M2,7 L7,2 L12,7 L7,12 Z',
@@ -930,6 +945,10 @@
 		const knob = model.kind === 'exec' ? arrow(connected) : dot();
 		knob.addEventListener('pointerdown', event => startWire(event, element));
 		element.appendChild(knob);
+		// Resting on a pin lights the wires of that pin alone, which on a busy node is the only way
+		// to see which of a dozen wires is the one it reads.
+		element.addEventListener('mouseenter', () => lightPinWires(node.id, model.id, side, true));
+		element.addEventListener('mouseleave', () => lightPinWires(node.id, model.id, side, false));
 
 		// A pin that is for something other than the value it holds says both, the way a Blueprint
 		// pin does: the name it is known by, and beside it the box holding what it is set to.
@@ -1069,36 +1088,35 @@
 				vscode.postMessage({ type: 'edit', edit });
 				return;
 			}
+			// Let go over nothing from an execution output: Unreal's list of what could run there,
+			// and whatever is picked goes exactly where that wire would have led.
+			if (from.dataset.side === 'output' && from.dataset.pinKind === 'exec') {
+				openStatementPalette(upEvent.clientX, upEvent.clientY, from.dataset.node, from.dataset.pin);
+				return;
+			}
+			// Let go over nothing while holding a wire from something that works a value out. There is
+			// no name to write into another pin, so the offer is to give it one.
+			if (from.dataset.side === 'output' && from.dataset.pinKind === 'data' && !from.dataset.pinName) {
+				askForName(upEvent.clientX, upEvent.clientY, 'value', written =>
+					vscode.postMessage({ type: 'edit', edit: { op: 'extract', node: from.dataset.node, text: written } }));
+				return;
+			}
 			// Let go over nothing, holding the end of a wire that reads a value: the gesture Unreal
 			// answers with a list of what could go there. It is the same question - "what should
 			// this read instead" - so the answer is built around what the pin reads now.
-			// The other end of the same gesture: let go over nothing while holding a wire from something
-		// that works a value out. There is no name to write into another pin, so the offer is to
-		// give it one - which is what the refusal used to only describe.
-		// Let go over nothing from an execution output: Unreal's list of what could run there,
-		// and whatever is picked goes exactly where that wire would have led.
-		if (from.dataset.side === 'output' && from.dataset.pinKind === 'exec') {
-			openStatementPalette(upEvent.clientX, upEvent.clientY, from.dataset.node, from.dataset.pin);
-			return;
-		}
-		if (from.dataset.side === 'output' && from.dataset.pinKind === 'data' && !from.dataset.pinName) {
-			askForName(upEvent.clientX, upEvent.clientY, 'value', written =>
-				vscode.postMessage({ type: 'edit', edit: { op: 'extract', node: from.dataset.node, text: written } }));
-			return;
-		}
-		if (from.dataset.side === 'input' && from.dataset.pinKind === 'data') {
-			const model = pinModel(from);
-			if (model && typeof model.text === 'string') {
-				// The rows have to say what will actually be written, and working that out needs the
-				// rule about when an expression must be bracketed to keep its meaning. That rule lives
-				// with the templates, so the rows are asked for rather than guessed at here.
-				pendingPreviews = { node: from.dataset.node, pin: from.dataset.pin, x: upEvent.clientX, y: upEvent.clientY };
-				vscode.postMessage({ type: 'askPreviews', node: from.dataset.node, pin: from.dataset.pin });
-				return;
+			if (from.dataset.side === 'input' && from.dataset.pinKind === 'data') {
+				const model = pinModel(from);
+				if (model && typeof model.text === 'string') {
+					// The rows have to say what will actually be written, and working that out needs the
+					// rule about when an expression must be bracketed to keep its meaning. That rule lives
+					// with the templates, so the rows are asked for rather than guessed at here.
+					pendingPreviews = { node: from.dataset.node, pin: from.dataset.pin, x: upEvent.clientX, y: upEvent.clientY };
+					vscode.postMessage({ type: 'askPreviews', node: from.dataset.node, pin: from.dataset.pin });
+					return;
+				}
 			}
-		}
-		say('Drop a wire on a pin of the same kind facing the other way', false);
-	};
+			say('Drop a wire on a pin of the same kind facing the other way', false);
+		};
 
 		from.addEventListener('pointermove', move);
 		from.addEventListener('pointerup', up);
@@ -1120,12 +1138,10 @@
 			say('Nothing is wired into this pin', true);
 			return;
 		}
-		const type = (model.type || '').trim();
-		const value = /^(number|bigint)$/.test(type) ? '0'
-			: type === 'string' ? '\'\''
-				: type === 'boolean' ? 'false'
-					: /\[\]$|^(Readonly)?Array</.test(type) ? '[]'
-						: 'undefined';
+		// What the wire carried says what the pin takes: the family of the output it comes from.
+		const wire = current.blueprint.wires.find(candidate => candidate.to.node === element.dataset.node && candidate.to.pin === element.dataset.pin);
+		const family = wire ? current.types[`${wire.from.node}:${wire.from.pin}`] : current.types[`${element.dataset.node}:${element.dataset.pin}`];
+		const value = { integer: '0', number: '0', string: '\'\'', boolean: 'false', array: '[]', struct: '{}' }[family] || 'undefined';
 		vscode.postMessage({ type: 'edit', edit: { op: 'setPin', node: element.dataset.node, pin: element.dataset.pin, text: value } });
 	}
 
@@ -1815,7 +1831,7 @@
 				...wrapItems(undefined),
 				{ separator: true },
 				{ label: 'Find...', shortcut: 'Ctrl+F', run: openFind },
-				{ label: 'Frame All', shortcut: 'F', run: frameAll },
+				{ label: 'Frame All', shortcut: 'Home', run: () => frameAll() },
 				{ label: 'Reset Zoom', shortcut: 'Ctrl+0', run: () => { view.scale = 1; applyView(); } },
 				{
 					label: document.body.classList.contains('is-mapless') ? 'Show the Minimap' : 'Hide the Minimap',
@@ -3124,7 +3140,20 @@
 			document.body.classList.toggle('is-mapless');
 			drawMinimap();
 		} else if ((event.key === 'f' || event.key === 'F') && !held && !event.altKey) {
-			frameAll();
+			frameAll(true);
+		} else if (event.key === 'F2' && selection.size === 1) {
+			const id = [...selection][0];
+			const node = current.blueprint.nodes.find(candidate => candidate.id === id);
+			const title = nodesLayer.querySelector(`.node[data-node="${id}"] .node-title.is-editable`);
+			if (node && title) {
+				editTitle(node, title);
+			} else {
+				say('This node\'s name is not something written in the file that can be retyped', true);
+			}
+		} else if (event.key === 'PageDown' && selection.size === 1 && nodeIs([...selection][0], 'lambda')) {
+			vscode.postMessage({ type: 'drill', node: [...selection][0] });
+		} else if (event.key === 'PageUp' && current.trail && current.trail.length > 1) {
+			vscode.postMessage({ type: 'climb', index: current.trail[current.trail.length - 2] });
 		} else if (event.key === '0' && held) {
 			view.scale = 1;
 			applyView();

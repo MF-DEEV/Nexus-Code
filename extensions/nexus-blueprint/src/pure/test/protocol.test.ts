@@ -127,4 +127,38 @@ suite('Nexus Blueprint - what the canvas is allowed to say', () => {
 			parseFromCanvas({ type: 'reviewAsGraph', indexes: ['0'] }),
 		], new Array(43).fill(undefined));
 	});
+
+	test('reads what a wire, a key or the review says, and refuses what is malformed', () => {
+		assert.deepStrictEqual([
+			parseFromCanvas({ type: 'edit', edit: { op: 'move', node: 'n1', after: 'n2', pin: 'then' } }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'insertAfter', node: 'n2', text: 'f();', pin: 'body' } }),
+			parseFromCanvas({ type: 'insertTemplate', template: 'call', after: 'n2', pin: 'else' }),
+			parseFromCanvas({ type: 'paste', after: 'n2', pin: 'c0' }),
+			parseFromCanvas({ type: 'cut', nodes: ['n1'] }),
+			parseFromCanvas({ type: 'duplicate', nodes: ['n1', 'n2'] }),
+			parseFromCanvas({ type: 'undo', redo: false }),
+			parseFromCanvas({ type: 'toggleBreakpoint', nodes: ['n3'] }),
+			parseFromCanvas({ type: 'reviewDismissed' }),
+			parseFromCanvas({ type: 'edit', edit: { op: 'move', node: 'n1', after: 'n2', pin: 3 } }),
+			parseFromCanvas({ type: 'paste', after: 'n2', pin: null }),
+			parseFromCanvas({ type: 'cut', nodes: 'n1' }),
+			parseFromCanvas({ type: 'undo' }),
+			parseFromCanvas({ type: 'toggleBreakpoint', nodes: [1] }),
+		], [
+			{ type: 'edit', edit: { op: 'move', node: 'n1', after: 'n2', pin: 'then' } },
+			{ type: 'edit', edit: { op: 'insertAfter', node: 'n2', text: 'f();', pin: 'body' } },
+			{ type: 'insertTemplate', template: 'call', after: 'n2', pin: 'else' },
+			{ type: 'paste', after: 'n2', pin: 'c0' },
+			{ type: 'cut', nodes: ['n1'] },
+			{ type: 'duplicate', nodes: ['n1', 'n2'] },
+			{ type: 'undo', redo: false },
+			{ type: 'toggleBreakpoint', nodes: ['n3'] },
+			{ type: 'reviewDismissed' },
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+		]);
+	});
 });
