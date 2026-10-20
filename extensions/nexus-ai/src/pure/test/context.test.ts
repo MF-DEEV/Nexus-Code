@@ -5,7 +5,8 @@
 
 import * as assert from 'assert';
 import { BlueprintDto } from '../../api/nexusBlueprint';
-import { assembleContext, describeCode, describeFolder, describeFunction, describeNeighbourhood } from '../context';
+import { budgetFor } from '../agentLoop';
+import { assembleContext, contextBudget, describeCode, describeFolder, describeFunction, describeNeighbourhood, windowOf } from '../context';
 
 const node = (over: Partial<BlueprintDto['nodes'][number]>): BlueprintDto['nodes'][number] => ({
 	id: 'n', kind: 'call', title: 'x', startLine: 1, endLine: 1, value: false, values: [], produces: [], ...over,
@@ -94,6 +95,50 @@ suite('Nexus AI - what the assistant is told about the code', () => {
 			cutSaysSo: true,
 			cutFits: true,
 		});
+	});
+
+	// The setting is sized for a model on this machine. A model with two hundred thousand tokens held
+	// to it was handed the first 11915 characters of a 49865-character file it had been asked about.
+	test('a remote model\'s budget is sized to its window, and the setting stays the floor', () => {
+		assert.deepStrictEqual({
+			local: contextBudget(24000),
+			remote: contextBudget(24000, 200000),
+			raisedPastTheWindow: contextBudget(400000, 200000),
+			unknownWindow: contextBudget(24000, 0),
+			notANumber: contextBudget(Number('30k'), 200000),
+		}, {
+			local: 24000,
+			remote: 150000,
+			raisedPastTheWindow: 400000,
+			unknownWindow: 24000,
+			notANumber: 150000,
+		});
+	});
+
+	// Ollama's `num_ctx` is what this machine has memory for, and says nothing about a model
+	// answering somewhere else - which drops the number unread.
+	test('a model is taken to hold its own window, capped by the setting only on this machine', () => {
+		assert.deepStrictEqual({
+			local: windowOf({ contextTokens: 32768 }, 16384),
+			localSmall: windowOf({ contextTokens: 2048 }, 16384),
+			remote: windowOf({ remote: true, contextTokens: 200000 }, 16384),
+			remoteUnknown: windowOf({ remote: true }, 16384),
+			unknown: windowOf(undefined, 16384),
+		}, {
+			local: 16384,
+			localSmall: 2048,
+			remote: 200000,
+			remoteUnknown: 16384,
+			unknown: 16384,
+		});
+	});
+
+	// Agent mode fits its transcript to the window and never folds the question, so a question
+	// carrying more than that budget folded every tool result but the newest two, on every step.
+	test('the context a remote model is given leaves room for an agent\'s transcript', () => {
+		const remote = { remote: true, contextTokens: 200000 };
+		const transcript = budgetFor(windowOf(remote, 16384), 4096);
+		assert.ok(contextBudget(24000, remote.contextTokens) * 2 < transcript, `${contextBudget(24000, remote.contextTokens)} of ${transcript}`);
 	});
 
 	// The parts are given in the order they are worth having, so a small budget keeps the structure

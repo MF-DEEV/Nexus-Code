@@ -17,6 +17,7 @@
 
 import * as vscode from 'vscode';
 import { spawn } from 'child_process';
+import { existsSync } from 'fs';
 import { baseUrlFor, checkCredential, CLOUD_SERVICES, CloudConnectionState, CloudModel, CloudService, mergeModels, qualify, serviceOf, spawnable } from './pure/cloud';
 import { AnthropicProvider } from './providers/anthropicProvider';
 import { CliOutcome, CliProvider, RunCommand } from './providers/cliProvider';
@@ -66,7 +67,7 @@ interface StoredConnection {
 }
 
 /** Runs a command and reports its output a line at a time. The one place a process is started. */
-export const runCommand: RunCommand = (command, args, stdin, signal, onLine, env) => {
+export const runCommand: RunCommand = (command, args, stdin, signal, onLine, env, cwd) => {
 	return new Promise<CliOutcome>(resolve => {
 		if (!spawnable(command) || args.some(one => !spawnable(one))) {
 			resolve({ code: null, failed: 'that command was refused for containing something that is not part of a command' });
@@ -81,6 +82,7 @@ export const runCommand: RunCommand = (command, args, stdin, signal, onLine, env
 				windowsHide: true,
 				signal,
 				...(env ? { env: { ...process.env, ...env } } : {}),
+				...(cwd ? { cwd } : {}),
 			});
 		} catch (error) {
 			resolve({ code: null, failed: error instanceof Error ? error.message : String(error) });
@@ -456,9 +458,26 @@ export class CloudConnections implements CloudBackends {
 			case 'openai':
 				return new OpenAiProvider(service.id, service.title, () => this.keys.get(service.id) ?? '', () => url, this.fetchImpl);
 			default:
-				return new CliProvider(service.id, service.title, service.wire, service.command, this.run);
+				return new CliProvider(service.id, service.title, service.wire, service.command, this.run, askedFrom);
 		}
 	}
+}
+
+/**
+ * Where a command-line agent is asked from: the workspace folder of the file being looked at, or
+ * the first one. Only a folder on disk - a remote or virtual workspace has no path to stand in -
+ * and only a trusted one: started in a folder, these tools load that project's own settings, hooks
+ * and MCP servers, and some of those run commands. Untrusted, they go on standing where they did.
+ */
+function askedFrom(): string | undefined {
+	if (!vscode.workspace.isTrusted) {
+		return undefined;
+	}
+	const active = vscode.window.activeTextEditor?.document.uri;
+	const folder = (active && vscode.workspace.getWorkspaceFolder(active)) ?? vscode.workspace.workspaceFolders?.[0];
+	// A folder deleted while it was open is a spawn that fails with ENOENT, reported as the tool
+	// not being installed - beside a status line that has just found it installed.
+	return folder?.uri.scheme === 'file' && existsSync(folder.uri.fsPath) ? folder.uri.fsPath : undefined;
 }
 
 /** How much of the web one search brings back, read at the moment of searching. */

@@ -308,12 +308,16 @@ suite('Nexus AI - pointing at something and saying this', () => {
 		assert.deepStrictEqual({
 			sameFile: gatherer.includes(`pinned?.some(one => !one.folder && !one.symbol && one.start === undefined && one.uri === here)`),
 			sameLines: gatherer.includes('one.start === lines.start && one.end === lines.end'),
-			selectionStillBlocksTheWholeFile: gatherer.includes(`if (!hasSelection && asked('file') && !pinnedWhole) {`),
+			selectionStillBlocksTheWholeFile: gatherer.includes(`const sendsFile = editor !== undefined && !hasSelection && asked('file') && !pinnedWhole;`),
+			// The same for a sentence naming the open file: with a remote model's budget there was room
+			// for both copies, and both went. The name gives way, since the editor's copy gets the room.
+			namedOnce: gatherer.includes('seen.has(relative) || uri.toString() === opened')
+				&& gatherer.includes('MENTION_SHARE), sendsFile ? here : undefined)'),
 			// One answer to what a selection covers, shared with the command that pins it, or the two
 			// would disagree on exactly the selections the trim exists for.
 			oneTrim: gatherer.includes('linesOfSelection(selection.start.line, selection.end.line, selection.end.character)')
 				&& read('extensions/nexus-ai/src/addToChat.ts').includes('...linesOfSelection(selection.start.line, selection.end.line, selection.end.character)'),
-		}, { sameFile: true, sameLines: true, selectionStillBlocksTheWholeFile: true, oneTrim: true });
+		}, { sameFile: true, sameLines: true, selectionStillBlocksTheWholeFile: true, namedOnce: true, oneTrim: true });
 	});
 
 	// An editor is not always a file: the commit box, the debug inputs and a provider's side of a

@@ -472,7 +472,7 @@
         "nexusAi.context.maxChars": {
           "type": "number",
           "default": 24000,
-          "description": "Maximum number of characters of editor context (selection, named files or active file) sent to the model."
+          "description": "Maximum number of characters of editor context (selection, named files or active file) sent to a model on this machine. A connected cloud model with a known context window is given a quarter of that window instead, never less than this."
         },
         "nexusAi.projectRules.enabled": {
           "type": "boolean",

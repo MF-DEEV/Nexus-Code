@@ -32,6 +32,11 @@ const MENTION_SHARE = 0.5;
  * model more retrieved context *lowered* its success rate even as recall went up.
  */
 const SEARCH_SHARE = 0.3;
+/**
+ * The least room worth sending the open file into. Below it the file is left to the assembler,
+ * which drops it and says so on the trail, rather than sent as its copyright header.
+ */
+const LEAST_FILE_ROOM = 2000;
 
 /**
  * Long enough for an answer that is already computed, short enough that nobody waits on it. The
@@ -192,7 +197,7 @@ async function workspacePart(editor: vscode.TextEditor, budget: number): Promise
  * A name that matches nothing contributes nothing, which is the same failure everything else here
  * has. What was read is named on the message afterwards, as always.
  */
-async function mentionedParts(question: string, picked: readonly string[], pinned: readonly Pinned[], budget: number): Promise<{ parts: ContextPart[]; searched: number; unread: string[] }> {
+async function mentionedParts(question: string, picked: readonly string[], pinned: readonly Pinned[], budget: number, opened?: string): Promise<{ parts: ContextPart[]; searched: number; unread: string[] }> {
 	// A name the *sentence* used that something pinned already covers is dropped, or a question
 	// reading `cart.ts:12-48` - which is what a pinned range's own pill puts there - would have
 	// `cart.ts` scraped back out of it and the whole file read beside the range.
@@ -236,7 +241,11 @@ async function mentionedParts(question: string, picked: readonly string[], pinne
 		}
 		for (const uri of found) {
 			const relative = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
-			if (seen.has(relative)) {
+			// The file that is open, which the editor is sending whole and fitted to all the room
+			// left. Read here as well it went twice, and kept here instead it went cut to the share
+			// of a name - the first 11915 characters of a 49865-character file - which is the
+			// failure this budget exists to end. Compared by URI: two roots can share a path.
+			if (seen.has(relative) || uri.toString() === opened) {
 				continue;
 			}
 			seen.add(relative);
@@ -664,10 +673,26 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	const editor = vscode.window.activeTextEditor;
 	const asked = (id: string) => !wanted || wanted.includes(id);
 
+	// What the editor is about to offer, where somebody has already pointed at exactly that.
+	//
+	// Measured rather than reasoned about: Ctrl+L with nothing selected pins the file that is open,
+	// and the editor then offered the same file again as the part it always offers - so the commonest
+	// press of this key sent the whole file twice and the trail named it twice. The pinned copy is the
+	// one that survives the cursor moving, so it is the one that stays, and the trail is where the
+	// reader sees which of the two actually went.
+	const here = editor?.document.uri.toString();
+	// A declaration has no `start` either, and is still not the whole file.
+	const pinnedWhole = here !== undefined && (pinned?.some(one => !one.folder && !one.symbol && one.start === undefined && one.uri === here) ?? false);
+	// Two flags and not one: a selection means "do not send the whole file", and that goes on holding
+	// when the selection itself is dropped for being pinned already - otherwise suppressing the
+	// selection would quietly put the entire file back in its place.
+	const hasSelection = editor !== undefined && !editor.selection.isEmpty && asked('selection');
+	const sendsFile = editor !== undefined && !hasSelection && asked('file') && !pinnedWhole;
+
 	// First, because it is the file the question is about. It is not one of the chips: a chip is
 	// something the editor offered, and this is something the reader wrote. Nothing to opt into.
 	const mentioned = question || picked?.length || pinned?.length
-		? await mentionedParts(question ?? '', picked ?? [], pinned ?? [], Math.floor(budget * MENTION_SHARE))
+		? await mentionedParts(question ?? '', picked ?? [], pinned ?? [], Math.floor(budget * MENTION_SHARE), sendsFile ? here : undefined)
 		: { parts: [], searched: 0, unread: [] };
 	const named = mentioned.parts;
 
@@ -725,23 +750,9 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 	}
 
 	const selection = editor.selection;
-	// What the editor is about to offer, where somebody has already pointed at exactly that.
-	//
-	// Measured rather than reasoned about: Ctrl+L with nothing selected pins the file that is open,
-	// and the editor then offered the same file again as the part it always offers - so the commonest
-	// press of this key sent the whole file twice and the trail named it twice. The pinned copy is the
-	// one that survives the cursor moving, so it is the one that stays, and the trail is where the
-	// reader sees which of the two actually went.
-	const here = editor.document.uri.toString();
 	const lines = linesOfSelection(selection.start.line, selection.end.line, selection.end.character);
-	// A declaration has no `start` either, and is still not the whole file.
-	const pinnedWhole = pinned?.some(one => !one.folder && !one.symbol && one.start === undefined && one.uri === here) ?? false;
 	const pinnedTheseLines = pinned?.some(one =>
 		!one.folder && one.uri === here && one.start === lines.start && one.end === lines.end) ?? false;
-	// Two flags and not one: a selection means "do not send the whole file", and that goes on holding
-	// when the selection itself is dropped for being pinned already - otherwise suppressing the
-	// selection would quietly put the entire file back in its place.
-	const hasSelection = !selection.isEmpty && asked('selection');
 	const usingSelection = hasSelection && !pinnedTheseLines;
 	const fileName = vscode.workspace.asRelativePath(editor.document.uri, false);
 	// What this part is called on the message afterwards. A file opened with no folder around it
@@ -791,10 +802,14 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 		}
 	}
 
-	if (!hasSelection && asked('file') && !pinnedWhole) {
+	if (sendsFile) {
+		// Fitted to what the parts above it left, rather than handed the whole budget: the assembler
+		// drops a part that will not fit *whole*, so a file worth more than the half the function and
+		// the neighbourhood leave went as nothing at all rather than as its first screens.
+		const room = budget - assembleContext(parts, budget).text.length - 2;
 		parts.push({
 			title: shortName,
-			body: describeCode(fileName, editor.document.languageId, editor.document.getText(), budget),
+			body: describeCode(fileName, editor.document.languageId, editor.document.getText(), room > LEAST_FILE_ROOM ? room : budget),
 		});
 	}
 

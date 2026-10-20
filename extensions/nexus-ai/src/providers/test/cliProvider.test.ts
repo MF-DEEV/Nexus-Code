@@ -210,6 +210,24 @@ suite('Nexus AI - answering through a vendor\'s own command', () => {
 		});
 	});
 
+	// Started anywhere else, a path the context names - `src/cart.ts` - is nothing to them, and the
+	// rest of a file they were handed the start of is out of their reach.
+	test('the command is asked from the workspace, read at the moment of asking', async () => {
+		const seen: (string | undefined)[] = [];
+		const run: RunCommand = async (_command, _args, _stdin, _signal, _onLine, _env, cwd) => {
+			seen.push(cwd);
+			return { code: 0 };
+		};
+		let folder: string | undefined = '/work/shop';
+		const asked = new CliProvider('claudeCli', 'The Tool', 'claudeCli', 'tool', run, () => folder);
+
+		await asked.chat('m', [{ role: 'user', content: 'hi' }], () => { }, new AbortController().signal);
+		folder = undefined;
+		await asked.chat('m', [{ role: 'user', content: 'hi' }], () => { }, new AbortController().signal);
+
+		assert.deepStrictEqual(seen, ['/work/shop', undefined]);
+	});
+
 	// These are coding agents. The panel's modes decide what becomes of a proposed change, and a
 	// tool quietly editing the workspace underneath that decision makes the modes mean nothing.
 	test('every command is asked in a mode that cannot write to the workspace', () => {

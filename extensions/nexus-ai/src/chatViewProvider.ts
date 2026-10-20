@@ -29,6 +29,7 @@ import { CheckpointStore } from './checkpointStore';
 import { ChangesReview } from './changesReview';
 import { RestoreService, RestoreReport } from './restoreService';
 import { ChangesState, PendingChanges, SessionChanges, TurnChanges, UndoFile, UndoPreview, baseName, countLabel, describeChanges, describePending, describeSession, describeUndo, parentOf } from './pure/changes';
+import { contextBudget, windowOf } from './pure/context';
 import { CurrentFile, OMISSIONS, TurnSummary, planRestore, stillChanged, summarise } from './pure/checkpoints';
 import { SessionState, SessionTurn, SessionWindow } from './sessionWindow';
 import { InlineReview } from './inlineReview';
@@ -2301,9 +2302,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * ceiling, and the setting is there for machines where memory is the binding constraint.
 	 */
 	private windowFor(model: string): number {
-		const wanted = readAgentSettings().contextWindow;
-		const capable = this.installed.find(one => one.name === model)?.contextTokens;
-		return capable ? Math.min(capable, wanted) : wanted;
+		return windowOf(this.installed.find(one => one.name === model), readAgentSettings().contextWindow);
 	}
 
 	/**
@@ -3498,7 +3497,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		const answerIndex = this.turns.length - 1;
 		this.sendSteps(answerIndex, [readingStep()]);
 
-		const budget = vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 24000);
+		const budget = contextBudget(vscode.workspace.getConfiguration('nexusAi').get<number>('context.maxChars', 24000), this.remoteWindowOf(model));
 		// Always asked, even with every chip dropped and nothing open: the question itself may name
 		// the file it is about, and that is not something the editor offered - it is something the
 		// reader wrote.
@@ -4388,6 +4387,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	/** How much the model can hold, which decides how much of a tool's answer it may be shown. */
 	private contextTokensOf(model: string): number | undefined {
 		return this.installed.find(one => one.name === model)?.contextTokens;
+	}
+
+	/** The window of a model answering somewhere else, which is what sizes its context budget. */
+	private remoteWindowOf(model: string): number | undefined {
+		const found = this.installed.find(one => one.name === model);
+		return found?.remote ? found.contextTokens : undefined;
 	}
 
 	/** Puts a call on the turn and on the screen, replacing whatever was there under that id. */

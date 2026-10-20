@@ -50,6 +50,8 @@ export type RunCommand = (
 	onLine: (line: CliLine) => void,
 	/** Set on top of the environment the editor itself runs in, for this one run. */
 	env?: Readonly<Record<string, string>>,
+	/** The folder the command runs in; the editor's own working directory where absent. */
+	cwd?: string,
 ) => Promise<CliOutcome>;
 
 /** How long a `--version` may take before the tool is treated as not there. */
@@ -63,6 +65,15 @@ export class CliProvider implements ModelProvider {
 		private readonly wire: CloudWire,
 		private readonly command: string,
 		private readonly run: RunCommand,
+		/**
+		 * The folder a question is asked from: the workspace the reader has open. These agents read
+		 * the files around them themselves, and spawned without it they stood in the editor's own
+		 * working directory - `/` when it is started from the Dock - where `src/cart.ts` is nothing.
+		 * Measured: asked how long a file named by its workspace path was, `claude -p` started in
+		 * `/` went looking across the disk and asked which checkout was meant, and started in the
+		 * workspace answered with the right number.
+		 */
+		private readonly where: () => string | undefined = () => undefined,
 		private readonly detectMs: number = DETECT_MS,
 	) { }
 
@@ -152,7 +163,7 @@ export class CliProvider implements ModelProvider {
 				return;
 			}
 			reader.line(line.line);
-		});
+		}, undefined, this.where());
 
 		if (outcome.failed) {
 			throw new Error(`${this.command} could not be started — ${outcome.failed}. Is it installed and on PATH?`);
