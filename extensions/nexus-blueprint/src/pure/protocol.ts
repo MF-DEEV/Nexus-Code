@@ -15,6 +15,7 @@ import { Hit } from './find';
 import { BlueprintEdit } from './toEdits';
 import { Layout } from './layout';
 import { pointsFrom } from './reroutes';
+import { Variable } from './variables';
 import { Blueprint } from './model';
 import { AvailableName } from './scope';
 import { Template, WRAP_TEMPLATES, WrapKind, WrapTemplate } from './templates';
@@ -51,6 +52,8 @@ export interface DrawingContext {
 	 * a graph that compiles nothing looks exactly like one that compiles.
 	 */
 	readonly marks: Record<string, { readonly problem?: string; readonly breakpoint?: boolean }>;
+	/** The names this function works with, as Unreal's My Blueprint panel lists its variables. */
+	readonly variables: readonly Variable[];
 	/** The points each wire is pulled through, by its index in this reading: Unreal's reroute nodes. */
 	readonly reroutes: Record<string, readonly { readonly x: number; readonly y: number }[]>;
 	/** Where the reader last put each node, for the nodes they have moved. */

@@ -1047,6 +1047,113 @@ body.is-finding #find {
 	display: flex;
 }
 
+/* The names the function works with, docked where Unreal's My Blueprint panel is. A search open at
+the same time sits beside it rather than on top of it. */
+#variables {
+	position: absolute;
+	left: 10px;
+	top: 41px;
+	z-index: 5;
+	display: none;
+	flex-direction: column;
+	width: 220px;
+	max-height: calc(100% - 90px);
+	background: var(--card);
+	border: 1px solid var(--card-border);
+	border-radius: 6px;
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+	overflow: hidden;
+}
+
+body.is-listing #variables {
+	display: flex;
+}
+
+body.is-listing.is-finding #find {
+	left: 240px;
+}
+
+#variables-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 4px 6px 4px 10px;
+	font-weight: 600;
+}
+
+#variables-list {
+	flex: 1 1 auto;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	overflow-y: auto;
+	border-top: 1px solid var(--card-border);
+}
+
+.variable {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-height: 26px;
+	padding: 0 10px;
+	cursor: grab;
+	white-space: nowrap;
+	user-select: none;
+}
+
+.variable:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.variable-dot {
+	flex: 0 0 auto;
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	background: var(--pin);
+}
+
+.variable-name {
+	flex: 0 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-weight: 600;
+}
+
+.variable-from {
+	flex: 1 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	text-align: right;
+	color: var(--muted);
+	font-size: 0.9em;
+}
+
+.variable.is-constant .variable-name::after {
+	content: ' const';
+	font-weight: 400;
+	color: var(--muted);
+	font-size: 0.85em;
+}
+
+/* What is being carried out of the list while it is dragged to a pin. */
+.variable-ghost {
+	position: fixed;
+	z-index: 20;
+	padding: 2px 8px;
+	border-radius: 10px;
+	background: var(--card);
+	border: 1px solid var(--accent);
+	pointer-events: none;
+	font-weight: 600;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.variable {
+		transition: background-color 120ms ease-out;
+	}
+}
+
 #find-bar {
 	display: flex;
 	align-items: center;

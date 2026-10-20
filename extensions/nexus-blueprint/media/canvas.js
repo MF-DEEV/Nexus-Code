@@ -545,6 +545,7 @@
 			}
 		});
 		drawKnots();
+		drawVariables();
 
 		paintSelection();
 		paintFound();
@@ -610,6 +611,131 @@
 		if (path.hitPath) {
 			path.hitPath.setAttribute('d', d);
 		}
+	}
+
+	// --- the variables list -------------------------------------------------------------------------
+
+	const variablesList = document.getElementById('variables-list');
+
+	function toggleVariables(open) {
+		document.body.classList.toggle('is-listing', open);
+		if (open) {
+			drawVariables();
+		}
+	}
+
+	/**
+	 * Unreal's My Blueprint list of variables: every name this function works with, coloured by what
+	 * it holds. Dragged onto an input it becomes what that input reads; let go over empty canvas it
+	 * offers what could be done with it; clicked, it shows the node the name comes from.
+	 */
+	function drawVariables() {
+		if (!variablesList || !document.body.classList.contains('is-listing')) {
+			return;
+		}
+		variablesList.replaceChildren();
+		const variables = (current && current.variables) || [];
+		if (!variables.length) {
+			const none = document.createElement('li');
+			none.className = 'palette-empty';
+			none.textContent = 'This function introduces no names';
+			variablesList.appendChild(none);
+			return;
+		}
+		for (const variable of variables) {
+			const row = document.createElement('li');
+			row.className = `variable${variable.node && !variable.settable ? ' is-constant' : ''}`;
+			const family = variable.node ? current.types[`${variable.node}:${variable.pin}`] : undefined;
+			row.style.setProperty('--pin', `var(--family-${family || 'object'})`);
+			const dot = document.createElement('span');
+			dot.className = 'variable-dot';
+			const name = document.createElement('span');
+			name.className = 'variable-name';
+			name.textContent = variable.name;
+			const from = document.createElement('span');
+			from.className = 'variable-from';
+			from.textContent = variable.from;
+			row.append(dot, name, from);
+			row.title = variable.node
+				? 'Drag onto an input to read it there, or onto the canvas to use it'
+				: 'Drag onto an input to read it there';
+			row.addEventListener('pointerdown', event => startVariableDrag(event, variable, row));
+			variablesList.appendChild(row);
+		}
+	}
+
+	function startVariableDrag(event, variable, row) {
+		if (event.button !== 0) {
+			return;
+		}
+		event.preventDefault();
+		capture(row, event.pointerId);
+		const start = { x: event.clientX, y: event.clientY };
+		let ghost;
+		let over;
+		const target = (clientX, clientY) => {
+			const under = document.elementFromPoint(clientX, clientY);
+			const pin = under && under.closest ? under.closest('.pin') : undefined;
+			return pin && pin.dataset.side === 'input' && pin.dataset.pinKind === 'data' ? pin : undefined;
+		};
+		const move = moveEvent => {
+			if (!ghost && Math.hypot(moveEvent.clientX - start.x, moveEvent.clientY - start.y) < 4) {
+				return;
+			}
+			if (!ghost) {
+				ghost = document.createElement('div');
+				ghost.className = 'variable-ghost';
+				ghost.textContent = variable.name;
+				document.body.appendChild(ghost);
+			}
+			ghost.style.left = `${moveEvent.clientX + 10}px`;
+			ghost.style.top = `${moveEvent.clientY + 10}px`;
+			const next = target(moveEvent.clientX, moveEvent.clientY);
+			if (over !== next) {
+				if (over) { over.classList.remove('is-hovered'); }
+				over = next;
+				if (over) { over.classList.add('is-hovered'); }
+			}
+		};
+		const up = upEvent => {
+			row.removeEventListener('pointermove', move);
+			row.removeEventListener('pointerup', up);
+			if (over) { over.classList.remove('is-hovered'); }
+			if (!ghost) {
+				// A click: show where the name comes from.
+				if (variable.node) {
+					selection = new Set([variable.node]);
+					paintSelection();
+					frameAll(true);
+				}
+				return;
+			}
+			ghost.remove();
+			const pin = target(upEvent.clientX, upEvent.clientY);
+			if (pin) {
+				vscode.postMessage({ type: 'edit', edit: { op: 'setPin', node: pin.dataset.node, pin: pin.dataset.pin, text: variable.name } });
+				return;
+			}
+			const under = document.elementFromPoint(upEvent.clientX, upEvent.clientY);
+			if (under && under.closest && under.closest('#surface') && !under.closest('.node')) {
+				if (variable.node) {
+					openReadingPalette(upEvent.clientX, upEvent.clientY, variable.node, variable.pin, variable.name);
+				} else {
+					say('A name from the file is read by dropping it on an input', false);
+				}
+			}
+		};
+		row.addEventListener('pointermove', move);
+		row.addEventListener('pointerup', up);
+	}
+
+	const variablesToggle = document.getElementById('variables-toggle');
+	if (variablesToggle) {
+		variablesToggle.addEventListener('click', () => toggleVariables(!document.body.classList.contains('is-listing')));
+	}
+	const variablesClose = document.getElementById('variables-close');
+	if (variablesClose) {
+		variablesClose.addEventListener('click', () => toggleVariables(false));
 	}
 
 	// --- reroute knots --------------------------------------------------------------------------
@@ -1947,7 +2073,10 @@
 	/** What could read a name, each row showing the line it would write with that name in it. */
 	function openReadingPalette(clientX, clientY, nodeId, pinId, name) {
 		const readings = current && current.templates && current.templates.readings ? current.templates.readings : [];
-		openPalette(clientX, clientY, readings.map(entry => ({ ...entry, preview: entry.pattern.replace('{0}', name) })), {
+		// "Set it" only where the name can take a new value: over a const it compiles and throws.
+		const variable = (current.variables || []).find(one => one.node === nodeId && one.pin === pinId);
+		const offered = readings.filter(entry => !entry.assigns || (variable && variable.settable));
+		openPalette(clientX, clientY, offered.map(entry => ({ ...entry, preview: entry.pattern.replace('{0}', name) })), {
 			run: entry => vscode.postMessage({ type: 'insertReading', template: entry.id, node: nodeId, pin: pinId }),
 		});
 	}
@@ -3305,6 +3434,8 @@
 			groupSelected();
 		} else if (event.key === 'Home' && !held) {
 			frameAll();
+		} else if (event.code === 'KeyV' && !held && !event.altKey && !event.shiftKey) {
+			toggleVariables(!document.body.classList.contains('is-listing'));
 		} else if (event.key === 'F9') {
 			if (selection.size) {
 				vscode.postMessage({ type: 'toggleBreakpoint', nodes: [...selection] });

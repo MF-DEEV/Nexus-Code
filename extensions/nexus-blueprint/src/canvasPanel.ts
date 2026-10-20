@@ -17,6 +17,7 @@ import { BlueprintDiff, slideMsFor } from './pure/diff';
 import { DiffSide } from './pure/diffModel';
 import { describeDiffRefusal, diffTexts } from './pure/diffTexts';
 import { reroutesFor, reroutesFrom, withRoute } from './pure/reroutes';
+import { variablesOf } from './pure/variables';
 import { simulateChanges } from './pure/simulate';
 import { sourceNameOf } from './sourceName';
 import { keysOf, lookUp, rebind, refuse } from './pure/changes';
@@ -642,6 +643,7 @@ export class CanvasPanel {
 			connected: connectedIn(blueprint),
 			keys: Object.fromEntries(blueprint.nodes.map(node => [node.id, nodeKey(blueprint, node)])),
 			reroutes: reroutesFor(blueprint, reroutesFrom(this.context.workspaceState.get(this.reroutesKey()))),
+			variables: variablesOf(blueprint, this.document.getText()),
 			marks: this.marksFor(blueprint),
 			places,
 			showTour: !this.context.globalState.get(TOUR_SEEN, false),
@@ -1172,10 +1174,15 @@ export class CanvasPanel {
 	 */
 	private async insertReading(id: string, nodeId: string, pinId: string): Promise<void> {
 		const template = READING_TEMPLATES.find(one => one.id === id);
-		const node = this.blueprints[this.active]?.nodes.find(candidate => candidate.id === nodeId);
+		const blueprint = this.blueprints[this.active];
+		const node = blueprint?.nodes.find(candidate => candidate.id === nodeId);
 		const pin = node?.outputs.find(candidate => candidate.id === pinId);
-		if (!template || !node || !pin || pin.kind !== 'data' || !pin.name) {
+		if (!template || !blueprint || !node || !pin || pin.kind !== 'data' || !pin.name) {
 			this.post({ type: 'refused', reason: vscode.l10n.t('That pin hands out no name to read.') });
+			return;
+		}
+		if (template.assigns && !variablesOf(blueprint, this.document.getText()).some(variable => variable.node === nodeId && variable.pin === pinId && variable.settable)) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('{0} is a const, so it cannot be given a new value.', pin.name) });
 			return;
 		}
 		const inside = node.kind === 'loop' ? 'body' : node.kind === 'try' ? 'catch' : undefined;
@@ -1440,6 +1447,7 @@ export class CanvasPanel {
 <nav id="trail" aria-label="Enclosing functions"></nav>
 <button id="ask" class="bar-button is-primary" title="Describe a change and see what it would do before it happens">Ask AI...</button>
 <button id="rearrange" class="bar-button" title="Lay the function out again">Rearrange</button>
+<button id="variables-toggle" class="bar-button" title="The names this function works with (V)">Variables</button>
 <button id="help" class="bar-button" title="Show the walkthrough">?</button>
 <span id="status"></span>
 </header>
@@ -1472,6 +1480,10 @@ export class CanvasPanel {
 <button id="find-close" class="find-button" title="Close (Escape)">&#10005;</button>
 </header>
 <ol id="find-list"></ol>
+</aside>
+<aside id="variables" aria-label="Variables">
+<header id="variables-head"><span>Variables</span><button id="variables-close" class="find-button" title="Close (V)">&#10005;</button></header>
+<ul id="variables-list"></ul>
 </aside>
 <nav id="menu"></nav>
 <div id="palette" role="dialog" aria-label="Add a node">

@@ -36,6 +36,11 @@ export interface Template {
 	 * nobody declared and then leaves it sitting there has written code that only looks like code.
 	 */
 	readonly placeholder?: string;
+	/**
+	 * It gives the name a new value. Offered only for one that can take one: written over a `const`
+	 * it compiles and throws the first time it runs.
+	 */
+	readonly assigns?: boolean;
 }
 
 /** A statement stands on its own, so its pattern has nothing to build around. */
@@ -92,6 +97,7 @@ export const READING_TEMPLATES: readonly Template[] = [
 	{ id: 'readForEach', label: 'for each item in it', kind: 'loop', pattern: 'for (const item of {0}) {\n}' },
 	{ id: 'readLog', label: 'log it', kind: 'call', pattern: 'console.log({0});' },
 	{ id: 'readReturn', label: 'return it', kind: 'return', pattern: 'return {0};' },
+	{ id: 'readSet', label: 'set it', kind: 'set', pattern: '{0} = value;', placeholder: 'value', assigns: true },
 ];
 
 /** The kinds of block a set of statements can be put inside. */
