@@ -846,6 +846,15 @@ suite('Nexus Blueprint - putting statements inside a block', () => {
 		].join('\n'));
 	});
 
+	// `catch (error)` names its error inside the catch block, which is written empty, so lines that
+	// read an `error` of their own go on reading it inside the try block.
+	test('a try is written round lines that read an error, which its catch does not reach', () => {
+		const reads = ['function h(error) {', '\tlog(error);', '}'].join('\n');
+
+		assert.strictEqual(wrapped(['log'], 'try', reads),
+			['function h(error) {', '\ttry {', '\t\tlog(error);', '\t} catch (error) {', '\t}', '}'].join('\n'));
+	});
+
 	// The reason this is not done by looking for nodes written between the ones picked out. Between
 	// the end of `b()` and the start of `c()` there is no node at all, yet they are in different
 	// blocks - and wrapping them by span produces balanced braces that parse perfectly well and put
