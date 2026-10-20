@@ -245,6 +245,10 @@ button {
 	z-index: 2;
 }
 
+.reroute.is-selected {
+	box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+}
+
 .reroute.is-exec {
 	border-radius: 2px;
 	transform: rotate(45deg);

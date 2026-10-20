@@ -102,6 +102,8 @@
 	let places = new Map();
 	/** Every node the reader has picked out. Moving is a canvas gesture, so several is fine. */
 	let selection = new Set();
+	/** Reroute knots picked out, as `wireIndex:position`; a redraw of the file empties it. */
+	let knotSelection = new Set();
 	let current;
 	/** Rebuilt on every render so dragging a node can repaint only the wires that touch it. */
 	let geometry = new Map();
@@ -242,6 +244,7 @@
 		const removing = event.ctrlKey || event.metaKey;
 		const additive = event.shiftKey || removing;
 		const before = new Set(selection);
+		const knotsBefore = new Set(knotSelection);
 		let moved = false;
 		capture(surface, event.pointerId);
 
@@ -264,6 +267,14 @@
 			const a = toGraph(Math.min(origin.x, moveEvent.clientX), Math.min(origin.y, moveEvent.clientY));
 			const b = toGraph(Math.max(origin.x, moveEvent.clientX), Math.max(origin.y, moveEvent.clientY));
 			selection = new Set(additive ? before : []);
+			knotSelection = new Set(additive ? knotsBefore : []);
+			for (const [index, points] of Object.entries((!diff && current && current.reroutes) || {})) {
+				points.forEach((point, at) => {
+					if (point.x > a.x && point.x < b.x && point.y > a.y && point.y < b.y) {
+						removing ? knotSelection.delete(`${index}:${at}`) : knotSelection.add(`${index}:${at}`);
+					}
+				});
+			}
 			for (const [id, box] of geometry) {
 				if (box.x < b.x && a.x < box.x + box.width && box.y < b.y && a.y < box.y + box.height) {
 					if (removing) {
@@ -282,6 +293,7 @@
 			marquee.style.display = 'none';
 			if (!moved && !additive) {
 				selection = new Set();
+				knotSelection = new Set();
 				paintSelection();
 			}
 		};
@@ -407,6 +419,8 @@
 			const byKey = new Map(Object.entries(message.keys).map(([id, key]) => [key, id]));
 			selection = new Set([...selection].map(id => byKey.get(before.keys[id])).filter(id => !!id));
 		}
+		// Knots are picked out by where they sit on a wire of this reading, which a redraw renumbers.
+		knotSelection = new Set();
 		current = message;
 		places = new Map(Object.entries(message.places || {}));
 
@@ -776,7 +790,8 @@
 
 	function knotFor(index, at, point, wire) {
 		const knot = document.createElement('div');
-		knot.className = `reroute${wire.kind === 'exec' ? ' is-exec' : ''}`;
+		knot.className = `reroute${wire.kind === 'exec' ? ' is-exec' : ''}${knotSelection.has(`${index}:${at}`) ? ' is-selected' : ''}`;
+		knot.dataset.knot = `${index}:${at}`;
 		knot.style.left = `${point.x}px`;
 		knot.style.top = `${point.y}px`;
 		knot.style.color = wireColor(wire);
@@ -812,6 +827,21 @@
 				document.removeEventListener('pointermove', move);
 				document.removeEventListener('pointerup', up);
 				document.removeEventListener('pointercancel', up);
+				// A knot is picked out as a node is: Shift adds, Ctrl or Cmd toggles, a plain click
+				// takes it alone - and Delete takes what is picked out away.
+				if (!moved) {
+					const key = `${index}:${at}`;
+					if (event.ctrlKey || event.metaKey) {
+						knotSelection.has(key) ? knotSelection.delete(key) : knotSelection.add(key);
+					} else if (event.shiftKey) {
+						knotSelection.add(key);
+					} else {
+						knotSelection = new Set([key]);
+						selection = new Set();
+					}
+					paintSelection();
+					return;
+				}
 				if (moved) {
 					vscode.postMessage({ type: 'reroute', wire: index, points: routeOf(index) });
 					// A redraw may have arrived and replaced this knot; draw them all where they now are.
@@ -824,6 +854,24 @@
 			document.addEventListener('pointercancel', up);
 		});
 		return knot;
+	}
+
+	/** Takes the picked-out knots off their wires, one message per wire touched. */
+	function removeSelectedKnots() {
+		if (!knotSelection.size) {
+			return false;
+		}
+		const byWire = new Map();
+		for (const key of knotSelection) {
+			const [index, at] = key.split(':').map(Number);
+			byWire.set(index, [...(byWire.get(index) || []), at]);
+		}
+		knotSelection = new Set();
+		for (const [index, gone] of byWire) {
+			setRoute(index, routeOf(index).filter((_, at) => !gone.includes(at)));
+		}
+		paintSelection();
+		return true;
 	}
 
 	/** A knot where the wire was double-clicked, between the two stops it is nearest the line of. */
@@ -1502,6 +1550,7 @@
 		} else if (event.shiftKey) {
 			selection.add(node.id);
 		} else if (!selection.has(node.id)) {
+			knotSelection = new Set();
 			selection = new Set([node.id]);
 		}
 		paintSelection();
@@ -1775,7 +1824,11 @@
 		for (const element of nodesLayer.querySelectorAll('.node')) {
 			element.classList.toggle('is-selected', selection.has(element.dataset.node));
 		}
-		hint.textContent = selection.size > 1 ? `${selection.size} selected` : '';
+		for (const knot of nodesLayer.querySelectorAll('.reroute')) {
+			knot.classList.toggle('is-selected', knotSelection.has(knot.dataset.knot));
+		}
+		const picked = selection.size + knotSelection.size;
+		hint.textContent = picked > 1 ? `${picked} selected` : '';
 		drawMinimap();
 	}
 
@@ -3462,6 +3515,7 @@
 		// the next statement out from under the reader, so only the press counts.
 		if (event.key === 'Delete' || event.key === 'Backspace') {
 			if (!event.repeat) {
+				removeSelectedKnots();
 				removeSelected();
 			}
 		} else if (event.code === 'KeyC' && !held && !event.altKey && !event.shiftKey) {
@@ -3480,6 +3534,7 @@
 			closeMenu();
 			closeFind();
 			selection = new Set();
+			knotSelection = new Set();
 			paintSelection();
 		} else if (event.code === 'KeyQ' && !held && !event.altKey) {
 			tidy('straighten');
