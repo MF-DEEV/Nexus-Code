@@ -182,4 +182,15 @@ suite('Nexus Blueprint - what a caller may ask for', () => {
 			notBranches: true,
 		});
 	});
+
+	test('a proposal applied after another is found again by what it was written against, not by its old id', () => {
+		const base = 'function f(a: number) {\n\tlog(a);\n\tsave(2);\n\tsend(4);\n}';
+		const reviewed = read(base).blueprint;
+		const save = reviewed.nodes.find(node => node.title === 'save')!;
+		const second: BlueprintChangeDto = { op: 'setValue', node: save.id, pin: 'a0', text: '3' };
+		const firstApplied = after(base, { op: 'remove', node: reviewed.nodes.find(node => node.title === 'log')!.id });
+		const now = read(firstApplied).blueprint;
+		const rebound = rebind(now, second, keysOf(reviewed, second))!;
+		assert.strictEqual(after(firstApplied, toEdit(rebound)), 'function f(a: number) {\n\tsave(3);\n\tsend(4);\n}');
+	});
 });

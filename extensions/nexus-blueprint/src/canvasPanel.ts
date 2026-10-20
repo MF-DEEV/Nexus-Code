@@ -17,6 +17,7 @@ import { BlueprintDiff, slideMsFor } from './pure/diff';
 import { DiffSide } from './pure/diffModel';
 import { describeDiffRefusal, diffTexts } from './pure/diffTexts';
 import { simulateChanges } from './pure/simulate';
+import { keysOf, lookUp, rebind, refuse } from './pure/changes';
 import { blueprintsFromSource } from './pure/fromSource';
 import { GROUPS_VERSION, Group, groupsFrom, prune } from './pure/groups';
 import { blueprintKey, nodeKey, PLACES_VERSION, placesFrom } from './pure/identity';
@@ -149,7 +150,14 @@ export class CanvasPanel {
 	private active = 0;
 	private blueprints: Blueprint[] = [];
 	/** A set of proposals waiting on the reader, and what to do with the ones they accept. */
-	private pending?: { verdicts: readonly ChangeVerdictDto[]; apply: ApplyChanges; fn: string; label: string };
+	private pending?: {
+		verdicts: readonly ChangeVerdictDto[]; apply: ApplyChanges; fn: string; label: string;
+		/**
+		 * The reading the proposals were written against. Their node ids are ordinals of that reading,
+		 * so once anything has been applied - or the file typed in - the same id names another node.
+		 */
+		base?: Blueprint;
+	};
 	/**
 	 * A difference on screen, and the way back to whoever proposed the change it shows.
 	 *
@@ -174,7 +182,7 @@ export class CanvasPanel {
 	private constructor(
 		private readonly context: vscode.ExtensionContext,
 		private readonly panel: vscode.WebviewPanel,
-		private readonly document: vscode.TextDocument,
+		private known: vscode.TextDocument,
 		selection: vscode.Position,
 	) {
 		this.panel.webview.html = this.html(context.extensionUri);
@@ -209,6 +217,14 @@ export class CanvasPanel {
 			}
 		}));
 
+		// Closing the file's tab and opening it again makes a new document; the old one stays readable
+		// but frozen. Read off the new one at once, or the canvas would stop following the file.
+		this.disposables.push(vscode.workspace.onDidOpenTextDocument(opened => {
+			if (opened.uri.toString() === this.known.uri.toString() && opened !== this.known && !this.diff) {
+				this.render();
+			}
+		}));
+
 		this.disposables.push(this.panel.onDidDispose(() => this.dispose()));
 
 		this.read();
@@ -223,6 +239,20 @@ export class CanvasPanel {
 	 */
 	private bringForward(): void {
 		this.panel.reveal(undefined, true);
+	}
+
+	/**
+	 * The file as the editor holds it now. Looked up every time rather than kept: a document closed
+	 * and opened again is a different object, and the one kept from before is frozen at whatever it
+	 * said when it was closed - offsets worked out against it land on bytes that have since moved.
+	 */
+	private get document(): vscode.TextDocument {
+		const uri = this.known.uri.toString();
+		const live = vscode.workspace.textDocuments.find(candidate => candidate.uri.toString() === uri);
+		if (live) {
+			this.known = live;
+		}
+		return this.known;
 	}
 
 	private dispose(): void {
@@ -399,7 +429,7 @@ export class CanvasPanel {
 		if (index !== this.active) {
 			this.show(index);
 		}
-		this.pending = { verdicts, apply, fn, label };
+		this.pending = { verdicts, apply, fn, label, base: lookUp(this.blueprints, fn) };
 		this.post({ type: 'review', label, items: verdicts.map((verdict, at) => this.toItem(verdict, at)) });
 	}
 
@@ -421,10 +451,14 @@ export class CanvasPanel {
 			return;
 		}
 		const text = this.document.getText();
+		const changes = this.reboundChanges(pending, wanted);
+		if (changes.some(change => !change)) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('A statement one of these was written against is no longer there.') });
+			return;
+		}
 		// Worked out through the same loop that would carry them out, so the drawing is of what would
 		// really happen rather than of what each change would do on its own.
-		const simulated = simulateChanges(this.document.fileName, text, pending.fn,
-			wanted.map(index => pending.verdicts[index].change));
+		const simulated = simulateChanges(this.document.fileName, text, pending.fn, changes as BlueprintChangeDto[]);
 		const answer = diffTexts(this.document.fileName, text, simulated.text);
 		if (!answer.ok) {
 			this.post({ type: 'refused', reason: describeDiffRefusal(answer.reason) });
@@ -561,14 +595,38 @@ export class CanvasPanel {
 			return;
 		}
 		const wanted = indexes.filter(index => pending.verdicts[index]?.accepted);
-		const results = await pending.apply(wanted.map(index => pending.verdicts[index].change));
-		const outcome = new Map(wanted.map((index, at) => [index, results[at]]));
+		const changes = this.reboundChanges(pending, wanted);
+		const kept = wanted.filter((_, at) => !!changes[at]);
+		const results = await pending.apply(changes.filter((change): change is BlueprintChangeDto => !!change));
+		const outcome = new Map<number, ChangeVerdictDto>(kept.map((index, at) => [index, results[at]]));
+		wanted.forEach((index, at) => {
+			if (!changes[at]) {
+				outcome.set(index, refuse(pending.verdicts[index].change, 'the statement it was written against is no longer there'));
+			}
+		});
 		this.post({
 			type: 'reviewed',
 			items: pending.verdicts.map((verdict, index) => {
 				const result = outcome.get(index);
 				return this.toItem(result ?? verdict, index, result ? (result.accepted ? 'applied' : 'refused') : undefined);
 			}),
+		});
+	}
+
+	/**
+	 * The proposals as ids of the file as it reads now. Written against the reading they were
+	 * reviewed on, and found again by structure: the first one applied renumbers every node after
+	 * it, and an Apply pressed a second time would otherwise land on whatever now holds the ordinal.
+	 */
+	private reboundChanges(pending: NonNullable<CanvasPanel['pending']>, indexes: readonly number[]): (BlueprintChangeDto | undefined)[] {
+		this.read();
+		const now = lookUp(this.blueprints, pending.fn);
+		return indexes.map(index => {
+			const change = pending.verdicts[index].change;
+			if (!pending.base) {
+				return change;
+			}
+			return now ? rebind(now, change, keysOf(pending.base, change)) : undefined;
 		});
 	}
 
@@ -912,12 +970,13 @@ export class CanvasPanel {
 		if (!blueprint) {
 			return;
 		}
-		const plan = planRemovals(blueprint, this.document.getText(), nodes);
+		const text = this.document.getText();
+		const plan = planRemovals(blueprint, text, nodes);
 		if (!plan.ok) {
 			this.post({ type: 'refused', reason: plan.reason });
 			return;
 		}
-		if (!await this.write(plan.edits)) {
+		if (!await this.write(plan.edits, text)) {
 			return;
 		}
 		// A statement inside a branch that is going too was never going to survive, so saying so is
@@ -931,12 +990,23 @@ export class CanvasPanel {
 	}
 
 	/** One workspace edit, so the whole gesture is a single undo step whatever it took to work out. */
-	private async write(edits: readonly TextEdit[]): Promise<boolean> {
+	private async write(edits: readonly TextEdit[], planned: string): Promise<boolean> {
+		// Offsets become positions against the document the edits were planned on, and only while it
+		// still says what it said then. A file closed in the meantime is opened again to find out.
+		let document = this.document;
+		if (document.isClosed) {
+			document = await vscode.workspace.openTextDocument(document.uri);
+		}
+		if (document.getText() !== planned) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('The file changed since this drawing was made.') });
+			this.render();
+			return false;
+		}
 		const workspaceEdit = new vscode.WorkspaceEdit();
 		for (const change of edits) {
 			workspaceEdit.replace(
-				this.document.uri,
-				new vscode.Range(this.document.positionAt(change.start), this.document.positionAt(change.end)),
+				document.uri,
+				new vscode.Range(document.positionAt(change.start), document.positionAt(change.end)),
 				change.newText,
 			);
 		}
@@ -960,7 +1030,7 @@ export class CanvasPanel {
 
 		// Applied as one workspace edit so the whole gesture is a single undo step, and so it goes
 		// through the same path as typing rather than around it.
-		if (!await this.write(plan.edits)) {
+		if (!await this.write(plan.edits, text)) {
 			return false;
 		}
 		// applyEdits is what the plan was checked against; if the document now disagrees with it the
