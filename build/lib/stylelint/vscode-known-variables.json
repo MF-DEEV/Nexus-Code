@@ -1126,7 +1126,13 @@
 		"--nexus-motion-ease-colors",
 		"--nexus-motion-spring-sheet",
 		"--nexus-motion-spring-sheet-duration",
-		"--nexus-motion-duration-copy"
+		"--nexus-motion-duration-copy",
+		"--nexus-node-accent",
+		"--nexus-node-in",
+		"--nexus-node-out",
+		"--nexus-node-border",
+		"--nexus-node-pin",
+		"--nexus-node-code-font"
 	],
 	"sizes": [
 		"--vscode-agents-fontSize-body1",

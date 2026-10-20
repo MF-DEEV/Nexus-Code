@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { analyzePorts, INodeCode, relateNodes, stripNonCode } from '../../common/nodeCode.js';
+import { analyzePorts, crossesLines, INodeCode, parentsOf, relateNodes, stripNonCode } from '../../common/nodeCode.js';
 
 function node(name: string, inputs: string[], outputs: string[]): INodeCode {
 	return { id: name, name, startLineNumber: 1, endLineNumber: 2, inputs, outputs, collapsed: true };
@@ -23,6 +23,39 @@ suite('Nexus - Node-Code ports', () => {
 		assert.deepStrictEqual(analyzePorts(before, selection, after), {
 			inputs: ['db', 'userId'],
 			outputs: ['user'],
+		});
+	});
+
+	test('in a language that is not parsed, Lua locals are declarations and its keywords are not names', () => {
+		const before = 'local items = load_items()\n';
+		const selection = 'local total = 0\nfor _, item in ipairs(items) do\n  total = total + item.price\nend\n';
+		const after = 'print(total)\n';
+
+		assert.deepStrictEqual(analyzePorts(before, selection, after, 'lua'), {
+			inputs: ['items'],
+			outputs: ['total'],
+		});
+	});
+
+	test('in a language that is not parsed, a running total assigned from itself comes in and goes out', () => {
+		const before = 'total = 0\nitems = load\n';
+		const selection = 'items.each do |v|\n  total = total + v\nend\n';
+		const after = 'puts total\n';
+
+		assert.deepStrictEqual(analyzePorts(before, selection, after, 'ruby'), {
+			inputs: ['items', 'total'],
+			outputs: ['total'],
+		});
+	});
+
+	test('a word that is a keyword in one language is a name in another, and # starts a comment only where it does', () => {
+		const before = 'int begin = 0;\nint end = 10;\n';
+		const selection = 'for (int i = begin; i < end; i++) { # not a comment in C\n}\n';
+		const python = analyzePorts('a = 1\nb = 2\n', 'c = a  # b is only mentioned here\n', 'print(c)\n', 'python');
+
+		assert.deepStrictEqual({ c: analyzePorts(before, selection, '', 'c').inputs.filter(name => name !== 'int'), python }, {
+			c: ['begin', 'end'],
+			python: { inputs: ['a'], outputs: ['c'] },
 		});
 	});
 
@@ -98,6 +131,51 @@ suite('Nexus - Node-Code ports', () => {
 		assert.deepStrictEqual(relateNodes(second, undefined, [first, second]), {
 			relation: 'none',
 			matchedPorts: new Set(),
+		});
+	});
+
+	test('a node holding the selection, or held by it, is not lit as passing it data', () => {
+		const outer = { ...node('outer', ['input'], ['result']), startLineNumber: 1, endLineNumber: 20 };
+		const inner = { ...node('inner', ['input'], ['partial']), startLineNumber: 3, endLineNumber: 8 };
+		const after = { ...node('after', ['result', 'partial'], []), startLineNumber: 25, endLineNumber: 30 };
+		const all = [outer, inner, after];
+
+		assert.deepStrictEqual(all.map(candidate => {
+			const relation = relateNodes(candidate, inner, all);
+			return [candidate.name, relation.relation, [...relation.matchedPorts]];
+		}), [
+			['outer', 'none', []],
+			['inner', 'selected', ['partial']],
+			['after', 'downstream', ['partial']],
+		]);
+	});
+
+	test('each node knows the innermost node it sits in', () => {
+		const lines = (id: string, startLineNumber: number, endLineNumber: number) => ({ id, startLineNumber, endLineNumber });
+		const parents = parentsOf([lines('file', 1, 50), lines('loop', 10, 30), lines('body', 12, 20), lines('tail', 40, 45)]);
+
+		assert.deepStrictEqual([...parents].map(([id, parent]) => [id, parent?.id]), [
+			['file', undefined],
+			['loop', 'file'],
+			['body', 'loop'],
+			['tail', 'file'],
+		]);
+	});
+
+	test('nodes nest but never cross', () => {
+		const lines = (startLineNumber: number, endLineNumber: number) => ({ startLineNumber, endLineNumber });
+		assert.deepStrictEqual({
+			inside: crossesLines(lines(1, 10), lines(3, 5)),
+			sharingFirstLine: crossesLines(lines(1, 10), lines(1, 5)),
+			apart: crossesLines(lines(1, 2), lines(3, 4)),
+			halfway: crossesLines(lines(1, 10), lines(5, 15)),
+			same: crossesLines(lines(1, 10), lines(1, 10)),
+		}, {
+			inside: false,
+			sharingFirstLine: false,
+			apart: false,
+			halfway: true,
+			same: true,
 		});
 	});
 

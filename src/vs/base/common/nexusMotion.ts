@@ -27,7 +27,7 @@
  * | Menus, pickers, popovers                                | `primitives-radix-dropdown-menu`     | opacity and scale 0.95, 200ms ease-in-out |
  * | A copy button's tick                                    | `components-buttons-copy`            | scale 0, opacity 0.4 and blur 4px, 250ms |
  * | Tooltips                                                | `primitives-radix-tooltip`           | opacity and scale 0.5, `tooltip`         |
- * | Collapsible sections                                    | `primitives-radix-accordion`         | height, opacity, y 20px, 350ms ease-in-out |
+ * | Collapsible sections, Node-Code's blocks folding        | `primitives-radix-accordion`         | height, opacity, y 20px, 350ms ease-in-out |
  * | Windows over the workbench, confirmations               | `primitives-radix-dialog`            | backdrop 200ms, box blur and scale 0.8, `dialog` |
  * | Progress bars                                           | `primitives-radix-progress`          | `progress`                               |
  * | A panel sliding in from an edge                         | `primitives-radix-sheet`             | from 100% off its edge, `sheet`          |

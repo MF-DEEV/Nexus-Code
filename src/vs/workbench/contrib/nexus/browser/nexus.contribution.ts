@@ -62,8 +62,8 @@ class TurnSelectionIntoNodeAction extends EditorAction {
 		});
 	}
 
-	run(_accessor: ServicesAccessor, editor: ICodeEditor): void {
-		NodeCodeController.get(editor)?.createFromSelection();
+	async run(_accessor: ServicesAccessor, editor: ICodeEditor): Promise<void> {
+		await NodeCodeController.get(editor)?.createFromSelection();
 	}
 }
 

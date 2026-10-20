@@ -8,7 +8,7 @@
 // nodes. Everything here is plain JSON: a Set survives JSON.stringify as {}, so the internal
 // model's relation set must never cross this boundary.
 
-import { INodeCode } from './nodeCode.js';
+import { crossesLines, INodeCode } from './nodeCode.js';
 
 export const NODE_CODE_API_VERSION = 1;
 
@@ -70,7 +70,7 @@ export function validateCreateSpecs(
 	specs: readonly INodeCodeCreateSpec[],
 ): INodeCodeRejection[] {
 	const rejections: INodeCodeRejection[] = [];
-	const accepted: { start: number; end: number }[] = [];
+	const accepted: { startLineNumber: number; endLineNumber: number }[] = [];
 
 	for (let index = 0; index < specs.length; index++) {
 		const spec = specs[index];
@@ -79,6 +79,14 @@ export function validateCreateSpecs(
 
 		if (!Number.isInteger(start) || !Number.isInteger(end)) {
 			rejections.push({ index, reason: 'line numbers must be integers' });
+			continue;
+		}
+		if (spec.name !== undefined && typeof spec.name !== 'string') {
+			rejections.push({ index, reason: 'a name must be a string' });
+			continue;
+		}
+		if ([spec.inputs, spec.outputs].some(names => names !== undefined && !(Array.isArray(names) && names.every(name => typeof name === 'string')))) {
+			rejections.push({ index, reason: 'inputs and outputs must be lists of names' });
 			continue;
 		}
 		if (start < 1 || end > lineCount) {
@@ -94,17 +102,24 @@ export function validateCreateSpecs(
 			continue;
 		}
 
-		const clash = existing.find(node => node.startLineNumber <= end && start <= node.endLineNumber);
-		if (clash) {
-			rejections.push({ index, reason: `overlaps the existing node "${clash.name}"` });
+		// A node can sit inside another, or hold others, but never take half of one.
+		const lines = { startLineNumber: start, endLineNumber: end };
+		const same = existing.find(node => node.startLineNumber === start && node.endLineNumber === end);
+		if (same) {
+			rejections.push({ index, reason: `the existing node "${same.name}" already covers these lines` });
 			continue;
 		}
-		if (accepted.some(other => other.start <= end && start <= other.end)) {
-			rejections.push({ index, reason: 'overlaps another node in the same request' });
+		const clash = existing.find(node => crossesLines(node, lines));
+		if (clash) {
+			rejections.push({ index, reason: `crosses the existing node "${clash.name}"` });
+			continue;
+		}
+		if (accepted.some(other => crossesLines(other, lines))) {
+			rejections.push({ index, reason: 'crosses another node in the same request' });
 			continue;
 		}
 
-		accepted.push({ start, end });
+		accepted.push(lines);
 	}
 
 	return rejections;

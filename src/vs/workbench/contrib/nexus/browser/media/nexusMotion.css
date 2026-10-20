@@ -102,11 +102,17 @@
  * rows are separate cards, so the tint fades in place instead of sliding from one to the next.
  */
 
-.monaco-workbench.monaco-enable-motion :is(.nexus-tasks-main, .nexus-library-card, .nexus-node-code) {
+.monaco-workbench.monaco-enable-motion :is(.nexus-tasks-main, .nexus-library-card, .nexus-node-code, .nexus-node-code-pin) {
 	transition:
 		color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight),
 		background-color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight),
-		border-color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight);
+		border-color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight),
+		box-shadow var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight);
+}
+
+/* An expanded node's actions come and go with the pointer on Motion's tween, as a setting's gear does. */
+.monaco-workbench.monaco-enable-motion .nexus-node-code.is-header .nexus-node-code-actions {
+	transition: opacity var(--nexus-motion-duration-tween) var(--nexus-motion-ease-tween);
 }
 
 /* A task's row keeps its place between pushes, so what its state says - current, needs you - is a

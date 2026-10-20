@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { $, append } from '../../../../browser/dom.js';
 import { mainWindow } from '../../../../browser/window.js';
-import { markArriving, markLeaving, popoverEnter, removeWithDialogExit, removeWithExit, springAnimate, tooltipExit } from '../../../../browser/ui/nexusMotion/nexusMotion.js';
+import { accordionEnter, accordionExit, markArriving, markLeaving, popoverEnter, removeWithDialogExit, removeWithExit, springAnimate, tooltipExit } from '../../../../browser/ui/nexusMotion/nexusMotion.js';
 import { SlidingIndicator } from '../../../../browser/ui/nexusMotion/slidingIndicator.js';
 import { Radio } from '../../../../browser/ui/radio/radio.js';
 import { nexusSprings } from '../../../../common/nexusMotion.js';
@@ -281,6 +281,27 @@ suite('Nexus Motion (browser)', () => {
 		});
 		tooltip.cancel();
 		popover.cancel();
+	});
+
+	test('a section\'s content rises 20px into place as it opens and sinks as it closes, over 350ms, only where motion is on', () => {
+		const element = append(root, $('div'));
+		const still = accordionEnter(element);
+		root.classList.add('monaco-enable-motion');
+		const enter = accordionEnter(element)!;
+		const exit = accordionExit(element);
+		const frames = (animation: Animation) => (animation.effect as KeyframeEffect).getKeyframes().map(one => ({ opacity: one.opacity, translate: one.translate }));
+
+		assert.deepStrictEqual({
+			still,
+			enter: { frames: frames(enter), duration: enter.effect?.getTiming().duration },
+			exit: { frames: frames(exit), duration: exit.effect?.getTiming().duration, fill: exit.effect?.getTiming().fill },
+		}, {
+			still: undefined,
+			enter: { frames: [{ opacity: '0', translate: '0px 20px' }, { opacity: '1', translate: '0px' }], duration: 350 },
+			exit: { frames: [{ opacity: '1', translate: '0px' }, { opacity: '0', translate: '0px 20px' }], duration: 350, fill: 'forwards' },
+		});
+		enter.cancel();
+		exit.cancel();
 	});
 
 	test('a dialog leaves on a copy, and its box is found where the dialog keeps it, in the copy too', async () => {

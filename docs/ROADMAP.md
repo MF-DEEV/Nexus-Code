@@ -12,7 +12,7 @@
 | **3 — Graf architektury** | ✅ v1 zrobione | `extensions/nexus-graph`; analiza importów JS/TS, Python, Go, Rust, Java (aliasy tsconfig, pakiety workspace), watcher plików, Cytoscape, sync graf↔edytor potwierdzony E2E |
 | **3a — Zakładki Drzewo/Architektura** | ✅ zrobione | Zakładki w Sidebarze zamiast osobnych paneli; zwijanie do ikon przy wąskim pasku. E2E: etykiety przy 294 px, ikony przy 224/189 px, powrót bez zacięcia |
 | **3b — Visual Debugging** | ✅ v1 zrobione | Crash przy nieobsłużonym wyjątku maluje ścieżkę stosu na czerwono na grafie (`nexusGraph.highlightExceptions`). Działa od pierwszego uruchomienia — filtr „Uncaught Exceptions" włączony domyślnie łatką w rdzeniu. E2E na czystym profilu: `index.js → service.js → repo.js → db.js` |
-| **4 — Node-Code** | ✅ v1 zrobione | `src/vs/workbench/contrib/nexus/`. `Ctrl+Alt+N` zwija zaznaczenie w blok, `Ctrl+Alt+M` przełącza Node pod kursorem; we/wy wykrywane heurystycznie i edytowalne; klik pokazuje relacje. Node'y zapisywane per plik w storage workspace. E2E potwierdzone, 8 testów jednostkowych |
+| **4 — Node-Code** | ✅ v1 zrobione | `src/vs/workbench/contrib/nexus/`. `Ctrl+Alt+N` zwija zaznaczenie w blok, `Ctrl+Alt+M` przełącza Node pod kursorem; we/wy czytane z parsowania tree-sitterem z rozwiązywaniem zasięgów (TS/TSX/JS, Python, Go, Rust, Java; inne języki zgadywane z tekstu i tak oznaczone) i edytowalne; klik pokazuje relacje; Node'y można zagnieżdżać. Node'y zapisywane per plik w storage workspace razem z tekstem, który obejmują, więc odnajdują swój kod po zmianie pliku poza edytorem. E2E potwierdzone |
 | **5 — AI ↔ Graf/Node** | ✅ v1 zrobione | Oba kryteria akceptacji spełnione: „Nexus AI: Filter the Dependency Graph…" filtruje graf zdaniem, „Map This File into Nodes" tworzy Node'y z propozycji modelu. Most do rdzenia: pięć komend w `contrib/nexus`, zero plików wspólnych z upstreamem. Otwarte: czat czytający graf/Node'y jako kontekst rozmowy |
 | **5a — Tryb Agent (pętla z narzędziami)** | ✅ v1 zrobione | Piąty tryb panelu: model sam czyta pliki, szuka w workspace, zmienia kod, uruchamia polecenia i czyta ich wyjście — aż nie zostanie mu nic do wywołania. `nexus-ai/src/agent/*` + `pure/{tools,agentLoop,commandSafety,diagnostics}.ts`. E2E na `qwen2.5-coder:7b`: przeczytał, poprawił błąd, uruchomił `npm test`, dostał exit 0 (`npm test` uruchomione ręcznie potwierdza). Agent czyta też diagnostykę edytora — `get_problems` oraz błędy podane z powrotem po każdej zmianie (`agent/problemWatch.ts`, `pure/diagnostics.ts`) |
 | **7 — Tab / autouzupełnianie** | ✅ v1 zrobione | Podpowiedzi w edytorze (ghost text) z lokalnego modelu przez FIM Ollamy. Zero łat rdzenia. E2E w prawdziwym oknie: podpowiedź jedno- i wielolinijkowa, Tab wstawia, `Alt+\` wymusza, pasek stanu z menu, wyłączanie per język, Ollama wyłączona = cisza bez błędów |
@@ -54,7 +54,7 @@
 
 **Infrastruktura dołożona przy okazji:** tor testowy dla rozszerzeń (wcześniej nic spod `extensions/**` nie było testowane), CI w GitHub Actions z walidacją assetów marki i kontraktów API, oraz przyspieszenie pipeline'u z 7 do ~4 minut.
 
-**Otwarte po Fazie 4 (v1 wystarcza, ale warto wrócić):** Node'y są odnajdywane po numerach linii z zapisu, więc edycja pliku poza Nexusem może je rozsynchronizować (w otwartym edytorze zakresy trzymają się na dekoracjach); heurystyka we/wy jest tekstowa, nie składniowa — dla JS/TS dałoby się ją oprzeć o TypeScript Language Service; brak zagnieżdżania Nodów (nakładające się zakresy są odrzucane).
+**Zamknięte po Fazie 4 (październik 2026):** Node'y trzymają tekst, który obejmują, i odnajdują go po zmianie pliku poza edytorem (checkout, agent, inny program); we/wy pochodzą z parsowania tree-sitterem z rozwiązywaniem zasięgów zamiast heurystyki tekstowej; Node'y można zagnieżdżać (odrzucane są tylko zakresy przecinające się). Zostaje: przepływ danych przez domknięcia i pętle (wartość zapisana na końcu pętli i czytana na początku kolejnego obrotu nie jest wyjściem).
 
 **Uwaga o Visual Debuggingu:** VS Code domyślnie **nie** zatrzymuje się na nieobsłużonych wyjątkach (filtr „Uncaught Exceptions" jest odznaczony), a bez zatrzymania adapter nie wysyła zdarzenia `stopped` i podświetlenie nigdy się nie odpala. Nexus Code włącza filtry typu „uncaught" domyślnie (`NEXUS PATCH` w `debugModel.ts`); filtry łapiące *obsłużone* wyjątki (`all`, `caught`, `raised`) zostają wyłączone, a własny wybór użytkownika jest zapisywany per workspace i ma pierwszeństwo.
 
@@ -158,7 +158,7 @@
 - filtr: „show me only the nexus graph extension and what it imports" na 993 plikach zostawił 13, z etykietą wygenerowaną przez model; przy **wyłączonej Ollamie** to samo zdanie zadziałało na gramatyce literalnej
 - Node'y: model znalazł trzy funkcje w pliku i nazwał je `connect`, `loadOrders`, `summarise`; zatwierdzenie zwinęło 16 widocznych linii do 6, cofnięcie przywróciło 16
 
-**Otwarte na v2:** czat czytający graf i Node'y jako kontekst rozmowy (czwarty punkt zakresu); heurystyka we/wy jest tekstowa, nie składniowa; brak zagnieżdżania Nodów.
+**Otwarte na v2:** czat czytający graf i Node'y jako kontekst rozmowy (czwarty punkt zakresu); „Map This File into Nodes" proponuje wciąż płaski podział, bez zagnieżdżeń.
 
 ---
 
