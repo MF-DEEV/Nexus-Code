@@ -941,6 +941,12 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 	}
 }
 
+/** The operators whose right-hand side is worked out only when the left does not settle it. */
+const SHORT_CIRCUITS: ReadonlySet<ts.SyntaxKind> = new Set([
+	ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken,
+	ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken,
+]);
+
 /**
  * Where an expression inside a statement is worked out only some of the time, said as the end of a
  * sentence, or nothing when it is worked out whenever the statement runs. A name given to it above
@@ -974,9 +980,7 @@ function evaluatedConditionally(text: string, fileName: string, span: SourceSpan
 		if (ts.isFunctionLike(parent)) {
 			return 'when the function it is written in is called';
 		}
-		if (ts.isBinaryExpression(parent) && parent.right === child
-			&& [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken,
-			ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken].includes(parent.operatorToken.kind)) {
+		if (ts.isBinaryExpression(parent) && parent.right === child && SHORT_CIRCUITS.has(parent.operatorToken.kind)) {
 			return 'when what is on the left of it does not already decide the answer';
 		}
 		if (ts.isConditionalExpression(parent) && (parent.whenTrue === child || parent.whenFalse === child)) {
