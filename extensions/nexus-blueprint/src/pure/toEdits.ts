@@ -38,10 +38,13 @@ export type BlueprintEdit =
 	| { readonly op: 'removeArgument'; readonly node: string; readonly pin: string }
 	/** Remove a node, and with it the statement it stands for. */
 	| { readonly op: 'remove'; readonly node: string }
-	/** Add a statement immediately after a node, indented to match it. */
-	| { readonly op: 'insertAfter'; readonly node: string; readonly text: string }
-	/** Move a node to sit immediately after another one. */
-	| { readonly op: 'move'; readonly node: string; readonly after: string }
+	/**
+	 * Add a statement immediately after a node, indented to match it. With `pin`, it goes where that
+	 * execution output leads instead: first inside the body of a `then`, a loop's `body`, a case.
+	 */
+	| { readonly op: 'insertAfter'; readonly node: string; readonly text: string; readonly pin?: string }
+	/** Move a node to sit immediately after another one, or first where one of its outputs leads. */
+	| { readonly op: 'move'; readonly node: string; readonly after: string; readonly pin?: string }
 	/** Write the comment on a statement, or clear it by giving nothing. */
 	| { readonly op: 'setNote'; readonly node: string; readonly text: string }
 	/** Give a branch that has no else one, empty and ready to be filled. */
@@ -517,7 +520,7 @@ function planWrap(blueprint: Blueprint, text: string, edit: { readonly nodes: re
 			start: regionStart,
 			end: regionEnd,
 			newText: `${indent}${template.header}${lineEnding}`
-				+ indented(body, '\t', lineEnding)
+				+ indented(body, indentUnitOf(text), lineEnding)
 				+ (/\n$/.test(body) ? '' : lineEnding)
 				+ indented(template.footer, indent, lineEnding) + lineEnding,
 		}],
@@ -536,13 +539,9 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 	}
 	// A function with no statements in it has nothing to insert after, and the entry is the only
 	// node there is. Refusing that leaves an empty function as the one thing nothing can be added
-	// to, so it means "as the first statement of the body" instead.
-	if (node.kind === 'entry' && edit.op === 'insertAfter') {
-		return edit.text.trim() === ''
-			? { ok: false, reason: 'nothing to insert' }
-			: insertAtStartOfBody(blueprint, text, edit.text);
-	}
-	if (node.kind === 'entry') {
+	// to, so it means "as the first statement of the body" instead - which is also what a wire
+	// from the entry says.
+	if (node.kind === 'entry' && edit.op !== 'insertAfter') {
 		return { ok: false, reason: 'the entry node is the function signature, not a statement' };
 	}
 	// A value node stands for an expression written inside a statement, so its span is not a line.
@@ -731,13 +730,20 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			if (edit.text.trim() === '') {
 				return { ok: false, reason: 'nothing to insert' };
 			}
+			const written = inFileIndent(edit.text, indentUnitOf(text));
+			const landing = landingFor(blueprint, text, node, edit.pin);
+			if (landing) {
+				return landing.ok
+					? { ok: true, edits: [{ start: landing.start, end: landing.end, newText: landing.prefix + indented(written, landing.indent, lineEndingOf(text)) + landing.suffix }] }
+					: landing;
+			}
 			const context = contextOf(text, blueprint.fileName, node.span);
 			if (context.braceless) {
 				return { ok: false, reason: 'that statement is the whole body of a branch written without braces' };
 			}
 			const at = insertionPointAfter(text, node.span, context);
 			const indent = indentOf(text, node.span.start);
-			return { ok: true, edits: [{ start: at, end: at, newText: `${lineEndingOf(text)}${indented(edit.text, indent, lineEndingOf(text))}` }] };
+			return { ok: true, edits: [{ start: at, end: at, newText: `${lineEndingOf(text)}${indented(written, indent, lineEndingOf(text))}` }] };
 		}
 
 		case 'move': {
@@ -746,19 +752,45 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 				return { ok: false, reason: `no node ${edit.after} to move after` };
 			}
 			if (anchor.id === node.id) {
-				return { ok: false, reason: 'a node cannot be moved after itself' };
+				return { ok: false, reason: edit.pin && edit.pin !== 'out' ? 'a node cannot be moved inside itself' : 'a node cannot be moved after itself' };
 			}
 			if (isValueNode(anchor)) {
 				return { ok: false, reason: `${anchor.title} is part of a statement, not a step to run after` };
 			}
-			const anchorContext = contextOf(text, blueprint.fileName, anchor.span);
-			if (anchorContext.braceless) {
+			const landing = landingFor(blueprint, text, anchor, edit.pin);
+			if (landing && !landing.ok) {
+				return landing;
+			}
+			const anchorContext = landing ? undefined : contextOf(text, blueprint.fileName, anchor.span);
+			if (anchorContext?.braceless) {
 				return { ok: false, reason: 'the target is the whole body of a branch written without braces' };
 			}
 			const removal = removalOf(text, blueprint.fileName, node.span, node.note);
-			const at = insertionPointAfter(text, anchor.span, anchorContext);
-			if (at >= removal.start && at <= removal.end) {
+			const at = landing ? landing.start : insertionPointAfter(text, anchor.span, anchorContext!);
+			const landingEnd = landing ? landing.end : at;
+			if ((at >= removal.start && at <= removal.end) || (at < removal.end && landingEnd > removal.start)) {
 				return { ok: false, reason: 'that would move a node inside itself' };
+			}
+			// The other direction: whatever reads a name this node introduces has to still come after
+			// it, and still be inside the block it now lives in. Either way round it parses, and the
+			// first run throws - a `const` read before its line, or out of the block it went into.
+			const reachEnd = !landing ? anchorContext!.blockEnd
+				: anchor.kind === 'entry' ? blueprint.span.end
+					: landing.start === landing.end && landing.prefix === lineEndingOf(text) ? bodyEndOf(anchor, edit.pin) ?? at
+						: at;
+			const reader = blueprint.wires.find(wire => {
+				if (wire.kind !== 'data' || wire.from.node !== node.id) {
+					return false;
+				}
+				const consumer = findNode(blueprint, wire.to.node);
+				if (!consumer || (consumer.span.start >= node.span.start && consumer.span.end <= node.span.end)) {
+					return false;
+				}
+				return consumer.span.start < at || consumer.span.end > reachEnd;
+			});
+			if (reader) {
+				const consumer = findNode(blueprint, reader.to.node);
+				return { ok: false, reason: `${consumer?.title ?? reader.to.node} reads what ${node.title} hands out, and would no longer be able to` };
 			}
 			// The canvas draws a wire from whatever gives this node its values. Moving it above one
 			// of those would break the wire on screen while leaving the file parsing perfectly.
@@ -782,7 +814,9 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 				ok: true,
 				edits: sortEdits([
 					removal,
-					{ start: at, end: at, newText: `${lineEndingOf(text)}${indentOf(text, anchor.span.start)}${body}` },
+					landing
+						? { start: landing.start, end: landing.end, newText: `${landing.prefix}${landing.indent}${body}${landing.suffix}` }
+						: { start: at, end: at, newText: `${lineEndingOf(text)}${indentOf(text, anchor.span.start)}${body}` },
 				]),
 			};
 		}
@@ -801,18 +835,208 @@ function indented(written: string, indent: string, lineEnding: string): string {
 }
 
 /**
- * Putting a statement at the top of a function's body, which is the only place there is when the
- * body is empty. The opening brace is found from the entry node's span rather than by counting
- * braces: the signature above it may hold any number of them in default values and type arguments.
+ * The step of indentation this file is written with. Text written into a body has to use the same
+ * one: a tab put in front of a line in a file indented with four spaces still parses, and reads as
+ * though it had been dropped there. Lines starting ` *` are the inside of a block comment, whose one
+ * space says nothing about the file.
  */
-function insertAtStartOfBody(blueprint: Blueprint, text: string, written: string): EditPlan {
-	const open = text.indexOf('{', blueprint.span.start);
-	if (open < 0 || open >= blueprint.span.end) {
-		return { ok: false, reason: 'this function has no body to add anything to' };
+export function indentUnitOf(text: string): string {
+	let smallest = Infinity;
+	for (const match of text.matchAll(/^([ \t]+)(?=[^ \t\r\n*])/gm)) {
+		if (match[1][0] === '\t') {
+			return '\t';
+		}
+		if (match[1].length >= 2) {
+			smallest = Math.min(smallest, match[1].length);
+		}
 	}
-	const at = open + 1;
-	const indent = `${indentOf(text, blueprint.span.start)}	`;
-	return { ok: true, edits: [{ start: at, end: at, newText: `${lineEndingOf(text)}${indented(written, indent, lineEndingOf(text))}` }] };
+	return smallest === Infinity ? '\t' : ' '.repeat(Math.min(smallest, 8));
+}
+
+/**
+ * Text this module writes is indented with tabs, the way the templates are. Each leading tab
+ * becomes this file's own step, so a template lands looking like the code around it.
+ */
+function inFileIndent(written: string, unit: string): string {
+	return unit === '\t' ? written : written.replace(/^\t+/gm, tabs => unit.repeat(tabs.length));
+}
+
+/**
+ * Where a step goes when it is to run from a given execution output. The text is never known
+ * here - an insertion and a move write different things - so this says what to replace and what
+ * goes on either side: `prefix + content + suffix` over `start..end`, the content indented with
+ * `indent` on its first line.
+ */
+interface Landing {
+	readonly start: number;
+	readonly end: number;
+	readonly indent: string;
+	readonly prefix: string;
+	readonly suffix: string;
+}
+
+type LandingPlan = ({ readonly ok: true } & Landing) | { readonly ok: false; readonly reason: string };
+
+/**
+ * The indentation of the first line written inside a body starting at `open`, when something is
+ * already written there on a line of its own; otherwise one step in from the line the body opens on.
+ */
+function innerIndent(text: string, open: number, end: number, outer: string): string {
+	const first = /\S/.exec(text.slice(open, end));
+	if (first) {
+		const at = open + first.index;
+		const onOwnLine = /\n/.test(text.slice(open, at));
+		if (onOwnLine && text[at] !== '}') {
+			return indentOf(text, at);
+		}
+	}
+	return outer + indentUnitOf(text);
+}
+
+/**
+ * Where a step goes to run first from this pin of this node, or undefined when the pin leads to
+ * whatever follows the node - `out`, a loop's `completed` - and the step simply goes after it.
+ */
+function landingFor(blueprint: Blueprint, text: string, anchor: BlueprintNode, pinId: string | undefined): LandingPlan | undefined {
+	const lineEnding = lineEndingOf(text);
+	// The entry runs the body first, whichever of its pins the wire came from: there is nothing
+	// before it to come after. The opening brace is found from the start of the function rather
+	// than by counting braces, because the signature may hold any number in default values and
+	// type arguments - found as the last thing the declaration holds before its statements.
+	if (anchor.kind === 'entry') {
+		const open = bodyOpenOf(text, blueprint);
+		if (open === undefined) {
+			return { ok: false, reason: 'this function has no body to add anything to' };
+		}
+		const indent = innerIndent(text, open + 1, blueprint.span.end, indentOf(text, blueprint.span.start));
+		return { ok: true, start: open + 1, end: open + 1, indent, prefix: lineEnding, suffix: '' };
+	}
+	if (pinId === undefined) {
+		return undefined;
+	}
+	const pin = anchor.outputs.find(candidate => candidate.id === pinId);
+	if (!pin || pin.kind !== 'exec') {
+		return { ok: false, reason: `${anchor.title} has no execution output ${pinId}` };
+	}
+	const outer = indentOf(text, anchor.span.start);
+	if (!pin.body) {
+		// An if with no else still draws the pin, because the path exists: it is whatever follows.
+		// Running something only on that path needs the else to be written.
+		if (anchor.kind === 'branch' && pin.id === 'else' && anchor.thenSpan) {
+			if (!/[;}]\s*$/.test(text.slice(anchor.thenSpan.start, anchor.thenSpan.end))) {
+				return { ok: false, reason: 'the branch it runs is written without braces or a semicolon to end it' };
+			}
+			const at = anchor.thenSpan.end;
+			return { ok: true, start: at, end: at, indent: outer + indentUnitOf(text), prefix: ` else {${lineEnding}`, suffix: `${lineEnding}${outer}}` };
+		}
+		if (anchor.kind === 'switch' && pin.id === 'unmatched') {
+			return defaultClauseLanding(blueprint, text, anchor);
+		}
+		return undefined;
+	}
+	const body = pin.body;
+	if (body.shape === 'block') {
+		const open = body.span.start + 1;
+		return { ok: true, start: open, end: open, indent: innerIndent(text, open, body.span.end, outer), prefix: lineEnding, suffix: '' };
+	}
+	if (body.shape === 'case') {
+		const open = body.span.start;
+		return { ok: true, start: open, end: open, indent: innerIndent(text, open, body.span.end, indentOf(text, open)), prefix: lineEnding, suffix: '' };
+	}
+	// A body written without braces gets them: the step and what was there both run on that path
+	// now, and a block is the only way to say so. The statement keeps its own bytes; it is only
+	// written further in. Over several lines it would need every one of them indented, which inside
+	// a string changes the string - so that case is left to the reader to brace.
+	const original = text.slice(body.span.start, body.span.end);
+	if (body.span.startLine !== body.span.endLine) {
+		return { ok: false, reason: 'that body is written without braces over several lines; put braces round it first' };
+	}
+	let start = body.span.start;
+	while (start > 0 && /[ \t\r\n]/.test(text[start - 1])) {
+		start--;
+	}
+	if (!/(\)|\belse|\bdo)$/.test(text.slice(0, start))) {
+		return { ok: false, reason: 'there is a comment in front of that body, so there is nowhere to put braces' };
+	}
+	const inner = outer + indentUnitOf(text);
+	const kept = original.trim() === ';' ? '' : `${lineEnding}${inner}${original}`;
+	return { ok: true, start, end: body.span.end, indent: inner, prefix: ` {${lineEnding}`, suffix: `${kept}${lineEnding}${outer}}` };
+}
+
+/** Where the body a pin leads into ends, for a body that is already written as a block or case. */
+function bodyEndOf(anchor: BlueprintNode, pinId: string | undefined): number | undefined {
+	const pin = anchor.outputs.find(candidate => candidate.id === pinId);
+	return pin?.body && pin.body.shape !== 'statement' ? pin.body.span.end : undefined;
+}
+
+/** The `{` that opens a function's body, read from the file. */
+function bodyOpenOf(text: string, blueprint: Blueprint): number | undefined {
+	const source = ts.createSourceFile(blueprint.fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(blueprint.fileName));
+	let open: number | undefined;
+	const visit = (node: ts.Node): void => {
+		if (open !== undefined || node.getEnd() < blueprint.span.end || node.getStart(source) > blueprint.span.start) {
+			return;
+		}
+		if (ts.isFunctionLike(node) && node.getStart(source) === blueprint.span.start && node.getEnd() === blueprint.span.end) {
+			const body = (node as ts.FunctionLikeDeclaration).body;
+			if (body && ts.isBlock(body)) {
+				open = body.getStart(source);
+			}
+			return;
+		}
+		ts.forEachChild(node, visit);
+	};
+	ts.forEachChild(source, visit);
+	return open;
+}
+
+/**
+ * A step that runs only when no case matched: a `default` written as the switch's last clause.
+ * Refused where the clause above it would run on into the new one, because then that case would
+ * start running the step too - a different program that parses.
+ */
+function defaultClauseLanding(blueprint: Blueprint, text: string, anchor: BlueprintNode): LandingPlan {
+	const source = ts.createSourceFile(blueprint.fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(blueprint.fileName));
+	let found: ts.SwitchStatement | undefined;
+	const visit = (node: ts.Node): void => {
+		if (found) {
+			return;
+		}
+		if (ts.isSwitchStatement(node) && node.getStart(source) === anchor.span.start && node.getEnd() === anchor.span.end) {
+			found = node;
+			return;
+		}
+		ts.forEachChild(node, visit);
+	};
+	ts.forEachChild(source, visit);
+	if (!found) {
+		return { ok: false, reason: 'that switch is not where the drawing says it is' };
+	}
+	const clauses = found.caseBlock.clauses;
+	const last = clauses[clauses.length - 1];
+	if (last) {
+		const ending = last.statements[last.statements.length - 1];
+		const leaves = ending && (ts.isBreakStatement(ending) || ts.isReturnStatement(ending) || ts.isThrowStatement(ending) || ts.isContinueStatement(ending));
+		if (!leaves) {
+			return { ok: false, reason: 'the last case runs on into whatever is written after it, so a default there would run for it too' };
+		}
+	}
+	const close = found.caseBlock.getEnd() - 1;
+	const closeLine = lineStartOf(text, close);
+	if (!/^[ \t]*$/.test(text.slice(closeLine, close))) {
+		return { ok: false, reason: 'that switch closes on a line shared with other code' };
+	}
+	const outer = indentOf(text, anchor.span.start);
+	const caseIndent = last ? indentOf(text, last.getStart(source)) : outer + indentUnitOf(text);
+	const lineEnding = lineEndingOf(text);
+	return {
+		ok: true,
+		start: closeLine,
+		end: closeLine,
+		indent: caseIndent + indentUnitOf(text),
+		prefix: `${caseIndent}default:${lineEnding}`,
+		suffix: lineEnding,
+	};
 }
 
 function sortEdits(edits: readonly TextEdit[]): TextEdit[] {

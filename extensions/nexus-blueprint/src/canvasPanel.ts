@@ -341,13 +341,13 @@ export class CanvasPanel {
 	}
 
 	/** Whatever is on the clipboard, put after a statement - and refused if it does not belong there. */
-	private async paste(after: string): Promise<void> {
+	private async paste(after: string, pin?: string): Promise<void> {
 		const written = (await vscode.env.clipboard.readText()).trim();
 		if (!written) {
 			this.post({ type: 'refused', reason: vscode.l10n.t('There is nothing on the clipboard.') });
 			return;
 		}
-		await this.apply({ op: 'insertAfter', node: after, text: written });
+		await this.apply({ op: 'insertAfter', node: after, text: written, pin });
 	}
 
 	/** Opens the function a node stands for: the one written exactly where that node was read from. */
@@ -745,7 +745,7 @@ export class CanvasPanel {
 				await this.ask();
 				return;
 			case 'insertTemplate':
-				await this.insertTemplate(message.template, message.after);
+				await this.insertTemplate(message.template, message.after, message.pin);
 				return;
 			case 'askPreviews':
 				await this.sendPreviews(message.node, message.pin);
@@ -763,7 +763,7 @@ export class CanvasPanel {
 				await this.removeNodes(message.nodes);
 				return;
 			case 'paste':
-				await this.paste(message.after);
+				await this.paste(message.after, message.pin);
 				return;
 			case 'drill':
 				this.drill(message.node);
@@ -821,13 +821,13 @@ export class CanvasPanel {
 	}
 
 	/** Puts a statement from the palette into the file, as its template writes it. */
-	private async insertTemplate(id: string, after: string): Promise<void> {
+	private async insertTemplate(id: string, after: string, pin?: string): Promise<void> {
 		const template = templateById(id);
 		if (!template) {
 			this.post({ type: 'refused', reason: vscode.l10n.t('That is not something the palette can add.') });
 			return;
 		}
-		await this.applyTemplate(template, { op: 'insertAfter', node: after, text: expand(template) });
+		await this.applyTemplate(template, { op: 'insertAfter', node: after, text: expand(template), pin });
 	}
 
 	/**

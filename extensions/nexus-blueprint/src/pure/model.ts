@@ -101,6 +101,23 @@ export interface Pin {
 	 * with only one of those either loses which attribute it is or loses what it is set to.
 	 */
 	readonly role?: string;
+	/**
+	 * Where the body this execution output starts is written: a branch's then and else, a loop's
+	 * body, a try's three blocks, a case. What makes a wire from one of these mean "run inside",
+	 * as it does in Unreal: without it the only place a step could go is after the whole statement,
+	 * and a wire pulled from `then` would put the step where both ways rejoin.
+	 */
+	readonly body?: Body;
+}
+
+/**
+ * A body written as a braced block, as the single statement of an `if` or loop written without
+ * braces, or as the statements of a case after its colon. The three are entered differently: after
+ * the `{`, by putting braces round the statement, and after the `:`.
+ */
+export interface Body {
+	readonly span: SourceSpan;
+	readonly shape: 'block' | 'statement' | 'case';
 }
 
 export interface BlueprintNode {

@@ -967,8 +967,10 @@
 			return undefined;
 		}
 
+		// Which output the wire leaves from matters as much as which node: from `then` it means
+		// "first inside the branch", from `out` it means "next after the whole statement".
 		if (from.dataset.pinKind === 'exec') {
-			return { op: 'move', node: input.dataset.node, after: output.dataset.node };
+			return { op: 'move', node: input.dataset.node, after: output.dataset.node, pin: output.dataset.pin };
 		}
 		const name = output.dataset.pinName;
 		if (!name) {
@@ -1033,6 +1035,12 @@
 			// The other end of the same gesture: let go over nothing while holding a wire from something
 		// that works a value out. There is no name to write into another pin, so the offer is to
 		// give it one - which is what the refusal used to only describe.
+		// Let go over nothing from an execution output: Unreal's list of what could run there,
+		// and whatever is picked goes exactly where that wire would have led.
+		if (from.dataset.side === 'output' && from.dataset.pinKind === 'exec') {
+			openStatementPalette(upEvent.clientX, upEvent.clientY, from.dataset.node, from.dataset.pin);
+			return;
+		}
 		if (from.dataset.side === 'output' && from.dataset.pinKind === 'data' && !from.dataset.pinName) {
 			askForName(upEvent.clientX, upEvent.clientY, 'value', written =>
 				vscode.postMessage({ type: 'edit', edit: { op: 'extract', node: from.dataset.node, text: written } }));
@@ -1372,10 +1380,10 @@
 		vscode.postMessage({ type: 'copy', nodes: [...selection] });
 	}
 
-	function pasteAfter(nodeId) {
+	function pasteAfter(nodeId, pin) {
 		const after = nodeId || anchorForInsert();
 		if (after) {
-			vscode.postMessage({ type: 'paste', after });
+			vscode.postMessage({ type: 'paste', after, ...(pin ? { pin } : {}) });
 		}
 	}
 
@@ -1662,14 +1670,21 @@
 		return steps.length ? steps[steps.length - 1].id : undefined;
 	}
 
-	function openStatementPalette(clientX, clientY, after) {
+	function openStatementPalette(clientX, clientY, after, pin) {
 		const anchor = after || anchorForInsert();
 		if (!anchor) {
 			return;
 		}
 		openPalette(clientX, clientY, current && current.templates ? current.templates.statements : [], {
-			run: entry => vscode.postMessage({ type: 'insertTemplate', template: entry.id, after: anchor }),
+			run: entry => vscode.postMessage({ type: 'insertTemplate', template: entry.id, after: anchor, ...(pin ? { pin } : {}) }),
 		});
+	}
+
+	/** An execution output that leads somewhere other than "after the whole node". */
+	function isInnerExecPin(nodeId, pinId) {
+		const node = current && current.blueprint.nodes.find(candidate => candidate.id === nodeId);
+		const pin = node && pinId && node.outputs.find(candidate => candidate.id === pinId);
+		return !!pin && pin.kind === 'exec' && pin.id !== 'out' && pin.id !== 'completed';
 	}
 
 	function openMenu(clientX, clientY, nodeId, pinId) {
@@ -1684,6 +1699,12 @@
 					: []),
 				...(isArgumentPin(nodeId, pinId)
 					? [{ label: 'Remove This Argument', run: () => vscode.postMessage({ type: 'edit', edit: { op: 'removeArgument', node: nodeId, pin: pinId } }) }]
+					: []),
+				...(isInnerExecPin(nodeId, pinId)
+					? [
+						{ label: 'Add Node Here...', run: () => openStatementPalette(clientX, clientY, nodeId, pinId) },
+						{ label: 'Paste Here', run: () => pasteAfter(nodeId, pinId) },
+					]
 					: []),
 				{ label: 'Add Node After...', shortcut: '+', run: () => openStatementPalette(clientX, clientY, nodeId) },
 				{ label: 'Type a Statement After', run: () => {

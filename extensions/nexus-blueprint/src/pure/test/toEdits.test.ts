@@ -1152,3 +1152,97 @@ suite('Nexus Blueprint - what a statement takes with it', () => {
 		assert.strictEqual(applied.text, ['function h(x) {', '\tthird(x);', '}'].join('\n'));
 	});
 });
+
+suite('Nexus Blueprint - running from an execution output', () => {
+
+	/** The first node of this kind, or titled this. */
+	function node(source: string, which: string): string {
+		const found = blueprintsFromSource('sample.ts', source)[0].nodes.find(candidate => candidate.kind === which || candidate.title === which);
+		assert.ok(found, `no node ${which}`);
+		return found.id;
+	}
+
+	const BRANCH = [
+		'function f(c: boolean) {',
+		'\tif (c) {',
+		'\t}',
+		'\tlater();',
+		'\tx();',
+		'}',
+	].join('\n');
+
+	test('a wire from then puts the step inside the branch, and one from else writes the else it needs', () => {
+		assert.deepStrictEqual({
+			then: edited({ op: 'move', node: node(BRANCH, 'x'), after: node(BRANCH, 'branch'), pin: 'then' }, BRANCH),
+			else: edited({ op: 'move', node: node(BRANCH, 'x'), after: node(BRANCH, 'branch'), pin: 'else' }, BRANCH),
+			out: edited({ op: 'move', node: node(BRANCH, 'x'), after: node(BRANCH, 'branch'), pin: 'out' }, BRANCH),
+		}, {
+			then: 'function f(c: boolean) {\n\tif (c) {\n\t\tx();\n\t}\n\tlater();\n}',
+			else: 'function f(c: boolean) {\n\tif (c) {\n\t} else {\n\t\tx();\n\t}\n\tlater();\n}',
+			out: 'refused: branch has no execution output out',
+		});
+	});
+
+	const SPACED = [
+		'class K {',
+		'    m(c: boolean) {',
+		'        a();',
+		'        if (c) b();',
+		'        for (const i of xs) {',
+		'            use(i);',
+		'        }',
+		'        switch (c) {',
+		'            case true:',
+		'                one();',
+		'                break;',
+		'        }',
+		'    }',
+		'}',
+	].join('\n');
+
+	test('each body is entered where its statements start, in the file\'s own indentation', () => {
+		const into = (which: string, pin: string) => edited({ op: 'insertAfter', node: node(SPACED, which), pin, text: 'first();' }, SPACED).split('\n');
+		assert.deepStrictEqual({
+			entry: into('entry', 'out').slice(1, 4),
+			braceless: into('branch', 'then').slice(3, 7),
+			loop: into('loop', 'body').slice(4, 7),
+			case: into('switch', 'c0').slice(8, 11),
+			unmatched: into('switch', 'unmatched').slice(9, 14),
+		}, {
+			entry: ['    m(c: boolean) {', '        first();', '        a();'],
+			braceless: ['        if (c) {', '            first();', '            b();', '        }'],
+			loop: ['        for (const i of xs) {', '            first();', '            use(i);'],
+			case: ['            case true:', '                first();', '                one();'],
+			unmatched: ['                one();', '                break;', '            default:', '                first();', '        }'],
+		});
+	});
+
+	test('a template written with tabs lands in a file indented with spaces as spaces', () => {
+		const lines = edited({ op: 'insertAfter', node: node(SPACED, 'a'), text: 'switch (value) {\n\tcase 0:\n\t\tbreak;\n}' }, SPACED).split('\n');
+		assert.deepStrictEqual(lines.slice(3, 6), ['        switch (value) {', '            case 0:', '                break;']);
+	});
+
+	test('a wire from the entry makes the step the first one, inside the function rather than after it', () => {
+		assert.strictEqual(edited({ op: 'move', node: node(SPACED, 'one'), after: node(SPACED, 'entry'), pin: 'out' }, SPACED).split('\n').slice(1, 4).join('\n'),
+			'    m(c: boolean) {\n        one();\n        a();');
+	});
+
+	test('a step is not moved where whatever reads its name could no longer reach it', () => {
+		const source = 'function f(z: boolean) {\n\tconst a = g();\n\tuse(a);\n\tif (z) {\n\t}\n}';
+		assert.deepStrictEqual([
+			edited({ op: 'move', node: node(source, 'g'), after: node(source, 'use') }, source),
+			edited({ op: 'move', node: node(source, 'g'), after: node(source, 'branch'), pin: 'then' }, source),
+			edited({ op: 'move', node: node(source, 'branch'), after: node(source, 'branch'), pin: 'then' }, source),
+		], [
+			'refused: use reads what g hands out, and would no longer be able to',
+			'refused: use reads what g hands out, and would no longer be able to',
+			'refused: a node cannot be moved inside itself',
+		]);
+	});
+
+	test('a default that a case above would run on into is refused rather than written', () => {
+		const source = 'function f(v: number) {\n\tswitch (v) {\n\t\tcase 1:\n\t\t\tone();\n\t}\n}';
+		assert.strictEqual(edited({ op: 'insertAfter', node: node(source, 'switch'), pin: 'unmatched', text: 'other();' }, source),
+			'refused: the last case runs on into whatever is written after it, so a default there would run for it too');
+	});
+});

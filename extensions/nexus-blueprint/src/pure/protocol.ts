@@ -207,8 +207,11 @@ export type FromCanvas =
 	| { readonly type: 'find'; readonly query: string }
 	/** Tidy these nodes up against each other. This moves nothing in the file. */
 	| { readonly type: 'arrange'; readonly mode: ArrangeMode; readonly nodes: readonly string[] }
-	/** Put a statement from the palette after this node. The entry node means "first in the body". */
-	| { readonly type: 'insertTemplate'; readonly template: string; readonly after: string }
+	/**
+	 * Put a statement from the palette after this node. The entry node means "first in the body",
+	 * and `pin` - an execution output - means wherever that output leads, as a wire from it would.
+	 */
+	| { readonly type: 'insertTemplate'; readonly template: string; readonly after: string; readonly pin?: string }
 	/** What would each expression template write on this pin? Answered with `previews`. */
 	| { readonly type: 'askPreviews'; readonly node: string; readonly pin: string }
 	/** Build a template around what this pin already reads. */
@@ -222,8 +225,8 @@ export type FromCanvas =
 	 * worked out together against one reading, which the canvas has no way to do for itself.
 	 */
 	| { readonly type: 'removeNodes'; readonly nodes: readonly string[] }
-	/** Put whatever is on the clipboard into the file after this node. */
-	| { readonly type: 'paste'; readonly after: string }
+	/** Put whatever is on the clipboard into the file after this node, or where `pin` leads. */
+	| { readonly type: 'paste'; readonly after: string; readonly pin?: string }
 	/** Draw the function this node stands for, which is written inside the one on screen. */
 	| { readonly type: 'drill'; readonly node: string }
 	/** Draw one of the functions named in the trail, on the way back out of a callback. */
@@ -272,8 +275,8 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 		case 'ask':
 			return { type: 'ask' };
 		case 'insertTemplate':
-			return typeof message.template === 'string' && typeof message.after === 'string'
-				? { type: 'insertTemplate', template: message.template, after: message.after }
+			return typeof message.template === 'string' && typeof message.after === 'string' && optionalString(message.pin)
+				? { type: 'insertTemplate', template: message.template, after: message.after, ...pinOf(message) }
 				: undefined;
 		case 'askPreviews':
 			return typeof message.node === 'string' && typeof message.pin === 'string'
@@ -297,7 +300,7 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 				? { type: 'removeNodes', nodes: message.nodes as string[] }
 				: undefined;
 		case 'paste':
-			return typeof message.after === 'string' ? { type: 'paste', after: message.after } : undefined;
+			return typeof message.after === 'string' && optionalString(message.pin) ? { type: 'paste', after: message.after, ...pinOf(message) } : undefined;
 		case 'drill':
 			return typeof message.node === 'string' ? { type: 'drill', node: message.node } : undefined;
 		case 'climb':
@@ -317,6 +320,15 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 		default:
 			return undefined;
 	}
+}
+
+function optionalString(raw: unknown): boolean {
+	return raw === undefined || typeof raw === 'string';
+}
+
+/** The execution output a gesture names, where it names one. Left out entirely otherwise. */
+function pinOf(message: Record<string, unknown>): { pin?: string } {
+	return typeof message.pin === 'string' ? { pin: message.pin } : {};
 }
 
 const ARRANGE_MODES: readonly ArrangeMode[] = [
@@ -367,9 +379,9 @@ function parseEdit(raw: unknown): BlueprintEdit | undefined {
 		case 'addElse':
 			return { op: 'addElse', node };
 		case 'insertAfter':
-			return typeof edit.text === 'string' ? { op: 'insertAfter', node, text: edit.text } : undefined;
+			return typeof edit.text === 'string' && optionalString(edit.pin) ? { op: 'insertAfter', node, text: edit.text, ...pinOf(edit) } : undefined;
 		case 'move':
-			return typeof edit.after === 'string' ? { op: 'move', node, after: edit.after } : undefined;
+			return typeof edit.after === 'string' && optionalString(edit.pin) ? { op: 'move', node, after: edit.after, ...pinOf(edit) } : undefined;
 		case 'setNote':
 			return typeof edit.text === 'string' ? { op: 'setNote', node, text: edit.text } : undefined;
 		default:

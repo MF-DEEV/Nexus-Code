@@ -70,6 +70,29 @@ class Builder {
 		return node ? this.spanOf(node) : undefined;
 	}
 
+	/** An execution output pin that starts the body written as this statement or clause. */
+	bodyPin(id: string, name: string, written: ts.Statement | ts.CaseOrDefaultClause): Pin {
+		if (ts.isCaseClause(written) || ts.isDefaultClause(written)) {
+			// The statements of a clause begin right after its colon, which is where the list's own
+			// position is: the colon is the last token the clause has before them.
+			const start = written.statements.pos;
+			const end = written.getEnd();
+			return {
+				...execPin(id, name),
+				body: {
+					shape: 'case',
+					span: {
+						start,
+						end,
+						startLine: this.source.getLineAndCharacterOfPosition(start).line + 1,
+						endLine: this.source.getLineAndCharacterOfPosition(end).line + 1,
+					},
+				},
+			};
+		}
+		return { ...execPin(id, name), body: { shape: ts.isBlock(written) ? 'block' : 'statement', span: this.spanOf(written) } };
+	}
+
 	/**
 	 * The room inside a call's brackets. Found from the end of what it is called on rather than by
 	 * searching for a bracket: the callee may hold any number of them itself, in a type argument or
@@ -731,7 +754,10 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				kind: 'branch',
 				title: 'branch',
 				inputs: [execPin('in'), builder.input('condition', 'condition', statement.expression, id)],
-				outputs: [execPin('then', 'then'), execPin('else', 'else')],
+				outputs: [
+					builder.bodyPin('then', 'then', statement.thenStatement),
+					statement.elseStatement ? builder.bodyPin('else', 'else', statement.elseStatement) : execPin('else', 'else'),
+				],
 				span: builder.spanOf(statement),
 				thenSpan: builder.spanOf(statement.thenStatement),
 				elseSpan: builder.spanOfMaybe(statement.elseStatement),
@@ -756,9 +782,9 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				title: 'try',
 				inputs: [execPin('in')],
 				outputs: [
-					execPin('body', 'try'),
-					...(clause ? [execPin('catch', 'catch')] : []),
-					...(statement.finallyBlock ? [execPin('finally', 'finally')] : []),
+					builder.bodyPin('body', 'try', statement.tryBlock),
+					...(clause ? [builder.bodyPin('catch', 'catch', clause.block)] : []),
+					...(statement.finallyBlock ? [builder.bodyPin('finally', 'finally', statement.finallyBlock)] : []),
 					...(error ? [dataPin('error', error)] : []),
 				],
 				span: builder.spanOf(statement),
@@ -791,7 +817,7 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				inputs: [execPin('in'), builder.input('value', 'value', statement.expression, id)],
 				outputs: [
 					...clauses.map((clause, index) =>
-						execPin(`c${index}`, ts.isCaseClause(clause) ? builder.textOf(clause.expression).slice(0, 24) : 'default')),
+						builder.bodyPin(`c${index}`, ts.isCaseClause(clause) ? builder.textOf(clause.expression).slice(0, 24) : 'default', clause)),
 					...(hasDefault ? [] : [execPin('unmatched', 'unmatched')]),
 				],
 				span: builder.spanOf(statement),
@@ -852,7 +878,7 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				kind: 'loop',
 				title: loopTitle(statement),
 				inputs: [execPin('in'), ...(over ? [builder.input('over', 'over', over, id)] : []), ...(condition ? [builder.input('while', 'while', condition, id)] : [])],
-				outputs: [execPin('body', 'body'), execPin('completed', 'completed'), ...(element ? [dataPin('element', element)] : [])],
+				outputs: [builder.bodyPin('body', 'body', statement.statement), execPin('completed', 'completed'), ...(element ? [dataPin('element', element)] : [])],
 				span: builder.spanOf(statement),
 			});
 			if (element) {
