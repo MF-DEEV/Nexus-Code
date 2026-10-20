@@ -5,7 +5,7 @@
 
 import * as assert from 'assert';
 import { BlueprintDto } from '../../api/nexusBlueprint';
-import { assembleContext, describeCode, describeFolder, describeFunction, describeNeighbourhood } from '../context';
+import { assembleContext, contextBudget, describeCode, describeFolder, describeFunction, describeNeighbourhood } from '../context';
 
 const node = (over: Partial<BlueprintDto['nodes'][number]>): BlueprintDto['nodes'][number] => ({
 	id: 'n', kind: 'call', title: 'x', startLine: 1, endLine: 1, value: false, values: [], produces: [], ...over,
@@ -93,6 +93,22 @@ suite('Nexus AI - what the assistant is told about the code', () => {
 			whole: 'a.ts:\n```ts\nlet a = 1;\n```',
 			cutSaysSo: true,
 			cutFits: true,
+		});
+	});
+
+	// The setting is sized for a model on this machine. A model with two hundred thousand tokens held
+	// to it was handed the first 11915 characters of a 49865-character file it had been asked about.
+	test('a remote model\'s budget is sized to its window, and the setting stays the floor', () => {
+		assert.deepStrictEqual({
+			local: contextBudget(24000),
+			remote: contextBudget(24000, 200000),
+			raisedPastTheWindow: contextBudget(400000, 200000),
+			unknownWindow: contextBudget(24000, 0),
+		}, {
+			local: 24000,
+			remote: 150000,
+			raisedPastTheWindow: 400000,
+			unknownWindow: 24000,
 		});
 	});
 

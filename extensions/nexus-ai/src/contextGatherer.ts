@@ -32,6 +32,11 @@ const MENTION_SHARE = 0.5;
  * model more retrieved context *lowered* its success rate even as recall went up.
  */
 const SEARCH_SHARE = 0.3;
+/**
+ * The least room worth sending the open file into. Below it the file is left to the assembler,
+ * which drops it and says so on the trail, rather than sent as its copyright header.
+ */
+const LEAST_FILE_ROOM = 2000;
 
 /**
  * Long enough for an answer that is already computed, short enough that nobody waits on it. The
@@ -791,10 +796,17 @@ export async function gatherContext(budget: number, wanted?: readonly string[], 
 		}
 	}
 
-	if (!hasSelection && asked('file') && !pinnedWhole) {
+	// The question named the file that is open: it has been read already, as the first thing in the
+	// message, and a budget large enough for both would otherwise send it twice.
+	const namedWhole = named.some(one => one.title === fileName.replace(/\\/g, '/'));
+	if (!hasSelection && asked('file') && !pinnedWhole && !namedWhole) {
+		// Fitted to what the parts above it left, rather than handed the whole budget: the assembler
+		// drops a part that will not fit *whole*, so a file worth more than the half the function and
+		// the neighbourhood leave went as nothing at all rather than as its first screens.
+		const room = budget - assembleContext(parts, budget).text.length - 2;
 		parts.push({
 			title: shortName,
-			body: describeCode(fileName, editor.document.languageId, editor.document.getText(), budget),
+			body: describeCode(fileName, editor.document.languageId, editor.document.getText(), room > LEAST_FILE_ROOM ? room : budget),
 		});
 	}
 

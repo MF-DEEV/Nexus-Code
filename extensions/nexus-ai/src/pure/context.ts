@@ -14,6 +14,31 @@
 // question at the end of it.
 
 import { BlueprintDto, BlueprintNodeDto } from '../api/nexusBlueprint';
+import { CHARS_PER_TOKEN } from './problemActions';
+
+/**
+ * How much of a remote model's window the context of one question may take. A quarter, so the
+ * history, the project's rules, the instructions and the answer keep the other three.
+ */
+const REMOTE_CONTEXT_SHARE = 0.25;
+
+/**
+ * How many characters of context one question may carry.
+ *
+ * `nexusAi.context.maxChars` was the whole answer, and it is sized for a model on this machine:
+ * 24000 characters is about 8000 tokens, half of the window Ollama is asked for. A model answering
+ * somewhere else has two hundred thousand tokens or more, and was held to the same 24000 - so a
+ * 49865-character file named in the question reached Claude Haiku as its first 11915 characters
+ * (a named file gets half the budget), and Haiku said it had only seen the start and proposed
+ * changes to that. So a remote model with a known window gets a quarter of it, and the setting stays the
+ * floor: it is what a local model gets, and what anybody who raised it asked for.
+ */
+export function contextBudget(setting: number, remoteTokens?: number): number {
+	const floor = Math.max(0, Math.floor(setting));
+	return remoteTokens && remoteTokens > 0
+		? Math.max(floor, Math.floor(remoteTokens * REMOTE_CONTEXT_SHARE * CHARS_PER_TOKEN))
+		: floor;
+}
 
 /** One labelled block of context, and how much it is worth relative to the others. */
 export interface ContextPart {
