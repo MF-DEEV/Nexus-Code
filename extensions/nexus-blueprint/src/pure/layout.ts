@@ -119,7 +119,9 @@ export function nodeSize(node: BlueprintNode): { width: number; height: number }
 		rows.push((left ? pinText(left).length : 0) + (right ? pinText(right).length : 0) + 6);
 	}
 
-	const widest = Math.max(...rows);
+	// Folded rather than spread: an array literal of a hundred thousand numbers is a node with as
+	// many rows, and spreading that many arguments runs the stack out.
+	const widest = rows.reduce((most, row) => Math.max(most, row), 0);
 	const floor = isValueNode(node) ? MIN_VALUE_WIDTH : MIN_WIDTH;
 	const width = Math.min(MAX_WIDTH, Math.max(floor, Math.round(widest * CHAR_WIDTH) + 40));
 	const codeLines = node.kind === 'code' && node.text ? node.text.split('\n').length : 0;
@@ -143,14 +145,31 @@ export function noteHeight(node: BlueprintNode, width: number): number {
 
 /** Where a pin sits, measured from its box's own top-left corner: in on the left, out on the right. */
 export function pinOffset(node: BlueprintNode, pinId: string, side: 'in' | 'out'): PinPlace {
-	const size = nodeSize(node);
 	const pins = side === 'in' ? node.inputs : node.outputs;
-	const index = Math.max(0, pins.findIndex(pin => pin.id === pinId));
+	return placeAt(node, Math.max(0, pins.findIndex(pin => pin.id === pinId)), side, nodeSize(node).width);
+}
+
+function placeAt(node: BlueprintNode, index: number, side: 'in' | 'out', width: number): PinPlace {
 	return {
-		x: side === 'in' ? 0 : size.width,
-		y: noteHeight(node, size.width) + HEADER_HEIGHT + PIN_PADDING + index * PIN_ROW_HEIGHT + PIN_ROW_HEIGHT / 2,
+		x: side === 'in' ? 0 : width,
+		y: noteHeight(node, width) + HEADER_HEIGHT + PIN_PADDING + index * PIN_ROW_HEIGHT + PIN_ROW_HEIGHT / 2,
 		axis: 'x',
 	};
+}
+
+/**
+ * Where every pin on one side of a node is, as pinOffset would say, in one pass: asked pin by pin,
+ * each answer measured the whole box again and searched for its own row, which on a node of a
+ * hundred thousand pins is a hundred thousand squared.
+ */
+function placesOf(node: BlueprintNode, side: 'in' | 'out', width: number): Record<string, PinPlace> {
+	const places: Record<string, PinPlace> = {};
+	(side === 'in' ? node.inputs : node.outputs).forEach((pin, index) => {
+		if (!Object.prototype.hasOwnProperty.call(places, pin.id)) {
+			places[pin.id] = placeAt(node, index, side, width);
+		}
+	});
+	return places;
 }
 
 /** A statement and whatever is written inside it. */
@@ -252,7 +271,7 @@ function clusterOf(node: BlueprintNode, feeders: Map<string, BlueprintNode[]>, t
 	}
 
 	const size = nodeSize(node);
-	const widths = columns.map(column => Math.max(...column.map(each => nodeSize(each).width)));
+	const widths = columns.map(column => column.reduce((most, each) => Math.max(most, nodeSize(each).width), 0));
 	const dx = widths.reduce((total, width) => total + width + VALUE_GAP, 0);
 
 	const parts: { node: BlueprintNode; dx: number; dy: number }[] = [{ node, dx, dy: 0 }];
@@ -312,8 +331,8 @@ export function layoutBlueprint(blueprint: Blueprint): Layout {
 					note: noteHeight(part.node, size.width),
 				});
 				pins[part.node.id] = {
-					in: Object.fromEntries(part.node.inputs.map(pin => [pin.id, pinOffset(part.node, pin.id, 'in')])),
-					out: Object.fromEntries(part.node.outputs.map(pin => [pin.id, pinOffset(part.node, pin.id, 'out')])),
+					in: placesOf(part.node, 'in', size.width),
+					out: placesOf(part.node, 'out', size.width),
 				};
 				if (part.node === item.node) {
 					statementX = x + part.dx;

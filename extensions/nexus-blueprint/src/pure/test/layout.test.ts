@@ -202,6 +202,17 @@ suite('Nexus Blueprint - arranging the canvas', () => {
 		assert.deepStrictEqual([pins.in.value, pins.out.value], [pinOffset(node, 'value', 'in'), pinOffset(node, 'value', 'out')]);
 	});
 
+	// The widest row was found by spreading every row into Math.max, which runs the stack out on
+	// an array literal of some hundred thousand numbers - one pin, so one row, each.
+	test('a node with a hundred and fifty thousand pins is laid out', () => {
+		const span = { start: 0, end: 1, startLine: 1, endLine: 1 };
+		const inputs = Array.from({ length: 150000 }, (_, index) => dataPin(`e${index}`, String(index)));
+		const node = { id: 'n1', kind: 'call' as const, title: 'table', inputs: [execPin('in'), ...inputs], outputs: [execPin('out')], span };
+		const blueprint: Blueprint = { ...only(NESTED), nodes: [node], wires: [] };
+
+		assert.strictEqual(layoutBlueprint(blueprint).boxes.length, 1);
+	});
+
 	// An `else if` is a body inside the one before it, so a chain is as many bands deep as it is
 	// long, and a band placed by recursion ran the stack out on the 3000 that generated code writes.
 	test('a chain of thousands of else ifs is laid out', () => {

@@ -32,6 +32,13 @@ interface Producer {
 	readonly pin: string;
 }
 
+/** A switch or loop being read, and the breaks that leave it. */
+interface Breakable {
+	readonly ends: ExecEnd[];
+	/** How many trys with a finally, inside it, the reading is within. */
+	guarded: number;
+}
+
 /** An execution pin left dangling, waiting for whatever runs next. */
 interface ExecEnd {
 	readonly node: string;
@@ -52,7 +59,7 @@ class Builder {
 	 */
 	private readonly frames: Map<string, Producer | undefined>[] = [];
 	/** One collector per switch or loop being read: where each `break` inside it leaves from. */
-	private readonly breakables: ExecEnd[][] = [];
+	private readonly breakables: Breakable[] = [];
 
 	constructor(private readonly source: ts.SourceFile) { }
 
@@ -92,23 +99,43 @@ class Builder {
 	 * out, the line after a switch whose every case breaks had nothing running into it at all.
 	 */
 	breakable(read: () => void): ExecEnd[] {
-		const collected: ExecEnd[] = [];
-		this.breakables.push(collected);
+		const breakable: Breakable = { ends: [], guarded: 0 };
+		this.breakables.push(breakable);
 		try {
 			read();
 		} finally {
 			this.breakables.pop();
 		}
-		return collected;
+		return breakable.ends;
 	}
 
-	/** Whether a plain `break` here has somewhere to go. */
+	/**
+	 * Whether a plain `break` here goes straight to what follows its switch or loop. Inside a try
+	 * with a finally it does not - the finally runs first - and a wire straight past it would draw a
+	 * path the code never takes, so such a break is left with nowhere drawn, as a return is.
+	 */
 	canBreak(): boolean {
-		return this.breakables.length > 0;
+		const innermost = this.breakables[this.breakables.length - 1];
+		return !!innermost && innermost.guarded === 0;
 	}
 
 	leaveBy(end: ExecEnd): void {
-		this.breakables[this.breakables.length - 1]?.push(end);
+		this.breakables[this.breakables.length - 1]?.ends.push(end);
+	}
+
+	/** Reads what a finally guards: a break inside it, out of the switch or loop around, runs the finally first. */
+	guarded<T>(read: () => T): T {
+		const innermost = this.breakables[this.breakables.length - 1];
+		if (innermost) {
+			innermost.guarded++;
+		}
+		try {
+			return read();
+		} finally {
+			if (innermost) {
+				innermost.guarded--;
+			}
+		}
 	}
 
 	nextId(prefix: string): string {
@@ -200,10 +227,13 @@ class Builder {
 	 */
 	input(id: string, role: string, expression: ts.Expression, node: string, depth = 0): Pin {
 		if (ts.isSpreadElement(expression)) {
-			// `g(...args)` reads args. The pin points at the name, so a wire reaches it and a retype
-			// keeps the spread, and its label keeps the dots so the box still says it is spread.
+			// `g(...args)` reads args, so that is what the wire comes from, and the label keeps the
+			// dots so the box still says it is spread. The pin itself is the whole argument, dots and
+			// all: it is what removing the argument takes out, and pointed at `args` alone, taking it
+			// out left `g(...)` behind.
 			const inner = this.input(id, role, expression.expression, node, depth);
-			return { ...inner, name: `...${inner.name}` };
+			const text = this.textOf(expression);
+			return { ...inner, name: `...${inner.name}`, span: this.spanOf(expression), text, literal: undefined };
 		}
 		const text = this.textOf(expression);
 		const span = this.spanOf(expression);
@@ -448,12 +478,13 @@ function endsInItsBody(statement: ts.Node): boolean {
 	return !!body && !ts.isBlock(body) && body.getEnd() === statement.getEnd();
 }
 
-/** A callee that is a name rather than something worked out, so the title says all there is. */
+/**
+ * A callee that is a name rather than something worked out, so the title says all there is. Read as
+ * written: `cb!(1)` and `(cb as Fn)(2)` are titled `call`, so the name is said by a pin or nowhere.
+ */
 function isNamedCallee(callee: ts.Expression): boolean {
-	const inner = peelValue(callee);
-	return ts.isIdentifier(inner) || ts.isPrivateIdentifier(inner)
-		|| inner.kind === ts.SyntaxKind.SuperKeyword || inner.kind === ts.SyntaxKind.ImportKeyword
-		|| inner.kind === ts.SyntaxKind.ThisKeyword;
+	return ts.isIdentifier(callee) || ts.isPrivateIdentifier(callee)
+		|| callee.kind === ts.SyntaxKind.SuperKeyword || callee.kind === ts.SyntaxKind.ImportKeyword;
 }
 
 /** A comment as prose: the slashes and the indentation between lines are punctuation, not words. */
@@ -592,6 +623,9 @@ function callTitle(call: ts.CallExpression): string {
 	if (ts.isIdentifier(callee)) {
 		return callee.text;
 	}
+	if (callee.kind === ts.SyntaxKind.SuperKeyword || callee.kind === ts.SyntaxKind.ImportKeyword) {
+		return callee.kind === ts.SyntaxKind.SuperKeyword ? 'super' : 'import';
+	}
 	return 'call';
 }
 
@@ -708,7 +742,10 @@ function emitOpaque(builder: Builder, statement: ts.Statement, reason: string): 
 }
 
 /** A node that gives names values: one input for the value, one output pin per name bound. */
-function emitSet(builder: Builder, statement: ts.Statement, title: string, names: readonly string[], value: ts.Expression | undefined, blockScoped = false): BlueprintNode {
+function emitSet(builder: Builder, statement: ts.Statement, title: string, written: readonly string[], value: ts.Expression | undefined, blockScoped = false): BlueprintNode {
+	// `var a = 1, a = 2` and `var [a, a] = o` are allowed outside strict mode and bind one name, so
+	// they hand out one pin: two of the same id and one would be drawn over the other.
+	const names = distinct(written);
 	const id = builder.nextId('n');
 	const node = builder.add({
 		id,
@@ -727,6 +764,11 @@ function emitSet(builder: Builder, statement: ts.Statement, title: string, names
 /** `let`, `const` and `using` end with their block; `var` does not. */
 function isBlockScoped(list: ts.VariableDeclarationList): boolean {
 	return (list.flags & ts.NodeFlags.BlockScoped) !== 0;
+}
+
+/** Each name once, in the order they first appear. */
+function distinct(names: readonly string[]): string[] {
+	return [...new Set(names)];
 }
 
 /** The plain names a binding pattern introduces. Nested patterns are walked; rest included. */
@@ -1029,7 +1071,7 @@ function tryNode(builder: Builder, statement: ts.TryStatement): Emitted {
 	const id = builder.nextId('n');
 	const clause = statement.catchClause;
 	// `catch ({ message })` takes the error apart, and each name it binds is read like any other.
-	const errors = clause?.variableDeclaration ? boundNames(clause.variableDeclaration.name) : [];
+	const errors = clause?.variableDeclaration ? distinct(boundNames(clause.variableDeclaration.name)) : [];
 	const errorPin = (index: number) => (index === 0 ? 'error' : `error${index}`);
 	const node = builder.add({
 		id,
@@ -1047,12 +1089,13 @@ function tryNode(builder: Builder, statement: ts.TryStatement): Emitted {
 	return {
 		node,
 		expand: () => {
-			const bodyEnds = emitBody(builder, statement.tryBlock, [{ node: id, pin: 'body' }]);
+			const guard = <T>(read: () => T): T => statement.finallyBlock ? builder.guarded(read) : read();
+			const bodyEnds = guard(() => emitBody(builder, statement.tryBlock, [{ node: id, pin: 'body' }]));
 			const catchEnds = clause
-				? builder.scoped(() => {
+				? guard(() => builder.scoped(() => {
 					errors.forEach((name, index) => builder.produce(name, id, errorPin(index), true));
 					return emitStatements(builder, clause.block.statements, [{ node: id, pin: 'catch' }]);
-				})
+				}))
 				: [];
 			// A finally runs whichever way the body left, so it is the only thing that continues.
 			return statement.finallyBlock
@@ -1122,7 +1165,7 @@ function loopNode(builder: Builder, statement: ts.IterationStatement): Emitted {
 	const outputs: Pin[] = [builder.bodyPin('body', 'body', statement.statement), execPin('completed', 'completed')];
 	const declared = loopDeclaration(statement);
 	if (declared) {
-		const names = declared.declarations.flatMap(declaration => boundNames(declaration.name));
+		const names = distinct(declared.declarations.flatMap(declaration => boundNames(declaration.name)));
 		const blockScoped = isBlockScoped(declared);
 		names.forEach((name, index) => {
 			// What a for-of or for-in hands out each time round is its element; the counters of a
@@ -1223,10 +1266,12 @@ function readFunction(source: ts.SourceFile, fn: FunctionLike, name: string, bod
 	// much as a plain one does, and every one of those names is something the body reads. Left out,
 	// each of them is a value nobody on the canvas produces, and the whole of a React component
 	// draws with its props written on the pins instead of wired from where they arrive.
+	// `function f(a, a)` is legal outside strict mode and still names one value, so one pin.
 	const parameterPins = fn.parameters.flatMap(parameter =>
 		ts.isIdentifier(parameter.name)
 			? [dataPin(namePinId(parameter.name.text), parameter.name.text, parameter.type ? builder.textOf(parameter.type) : undefined)]
-			: boundNames(parameter.name).map(bound => dataPin(namePinId(bound), bound)));
+			: boundNames(parameter.name).map(bound => dataPin(namePinId(bound), bound)))
+		.filter((pin, index, all) => all.findIndex(other => other.id === pin.id) === index);
 
 	builder.nodes.push({
 		id: entryId,

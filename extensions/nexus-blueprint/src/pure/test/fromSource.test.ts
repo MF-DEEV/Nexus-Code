@@ -653,6 +653,43 @@ suite('Nexus Blueprint - where execution goes on to', () => {
 		});
 	});
 
+	// The out pin is where the wire leaves from, not a place to write: right after `break;` is the
+	// one line in the case that never runs, so a step pulled from there is refused.
+	test('nothing is written after a break from its out pin', () => {
+		const text = 'function f(x) {\n\tswitch (x) {\n\t\tcase 1: a(); break;\n\t}\n\tdone();\n}';
+		const blueprint = only(text);
+		const jump = blueprint.nodes.find(node => node.kind === 'jump')!.id;
+		const done = blueprint.nodes.find(node => node.title === 'done')!.id;
+		const verdict = (edit: Parameters<typeof planEdit>[2]) => {
+			const plan = planEdit(blueprint, text, edit);
+			return plan.ok ? 'accepted' : plan.reason;
+		};
+
+		assert.deepStrictEqual([
+			verdict({ op: 'insertAfter', node: jump, pin: 'out', text: 'extra();' }),
+			verdict({ op: 'move', node: done, after: jump, pin: 'out' }),
+		], [
+			'nothing after a break runs; put the step before it, or after what it leaves',
+			'nothing after a break runs; put the step before it, or after what it leaves',
+		]);
+	});
+
+	// A finally runs before a break leaves, so a wire straight from the break to the line after the
+	// loop would be a path the code never takes. It is left undrawn, as a return inside one is.
+	test('a break inside a try with a finally does not skip the finally', () => {
+		const blueprint = only(`
+			function f(xs) {
+				for (const x of xs) {
+					try { if (x) break; a(); } finally { fin(); }
+					switch (x) { case 1: try { break; } catch { } }
+				}
+				after();
+			}
+		`);
+
+		assert.deepStrictEqual(blueprint.nodes.filter(node => node.kind === 'jump').map(node => node.outputs.length), [0, 1]);
+	});
+
 	// A break in a loop goes where completed goes; one inside a switch inside the loop leaves only
 	// the switch, and a continue goes back round rather than on.
 	test('a break leaves the innermost switch or loop and nothing further', () => {
@@ -849,16 +886,40 @@ suite('Nexus Blueprint - every part of a line has a drawing', () => {
 		});
 	});
 
-	test('a spread reads what is spread, and still says it is spread', () => {
-		const blueprint = only('function f() {\n\tconst args = make();\n\tg(...args);\n\treturn [...args];\n}');
+	// The pin is the whole argument, dots included, because that is what taking it out removes:
+	// pointed at the name alone, removing it left `g(...)` and the edit was refused.
+	test('a spread reads what is spread, still says it is spread, and can be taken out', () => {
+		const text = 'function f() {\n\tconst args = make();\n\tg(...args);\n\treturn [...args];\n}';
+		const blueprint = only(text);
+		const call = blueprint.nodes.find(node => node.title === 'g')!;
+		const removed = planEdit(blueprint, text, { op: 'removeArgument', node: call.id, pin: 'a0' });
 
 		assert.deepStrictEqual({
 			data: wires(blueprint, 'data'),
 			labels: blueprint.nodes.flatMap(node => node.inputs.filter(pin => pin.kind === 'data').map(pin => `${pin.name}=${pin.text}`)),
+			removed: removed.ok ? applyEdits(text, removed.edits) : removed,
 		}, {
 			data: ['make.result -> g.a0', 'make.result -> make array.e0', 'make array.value -> return.value'],
-			labels: ['...arg 1=args', '...0=args', 'value=[...args]'],
+			labels: ['...arg 1=...args', '...0=...args', 'value=[...args]'],
+			removed: { ok: true, text: 'function f() {\n\tconst args = make();\n\tg();\n\treturn [...args];\n}' },
 		});
+	});
+
+	// Brackets, a cast or a `!` round a name make it something worked out as far as the title is
+	// concerned, so the name has to be on a pin or it is in no drawing at all.
+	test('a callee written with brackets, a cast or a ! round it still reaches its name', () => {
+		const blueprint = only('function f(cb) {\n\tcb!(1);\n\t(cb)(2);\n\tsuper.x();\n}');
+
+		assert.deepStrictEqual(wires(blueprint, 'data'), ['f.=cb -> call.callee', 'f.=cb -> call.callee']);
+	});
+
+	// Legal outside strict mode, and one name each time: two pins of the same id would be drawn as one.
+	test('a name bound twice is handed out once', () => {
+		const blueprints = blueprintsFromSource('sample.js', 'function f(a, a) {\n\tvar b = 1, b = 2;\n\tvar [c, c] = a;\n}');
+
+		assert.deepStrictEqual(blueprints[0].nodes.map(node => node.outputs.filter(pin => pin.kind === 'data').map(pin => pin.id)), [
+			['=a'], ['=b'], ['=c'],
+		]);
 	});
 
 	// The bracket after the callee was taken to open the arguments, and a type argument holds
