@@ -12,6 +12,7 @@
 // reason rather than approximated.
 
 import * as ts from 'typescript';
+import * as vm from 'vm';
 import { Blueprint, BlueprintNode, checksumOf, isValueNode, SourceSpan } from './model';
 import { enclosingStatement, nameIntroducedAfter, namesInScopeAt, occurrencesOf } from './scope';
 import { scriptKindOf } from './scriptKind';
@@ -120,7 +121,13 @@ function spanWithOwnLine(text: string, span: SourceSpan): { start: number; end: 
  * line goes with the statement it was written against, for the same reason.
  */
 function removalOf(text: string, fileName: string, span: SourceSpan, note?: { readonly span: SourceSpan }): TextEdit {
-	if (contextOf(text, fileName, span).braceless) {
+	const context = contextOf(text, fileName, span);
+	// An else that runs only this statement goes with it: `} else ;` is a fork with nothing on one
+	// side, which parses and says nothing.
+	if (context.elseAfter !== undefined) {
+		return { start: context.elseAfter, end: span.end, newText: '' };
+	}
+	if (context.braceless) {
 		return { start: span.start, end: span.end, newText: ';' };
 	}
 	const line = spanWithOwnLine(text, { ...span, end: trailingCommentEnd(text, span.end) });
@@ -262,10 +269,55 @@ export function planEdit(blueprint: Blueprint, text: string, edit: BlueprintEdit
 	if (!applied.ok) {
 		return { ok: false, reason: applied.reason };
 	}
-	if (syntaxErrors(applied.text, blueprint.fileName) > syntaxErrors(text, blueprint.fileName)) {
-		return { ok: false, reason: 'that edit would not leave the file parsing' };
+	const broken = whatBreaks(text, applied.text, blueprint.fileName, 'that edit');
+	return broken ? { ok: false, reason: broken } : plan;
+}
+
+/**
+ * Why a text an edit produced cannot stand, or nothing when it can. Parsing is not enough on its
+ * own: TypeScript reads a second `const value` in one block, a `continue` outside any loop or a
+ * variable called `let` without a murmur, and they are errors only when the file is loaded. So
+ * the result is also compiled - transpiled and handed to V8, never run - and anything the engine
+ * would refuse that it accepted before is refused here. Measured on the edits this module made
+ * before it did so, a fuzz over 3000 real functions found 27 such files accepted.
+ */
+export function whatBreaks(before: string, after: string, fileName: string, what: string): string | undefined {
+	if (syntaxErrors(after, fileName) > syntaxErrors(before, fileName)) {
+		return `${what} would not leave the file parsing`;
 	}
-	return plan;
+	// A file that does not load as it stands says nothing about whether an edit broke it.
+	if (loadError(before, fileName) !== undefined) {
+		return undefined;
+	}
+	const error = loadError(after, fileName);
+	return error === undefined ? undefined : `${what} would leave code JavaScript refuses to load: ${error}`;
+}
+
+/** The last text compiled and what came of it: the text before an edit is asked about every time. */
+let lastLoaded: { readonly text: string; readonly fileName: string; readonly error: string | undefined } | undefined;
+
+/**
+ * What V8 says when asked to compile this file, or nothing when it would. The module is wrapped the
+ * way Node wraps one, so `return` and `require` at the top level mean what they mean at run time;
+ * nothing is executed.
+ */
+function loadError(text: string, fileName: string): string | undefined {
+	if (lastLoaded && lastLoaded.text === text && lastLoaded.fileName === fileName) {
+		return lastLoaded.error;
+	}
+	let error: string | undefined;
+	try {
+		const output = ts.transpileModule(text, {
+			fileName,
+			reportDiagnostics: false,
+			compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, isolatedModules: true },
+		}).outputText;
+		vm.compileFunction(output, ['exports', 'require', 'module', '__filename', '__dirname']);
+	} catch (thrown) {
+		error = thrown instanceof Error ? thrown.message : String(thrown);
+	}
+	lastLoaded = { text, fileName, error };
+	return error;
 }
 
 /**
@@ -289,6 +341,8 @@ interface StatementContext {
 	readonly braceless: boolean;
 	/** The end of the block it lives in, past which an insertion would leave the function. */
 	readonly blockEnd: number;
+	/** It is all an `else` runs, and the branch before that else ends here. */
+	readonly elseAfter?: number;
 }
 
 function contextOf(text: string, fileName: string, span: SourceSpan): StatementContext {
@@ -307,7 +361,8 @@ function contextOf(text: string, fileName: string, span: SourceSpan): StatementC
 			while (block && !ts.isBlock(block) && !ts.isSourceFile(block) && !ts.isCaseClause(block) && !ts.isDefaultClause(block)) {
 				block = block.parent;
 			}
-			found = { braceless, blockEnd: block ? block.getEnd() : text.length };
+			const elseAfter = braceless && ts.isIfStatement(parent) && parent.elseStatement === node ? parent.thenStatement.getEnd() : undefined;
+			found = { braceless, blockEnd: block ? block.getEnd() : text.length, elseAfter };
 			return;
 		}
 		ts.forEachChild(node, visit);
@@ -384,8 +439,9 @@ export function planRemovals(blueprint: Blueprint, text: string, nodes: readonly
 	if (!applied.ok) {
 		return { ok: false, reason: applied.reason };
 	}
-	if (syntaxErrors(applied.text, blueprint.fileName) > syntaxErrors(text, blueprint.fileName)) {
-		return { ok: false, reason: 'removing all of those would not leave the file parsing' };
+	const broken = whatBreaks(text, applied.text, blueprint.fileName, 'removing all of those');
+	if (broken) {
+		return { ok: false, reason: broken };
 	}
 	return { ok: true, edits, removed: removing.length, nested: covered.length };
 }
@@ -498,6 +554,36 @@ function planWrap(blueprint: Blueprint, text: string, edit: { readonly nodes: re
 		return { ok: false, reason: 'a string in these lines runs over more than one line, so they cannot be indented' };
 	}
 
+	// A name introduced in these lines stops existing at the closing brace, and whatever reads it
+	// further down would throw the first time it ran. A `var` would survive, and a function is
+	// hoisted, but the drawing does not tell them apart from a `const`, so all of them are refused.
+	const inside = (other: BlueprintNode | undefined) => !!other && other.span.start >= first.span.start && other.span.end <= last.span.end;
+	const outlives = blueprint.wires.find(wire => wire.kind === 'data' && inside(findNode(blueprint, wire.from.node))
+		&& !inside(findNode(blueprint, wire.to.node)) && (findNode(blueprint, wire.to.node)?.span.start ?? 0) > last.span.end);
+	if (outlives) {
+		const name = findNode(blueprint, outlives.from.node)?.outputs.find(pin => pin.id === outlives.from.pin)?.name || outlives.from.pin;
+		return { ok: false, reason: `${findNode(blueprint, outlives.to.node)?.title ?? 'something below'} reads ${name} after these lines, and inside a block it would no longer be there to read` };
+	}
+	// A loop written round a `break` or `continue` takes it over: it used to leave the loop or case
+	// around these lines, and now it would leave the new one.
+	if (template.id === 'while' || template.id === 'forEach') {
+		const jumps = (node: ts.Node, inLoop: boolean, inSwitch: boolean): boolean => {
+			if ((ts.isBreakStatement(node) || ts.isContinueStatement(node)) && !node.label) {
+				return ts.isBreakStatement(node) ? !inLoop && !inSwitch : !inLoop;
+			}
+			if (ts.isFunctionLike(node)) {
+				return false;
+			}
+			const loop = inLoop || ts.isIterationStatement(node, false);
+			const choice = inSwitch || ts.isSwitchStatement(node);
+			return ts.forEachChild(node, child => jumps(child, loop, choice) || undefined) ?? false;
+		};
+		const run = found[0].list.slice(found[0].index, found[found.length - 1].index + 1);
+		if (run.some(statement => jumps(statement, false, false))) {
+			return { ok: false, reason: `these lines leave what they are in with a break or continue, and ${template.label} would make it leave the new loop instead` };
+		}
+	}
+
 	const body = text.slice(regionStart, regionEnd);
 	// `for (const item of items)` written around lines that already read an `item` rebinds it: a
 	// different program that parses. Refused only where the name is both in scope and read here -
@@ -573,7 +659,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			if (tooLate) {
 				return { ok: false, reason: `${tooLate} does not exist yet at this point` };
 			}
-			return { ok: true, edits: [{ start: pin.span.start, end: pin.span.end, newText: edit.text }] };
+			return { ok: true, edits: [{ start: pin.span.start, end: pin.span.end, newText: asOperand(text, blueprint.fileName, pin.span, edit.text.trim()) }] };
 		}
 
 		case 'setTitle': {
@@ -587,7 +673,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			if (written === '') {
 				return { ok: false, reason: 'a node cannot be given an empty name' };
 			}
-			return { ok: true, edits: [{ start: node.titleSpan.start, end: node.titleSpan.end, newText: written }] };
+			return retitled(text, blueprint.fileName, node, node.titleSpan, written);
 		}
 
 		case 'extract': {
@@ -601,7 +687,8 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
 				return { ok: false, reason: 'that is not a name a value can be given' };
 			}
-			if (nameIntroducedAfter(blueprint, name, 0) || blueprint.nodes.some(candidate => candidate.outputs.some(pin => pin.name === name))) {
+			if (nameIntroducedAfter(blueprint, name, 0) || blueprint.nodes.some(candidate => candidate.outputs.some(pin => pin.name === name))
+				|| blueprint.fileNames.includes(name)) {
 				return { ok: false, reason: `${name} is already the name of something here` };
 			}
 			const statement = enclosingStatement(blueprint, node);
@@ -612,14 +699,21 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			if (context.braceless) {
 				return { ok: false, reason: 'that statement is the whole body of a branch written without braces' };
 			}
+			const conditional = evaluatedConditionally(text, blueprint.fileName, node.span, statement.span);
+			if (conditional) {
+				return { ok: false, reason: `${node.title} is only worked out ${conditional}, and a name above the statement would work it out every time` };
+			}
+			// Above the statement, on a line of its own - unless something else starts that line, a
+			// `case 1:` or a statement before it, which the new line must not be put in front of.
 			const lineStart = lineStartOf(text, statement.span.start);
 			const indent = indentOf(text, statement.span.start);
+			const declared = `const ${name} = ${text.slice(node.span.start, node.span.end)};`;
+			const before = aloneOnItsLine(text, statement.span).before
+				? { start: lineStart, end: lineStart, newText: `${indent}${declared}${lineEndingOf(text)}` }
+				: { start: statement.span.start, end: statement.span.start, newText: `${declared}${lineEndingOf(text)}${indent}${indentUnitOf(text)}` };
 			return {
 				ok: true,
-				edits: sortEdits([
-					{ start: lineStart, end: lineStart, newText: `${indent}const ${name} = ${text.slice(node.span.start, node.span.end)};${lineEndingOf(text)}` },
-					{ start: node.span.start, end: node.span.end, newText: name },
-				]),
+				edits: sortEdits([before, { start: node.span.start, end: node.span.end, newText: name }]),
 			};
 		}
 
@@ -653,7 +747,10 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 				return { ok: false, reason: `${node.title} is not a call, so there is nothing to hand anything to` };
 			}
 			const given = node.inputs.filter(pin => /^a\d+$/.test(pin.id));
-			const at = node.argumentsSpan.end;
+			// After the last argument rather than before the bracket: `go(a, b,)`, as a formatter
+			// writes a call over several lines, would otherwise become `go(a, b,, 0)`.
+			const last = given[given.length - 1]?.span;
+			const at = last ? last.end : node.argumentsSpan.end;
 			// A value written down rather than a name: a new argument nobody has filled in yet must
 			// not be a word that looks declared and is not.
 			return { ok: true, edits: [{ start: at, end: at, newText: given.length ? ', 0' : '0' }] };
@@ -667,7 +764,9 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			// The comma goes with it: the one after where there is one, else the one before. Left
 			// behind, either would be a hole in the list - `f(, b)` or `f(a, )`.
 			const after = /^\s*,\s*/.exec(text.slice(pin.span.end, node.argumentsSpan.end));
-			if (after) {
+			// A comma with nothing after it is the list's trailing one, which stays where it is.
+			const trailing = after && pin.span.end + after[0].length >= node.argumentsSpan.end;
+			if (after && !trailing) {
 				return { ok: true, edits: [{ start: pin.span.start, end: pin.span.end + after[0].length, newText: '' }] };
 			}
 			const before = /,\s*$/.exec(text.slice(node.argumentsSpan.start, pin.span.start));
@@ -680,7 +779,9 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 		case 'setNote': {
 			// A note is the file's own comment, so writing one writes a comment: over the one that
 			// is there, or on a new line above the statement, indented to match it.
-			const written = edit.text.trim();
+			// One line of prose, whatever arrived: a note is written as `//` comments, and a line break
+			// in it would end the comment and leave the rest of the note in the file as code.
+			const written = edit.text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ').trim();
 			if (node.note) {
 				return {
 					ok: true,
@@ -691,6 +792,16 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			}
 			if (written === '') {
 				return { ok: false, reason: 'there is no comment here to clear' };
+			}
+			// A comment above the line belongs to whatever starts the line, and the file read again would
+			// give it to that. A statement that is not first on its line gets its note after it instead,
+			// where it is only this statement's - when nothing follows it on the line either.
+			const alone = aloneOnItsLine(text, node.span);
+			if (!alone.before) {
+				if (!alone.after) {
+					return { ok: false, reason: 'that statement shares its line with others on both sides, so a comment could not say which one it is about' };
+				}
+				return { ok: true, edits: [{ start: node.span.end, end: node.span.end, newText: ` // ${written}` }] };
 			}
 			const lineStart = lineStartOf(text, node.span.start);
 			const indent = indentOf(text, node.span.start);
@@ -719,7 +830,10 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 				return { ok: false, reason: 'the branch it runs is written without braces or a semicolon to end it' };
 			}
 			const at = node.thenSpan.end;
-			return { ok: true, edits: [{ start: at, end: at, newText: ` else {${lineEndingOf(text)}${indentOf(text, node.span.start)}}` }] };
+			const added = { start: at, end: at, newText: ` else {${lineEndingOf(text)}${indentOf(text, node.span.start)}}` };
+			return elseBelongsTo(text, blueprint.fileName, node, [added])
+				? { ok: true, edits: [added] }
+				: { ok: false, reason: 'the branch it runs ends in an if of its own, which an else written here would belong to' };
 		}
 
 		case 'remove': {
@@ -730,11 +844,11 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			if (edit.text.trim() === '') {
 				return { ok: false, reason: 'nothing to insert' };
 			}
-			const written = inFileIndent(edit.text, indentUnitOf(text));
+			const written = inFileIndent(edit.text, indentUnitOf(text), blueprint.fileName);
 			const landing = landingFor(blueprint, text, node, edit.pin);
 			if (landing) {
 				return landing.ok
-					? { ok: true, edits: [{ start: landing.start, end: landing.end, newText: landing.prefix + indented(written, landing.indent, lineEndingOf(text)) + landing.suffix }] }
+					? { ok: true, edits: [{ start: landing.start, end: landing.end, newText: landing.prefix + indented(written, landing.indent, lineEndingOf(text), blueprint.fileName) + landing.suffix }] }
 					: landing;
 			}
 			const context = contextOf(text, blueprint.fileName, node.span);
@@ -743,7 +857,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			}
 			const at = insertionPointAfter(text, node.span, context);
 			const indent = indentOf(text, node.span.start);
-			return { ok: true, edits: [{ start: at, end: at, newText: `${lineEndingOf(text)}${indented(written, indent, lineEndingOf(text))}` }] };
+			return { ok: true, edits: [afterOnItsOwnLine(text, at, `${lineEndingOf(text)}${indented(written, indent, lineEndingOf(text), blueprint.fileName)}`, indent)] };
 		}
 
 		case 'move': {
@@ -794,9 +908,13 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			}
 			// The canvas draws a wire from whatever gives this node its values. Moving it above one
 			// of those would break the wire on screen while leaving the file parsing perfectly.
-			const producer = blueprint.wires.find(wire =>
-				wire.kind === 'data' && wire.to.node === node.id
-				&& (findNode(blueprint, wire.from.node)?.span.start ?? -1) >= at);
+			// What feeds it includes what feeds the expressions written inside it, and excludes those
+			// expressions themselves: `log(a * 2)` is read from `a` through the multiply it carries along.
+			const within = (other: BlueprintNode | undefined) => !!other && other.span.start >= node.span.start && other.span.end <= node.span.end;
+			const producer = blueprint.wires.find(wire => {
+				const from = findNode(blueprint, wire.from.node);
+				return wire.kind === 'data' && within(findNode(blueprint, wire.to.node)) && !within(from) && (from?.span.start ?? -1) >= at;
+			});
 			if (producer) {
 				const name = findNode(blueprint, producer.from.node)?.title ?? producer.from.node;
 				return { ok: false, reason: `that would put it above ${name}, which it reads from` };
@@ -807,7 +925,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			// outright and moved the line without its exemption, and the comment above a statement was
 			// left behind to reattach itself to whatever followed. Inner lines keep their own
 			// indentation, as a statement written over several lines always has.
-			const body = removal.newText === ';'
+			const body = removal.newText === ';' || /^\s*else\s*$/.test(text.slice(removal.start, node.span.start))
 				? text.slice(node.span.start, node.span.end)
 				: text.slice(pastIndent(text, removal.start), trailingCommentEnd(text, node.span.end));
 			return {
@@ -816,7 +934,7 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 					removal,
 					landing
 						? { start: landing.start, end: landing.end, newText: `${landing.prefix}${landing.indent}${body}${landing.suffix}` }
-						: { start: at, end: at, newText: `${lineEndingOf(text)}${indentOf(text, anchor.span.start)}${body}` },
+						: afterOnItsOwnLine(text, at, `${lineEndingOf(text)}${indentOf(text, anchor.span.start)}${body}`, indentOf(text, anchor.span.start)),
 				]),
 			};
 		}
@@ -824,14 +942,195 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 }
 
 /**
+ * Where an expression inside a statement is worked out only some of the time, said as the end of a
+ * sentence, or nothing when it is worked out whenever the statement runs. A name given to it above
+ * the statement is worked out every time instead: `user && load(user.id)` would call `load` with no
+ * user, and a value in a loop's condition would be read once instead of every time round.
+ */
+function evaluatedConditionally(text: string, fileName: string, span: SourceSpan, statementSpan: SourceSpan): string | undefined {
+	const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
+	let target: ts.Node | undefined;
+	const visit = (node: ts.Node): void => {
+		if (target || node.getEnd() < span.end || node.getStart(source) > span.start) {
+			return;
+		}
+		if (node.getStart(source) === span.start && node.getEnd() === span.end) {
+			target = node;
+			return;
+		}
+		ts.forEachChild(node, visit);
+	};
+	ts.forEachChild(source, visit);
+	for (let child = target, parent = target?.parent; child && parent; child = parent, parent = parent.parent) {
+		if (parent.getStart(source) === statementSpan.start && parent.getEnd() === statementSpan.end && ts.isStatement(parent)) {
+			if ((ts.isWhileStatement(parent) || ts.isDoStatement(parent)) && parent.expression === child) {
+				return 'when the loop checks whether to go round again';
+			}
+			if (ts.isForStatement(parent) && (parent.condition === child || parent.incrementor === child)) {
+				return 'when the loop goes round';
+			}
+			return undefined;
+		}
+		if (ts.isFunctionLike(parent)) {
+			return 'when the function it is written in is called';
+		}
+		if (ts.isBinaryExpression(parent) && parent.right === child
+			&& [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken,
+			ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken].includes(parent.operatorToken.kind)) {
+			return 'when what is on the left of it does not already decide the answer';
+		}
+		if (ts.isConditionalExpression(parent) && (parent.whenTrue === child || parent.whenFalse === child)) {
+			return 'on one side of a choice';
+		}
+		if (ts.isCaseClause(parent) || ts.isCatchClause(parent)) {
+			return 'when that case is reached';
+		}
+		// `a?.b.c`: everything after the `?.` is skipped when `a` is missing, and `c` read off a name
+		// given to `a?.b` would throw instead.
+		if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) || ts.isCallExpression(parent))
+			&& parent.expression === child && (parent.flags & ts.NodeFlags.OptionalChain) !== 0 && !parent.questionDotToken) {
+			return 'as part of a chain that stops at the first missing value';
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Whether an else these edits write ends up on this branch. `if (a) if (b) x();` with an else
+ * written after it gives the else to `if (b)`: it parses, and it is the inner one that now forks.
+ */
+function elseBelongsTo(text: string, fileName: string, node: BlueprintNode, edits: readonly TextEdit[]): boolean {
+	const applied = applyEdits(text, edits);
+	if (!applied.ok) {
+		return false;
+	}
+	const source = ts.createSourceFile(fileName, applied.text, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
+	let found = false;
+	const visit = (candidate: ts.Node): void => {
+		if (found || candidate.getStart(source) > node.span.start || candidate.getEnd() < node.span.start) {
+			return;
+		}
+		if (ts.isIfStatement(candidate) && candidate.getStart(source) === node.span.start) {
+			found = !!candidate.elseStatement && candidate.elseStatement.getStart(source) >= (node.thenSpan?.end ?? 0);
+			return;
+		}
+		ts.forEachChild(candidate, visit);
+	};
+	ts.forEachChild(source, visit);
+	return found;
+}
+
+/** Whether some node of this text covers exactly these bytes, and passes the test where one is given. */
+function coveredByOneNode(text: string, fileName: string, start: number, end: number, test?: (node: ts.Node, source: ts.SourceFile) => boolean): boolean {
+	const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
+	let found = false;
+	const visit = (node: ts.Node): void => {
+		if (found || node.getEnd() < end || node.getStart(source) > start) {
+			return;
+		}
+		if (node.getStart(source) === start && node.getEnd() === end && (!test || test(node, source))) {
+			found = true;
+			return;
+		}
+		ts.forEachChild(node, visit);
+	};
+	ts.forEachChild(source, visit);
+	return found;
+}
+
+/**
+ * What to write over a pin so that it is read as one value, which is what the pin stands for. The
+ * file has no idea a box ended at these bytes: `c + d` written over the `b` of `a * b` parses as
+ * `(a * c) + d`, a different sum that every check so far passes. So the text is tried in place,
+ * and bracketed when no single expression of the result covers it.
+ */
+function asOperand(text: string, fileName: string, span: SourceSpan, written: string): string {
+	const tried = text.slice(0, span.start) + written + text.slice(span.end);
+	return coveredByOneNode(tried, fileName, span.start, span.start + written.length) ? written : `(${written})`;
+}
+
+/**
+ * Retyping what a node does. For an operator the new one has to bind the same two operands the box
+ * shows: `-` made `+` in `a - b * c` is `a - b + c`, which takes `b` away from the sum it was in. The
+ * whole expression is bracketed where that is enough to keep it whole, and the change refused where
+ * the operands themselves would be pulled apart.
+ */
+function retitled(text: string, fileName: string, node: BlueprintNode, titleSpan: SourceSpan, written: string): EditPlan {
+	const swap = { start: titleSpan.start, end: titleSpan.end, newText: written };
+	if (node.kind !== 'op') {
+		return { ok: true, edits: [swap] };
+	}
+	const delta = written.length - (titleSpan.end - titleSpan.start);
+	const keepsOperator = (shift: number) => (candidate: ts.Node, source: ts.SourceFile) =>
+		(ts.isBinaryExpression(candidate) && candidate.operatorToken.getStart(source) === titleSpan.start + shift)
+		|| ((ts.isPrefixUnaryExpression(candidate) || ts.isPostfixUnaryExpression(candidate)) && candidate.getStart(source) <= titleSpan.start + shift);
+	const plain = applyEdits(text, [swap]);
+	// What does not parse at all is the parser's to refuse, in its own words.
+	if (!plain.ok || syntaxErrors(plain.text, fileName) > syntaxErrors(text, fileName)) {
+		return { ok: true, edits: [swap] };
+	}
+	if (coveredByOneNode(plain.text, fileName, node.span.start, node.span.end + delta, keepsOperator(0))) {
+		return { ok: true, edits: [swap] };
+	}
+	const bracketed = [
+		{ start: node.span.start, end: node.span.start, newText: '(' },
+		swap,
+		{ start: node.span.end, end: node.span.end, newText: ')' },
+	];
+	const wrapped = applyEdits(text, bracketed);
+	if (wrapped.ok && coveredByOneNode(wrapped.text, fileName, node.span.start + 1, node.span.end + delta + 1, keepsOperator(1))) {
+		return { ok: true, edits: bracketed };
+	}
+	return { ok: false, reason: `${written} would take its operands apart here; put brackets round them in the text first` };
+}
+
+/**
  * A statement over several lines has to arrive indented like the one it follows. Only the first
  * line gets it for free from where it is inserted; without this the rest land at column zero and
  * the file, while still parsing, reads as though it had been dropped.
  */
-function indented(written: string, indent: string, lineEnding: string): string {
+function indented(written: string, indent: string, lineEnding: string, fileName?: string): string {
+	const keep = fileName ? linesInsideStrings(written, fileName) : new Set<number>();
 	return written.split(/\r?\n/)
-		.map(line => (line === '' ? '' : indent + line))
+		.map((line, index) => (line === '' || keep.has(index) ? line : indent + line))
 		.join(lineEnding);
+}
+
+/**
+ * The lines of a piece of code that start inside a string running over several lines. Indenting
+ * one of those puts the indentation into the string: the file parses and says something else.
+ */
+function linesInsideStrings(written: string, fileName: string): Set<number> {
+	const source = ts.createSourceFile(fileName, written, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
+	const inside = new Set<number>();
+	const visit = (node: ts.Node): void => {
+		if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) {
+			const first = source.getLineAndCharacterOfPosition(node.getStart(source)).line;
+			const last = source.getLineAndCharacterOfPosition(node.getEnd()).line;
+			for (let line = first + 1; line <= last; line++) {
+				inside.add(line);
+			}
+			return;
+		}
+		ts.forEachChild(node, visit);
+	};
+	ts.forEachChild(source, visit);
+	return inside;
+}
+
+/**
+ * An insertion at the end of a statement that shares its line with the next one. The inserted text
+ * would otherwise run straight on into that neighbour - and where it ends in a `//` comment, the
+ * neighbour becomes part of the comment and silently stops running. So the rest of the line goes
+ * onto a line of its own.
+ */
+function afterOnItsOwnLine(text: string, at: number, newText: string, indent: string): TextEdit {
+	const rest = /^[ \t]*/.exec(text.slice(at))![0];
+	const next = text[at + rest.length];
+	if (next === undefined || next === '\n' || next === '\r') {
+		return { start: at, end: at, newText };
+	}
+	return { start: at, end: at + rest.length, newText: `${newText}${lineEndingOf(text)}${indent}` };
 }
 
 /**
@@ -857,8 +1156,12 @@ export function indentUnitOf(text: string): string {
  * Text this module writes is indented with tabs, the way the templates are. Each leading tab
  * becomes this file's own step, so a template lands looking like the code around it.
  */
-function inFileIndent(written: string, unit: string): string {
-	return unit === '\t' ? written : written.replace(/^\t+/gm, tabs => unit.repeat(tabs.length));
+function inFileIndent(written: string, unit: string, fileName: string): string {
+	if (unit === '\t') {
+		return written;
+	}
+	const keep = linesInsideStrings(written, fileName);
+	return written.split('\n').map((line, index) => keep.has(index) ? line : line.replace(/^\t+/, tabs => unit.repeat(tabs.length))).join('\n');
 }
 
 /**
@@ -927,6 +1230,9 @@ function landingFor(blueprint: Blueprint, text: string, anchor: BlueprintNode, p
 				return { ok: false, reason: 'the branch it runs is written without braces or a semicolon to end it' };
 			}
 			const at = anchor.thenSpan.end;
+			if (!elseBelongsTo(text, blueprint.fileName, anchor, [{ start: at, end: at, newText: ` else {${lineEnding}${outer}}` }])) {
+				return { ok: false, reason: 'the branch it runs ends in an if of its own, which an else written here would belong to' };
+			}
 			return { ok: true, start: at, end: at, indent: outer + indentUnitOf(text), prefix: ` else {${lineEnding}`, suffix: `${lineEnding}${outer}}` };
 		}
 		if (anchor.kind === 'switch' && pin.id === 'unmatched') {

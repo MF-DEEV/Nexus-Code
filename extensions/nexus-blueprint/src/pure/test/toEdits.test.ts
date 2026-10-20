@@ -105,7 +105,7 @@ suite('Nexus Blueprint - writing an edit back', () => {
 		assert.strictEqual(edited({ op: 'remove', node: id('first', source) }, source), 'function f() {  second(); }');
 	});
 
-	test('removing an else-if empties the else rather than leaving it dangling', () => {
+	test('removing an else-if takes the else with it rather than leaving it dangling', () => {
 		const source = [
 			'function classify(n) {',
 			'\tif (n < 0) {',
@@ -121,7 +121,7 @@ suite('Nexus Blueprint - writing an edit back', () => {
 			'function classify(n) {',
 			'\tif (n < 0) {',
 			'\t\tnegative();',
-			'\t} else ;',
+			'\t}',
 			'}',
 		].join('\n'));
 	});
@@ -223,8 +223,8 @@ suite('Nexus Blueprint - writing an edit back', () => {
 					{ op: 'insertAfter', node: id('open', 'function order() {\n\topen(); close();\n}\n'), text: 'write();' },
 					'function order() {\n\topen(); close();\n}\n'),
 			}, {
-				body: 'function f() { a();\nb(); }\n',
-				sharedLine: 'function order() {\n\topen();\n\twrite(); close();\n}\n',
+				body: 'function f() { a();\nb();\n}\n',
+				sharedLine: 'function order() {\n\topen();\n\twrite();\n\tclose();\n}\n',
 			});
 		});
 
@@ -819,17 +819,18 @@ suite('Nexus Blueprint - putting statements inside a block', () => {
 		return edited({ op: 'wrap', nodes: nodes(titles, source), kind }, source);
 	}
 
-	test('a run of statements goes inside the block, indented by one tab', () => {
-		assert.strictEqual(wrapped(['one', 'two', 'send'], 'if'), [
-			'function h(items) {',
-			'\tif (condition) {',
-			'\t\tconst a = one(items);',
-			'\t\tconst b = two(a);',
-			'\t\tsend(b);',
-			'\t}',
-			'\treturn b;',
-			'}',
-		].join('\n'));
+	test('a run whose name is read after it is refused, because the block would end that name', () => {
+		assert.strictEqual(wrapped(['one', 'two', 'send'], 'if'),
+			'refused: return reads b after these lines, and inside a block it would no longer be there to read');
+	});
+
+	test('a run of statements goes inside the block, indented by one step of the file', () => {
+		const source = 'function h(items) {\n    const a = one(items);\n    send(a);\n    send(a);\n}';
+		const blueprint = blueprintsFromSource('sample.ts', source)[0];
+		const plan = planEdit(blueprint, source, { op: 'wrap', nodes: blueprint.nodes.filter(node => node.title === 'send').map(node => node.id), kind: 'if' });
+		assert.ok(plan.ok);
+		assert.strictEqual(applyEdits(source, plan.edits).ok && (applyEdits(source, plan.edits) as { text: string }).text,
+			'function h(items) {\n    const a = one(items);\n    if (condition) {\n        send(a);\n        send(a);\n    }\n}');
 	});
 
 	test('one statement is a run of one, and a try closes with a whole catch clause', () => {
@@ -1244,5 +1245,118 @@ suite('Nexus Blueprint - running from an execution output', () => {
 		const source = 'function f(v: number) {\n\tswitch (v) {\n\t\tcase 1:\n\t\t\tone();\n\t}\n}';
 		assert.strictEqual(edited({ op: 'insertAfter', node: node(source, 'switch'), pin: 'unmatched', text: 'other();' }, source),
 			'refused: the last case runs on into whatever is written after it, so a default there would run for it too');
+	});
+});
+
+suite('Nexus Blueprint - edits that parse and still change what the code does', () => {
+
+	/** The node whose box says this, in the first function of that text. */
+	function at(source: string, title: string): string {
+		const found = blueprintsFromSource('sample.ts', source)[0].nodes.find(candidate => candidate.title === title || candidate.kind === title);
+		assert.ok(found, `no node ${title}`);
+		return found.id;
+	}
+
+	test('a file JavaScript would refuse to load is refused even though it parses', () => {
+		const loop = 'function f() {\n\tfor (const x of y) {\n\t\tgo(x);\n\t}\n\tafter();\n}';
+		const param = 'function f(value) {\n\tgo(value);\n}';
+		assert.deepStrictEqual([
+			edited({ op: 'insertAfter', node: at(loop, 'after'), text: 'continue;' }, loop),
+			edited({ op: 'insertAfter', node: at(param, 'go'), text: 'const value = 0;' }, param),
+		], [
+			'refused: that edit would leave code JavaScript refuses to load: Illegal continue statement: no surrounding iteration statement',
+			'refused: that edit would leave code JavaScript refuses to load: Identifier \'value\' has already been declared',
+		]);
+	});
+
+	test('a pin or an operator retyped keeps the sum the box shows', () => {
+		const product = 'function f(a, b, c, d) {\n\treturn a * b;\n}';
+		const mixed = 'function f(a, b, c) {\n\treturn a - b * c;\n}';
+		const line = (result: string) => result.split('\n')[1] ?? result;
+		const times = blueprintsFromSource('sample.ts', product)[0].nodes.find(node => node.title === '*')!;
+		assert.deepStrictEqual([
+			line(edited({ op: 'setPin', node: times.id, pin: times.inputs.find(pin => pin.text === 'b')!.id, text: 'c + d' }, product)),
+			line(edited({ op: 'setTitle', node: at(mixed, '*'), text: '+' }, mixed)),
+			line(edited({ op: 'setTitle', node: at(mixed, '-'), text: '+' }, mixed)),
+			edited({ op: 'setTitle', node: at('function f(a, b, c) {\n\treturn a + b * c;\n}', '+'), text: '**' }, 'function f(a, b, c) {\n\treturn a + b * c;\n}'),
+		], [
+			'\treturn a * (c + d);',
+			'\treturn a - (b + c);',
+			'\treturn a + b * c;',
+			'refused: ** would take its operands apart here; put brackets round them in the text first',
+		]);
+	});
+
+	test('what is added after a statement sharing its line does not swallow its neighbour', () => {
+		const source = 'function f(a) {\n\tfirst(a); second(a);\n\tthird(a); // why\n}';
+		assert.strictEqual(edited({ op: 'move', node: at(source, 'third'), after: at(source, 'first') }, source),
+			'function f(a) {\n\tfirst(a);\n\tthird(a); // why\n\tsecond(a);\n}');
+	});
+
+	test('a string over several lines is not indented on the way in', () => {
+		const source = 'function f() {\n\tgo();\n}';
+		assert.strictEqual(edited({ op: 'insertAfter', node: at(source, 'go'), text: 'const s = `one\ntwo`;' }, source),
+			'function f() {\n\tgo();\n\tconst s = `one\ntwo`;\n}');
+	});
+
+	test('a value worked out only some of the time is not given a name above the statement', () => {
+		const cases = [
+			['function f(user) {\n\treturn user && load(user.id);\n}', 'load'],
+			['function f(c) {\n\treturn c ? big() : 0;\n}', 'big'],
+			['function f(q) {\n\twhile (q.size() > 0) {\n\t\tq.pop();\n\t}\n}', '>'],
+		];
+		assert.deepStrictEqual(cases.map(([source, title]) => edited({ op: 'extract', node: at(source, title), text: 'v' }, source)), [
+			'refused: load is only worked out when what is on the left of it does not already decide the answer, and a name above the statement would work it out every time',
+			'refused: big is only worked out on one side of a choice, and a name above the statement would work it out every time',
+			'refused: > is only worked out when the loop checks whether to go round again, and a name above the statement would work it out every time',
+		]);
+	});
+
+	test('a name the file already gives is not given again by extracting', () => {
+		const source = 'import { limit } from "x";\nfunction f(a) {\n\treturn g(a * 2);\n}';
+		assert.strictEqual(edited({ op: 'extract', node: at(source, '*'), text: 'limit' }, source), 'refused: limit is already the name of something here');
+	});
+
+	test('a note stays one comment, on the statement it was written for', () => {
+		const shared = 'function f(a) {\n\ta(); b();\n}';
+		const single = 'function f(a) {\n\tfirst(a);\n}';
+		assert.deepStrictEqual([
+			edited({ op: 'setNote', node: at(single, 'first'), text: 'line one\nsecond()' }, single),
+			edited({ op: 'setNote', node: at(shared, 'b'), text: 'about b' }, shared),
+		], [
+			'function f(a) {\n\t// line one second()\n\tfirst(a);\n}',
+			'function f(a) {\n\ta(); b(); // about b\n}',
+		]);
+	});
+
+	test('an else that would belong to an inner if is refused', () => {
+		const source = 'function f(a, b) {\n\tif (a)\n\t\tif (b) x();\n}';
+		assert.strictEqual(edited({ op: 'addElse', node: at(source, 'branch') }, source),
+			'refused: the branch it runs ends in an if of its own, which an else written here would belong to');
+	});
+
+	test('a call written with a trailing comma takes and gives up arguments around it', () => {
+		const source = 'function f(a, b) {\n\tgo(a, b,);\n}';
+		assert.deepStrictEqual([
+			edited({ op: 'addArgument', node: at(source, 'go') }, source),
+			edited({ op: 'removeArgument', node: at(source, 'go'), pin: 'a1' }, source),
+		], [
+			'function f(a, b) {\n\tgo(a, b, 0,);\n}',
+			'function f(a, b) {\n\tgo(a,);\n}',
+		]);
+	});
+
+	test('a loop is not written round a break that belongs to the loop outside it', () => {
+		const source = 'function f(v) {\n\twhile (v) {\n\t\tgo();\n\t\tbreak;\n\t}\n}';
+		const blueprint = blueprintsFromSource('sample.ts', source)[0];
+		const run = blueprint.nodes.filter(node => node.title === 'go' || node.title === 'break').map(node => node.id);
+		assert.strictEqual(edited({ op: 'wrap', nodes: run, kind: 'while' }, source),
+			'refused: these lines leave what they are in with a break or continue, and while would make it leave the new loop instead');
+	});
+
+	test('a statement is moved up past the values it carries with it', () => {
+		const source = 'function f(a) {\n\tconst b = 1;\n\tlog(a * 2);\n}';
+		assert.strictEqual(edited({ op: 'move', node: at(source, 'log'), after: at(source, 'entry') }, source),
+			'function f(a) {\n\tlog(a * 2);\n\tconst b = 1;\n}');
 	});
 });
