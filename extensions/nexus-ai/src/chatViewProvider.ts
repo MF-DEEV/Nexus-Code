@@ -29,7 +29,7 @@ import { CheckpointStore } from './checkpointStore';
 import { ChangesReview } from './changesReview';
 import { RestoreService, RestoreReport } from './restoreService';
 import { ChangesState, PendingChanges, SessionChanges, TurnChanges, UndoFile, UndoPreview, baseName, countLabel, describeChanges, describePending, describeSession, describeUndo, parentOf } from './pure/changes';
-import { contextBudget } from './pure/context';
+import { contextBudget, windowOf } from './pure/context';
 import { CurrentFile, OMISSIONS, TurnSummary, planRestore, stillChanged, summarise } from './pure/checkpoints';
 import { SessionState, SessionTurn, SessionWindow } from './sessionWindow';
 import { InlineReview } from './inlineReview';
@@ -2302,9 +2302,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * ceiling, and the setting is there for machines where memory is the binding constraint.
 	 */
 	private windowFor(model: string): number {
-		const wanted = readAgentSettings().contextWindow;
-		const capable = this.installed.find(one => one.name === model)?.contextTokens;
-		return capable ? Math.min(capable, wanted) : wanted;
+		return windowOf(this.installed.find(one => one.name === model), readAgentSettings().contextWindow);
 	}
 
 	/**

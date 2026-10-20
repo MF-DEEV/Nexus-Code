@@ -464,9 +464,14 @@ export class CloudConnections implements CloudBackends {
 
 /**
  * Where a command-line agent is asked from: the workspace folder of the file being looked at, or
- * the first one. Only a folder on disk - a remote or virtual workspace has no path to stand in.
+ * the first one. Only a folder on disk - a remote or virtual workspace has no path to stand in -
+ * and only a trusted one: started in a folder, these tools load that project's own settings, hooks
+ * and MCP servers, and some of those run commands. Untrusted, they go on standing where they did.
  */
 function askedFrom(): string | undefined {
+	if (!vscode.workspace.isTrusted) {
+		return undefined;
+	}
 	const active = vscode.window.activeTextEditor?.document.uri;
 	const folder = (active && vscode.workspace.getWorkspaceFolder(active)) ?? vscode.workspace.workspaceFolders?.[0];
 	return folder?.uri.scheme === 'file' ? folder.uri.fsPath : undefined;

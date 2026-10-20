@@ -81,7 +81,8 @@ export const FIX_MOST_LINES = 80;
 /**
  * Characters of code per token of reply, rounded down from what was measured (3.26 to 3.40 on
  * tab-indented TypeScript, the model's own comment included). Down, because the mistake that costs
- * something is guessing a reply smaller than it will be.
+ * something is guessing a reply smaller than it will be. Also what turns a remote model's window
+ * into the characters of context a question may carry (`contextBudget` in `pure/context.ts`).
  */
 export const CHARS_PER_TOKEN = 3;
 

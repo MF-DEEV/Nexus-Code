@@ -40,6 +40,23 @@ export function contextBudget(setting: number, remoteTokens?: number): number {
 		: floor;
 }
 
+/**
+ * How many tokens a model is taken to hold: what it can, capped by `nexusAi.contextWindow` where it
+ * runs on this machine.
+ *
+ * The cap is Ollama's - it is the `num_ctx` that machine has the memory for, and the remote
+ * providers drop it unread. Applied to a remote model it was only ever a wrong number, and one that
+ * started to cost once `contextBudget` gave such a model a quarter of its window: Agent mode fits its
+ * transcript to this, never folds the question, and so with a 49865-character file in the question
+ * and a 16384-token cap it folded all but the newest two tool results on every step.
+ */
+export function windowOf(model: { readonly remote?: boolean; readonly contextTokens?: number } | undefined, wanted: number): number {
+	if (model?.remote && model.contextTokens) {
+		return model.contextTokens;
+	}
+	return model?.contextTokens ? Math.min(model.contextTokens, wanted) : wanted;
+}
+
 /** One labelled block of context, and how much it is worth relative to the others. */
 export interface ContextPart {
 	readonly title: string;
