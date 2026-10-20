@@ -189,7 +189,7 @@ suite('Nexus Blueprint - reading a function', () => {
 		]);
 	});
 
-	test('a switch forks once per case, and a value matching none of them falls through', () => {
+	test('a switch forks once per case, a break goes on past it, and a value matching none of them falls through', () => {
 		const blueprint = only(`
 			function route(kind) {
 				switch (kind) {
@@ -212,6 +212,8 @@ suite('Nexus Blueprint - reading a function', () => {
 				'first.out -> break.in',
 				'switch.c1 -> second.in',
 				'second.out -> break.in',
+				'break.out -> done.in',
+				'break.out -> done.in',
 				'switch.unmatched -> done.in',
 			],
 			data: ['route.=kind -> switch.value'],
@@ -335,7 +337,7 @@ suite('Nexus Blueprint - reading a function', () => {
 			[
 				['while', ['while=a']],
 				['do while', ['while=a']],
-				['for', ['while=i < a']],
+				['for', ['init0=0', 'while=i < a', 'step=i++']],
 				['for each', ['over=a']],
 			]);
 	});
@@ -608,6 +610,169 @@ suite('Nexus Blueprint - which functions there are to draw', () => {
 			asTsx: ['entry:host', 'element:<div>', 'return:return'],
 			opaque: 0,
 			plainJs: ['entry:host', 'return:return'],
+		});
+	});
+});
+
+suite('Nexus Blueprint - where execution goes on to', () => {
+
+	// A case that does not break runs on into the next one. Both shapes of that were drawn as if
+	// every case stood alone: the empty `case 1:` led nowhere, and `first()` led nowhere either.
+	test('a case without a break runs on into the next one', () => {
+		const shared = only(`
+			function f(x) {
+				switch (x) {
+					case 1:
+					case 2: shared(); break;
+				}
+			}
+		`);
+		const onward = only(`
+			function f(x) {
+				switch (x) {
+					case 1: first();
+					case 2: second(); break;
+				}
+			}
+		`);
+
+		assert.deepStrictEqual({ shared: wires(shared, 'exec'), onward: wires(onward, 'exec') }, {
+			shared: [
+				'f.out -> switch.in',
+				'switch.c0 -> shared.in',
+				'switch.c1 -> shared.in',
+				'shared.out -> break.in',
+			],
+			onward: [
+				'f.out -> switch.in',
+				'switch.c0 -> first.in',
+				'first.out -> second.in',
+				'switch.c1 -> second.in',
+				'second.out -> break.in',
+			],
+		});
+	});
+
+	// A break in a loop goes where completed goes; one inside a switch inside the loop leaves only
+	// the switch, and a continue goes back round rather than on.
+	test('a break leaves the innermost switch or loop and nothing further', () => {
+		const blueprint = only(`
+			function f(items) {
+				for (const item of items) {
+					switch (item) {
+						case 1: break;
+					}
+					if (item) continue;
+					if (!item) break;
+					step();
+				}
+				after();
+			}
+		`);
+
+		assert.deepStrictEqual(wires(blueprint, 'exec').filter(wire => /break|continue|after|step/.test(wire)), [
+			'switch.c0 -> break.in',
+			'break.out -> branch.in',
+			'branch.then -> continue.in',
+			'branch.then -> break.in',
+			'branch.else -> step.in',
+			'for each.completed -> after.in',
+			'break.out -> after.in',
+		]);
+	});
+});
+
+suite('Nexus Blueprint - which value a name reads', () => {
+
+	test('a name declared inside a block is gone when the block ends', () => {
+		const shadowed = only(`
+			function f(c) {
+				const x = outer();
+				if (c) {
+					const x = inner();
+					log(x);
+				}
+				use(x);
+			}
+		`);
+		const otherArm = only(`
+			function f(c) {
+				if (c) {
+					const y = thenOnly();
+				} else {
+					use(y);
+				}
+			}
+		`);
+
+		assert.deepStrictEqual({ shadowed: wires(shadowed, 'data'), otherArm: wires(otherArm, 'data') }, {
+			shadowed: ['f.=c -> branch.condition', 'inner.result -> log.a0', 'outer.result -> use.a0'],
+			otherArm: ['f.=c -> branch.condition'],
+		});
+	});
+
+	// A `var` and a nested function outlive the block they are written in, and so does a write to
+	// a name from further out: those three are what the code itself reads after the block.
+	test('what outlives a block in the code outlives it in the drawing', () => {
+		const blueprint = outer(`
+			function f(c) {
+				let total = 0;
+				if (c) {
+					var kept = start();
+					total = more();
+					function helper() {}
+				}
+				use(kept, total, helper);
+			}
+		`);
+
+		assert.deepStrictEqual(wires(blueprint, 'data').filter(wire => /use\.a\d$/.test(wire)), [
+			'start.result -> use.a0',
+			'total.=total -> use.a1',
+			'function helper.=helper -> use.a2',
+		]);
+	});
+
+	test('every name a loop or a catch takes apart is handed out', () => {
+		const blueprint = only(`
+			function f(m) {
+				for (const [k, v] of m) {
+					use(k, v);
+				}
+				try { a(); } catch ({ message, code }) { log(message, code); }
+			}
+		`);
+
+		assert.deepStrictEqual(wires(blueprint, 'data'), [
+			'f.=m -> for each.over',
+			'for each.element -> use.a0',
+			'for each.element1 -> use.a1',
+			'try.error -> log.a0',
+			'try.error1 -> log.a1',
+		]);
+	});
+
+	// A classic for is the loop with the most written in its brackets, and all of it was left out:
+	// where the counter starts, how it steps, and the counter itself for the body to read.
+	test('a classic for has a start and a step, and hands its counter to the body', () => {
+		const blueprint = only(`
+			function f(n) {
+				for (let i = 0; i < n; i++) {
+					use(i);
+				}
+				use(i);
+			}
+		`);
+		const loop = blueprint.nodes.find(node => node.kind === 'loop')!;
+
+		assert.deepStrictEqual({
+			inputs: loop.inputs.map(pin => `${pin.id}=${pin.text ?? ''}`),
+			outputs: loop.outputs.map(pin => `${pin.id}:${pin.name}`),
+			data: wires(blueprint, 'data'),
+		}, {
+			inputs: ['in=', 'init0=0', 'while=i < n', 'step=i++'],
+			outputs: ['body:body', 'completed:completed', '=i:i'],
+			data: ['for.=i -> <.a', 'f.=n -> <.b', '<.value -> for.while', 'for.=i -> ++ after.a', '++ after.value -> for.step', 'for.=i -> use.a0'],
 		});
 	});
 });

@@ -5,8 +5,8 @@
 
 // Reading a function out of real source and into a Blueprint.
 //
-// Calls, names being set, branches, loops and returns get pins and wires; measured over 9946 real
-// functions in this repository, that draws 97.6% of them with nothing left over. Whatever remains
+// Calls, names being set, branches, loops and returns get pins and wires; measured over all 194672
+// functions in this repository, that draws 99.99% of them with nothing left over. Whatever remains
 // becomes a node showing its own source verbatim, which is the escape hatch that lets this work on
 // arbitrary code rather than a toy subset. Every node covers exactly one statement and every pin
 // points at the expression it reads, so an edit made on the canvas is a replacement of known bytes
@@ -44,8 +44,72 @@ class Builder {
 	readonly wires: Wire[] = [];
 	/** Which node currently produces each visible name. Shadowing simply overwrites. */
 	private readonly scope = new Map<string, Producer>();
+	/**
+	 * One frame per block being read, holding what each name declared in it hid. A `const` inside
+	 * an `if` is gone once the `if` ends, and without this the next reading of that name outside it
+	 * wired to the one inside - 444 wires across this repository that pointed at a value the line
+	 * reading it could never see.
+	 */
+	private readonly frames: Map<string, Producer | undefined>[] = [];
+	/** One collector per switch or loop being read: where each `break` inside it leaves from. */
+	private readonly breakables: ExecEnd[][] = [];
 
 	constructor(private readonly source: ts.SourceFile) { }
+
+	/**
+	 * Reads a block in a scope of its own. `let`, `const`, a class and the binding of a loop or a
+	 * catch are put back the way they were when it ends; a `var`, a nested function and a write to
+	 * a name from further out are not, because those outlive the block in the code too.
+	 */
+	scoped<T>(read: () => T): T {
+		this.openScope();
+		try {
+			return read();
+		} finally {
+			this.closeScope();
+		}
+	}
+
+	/** The two halves of `scoped`, for a loop, whose names exist before its node does. */
+	openScope(): void {
+		this.frames.push(new Map());
+	}
+
+	closeScope(): void {
+		const frame = this.frames.pop();
+		for (const [name, hidden] of frame ?? []) {
+			if (hidden) {
+				this.scope.set(name, hidden);
+			} else {
+				this.scope.delete(name);
+			}
+		}
+	}
+
+	/**
+	 * Reads the body of a switch or a loop, collecting every `break` that leaves it. What follows
+	 * the statement is where a break goes, so those are open ends of the statement as a whole: left
+	 * out, the line after a switch whose every case breaks had nothing running into it at all.
+	 */
+	breakable(read: () => void): ExecEnd[] {
+		const collected: ExecEnd[] = [];
+		this.breakables.push(collected);
+		try {
+			read();
+		} finally {
+			this.breakables.pop();
+		}
+		return collected;
+	}
+
+	/** Whether a plain `break` here has somewhere to go. */
+	canBreak(): boolean {
+		return this.breakables.length > 0;
+	}
+
+	leaveBy(end: ExecEnd): void {
+		this.breakables[this.breakables.length - 1]?.push(end);
+	}
 
 	nextId(prefix: string): string {
 		return `${prefix}${++this.counter}`;
@@ -354,7 +418,15 @@ class Builder {
 		};
 	}
 
-	produce(name: string, node: string, pin: string): void {
+	/**
+	 * Says which pin hands out a name from here on. `blockScoped` is for what goes out of sight at
+	 * the end of the block it is declared in; anything else stays where the block leaves it.
+	 */
+	produce(name: string, node: string, pin: string, blockScoped = false): void {
+		const frame = this.frames[this.frames.length - 1];
+		if (blockScoped && frame && !frame.has(name)) {
+			frame.set(name, this.scope.get(name));
+		}
 		this.scope.set(name, { node, pin });
 	}
 
@@ -590,7 +662,7 @@ function declaredWhat(statement: ts.Statement): string {
 }
 
 /** A call becomes one node whose arguments are input pins and whose result is an output pin. */
-function emitCall(builder: Builder, call: ts.CallExpression | ts.NewExpression, statement: ts.Statement, resultName: string | undefined, awaited: boolean): BlueprintNode {
+function emitCall(builder: Builder, call: ts.CallExpression | ts.NewExpression, statement: ts.Statement, resultName: string | undefined, awaited: boolean, blockScoped = false): BlueprintNode {
 	const id = builder.nextId('n');
 	const created = ts.isNewExpression(call);
 	// Most calls in real code are made on something rather than free-standing, so what they are
@@ -617,7 +689,7 @@ function emitCall(builder: Builder, call: ts.CallExpression | ts.NewExpression, 
 		span: builder.spanOf(statement),
 	});
 	if (resultName) {
-		builder.produce(resultName, id, 'result');
+		builder.produce(resultName, id, 'result', blockScoped);
 	}
 	return node;
 }
@@ -636,7 +708,7 @@ function emitOpaque(builder: Builder, statement: ts.Statement, reason: string): 
 }
 
 /** A node that gives names values: one input for the value, one output pin per name bound. */
-function emitSet(builder: Builder, statement: ts.Statement, title: string, names: readonly string[], value: ts.Expression | undefined): BlueprintNode {
+function emitSet(builder: Builder, statement: ts.Statement, title: string, names: readonly string[], value: ts.Expression | undefined, blockScoped = false): BlueprintNode {
 	const id = builder.nextId('n');
 	const node = builder.add({
 		id,
@@ -647,9 +719,14 @@ function emitSet(builder: Builder, statement: ts.Statement, title: string, names
 		span: builder.spanOf(statement),
 	});
 	for (const name of names) {
-		builder.produce(name, id, namePinId(name));
+		builder.produce(name, id, namePinId(name), blockScoped);
 	}
 	return node;
+}
+
+/** `let`, `const` and `using` end with their block; `var` does not. */
+function isBlockScoped(list: ts.VariableDeclarationList): boolean {
+	return (list.flags & ts.NodeFlags.BlockScoped) !== 0;
 }
 
 /** The plain names a binding pattern introduces. Nested patterns are walked; rest included. */
@@ -672,275 +749,15 @@ function boundNames(name: ts.BindingName): string[] {
  */
 function emitStatements(builder: Builder, statements: readonly ts.Statement[], entry: readonly ExecEnd[]): ExecEnd[] {
 	let previous: ExecEnd[] = [...entry];
-
 	for (const statement of statements) {
-		let emitted: BlueprintNode;
-		/**
-		 * Set by constructs that contain other statements. Running it is deferred until the
-		 * incoming execution wire has been recorded, so a node is always joined to what precedes
-		 * it before anything inside it appears. It returns the ends left open.
-		 */
-		let expand: (() => ExecEnd[]) | undefined;
-
-		if (ts.isVariableStatement(statement) && statement.declarationList.declarations.length === 1) {
-			const declaration = statement.declarationList.declarations[0];
-			const name = ts.isIdentifier(declaration.name) ? declaration.name.text : undefined;
-			const initializer = declaration.initializer;
-
-			if (name && initializer) {
-				const { expression, awaited } = unwrapAwait(initializer);
-				if (ts.isCallExpression(expression)) {
-					emitted = emitCall(builder, expression, statement, name, awaited);
-				} else {
-					emitted = emitSet(builder, statement, name, [name], initializer);
-				}
-			} else if (name) {
-				emitted = emitSet(builder, statement, name, [name], undefined);
-			} else {
-				// A destructuring pattern is one node handing out several names at once.
-				const bound = boundNames(declaration.name);
-				emitted = bound.length
-					? emitSet(builder, statement, builder.textOf(declaration.name).slice(0, PIN_LABEL_LENGTH), bound, initializer)
-					: emitOpaque(builder, statement, 'a declaration binding no plain names');
-			}
-
-		} else if (ts.isVariableStatement(statement)) {
-			// Several names introduced in one statement: one node handing all of them out. Their
-			// initialisers get no pins of their own - a pin has to name exactly the bytes it would
-			// rewrite, and there is no one place here that means "the value".
-			const names = statement.declarationList.declarations.flatMap(declaration => boundNames(declaration.name));
-			emitted = names.length
-				? emitSet(builder, statement, names.join(', ').slice(0, PIN_LABEL_LENGTH), names, undefined)
-				: emitOpaque(builder, statement, 'a declaration binding no plain names');
-
-		} else if (ts.isExpressionStatement(statement)) {
-			const { expression, awaited } = peel(statement.expression);
-			if (ts.isCallExpression(expression) || ts.isNewExpression(expression)) {
-				emitted = emitCall(builder, expression, statement, undefined, awaited);
-			} else if (ts.isBinaryExpression(expression) && isAssignment(expression.operatorToken.kind)) {
-				// `x = v` and `x += v` alike: a node that writes one place, reading one value.
-				const names = ts.isIdentifier(expression.left) ? [expression.left.text] : [];
-				emitted = emitSet(builder, statement, builder.textOf(expression.left).slice(0, PIN_LABEL_LENGTH), names, expression.right);
-			} else if (ts.isPrefixUnaryExpression(expression) || ts.isPostfixUnaryExpression(expression)) {
-				const names = ts.isIdentifier(expression.operand) ? [expression.operand.text] : [];
-				emitted = emitSet(builder, statement, builder.textOf(expression).slice(0, PIN_LABEL_LENGTH), names, expression.operand);
-			} else if (ts.isDeleteExpression(expression)) {
-				// Taking a property off an object is a write like any other, and the thing being
-				// taken off is the one part of it worth having as a pin.
-				const id = builder.nextId('n');
-				emitted = builder.add({
-					id,
-					kind: 'call',
-					title: 'delete',
-					inputs: [execPin('in'), builder.input('target', 'target', expression.expression, id)],
-					outputs: [execPin('out')],
-					span: builder.spanOf(statement),
-				});
-
-			} else if (ts.isYieldExpression(expression)) {
-				const id = builder.nextId('n');
-				const value = expression.expression;
-				emitted = builder.add({
-					id,
-					kind: 'yield',
-					title: expression.asteriskToken ? 'yield each' : 'yield',
-					inputs: [execPin('in'), ...(value ? [builder.input('value', 'value', value, id)] : [])],
-					outputs: [execPin('out')],
-					span: builder.spanOf(statement),
-				});
-
-			} else if (awaited) {
-				emitted = emitSet(builder, statement, `await ${builder.textOf(expression).slice(0, TITLE_LENGTH)}`, [], expression);
-			} else if (ts.isVoidExpression(statement.expression)) {
-				// `void x` where x is not a call is the idiom for "this value is deliberately not
-				// used". It reads a value and hands nothing on, which is what a set with no names is.
-				emitted = emitSet(builder, statement, `void ${builder.textOf(expression).slice(0, TITLE_LENGTH)}`, [], expression);
-			} else if (ts.isConditionalExpression(expression) || ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)) {
-				// `ready ? start() : wait()` as a line of its own runs one of two calls, and
-				// `el.offsetWidth` on its own is read for what reading it does. Both are values worked
-				// out and dropped, the same as `void x`, and the choice or the read is a node feeding it.
-				emitted = emitSet(builder, statement, builder.textOf(expression).slice(0, TITLE_LENGTH), [], expression);
-			} else {
-				emitted = emitOpaque(builder, statement, 'an expression that is neither a call nor a write');
-			}
-
-		} else if (ts.isReturnStatement(statement)) {
-			const id = builder.nextId('n');
-			emitted = builder.add({
-				id,
-				kind: 'return',
-				title: 'return',
-				inputs: [execPin('in'), ...(statement.expression ? [builder.input('value', 'value', statement.expression, id)] : [])],
-				outputs: [],
-				span: builder.spanOf(statement),
-			});
-
-		} else if (ts.isThrowStatement(statement)) {
-			const id = builder.nextId('n');
-			emitted = builder.add({
-				id,
-				kind: 'throw',
-				title: 'throw',
-				inputs: [execPin('in'), builder.input('value', 'value', statement.expression, id)],
-				outputs: [],
-				span: builder.spanOf(statement),
-			});
-
-		} else if (ts.isIfStatement(statement)) {
-			const id = builder.nextId('n');
-			emitted = builder.add({
-				id,
-				kind: 'branch',
-				title: 'branch',
-				inputs: [execPin('in'), builder.input('condition', 'condition', statement.expression, id)],
-				outputs: [
-					builder.bodyPin('then', 'then', statement.thenStatement),
-					statement.elseStatement ? builder.bodyPin('else', 'else', statement.elseStatement) : execPin('else', 'else'),
-				],
-				span: builder.spanOf(statement),
-				thenSpan: builder.spanOf(statement.thenStatement),
-				elseSpan: builder.spanOfMaybe(statement.elseStatement),
-			});
-			const branch = statement;
-			expand = () => [
-				...emitStatements(builder, blockStatements(branch.thenStatement), [{ node: id, pin: 'then' }]),
-				...(branch.elseStatement
-					? emitStatements(builder, blockStatements(branch.elseStatement), [{ node: id, pin: 'else' }])
-					: [{ node: id, pin: 'else' }]),
-			];
-
-		} else if (ts.isTryStatement(statement)) {
-			const id = builder.nextId('n');
-			const clause = statement.catchClause;
-			const error = clause?.variableDeclaration && ts.isIdentifier(clause.variableDeclaration.name)
-				? clause.variableDeclaration.name.text
-				: undefined;
-			emitted = builder.add({
-				id,
-				kind: 'try',
-				title: 'try',
-				inputs: [execPin('in')],
-				outputs: [
-					builder.bodyPin('body', 'try', statement.tryBlock),
-					...(clause ? [builder.bodyPin('catch', 'catch', clause.block)] : []),
-					...(statement.finallyBlock ? [builder.bodyPin('finally', 'finally', statement.finallyBlock)] : []),
-					...(error ? [dataPin('error', error)] : []),
-				],
-				span: builder.spanOf(statement),
-			});
-			const attempt = statement;
-			expand = () => {
-				const bodyEnds = emitStatements(builder, attempt.tryBlock.statements, [{ node: id, pin: 'body' }]);
-				if (error) {
-					builder.produce(error, id, 'error');
-				}
-				const catchEnds = attempt.catchClause
-					? emitStatements(builder, attempt.catchClause.block.statements, [{ node: id, pin: 'catch' }])
-					: [];
-				// A finally runs whichever way the body left, so it is the only thing that continues.
-				return attempt.finallyBlock
-					? emitStatements(builder, attempt.finallyBlock.statements, [{ node: id, pin: 'finally' }])
-					: [...bodyEnds, ...catchEnds];
-			};
-
-		} else if (ts.isSwitchStatement(statement)) {
-			const id = builder.nextId('n');
-			const clauses = statement.caseBlock.clauses;
-			// With no default clause an unmatched value falls straight through the switch, so that
-			// path needs a pin of its own to continue from.
-			const hasDefault = clauses.some(clause => ts.isDefaultClause(clause));
-			emitted = builder.add({
-				id,
-				kind: 'switch',
-				title: 'switch',
-				inputs: [execPin('in'), builder.input('value', 'value', statement.expression, id)],
-				outputs: [
-					...clauses.map((clause, index) =>
-						builder.bodyPin(`c${index}`, ts.isCaseClause(clause) ? builder.textOf(clause.expression).slice(0, 24) : 'default', clause)),
-					...(hasDefault ? [] : [execPin('unmatched', 'unmatched')]),
-				],
-				span: builder.spanOf(statement),
-			});
-			expand = () => {
-				const ends = clauses.flatMap((clause, index) =>
-					emitStatements(builder, clause.statements, [{ node: id, pin: `c${index}` }]));
-				return hasDefault ? ends : [...ends, { node: id, pin: 'unmatched' }];
-			};
-
-		} else if (ts.isBlock(statement)) {
+		if (ts.isBlock(statement)) {
 			// A bare block is only a scope; drawing it as a box would say nothing.
-			previous = emitStatements(builder, statement.statements, previous);
+			const open = previous;
+			previous = builder.scoped(() => emitStatements(builder, statement.statements, open));
 			continue;
-
-		} else if (ts.isBreakStatement(statement) || ts.isContinueStatement(statement)) {
-			emitted = builder.add({
-				id: builder.nextId('n'),
-				kind: 'jump',
-				title: ts.isBreakStatement(statement) ? 'break' : 'continue',
-				inputs: [execPin('in')],
-				outputs: [],
-				span: builder.spanOf(statement),
-			});
-
-		} else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)
-			|| ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isEnumDeclaration(statement)) {
-			// A name introduced here. A function, a class and an enum are values, so what they are
-			// called becomes an output pin and whatever uses it further down wires back to here; a
-			// type and an interface are not, and hand out nothing. The body is not drawn inside this
-			// box - a nested function is a function, and gets a drawing of its own in the picker.
-			const id = builder.nextId('n');
-			const name = declaredName(statement);
-			const value = !ts.isTypeAliasDeclaration(statement) && !ts.isInterfaceDeclaration(statement);
-			emitted = builder.add({
-				id,
-				kind: 'declare',
-				title: name ? `${declaredWhat(statement)} ${name}` : declaredWhat(statement),
-				inputs: [execPin('in')],
-				outputs: [execPin('out'), ...(name && value ? [dataPin(namePinId(name), name)] : [])],
-				span: builder.spanOf(statement),
-			});
-			if (name && value) {
-				builder.produce(name, id, namePinId(name));
-			}
-
-		} else if (ts.isForOfStatement(statement) || ts.isForInStatement(statement) || ts.isWhileStatement(statement)
-			|| ts.isForStatement(statement) || ts.isDoStatement(statement)) {
-			const id = builder.nextId('n');
-			const over = ts.isForOfStatement(statement) || ts.isForInStatement(statement) ? statement.expression : undefined;
-			// What keeps it going round, where the loop says so in one expression. A `for(;;)` with
-			// no condition says nothing, and neither does a for-of, which has `over` instead.
-			const condition = ts.isWhileStatement(statement) || ts.isDoStatement(statement) ? statement.expression
-				: ts.isForStatement(statement) ? statement.condition : undefined;
-			const element = loopElementName(statement);
-			emitted = builder.add({
-				id,
-				kind: 'loop',
-				title: loopTitle(statement),
-				inputs: [execPin('in'), ...(over ? [builder.input('over', 'over', over, id)] : []), ...(condition ? [builder.input('while', 'while', condition, id)] : [])],
-				outputs: [builder.bodyPin('body', 'body', statement.statement), execPin('completed', 'completed'), ...(element ? [dataPin('element', element)] : [])],
-				span: builder.spanOf(statement),
-			});
-			if (element) {
-				builder.produce(element, id, 'element');
-			}
-			const loop = statement;
-			expand = () => {
-				emitStatements(builder, blockStatements(loop.statement), [{ node: id, pin: 'body' }]);
-				return [{ node: id, pin: 'completed' }];
-			};
-
-		} else {
-			emitted = emitOpaque(builder, statement, `a ${kindName(statement.kind)}`);
 		}
-
-		// Whatever the statement turned into, the comment written against it belongs to it.
-		const note = builder.noteOn(statement);
-		if (note) {
-			const index = builder.nodes.indexOf(emitted);
-			emitted = { ...emitted, note };
-			builder.nodes[index] = emitted;
-		}
-
+		const { node, expand } = nodeFor(builder, statement);
+		const emitted = withNote(builder, node, statement);
 		builder.connectExec(previous, emitted.id);
 		if (expand) {
 			previous = expand();
@@ -949,19 +766,406 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 			previous = outPin ? [{ node: emitted.id, pin: outPin.id }] : [];
 		}
 	}
-
 	return previous;
 }
 
-function loopElementName(statement: ts.Statement): string | undefined {
-	if (!ts.isForOfStatement(statement) && !ts.isForInStatement(statement)) {
-		return undefined;
+/** A body of a branch, a loop or a try: its statements, in a scope of their own. */
+function emitBody(builder: Builder, body: ts.Statement, entry: readonly ExecEnd[]): ExecEnd[] {
+	return builder.scoped(() => emitStatements(builder, blockStatements(body), entry));
+}
+
+/** Whatever the statement turned into, the comment written against it belongs to it. */
+function withNote(builder: Builder, node: BlueprintNode, statement: ts.Statement): BlueprintNode {
+	const note = builder.noteOn(statement);
+	if (!note) {
+		return node;
 	}
-	if (!ts.isVariableDeclarationList(statement.initializer)) {
-		return undefined;
+	const noted = { ...node, note };
+	builder.nodes[builder.nodes.indexOf(node)] = noted;
+	return noted;
+}
+
+interface Emitted {
+	readonly node: BlueprintNode;
+	/**
+	 * Set by constructs that contain other statements. Running it is deferred until the incoming
+	 * execution wire has been recorded, so a node is always joined to what precedes it before
+	 * anything inside it appears. It returns the ends left open.
+	 */
+	readonly expand?: () => ExecEnd[];
+}
+
+/** The node one statement becomes, and how to read what it contains. */
+function nodeFor(builder: Builder, statement: ts.Statement): Emitted {
+	if (ts.isVariableStatement(statement) && statement.declarationList.declarations.length === 1) {
+		const declaration = statement.declarationList.declarations[0];
+		const name = ts.isIdentifier(declaration.name) ? declaration.name.text : undefined;
+		const initializer = declaration.initializer;
+		const blockScoped = isBlockScoped(statement.declarationList);
+
+		if (name && initializer) {
+			const { expression, awaited } = unwrapAwait(initializer);
+			return {
+				node: ts.isCallExpression(expression)
+					? emitCall(builder, expression, statement, name, awaited, blockScoped)
+					: emitSet(builder, statement, name, [name], initializer, blockScoped),
+			};
+		}
+		if (name) {
+			return { node: emitSet(builder, statement, name, [name], undefined, blockScoped) };
+		}
+		// A destructuring pattern is one node handing out several names at once.
+		const bound = boundNames(declaration.name);
+		return {
+			node: bound.length
+				? emitSet(builder, statement, builder.textOf(declaration.name).slice(0, PIN_LABEL_LENGTH), bound, initializer, blockScoped)
+				: emitOpaque(builder, statement, 'a declaration binding no plain names'),
+		};
 	}
-	const declaration = statement.initializer.declarations[0];
-	return declaration && ts.isIdentifier(declaration.name) ? declaration.name.text : undefined;
+
+	if (ts.isVariableStatement(statement)) {
+		// Several names introduced in one statement: one node handing all of them out. Their
+		// initialisers get no pins of their own - a pin has to name exactly the bytes it would
+		// rewrite, and there is no one place here that means "the value".
+		const names = statement.declarationList.declarations.flatMap(declaration => boundNames(declaration.name));
+		return {
+			node: names.length
+				? emitSet(builder, statement, names.join(', ').slice(0, PIN_LABEL_LENGTH), names, undefined, isBlockScoped(statement.declarationList))
+				: emitOpaque(builder, statement, 'a declaration binding no plain names'),
+		};
+	}
+
+	if (ts.isExpressionStatement(statement)) {
+		return { node: expressionNode(builder, statement) };
+	}
+
+	if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) {
+		const id = builder.nextId('n');
+		const value = statement.expression;
+		return {
+			node: builder.add({
+				id,
+				kind: ts.isReturnStatement(statement) ? 'return' : 'throw',
+				title: ts.isReturnStatement(statement) ? 'return' : 'throw',
+				inputs: [execPin('in'), ...(value ? [builder.input('value', 'value', value, id)] : [])],
+				outputs: [],
+				span: builder.spanOf(statement),
+			}),
+		};
+	}
+
+	if (ts.isIfStatement(statement)) {
+		const node = branchNode(builder, statement);
+		return { node, expand: () => emitBranches(builder, statement, node.id) };
+	}
+
+	if (ts.isTryStatement(statement)) {
+		return tryNode(builder, statement);
+	}
+
+	if (ts.isSwitchStatement(statement)) {
+		return switchNode(builder, statement);
+	}
+
+	if (ts.isBreakStatement(statement) || ts.isContinueStatement(statement)) {
+		// A plain break goes on to whatever follows the switch or loop it is in, so it has an out
+		// pin, and that is where the statement after the switch is run from. A continue goes back
+		// round, and a labelled break leaves for a statement this drawing does not reach.
+		const id = builder.nextId('n');
+		const leaves = ts.isBreakStatement(statement) && !statement.label && builder.canBreak();
+		const node = builder.add({
+			id,
+			kind: 'jump',
+			title: ts.isBreakStatement(statement) ? 'break' : 'continue',
+			inputs: [execPin('in')],
+			outputs: leaves ? [execPin('out')] : [],
+			span: builder.spanOf(statement),
+		});
+		return {
+			node,
+			expand: () => {
+				if (leaves) {
+					builder.leaveBy({ node: id, pin: 'out' });
+				}
+				return [];
+			},
+		};
+	}
+
+	if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)
+		|| ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isEnumDeclaration(statement)) {
+		// A name introduced here. A function, a class and an enum are values, so what they are
+		// called becomes an output pin and whatever uses it further down wires back to here; a
+		// type and an interface are not, and hand out nothing. The body is not drawn inside this
+		// box - a nested function is a function, and gets a drawing of its own in the picker.
+		const id = builder.nextId('n');
+		const name = declaredName(statement);
+		const value = !ts.isTypeAliasDeclaration(statement) && !ts.isInterfaceDeclaration(statement);
+		const node = builder.add({
+			id,
+			kind: 'declare',
+			title: name ? `${declaredWhat(statement)} ${name}` : declaredWhat(statement),
+			inputs: [execPin('in')],
+			outputs: [execPin('out'), ...(name && value ? [dataPin(namePinId(name), name)] : [])],
+			span: builder.spanOf(statement),
+		});
+		if (name && value) {
+			// A nested function is hoisted to the whole function; a class and an enum end with
+			// their block, as a `const` does.
+			builder.produce(name, id, namePinId(name), !ts.isFunctionDeclaration(statement));
+		}
+		return { node };
+	}
+
+	if (ts.isIterationStatement(statement, false)) {
+		return loopNode(builder, statement);
+	}
+
+	return { node: emitOpaque(builder, statement, `a ${kindName(statement.kind)}`) };
+}
+
+/** A statement that is one expression: a call, a write, or a value worked out for its effect. */
+function expressionNode(builder: Builder, statement: ts.ExpressionStatement): BlueprintNode {
+	const { expression, awaited } = peel(statement.expression);
+	if (ts.isCallExpression(expression) || ts.isNewExpression(expression)) {
+		return emitCall(builder, expression, statement, undefined, awaited);
+	}
+	if (ts.isBinaryExpression(expression) && isAssignment(expression.operatorToken.kind)) {
+		// `x = v` and `x += v` alike: a node that writes one place, reading one value.
+		const names = ts.isIdentifier(expression.left) ? [expression.left.text] : [];
+		return emitSet(builder, statement, builder.textOf(expression.left).slice(0, PIN_LABEL_LENGTH), names, expression.right);
+	}
+	if (ts.isPrefixUnaryExpression(expression) || ts.isPostfixUnaryExpression(expression)) {
+		const names = ts.isIdentifier(expression.operand) ? [expression.operand.text] : [];
+		return emitSet(builder, statement, builder.textOf(expression).slice(0, PIN_LABEL_LENGTH), names, expression.operand);
+	}
+	if (ts.isDeleteExpression(expression)) {
+		// Taking a property off an object is a write like any other, and the thing being taken
+		// off is the one part of it worth having as a pin.
+		const id = builder.nextId('n');
+		return builder.add({
+			id,
+			kind: 'call',
+			title: 'delete',
+			inputs: [execPin('in'), builder.input('target', 'target', expression.expression, id)],
+			outputs: [execPin('out')],
+			span: builder.spanOf(statement),
+		});
+	}
+	if (ts.isYieldExpression(expression)) {
+		const id = builder.nextId('n');
+		const value = expression.expression;
+		return builder.add({
+			id,
+			kind: 'yield',
+			title: expression.asteriskToken ? 'yield each' : 'yield',
+			inputs: [execPin('in'), ...(value ? [builder.input('value', 'value', value, id)] : [])],
+			outputs: [execPin('out')],
+			span: builder.spanOf(statement),
+		});
+	}
+	if (awaited) {
+		return emitSet(builder, statement, `await ${builder.textOf(expression).slice(0, TITLE_LENGTH)}`, [], expression);
+	}
+	if (ts.isVoidExpression(statement.expression)) {
+		// `void x` where x is not a call is the idiom for "this value is deliberately not used". It
+		// reads a value and hands nothing on, which is what a set with no names is.
+		return emitSet(builder, statement, `void ${builder.textOf(expression).slice(0, TITLE_LENGTH)}`, [], expression);
+	}
+	if (ts.isConditionalExpression(expression) || ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)) {
+		// `ready ? start() : wait()` as a line of its own runs one of two calls, and `el.offsetWidth`
+		// on its own is read for what reading it does. Both are values worked out and dropped, the
+		// same as `void x`, and the choice or the read is a node feeding it.
+		return emitSet(builder, statement, builder.textOf(expression).slice(0, TITLE_LENGTH), [], expression);
+	}
+	return emitOpaque(builder, statement, 'an expression that is neither a call nor a write');
+}
+
+function branchNode(builder: Builder, statement: ts.IfStatement): BlueprintNode {
+	const id = builder.nextId('n');
+	return builder.add({
+		id,
+		kind: 'branch',
+		title: 'branch',
+		inputs: [execPin('in'), builder.input('condition', 'condition', statement.expression, id)],
+		outputs: [
+			builder.bodyPin('then', 'then', statement.thenStatement),
+			statement.elseStatement ? builder.bodyPin('else', 'else', statement.elseStatement) : execPin('else', 'else'),
+		],
+		span: builder.spanOf(statement),
+		thenSpan: builder.spanOf(statement.thenStatement),
+		elseSpan: builder.spanOfMaybe(statement.elseStatement),
+	});
+}
+
+/**
+ * Both arms of a branch, and of every `else if` after it. The chain is walked rather than recursed
+ * into: each `else if` is a statement inside the one before, and generated code writes thousands of
+ * them in a row, which as recursion ran the stack out before the drawing was made.
+ */
+function emitBranches(builder: Builder, first: ts.IfStatement, firstId: string): ExecEnd[] {
+	const ends: ExecEnd[] = [];
+	let branch = first;
+	let id = firstId;
+	for (; ;) {
+		ends.push(...emitBody(builder, branch.thenStatement, [{ node: id, pin: 'then' }]));
+		const otherwise = branch.elseStatement;
+		if (!otherwise) {
+			ends.push({ node: id, pin: 'else' });
+			return ends;
+		}
+		if (!ts.isIfStatement(otherwise)) {
+			ends.push(...emitBody(builder, otherwise, [{ node: id, pin: 'else' }]));
+			return ends;
+		}
+		const next = withNote(builder, branchNode(builder, otherwise), otherwise);
+		builder.connectExec([{ node: id, pin: 'else' }], next.id);
+		branch = otherwise;
+		id = next.id;
+	}
+}
+
+function tryNode(builder: Builder, statement: ts.TryStatement): Emitted {
+	const id = builder.nextId('n');
+	const clause = statement.catchClause;
+	// `catch ({ message })` takes the error apart, and each name it binds is read like any other.
+	const errors = clause?.variableDeclaration ? boundNames(clause.variableDeclaration.name) : [];
+	const errorPin = (index: number) => (index === 0 ? 'error' : `error${index}`);
+	const node = builder.add({
+		id,
+		kind: 'try',
+		title: 'try',
+		inputs: [execPin('in')],
+		outputs: [
+			builder.bodyPin('body', 'try', statement.tryBlock),
+			...(clause ? [builder.bodyPin('catch', 'catch', clause.block)] : []),
+			...(statement.finallyBlock ? [builder.bodyPin('finally', 'finally', statement.finallyBlock)] : []),
+			...errors.map((name, index) => dataPin(errorPin(index), name)),
+		],
+		span: builder.spanOf(statement),
+	});
+	return {
+		node,
+		expand: () => {
+			const bodyEnds = emitBody(builder, statement.tryBlock, [{ node: id, pin: 'body' }]);
+			const catchEnds = clause
+				? builder.scoped(() => {
+					errors.forEach((name, index) => builder.produce(name, id, errorPin(index), true));
+					return emitStatements(builder, clause.block.statements, [{ node: id, pin: 'catch' }]);
+				})
+				: [];
+			// A finally runs whichever way the body left, so it is the only thing that continues.
+			return statement.finallyBlock
+				? emitBody(builder, statement.finallyBlock, [{ node: id, pin: 'finally' }])
+				: [...bodyEnds, ...catchEnds];
+		},
+	};
+}
+
+function switchNode(builder: Builder, statement: ts.SwitchStatement): Emitted {
+	const id = builder.nextId('n');
+	const clauses = statement.caseBlock.clauses;
+	// With no default clause an unmatched value falls straight through the switch, so that path
+	// needs a pin of its own to continue from.
+	const hasDefault = clauses.some(clause => ts.isDefaultClause(clause));
+	const node = builder.add({
+		id,
+		kind: 'switch',
+		title: 'switch',
+		inputs: [execPin('in'), builder.input('value', 'value', statement.expression, id)],
+		outputs: [
+			...clauses.map((clause, index) =>
+				builder.bodyPin(`c${index}`, ts.isCaseClause(clause) ? builder.textOf(clause.expression).slice(0, 24) : 'default', clause)),
+			...(hasDefault ? [] : [execPin('unmatched', 'unmatched')]),
+		],
+		span: builder.spanOf(statement),
+	});
+	return {
+		node,
+		// The clauses share one scope, the case block's. A case that does not break runs on into
+		// the next, so what it leaves open is part of how the next one is entered: `case 1: case 2:`
+		// is two ways into the same statements, and `case 1: first();` runs `second()` after it.
+		expand: () => builder.scoped(() => {
+			let open: ExecEnd[] = [];
+			const broken = builder.breakable(() => {
+				clauses.forEach((clause, index) => {
+					open = emitStatements(builder, clause.statements, [...open, { node: id, pin: `c${index}` }]);
+				});
+			});
+			return [...open, ...broken, ...(hasDefault ? [] : [{ node: id, pin: 'unmatched' }])];
+		}),
+	};
+}
+
+function loopNode(builder: Builder, statement: ts.IterationStatement): Emitted {
+	const id = builder.nextId('n');
+	const over = ts.isForOfStatement(statement) || ts.isForInStatement(statement) ? statement.expression : undefined;
+	// Read before the loop's own names exist: `for (const x of x.children)` reads the outer x, and
+	// so does the start of `for (let i = i0; ...)`.
+	const inputs: Pin[] = [execPin('in'), ...(over ? [builder.input('over', 'over', over, id)] : [])];
+	if (ts.isForStatement(statement) && statement.initializer) {
+		const initializer = statement.initializer;
+		if (ts.isVariableDeclarationList(initializer)) {
+			initializer.declarations.forEach((declaration, index) => {
+				if (declaration.initializer) {
+					inputs.push(builder.input(`init${index}`, boundNames(declaration.name).join(', '), declaration.initializer, id));
+				}
+			});
+		} else {
+			inputs.push(builder.input('init0', 'start', initializer, id));
+		}
+	}
+
+	// The names the loop introduces live as long as the loop does, and its condition and step read
+	// them: `i < n` and `i++` are about this loop's i, which is the one handed out here.
+	builder.openScope();
+	const outputs: Pin[] = [builder.bodyPin('body', 'body', statement.statement), execPin('completed', 'completed')];
+	const declared = loopDeclaration(statement);
+	if (declared) {
+		const names = declared.declarations.flatMap(declaration => boundNames(declaration.name));
+		const blockScoped = isBlockScoped(declared);
+		names.forEach((name, index) => {
+			// What a for-of or for-in hands out each time round is its element; the counters of a
+			// classic for are names like any other.
+			const pin = ts.isForStatement(statement) ? namePinId(name) : index === 0 ? 'element' : `element${index}`;
+			outputs.push(dataPin(pin, name));
+			builder.produce(name, id, pin, blockScoped);
+		});
+	}
+	// What keeps it going round, where the loop says so in one expression. A `for(;;)` with no
+	// condition says nothing, and neither does a for-of, which has `over` instead.
+	const condition = ts.isWhileStatement(statement) || ts.isDoStatement(statement) ? statement.expression
+		: ts.isForStatement(statement) ? statement.condition : undefined;
+	if (condition) {
+		inputs.push(builder.input('while', 'while', condition, id));
+	}
+	if (ts.isForStatement(statement) && statement.incrementor) {
+		inputs.push(builder.input('step', 'step', statement.incrementor, id));
+	}
+
+	const node = builder.add({ id, kind: 'loop', title: loopTitle(statement), inputs, outputs, span: builder.spanOf(statement) });
+	return {
+		node,
+		expand: () => {
+			try {
+				// A break leaves the loop for what follows it, which is where completed goes too.
+				const broken = builder.breakable(() => {
+					emitBody(builder, statement.statement, [{ node: id, pin: 'body' }]);
+				});
+				return [{ node: id, pin: 'completed' }, ...broken];
+			} finally {
+				builder.closeScope();
+			}
+		},
+	};
+}
+
+/** The names a loop declares for itself, written in its own brackets. */
+function loopDeclaration(statement: ts.IterationStatement): ts.VariableDeclarationList | undefined {
+	const initializer = ts.isForOfStatement(statement) || ts.isForInStatement(statement) || ts.isForStatement(statement)
+		? statement.initializer
+		: undefined;
+	return initializer && ts.isVariableDeclarationList(initializer) ? initializer : undefined;
 }
 
 function loopTitle(statement: ts.Statement): string {
