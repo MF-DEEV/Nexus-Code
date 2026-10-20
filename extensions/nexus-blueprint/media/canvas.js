@@ -232,7 +232,10 @@
 
 	function startMarquee(event) {
 		const origin = { x: event.clientX, y: event.clientY };
-		const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+		// Unreal's three: a plain box replaces the selection, Shift adds what it covers, and Ctrl
+		// (Cmd on a Mac) takes it away.
+		const removing = event.ctrlKey || event.metaKey;
+		const additive = event.shiftKey || removing;
 		const before = new Set(selection);
 		let moved = false;
 		capture(surface, event.pointerId);
@@ -258,7 +261,11 @@
 			selection = new Set(additive ? before : []);
 			for (const [id, box] of geometry) {
 				if (box.x < b.x && a.x < box.x + box.width && box.y < b.y && a.y < box.y + box.height) {
-					selection.add(id);
+					if (removing) {
+						selection.delete(id);
+					} else {
+						selection.add(id);
+					}
 				}
 			}
 			paintSelection();
@@ -1174,9 +1181,11 @@
 		event.stopPropagation();
 		closeMenu();
 
-		const additive = event.shiftKey || event.ctrlKey || event.metaKey;
-		if (additive) {
+		// Shift adds, Ctrl (Cmd on a Mac) toggles, as in Unreal.
+		if (event.ctrlKey || event.metaKey) {
 			selection.has(node.id) ? selection.delete(node.id) : selection.add(node.id);
+		} else if (event.shiftKey) {
+			selection.add(node.id);
 		} else if (!selection.has(node.id)) {
 			selection = new Set([node.id]);
 		}
