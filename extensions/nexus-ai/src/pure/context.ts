@@ -22,6 +22,9 @@ import { CHARS_PER_TOKEN } from './problemActions';
  */
 const REMOTE_CONTEXT_SHARE = 0.25;
 
+/** `nexusAi.context.maxChars` as package.json defaults it. */
+const DEFAULT_CONTEXT_CHARS = 24000;
+
 /**
  * How many characters of context one question may carry.
  *
@@ -34,7 +37,9 @@ const REMOTE_CONTEXT_SHARE = 0.25;
  * floor: it is what a local model gets, and what anybody who raised it asked for.
  */
 export function contextBudget(setting: number, remoteTokens?: number): number {
-	const floor = Math.max(0, Math.floor(setting));
+	// A setting is whatever settings.json holds - `"30k"` comes back as a string - and a budget of
+	// NaN bounds nothing: every comparison against it is false, so every part goes in whole.
+	const floor = Number.isFinite(setting) ? Math.max(0, Math.floor(setting)) : DEFAULT_CONTEXT_CHARS;
 	return remoteTokens && remoteTokens > 0
 		? Math.max(floor, Math.floor(remoteTokens * REMOTE_CONTEXT_SHARE * CHARS_PER_TOKEN))
 		: floor;

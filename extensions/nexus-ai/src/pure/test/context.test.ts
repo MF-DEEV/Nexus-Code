@@ -105,11 +105,13 @@ suite('Nexus AI - what the assistant is told about the code', () => {
 			remote: contextBudget(24000, 200000),
 			raisedPastTheWindow: contextBudget(400000, 200000),
 			unknownWindow: contextBudget(24000, 0),
+			notANumber: contextBudget(Number('30k'), 200000),
 		}, {
 			local: 24000,
 			remote: 150000,
 			raisedPastTheWindow: 400000,
 			unknownWindow: 24000,
+			notANumber: 150000,
 		});
 	});
 

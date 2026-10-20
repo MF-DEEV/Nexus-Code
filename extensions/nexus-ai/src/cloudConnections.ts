@@ -17,6 +17,7 @@
 
 import * as vscode from 'vscode';
 import { spawn } from 'child_process';
+import { existsSync } from 'fs';
 import { baseUrlFor, checkCredential, CLOUD_SERVICES, CloudConnectionState, CloudModel, CloudService, mergeModels, qualify, serviceOf, spawnable } from './pure/cloud';
 import { AnthropicProvider } from './providers/anthropicProvider';
 import { CliOutcome, CliProvider, RunCommand } from './providers/cliProvider';
@@ -474,7 +475,9 @@ function askedFrom(): string | undefined {
 	}
 	const active = vscode.window.activeTextEditor?.document.uri;
 	const folder = (active && vscode.workspace.getWorkspaceFolder(active)) ?? vscode.workspace.workspaceFolders?.[0];
-	return folder?.uri.scheme === 'file' ? folder.uri.fsPath : undefined;
+	// A folder deleted while it was open is a spawn that fails with ENOENT, reported as the tool
+	// not being installed - beside a status line that has just found it installed.
+	return folder?.uri.scheme === 'file' && existsSync(folder.uri.fsPath) ? folder.uri.fsPath : undefined;
 }
 
 /** How much of the web one search brings back, read at the moment of searching. */

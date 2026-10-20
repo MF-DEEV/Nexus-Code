@@ -308,10 +308,11 @@ suite('Nexus AI - pointing at something and saying this', () => {
 		assert.deepStrictEqual({
 			sameFile: gatherer.includes(`pinned?.some(one => !one.folder && !one.symbol && one.start === undefined && one.uri === here)`),
 			sameLines: gatherer.includes('one.start === lines.start && one.end === lines.end'),
-			selectionStillBlocksTheWholeFile: gatherer.includes(`if (!hasSelection && asked('file') && !pinnedWhole && !namedWhole) {`),
+			selectionStillBlocksTheWholeFile: gatherer.includes(`const sendsFile = editor !== undefined && !hasSelection && asked('file') && !pinnedWhole;`),
 			// The same for a sentence naming the open file: with a remote model's budget there was room
-			// for both copies, and both went.
-			namedOnce: gatherer.includes(`const namedWhole = named.some(one => one.title === fileName.replace(/\\\\/g, '/'));`),
+			// for both copies, and both went. The name gives way, since the editor's copy gets the room.
+			namedOnce: gatherer.includes('seen.has(relative) || uri.toString() === opened')
+				&& gatherer.includes('MENTION_SHARE), sendsFile ? here : undefined)'),
 			// One answer to what a selection covers, shared with the command that pins it, or the two
 			// would disagree on exactly the selections the trim exists for.
 			oneTrim: gatherer.includes('linesOfSelection(selection.start.line, selection.end.line, selection.end.character)')
