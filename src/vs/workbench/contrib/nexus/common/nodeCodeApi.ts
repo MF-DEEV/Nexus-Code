@@ -8,7 +8,7 @@
 // nodes. Everything here is plain JSON: a Set survives JSON.stringify as {}, so the internal
 // model's relation set must never cross this boundary.
 
-import { INodeCode } from './nodeCode.js';
+import { crossesLines, INodeCode } from './nodeCode.js';
 
 export const NODE_CODE_API_VERSION = 1;
 
@@ -70,7 +70,7 @@ export function validateCreateSpecs(
 	specs: readonly INodeCodeCreateSpec[],
 ): INodeCodeRejection[] {
 	const rejections: INodeCodeRejection[] = [];
-	const accepted: { start: number; end: number }[] = [];
+	const accepted: { startLineNumber: number; endLineNumber: number }[] = [];
 
 	for (let index = 0; index < specs.length; index++) {
 		const spec = specs[index];
@@ -94,17 +94,19 @@ export function validateCreateSpecs(
 			continue;
 		}
 
-		const clash = existing.find(node => node.startLineNumber <= end && start <= node.endLineNumber);
+		// A node can sit inside another, or hold others, but never take half of one.
+		const lines = { startLineNumber: start, endLineNumber: end };
+		const clash = existing.find(node => crossesLines(node, lines));
 		if (clash) {
-			rejections.push({ index, reason: `overlaps the existing node "${clash.name}"` });
+			rejections.push({ index, reason: `crosses the existing node "${clash.name}"` });
 			continue;
 		}
-		if (accepted.some(other => other.start <= end && start <= other.end)) {
-			rejections.push({ index, reason: 'overlaps another node in the same request' });
+		if (accepted.some(other => crossesLines(other, lines))) {
+			rejections.push({ index, reason: 'crosses another node in the same request' });
 			continue;
 		}
 
-		accepted.push({ start, end });
+		accepted.push(lines);
 	}
 
 	return rejections;

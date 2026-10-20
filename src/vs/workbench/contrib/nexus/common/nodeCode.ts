@@ -3,6 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+/** Where a node's ports came from: a parse of the file, a guess from its text, or the reader. */
+export type NodeCodePortsSource = 'parsed' | 'guessed' | 'manual';
+
 /** A range of code collapsed into a visual node, with the data it consumes and produces. */
 export interface INodeCode {
 	readonly id: string;
@@ -12,12 +15,51 @@ export interface INodeCode {
 	inputs: string[];
 	outputs: string[];
 	collapsed: boolean;
+	/** The lines the node covered when last seen, which is how it finds them after the file changes. */
+	text?: string;
+	/** Absent in nodes stored before ports were parsed, which were all guessed. */
+	ports?: NodeCodePortsSource;
 }
 
 /** The data flowing in and out of a code range, as inferred from its surroundings. */
 export interface INodeCodePorts {
 	readonly inputs: string[];
 	readonly outputs: string[];
+}
+
+export interface INodeCodeLines {
+	readonly startLineNumber: number;
+	readonly endLineNumber: number;
+}
+
+/** Whether `outer` holds every line of `inner` and more: a node can sit inside another. */
+export function containsLines(outer: INodeCodeLines, inner: INodeCodeLines): boolean {
+	return outer.startLineNumber <= inner.startLineNumber
+		&& inner.endLineNumber <= outer.endLineNumber
+		&& (outer.startLineNumber !== inner.startLineNumber || outer.endLineNumber !== inner.endLineNumber);
+}
+
+/** Whether two ranges share lines without one holding the other, or are the same lines. */
+export function crossesLines(a: INodeCodeLines, b: INodeCodeLines): boolean {
+	return a.startLineNumber <= b.endLineNumber
+		&& b.startLineNumber <= a.endLineNumber
+		&& !containsLines(a, b)
+		&& !containsLines(b, a);
+}
+
+/** The innermost node holding each node, by id; a node at the top level has none. */
+export function parentsOf<T extends INodeCodeLines & { readonly id: string }>(nodes: readonly T[]): Map<string, T | undefined> {
+	const parents = new Map<string, T | undefined>();
+	for (const node of nodes) {
+		let parent: T | undefined;
+		for (const other of nodes) {
+			if (containsLines(other, node) && (!parent || containsLines(parent, other))) {
+				parent = other;
+			}
+		}
+		parents.set(node.id, parent);
+	}
+	return parents;
 }
 
 /** How a node stands to the currently selected one. */
@@ -49,7 +91,7 @@ export function relateNodes(node: INodeCode, selected: INodeCode | undefined, al
 	if (node.id === selected.id) {
 		const matchedPorts = new Set<string>();
 		for (const other of all) {
-			if (other.id === selected.id) {
+			if (other.id === selected.id || nested(other, selected)) {
 				continue;
 			}
 			for (const name of intersect(selected.outputs, other.inputs)) {
@@ -60,6 +102,11 @@ export function relateNodes(node: INodeCode, selected: INodeCode | undefined, al
 			}
 		}
 		return { relation: 'selected', matchedPorts };
+	}
+
+	// A node and one inside it share their data by being the same code, not by passing it on.
+	if (nested(node, selected)) {
+		return NO_RELATION;
 	}
 
 	const consumes = intersect(node.inputs, selected.outputs);
@@ -73,6 +120,10 @@ export function relateNodes(node: INodeCode, selected: INodeCode | undefined, al
 	}
 
 	return NO_RELATION;
+}
+
+function nested(a: INodeCodeLines, b: INodeCodeLines): boolean {
+	return containsLines(a, b) || containsLines(b, a);
 }
 
 const IDENTIFIER = /(\.\s*)?\b([A-Za-z_$][\w$]*)\b/g;

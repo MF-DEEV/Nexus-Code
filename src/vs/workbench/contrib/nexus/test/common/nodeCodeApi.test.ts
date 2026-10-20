@@ -57,15 +57,26 @@ suite('Nexus - Node-Code API', () => {
 		]);
 	});
 
-	test('rejects an overlap with an existing node and within the batch, naming which', () => {
+	test('rejects a node crossing an existing one or another in the batch, naming which', () => {
 		assert.deepStrictEqual(reasons(100, [existing(10, 20, 'loader')], [
 			{ startLineNumber: 15, endLineNumber: 25 },
 			{ startLineNumber: 30, endLineNumber: 40 },
 			{ startLineNumber: 35, endLineNumber: 45 },
+			{ startLineNumber: 10, endLineNumber: 20 },
 		]), [
-			'0: overlaps the existing node "loader"',
-			'2: overlaps another node in the same request',
+			'0: crosses the existing node "loader"',
+			'2: crosses another node in the same request',
+			'3: crosses the existing node "loader"',
 		]);
+	});
+
+	test('accepts a node inside another, and one holding others, at any depth', () => {
+		assert.deepStrictEqual(reasons(100, [existing(10, 20, 'loader')], [
+			{ startLineNumber: 12, endLineNumber: 15 },
+			{ startLineNumber: 5, endLineNumber: 30 },
+			{ startLineNumber: 13, endLineNumber: 14 },
+			{ startLineNumber: 10, endLineNumber: 11 },
+		]), []);
 	});
 
 	test('the boundaries of the file are usable', () => {
