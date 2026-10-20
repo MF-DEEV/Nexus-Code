@@ -213,6 +213,16 @@ export function execPin(id: string, name = ''): Pin {
 	return { id, name, kind: 'exec' };
 }
 
+/**
+ * The id of the pin that hands out a name. The name alone was the id until a function took a
+ * parameter called `out`, or set one called `value`: the same id on the execution output, or on the
+ * input that reads the value, and a wire meant for one landed on the other. Nothing that is not a
+ * name starts with `=`, and no name can, so these ids meet no other pin's.
+ */
+export function namePinId(name: string): string {
+	return `=${name}`;
+}
+
 export function dataPin(id: string, name: string, type?: string, span?: SourceSpan, text?: string, literal?: boolean, role?: string): Pin {
 	return { id, name, kind: 'data', type, span, text, literal, role };
 }

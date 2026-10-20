@@ -13,7 +13,7 @@
 // and nothing else in the file is ever touched.
 
 import * as ts from 'typescript';
-import { Blueprint, BlueprintNode, checksumOf, computeCoverage, dataPin, execPin, Pin, SourceSpan, Wire } from './model';
+import { Blueprint, BlueprintNode, checksumOf, computeCoverage, dataPin, execPin, namePinId, Pin, SourceSpan, Wire } from './model';
 import { scriptKindOf } from './scriptKind';
 
 /** Pin labels are drawn in a box, so the source they show is cut to something that fits. */
@@ -600,11 +600,11 @@ function emitSet(builder: Builder, statement: ts.Statement, title: string, names
 		kind: 'set',
 		title,
 		inputs: [execPin('in'), ...(value ? [builder.input('value', 'value', value, id)] : [])],
-		outputs: [execPin('out'), ...names.map(name => dataPin(name, name))],
+		outputs: [execPin('out'), ...names.map(name => dataPin(namePinId(name), name))],
 		span: builder.spanOf(statement),
 	});
 	for (const name of names) {
-		builder.produce(name, id, name);
+		builder.produce(name, id, namePinId(name));
 	}
 	return node;
 }
@@ -857,11 +857,11 @@ function emitStatements(builder: Builder, statements: readonly ts.Statement[], e
 				kind: 'declare',
 				title: name ? `${declaredWhat(statement)} ${name}` : declaredWhat(statement),
 				inputs: [execPin('in')],
-				outputs: [execPin('out'), ...(name && value ? [dataPin(name, name)] : [])],
+				outputs: [execPin('out'), ...(name && value ? [dataPin(namePinId(name), name)] : [])],
 				span: builder.spanOf(statement),
 			});
 			if (name && value) {
-				builder.produce(name, id, name);
+				builder.produce(name, id, namePinId(name));
 			}
 
 		} else if (ts.isForOfStatement(statement) || ts.isForInStatement(statement) || ts.isWhileStatement(statement)
@@ -954,8 +954,8 @@ export function blueprintFromFunction(source: ts.SourceFile, fn: FunctionLike, n
 	// draws with its props written on the pins instead of wired from where they arrive.
 	const parameterPins = fn.parameters.flatMap(parameter =>
 		ts.isIdentifier(parameter.name)
-			? [dataPin(parameter.name.text, parameter.name.text, parameter.type ? builder.textOf(parameter.type) : undefined)]
-			: boundNames(parameter.name).map(name => dataPin(name, name)));
+			? [dataPin(namePinId(parameter.name.text), parameter.name.text, parameter.type ? builder.textOf(parameter.type) : undefined)]
+			: boundNames(parameter.name).map(name => dataPin(namePinId(name), name)));
 
 	builder.nodes.push({
 		id: entryId,

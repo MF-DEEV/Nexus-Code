@@ -6,6 +6,7 @@
 import * as assert from 'assert';
 import { Blueprint, isValueNode } from '../model';
 import { blueprintsFromSource } from '../fromSource';
+import { applyEdits, planEdit } from '../toEdits';
 import { pinText } from '../layout';
 
 function only(code: string): Blueprint {
@@ -56,7 +57,7 @@ suite('Nexus Blueprint - reading a function', () => {
 				'parse.out -> return.in',
 			],
 			data: [
-				'loadUser.id -> await query.a0',
+				'loadUser.=id -> await query.a0',
 				'await query.result -> parse.a0',
 				'parse.result -> return.value',
 			],
@@ -77,7 +78,7 @@ suite('Nexus Blueprint - reading a function', () => {
 			data: wires(blueprint, 'data'),
 		}, {
 			pins: ['in= target=target a0=1', 'in= target=console a0=2'],
-			data: ['f.client -> send.target'],
+			data: ['f.=client -> send.target'],
 		});
 	});
 
@@ -139,7 +140,7 @@ suite('Nexus Blueprint - reading a function', () => {
 				'for each.completed -> report.in',
 			],
 			data: [
-				'total.items -> for each.over',
+				'total.=items -> for each.over',
 				'for each.element -> add.a0',
 			],
 		});
@@ -213,7 +214,7 @@ suite('Nexus Blueprint - reading a function', () => {
 				'second.out -> break.in',
 				'switch.unmatched -> done.in',
 			],
-			data: ['route.kind -> switch.value'],
+			data: ['route.=kind -> switch.value'],
 		});
 	});
 
@@ -231,9 +232,9 @@ suite('Nexus Blueprint - reading a function', () => {
 		}, {
 			outputs: ['exec:', 'data:user', 'data:first'],
 			data: [
-				'unpack.payload -> { user, items: [first] }.value',
-				'{ user, items: [first] }.user -> send.a0',
-				'{ user, items: [first] }.first -> send.a1',
+				'unpack.=payload -> { user, items: [first] }.value',
+				'{ user, items: [first] }.=user -> send.a0',
+				'{ user, items: [first] }.=first -> send.a1',
 			],
 		});
 	});
@@ -259,7 +260,7 @@ suite('Nexus Blueprint - reading a function', () => {
 		}, {
 			kinds: ['entry:tally', 'set:total', 'set:index', 'call:weight', 'set:total', 'set:index++', 'return:return'],
 			valuePins: ['0', '0', 'value', 'value'],
-			lastRead: ['total.total -> return.value'],
+			lastRead: ['total.=total -> return.value'],
 		});
 	});
 
@@ -318,7 +319,7 @@ suite('Nexus Blueprint - reading a function', () => {
 			typesHandOutNothing: blueprint.nodes.find(node => node.title === 'type T')!.outputs.map(pin => pin.id),
 		}, {
 			titles: ['f', 'function inner', 'register', 'type T'],
-			handedOut: ['function inner.inner -> register.a0'],
+			handedOut: ['function inner.=inner -> register.a0'],
 			typesHandOutNothing: ['out'],
 		});
 	});
@@ -423,10 +424,10 @@ suite('Nexus Blueprint - an expression drawn as nodes', () => {
 		}, {
 			shape: ['entry:ring', 'op:-', 'op:*', 'set:offset', 'return:return'],
 			data: [
-				'ring.progress -> -.b',
+				'ring.=progress -> -.b',
 				'-.value -> *.b',
 				'*.value -> offset.value',
-				'offset.offset -> return.value',
+				'offset.=offset -> return.value',
 			],
 			written: ['CIRCUMFERENCE (typed in)', 'b'],
 			noneHoldsCode: true,
@@ -483,8 +484,8 @@ suite('Nexus Blueprint - an expression drawn as nodes', () => {
 			shape: ['entry:Ring', 'element:<svg>', 'element:<div>', 'return:return'],
 			pins: ['className "ring"', 'title', 'child'],
 			propsWiredFromWhereTheyArrive: [
-				'Ring.label -> <div>.p1',
-				'Ring.size -> <svg>.p0',
+				'Ring.=label -> <div>.p1',
+				'Ring.=size -> <svg>.p0',
 				'<svg>.value -> <div>.c0',
 				'<div>.value -> return.value',
 			],
@@ -502,7 +503,7 @@ suite('Nexus Blueprint - an expression drawn as nodes', () => {
 			allWired: wires(blueprint, 'data'),
 		}, {
 			handsOut: ['a', 'c', 'plain'],
-			allWired: ['f.a -> use.a0', 'f.c -> use.a1', 'f.plain -> use.a2'],
+			allWired: ['f.=a -> use.a0', 'f.=c -> use.a1', 'f.=plain -> use.a2'],
 		});
 	});
 
@@ -581,7 +582,7 @@ suite('Nexus Blueprint - which functions there are to draw', () => {
 			wired: concise.wires.map(wire => `${wire.from.node}.${wire.from.pin} -> ${wire.to.node}.${wire.to.pin}`),
 		}, {
 			shape: ['entry:twice', 'op:*', 'return:return'],
-			wired: ['entry1.x -> v3.a', 'v3.value -> n2.value', 'entry1.out -> n2.in'],
+			wired: ['entry1.=x -> v3.a', 'v3.value -> n2.value', 'entry1.out -> n2.in'],
 		});
 	});
 
@@ -607,6 +608,46 @@ suite('Nexus Blueprint - which functions there are to draw', () => {
 			asTsx: ['entry:host', 'element:<div>', 'return:return'],
 			opaque: 0,
 			plainJs: ['entry:host', 'return:return'],
+		});
+	});
+});
+
+suite('Nexus Blueprint - pins that cannot be mistaken for each other', () => {
+
+	// A pin handing out a name had the name as its id, so a parameter called `out` was a second
+	// `out` beside the execution output, and `const value` a second `value` facing the input that
+	// reads it. A wire addressed to one of them landed on whichever came first.
+	test('a name that is also a pin of the node does not take that pin over', () => {
+		const parameter = only('function f(out: string[], value: number) {\n\tout.push(value);\n}');
+		const set = only('function f(a: number) {\n\tconst value = a + 1;\n\tconst out = value;\n\treturn out;\n}');
+		const clashes = (blueprint: Blueprint) => blueprint.nodes.flatMap(node => {
+			const ids = [...node.inputs, ...node.outputs].map(pin => pin.id);
+			return ids.filter((id, index) => ids.indexOf(id) !== index).map(id => `${node.title}.${id}`);
+		});
+
+		assert.deepStrictEqual({
+			clashes: [...clashes(parameter), ...clashes(set)],
+			entry: parameter.nodes[0].outputs.map(pin => `${pin.kind}:${pin.id}`),
+			parameterData: wires(parameter, 'data'),
+			setData: wires(set, 'data'),
+		}, {
+			clashes: [],
+			entry: ['exec:out', 'data:=out', 'data:=value'],
+			parameterData: ['f.=out -> push.target', 'f.=value -> push.a0'],
+			setData: ['f.=a -> +.a', '+.value -> value.value', 'value.=value -> out.value', 'out.=out -> return.value'],
+		});
+	});
+
+	test('a name called out is renamed end to end', () => {
+		const text = 'function f() {\n\tconst out = [] as number[];\n\tout.push(1);\n\treturn out;\n}';
+		const blueprint = only(text);
+		const node = blueprint.nodes.find(candidate => candidate.outputs.some(pin => pin.name === 'out'))!;
+		const pin = node.outputs.find(candidate => candidate.name === 'out')!;
+		const plan = planEdit(blueprint, text, { op: 'rename', node: node.id, pin: pin.id, text: 'sink' });
+
+		assert.deepStrictEqual(plan.ok ? applyEdits(text, plan.edits) : plan, {
+			ok: true,
+			text: 'function f() {\n\tconst sink = [] as number[];\n\tsink.push(1);\n\treturn sink;\n}',
 		});
 	});
 });
