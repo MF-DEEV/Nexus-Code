@@ -627,7 +627,8 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 	// node there is. Refusing that leaves an empty function as the one thing nothing can be added
 	// to, so it means "as the first statement of the body" instead - which is also what a wire
 	// from the entry says.
-	if (node.kind === 'entry' && edit.op !== 'insertAfter') {
+	// A parameter is a name the entry hands out, and renaming one is renaming every reading of it.
+	if (node.kind === 'entry' && edit.op !== 'insertAfter' && edit.op !== 'rename') {
 		return { ok: false, reason: 'the entry node is the function signature, not a statement' };
 	}
 	// A value node stands for an expression written inside a statement, so its span is not a line.

@@ -1522,6 +1522,13 @@ suite('Nexus Blueprint - edits that parse and still change what the code does', 
 			'refused: these lines leave what they are in with a break or continue, and while would make it leave the new loop instead');
 	});
 
+	test('a parameter is renamed everywhere it is read, its default values included', () => {
+		const source = 'function f(total: number, x = total) {\n\tconst o = { total };\n\treturn total + o.total;\n}';
+		const entry = blueprintsFromSource('sample.ts', source)[0].nodes.find(node => node.kind === 'entry')!;
+		assert.strictEqual(edited({ op: 'rename', node: entry.id, pin: entry.outputs.find(pin => pin.name === 'total')!.id, text: 'sum' }, source),
+			'function f(sum: number, x = sum) {\n\tconst o = { total: sum };\n\treturn sum + o.total;\n}');
+	});
+
 	test('a statement is moved up past the values it carries with it', () => {
 		const source = 'function f(a) {\n\tconst b = 1;\n\tlog(a * 2);\n}';
 		assert.strictEqual(edited({ op: 'move', node: at(source, 'log'), after: at(source, 'entry') }, source),
