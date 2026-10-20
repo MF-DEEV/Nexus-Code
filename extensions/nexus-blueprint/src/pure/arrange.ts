@@ -14,7 +14,7 @@
 // topmost node - so the result does not depend on the order things were clicked in, which is the
 // one thing about the Unreal shortcuts nobody can ever remember.
 
-import { PinPlace } from './layout';
+import { NodePins } from './layout';
 import { Wire } from './model';
 
 export type ArrangeMode =
@@ -43,8 +43,8 @@ export interface Point {
 export interface ArrangeInput {
 	/** Every node on the canvas, where it is now. */
 	readonly boxes: readonly Placed[];
-	/** `nodeId` to `pinId` to where that pin sits inside its box. */
-	readonly pins: Record<string, Record<string, PinPlace>>;
+	/** `nodeId` to where each of its pins sits inside its box. */
+	readonly pins: Record<string, NodePins>;
 	readonly wires: readonly Wire[];
 	readonly selection: readonly string[];
 	readonly mode: ArrangeMode;
@@ -162,8 +162,8 @@ function straighten(chosen: readonly Placed[], input: ArrangeInput): Record<stri
 	const at = new Map(order.map(box => [box.id, { x: box.x, y: box.y }]));
 	const settled = new Set<string>([order[0].id]);
 
-	const pinY = (nodeId: string, pinId: string): number | undefined => {
-		const place = input.pins[nodeId]?.[pinId];
+	const pinY = (nodeId: string, pinId: string, side: 'in' | 'out'): number | undefined => {
+		const place = input.pins[nodeId]?.[side][pinId];
 		const point = at.get(nodeId);
 		return place && point ? point.y + place.y : undefined;
 	};
@@ -174,9 +174,10 @@ function straighten(chosen: readonly Placed[], input: ArrangeInput): Record<stri
 			if (!other || !inSelection.has(other.node) || !settled.has(other.node)) {
 				continue;
 			}
-			const mine = wire.to.node === box.id ? wire.to : wire.from;
-			const anchored = pinY(other.node, other.pin);
-			const moving = pinY(box.id, mine.pin);
+			const arriving = wire.to.node === box.id;
+			const mine = arriving ? wire.to : wire.from;
+			const anchored = pinY(other.node, other.pin, arriving ? 'out' : 'in');
+			const moving = pinY(box.id, mine.pin, arriving ? 'in' : 'out');
 			if (anchored === undefined || moving === undefined) {
 				continue;
 			}

@@ -5,7 +5,7 @@
 
 import * as assert from 'assert';
 import { ArrangeMode, arrangeNodes, Placed } from '../arrange';
-import { PinPlace } from '../layout';
+import { NodePins } from '../layout';
 import { Wire } from '../model';
 
 const BOXES: Placed[] = [
@@ -15,10 +15,10 @@ const BOXES: Placed[] = [
 ];
 
 /** One output on the right edge, one input on the left, both a third of the way down. */
-const PINS: Record<string, Record<string, PinPlace>> = {
-	a: { out: { x: 100, y: 20, axis: 'x' } },
-	b: { in: { x: 0, y: 10, axis: 'x' }, out: { x: 140, y: 10, axis: 'x' } },
-	c: { in: { x: 0, y: 50, axis: 'x' } },
+const PINS: Record<string, NodePins> = {
+	a: { in: {}, out: { out: { x: 100, y: 20, axis: 'x' } } },
+	b: { in: { in: { x: 0, y: 10, axis: 'x' } }, out: { out: { x: 140, y: 10, axis: 'x' } } },
+	c: { in: { in: { x: 0, y: 50, axis: 'x' } }, out: {} },
 };
 
 const WIRES: Wire[] = [
@@ -93,7 +93,7 @@ suite('Nexus Blueprint - tidying up by hand', () => {
 	test('straightening lines the pins of a wire up with each other', () => {
 		const moved = run('straighten');
 		const at = new Map(BOXES.map(box => [box.id, { ...box, ...(moved[box.id] ?? {}) }]));
-		const pinY = (node: string, pin: string) => at.get(node)!.y + PINS[node][pin].y;
+		const pinY = (node: string, pin: 'in' | 'out') => at.get(node)!.y + PINS[node][pin][pin].y;
 
 		assert.deepStrictEqual({
 			firstWire: [pinY('a', 'out'), pinY('b', 'in')],

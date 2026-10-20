@@ -45,10 +45,20 @@ export interface PinPlace {
 	readonly axis: 'x' | 'y';
 }
 
+/**
+ * Where each of one node's pins is, its inputs apart from its outputs. A wire leaves an output and
+ * arrives at an input, so that is always known; kept in one map, an output sharing an id with an
+ * input took its place, and the wire into that input was drawn from the other side of the box.
+ */
+export interface NodePins {
+	readonly in: Record<string, PinPlace>;
+	readonly out: Record<string, PinPlace>;
+}
+
 export interface Layout {
 	readonly boxes: readonly Box[];
-	/** `nodeId` to `pinId` to where that pin is, so the canvas never works it out again. */
-	readonly pins: Record<string, Record<string, PinPlace>>;
+	/** `nodeId` to where its pins are, so the canvas never works it out again. */
+	readonly pins: Record<string, NodePins>;
 	readonly width: number;
 	readonly height: number;
 }
@@ -269,26 +279,25 @@ function clusterOf(node: BlueprintNode, feeders: Map<string, BlueprintNode[]>, t
  */
 export function layoutBlueprint(blueprint: Blueprint): Layout {
 	const boxes: Box[] = [];
-	const pins: Record<string, Record<string, PinPlace>> = {};
+	const pins: Record<string, NodePins> = {};
 	let widest = 0;
 
 	const feeders = feedersOf(blueprint);
 	const taken = new Set<string>();
 
-	const place = (items: readonly Item[], left: number, top: number, depth: number): number => {
+	// The run itself: one statement after another, straight across - and wrapping to a new line
+	// when it runs out of room, the way a paragraph does. Without wrapping, a run of thirty
+	// statements is thirty columns, which is how this reached 36915px at its worst.
+	const run = (items: readonly Item[], left: number, top: number, depth: number): Band => {
 		let x = left;
 		let y = top;
-		let bandBottom = top;
-
-		// The run itself: one statement after another, straight across - and wrapping to a new line
-		// when it runs out of room, the way a paragraph does. Without wrapping, a run of thirty
-		// statements is thirty columns, which is how this reached 36915px at its worst.
+		let bottom = top;
 		const placed: { item: Item; x: number }[] = [];
 		for (const item of items) {
 			const cluster = clusterOf(item.node, feeders, taken);
 			if (x > left && x + cluster.width > left + WRAP_WIDTH) {
 				x = left;
-				y = bandBottom + ROW_GAP;
+				y = bottom + ROW_GAP;
 			}
 			let statementX = x;
 			for (const part of cluster.parts) {
@@ -302,30 +311,52 @@ export function layoutBlueprint(blueprint: Blueprint): Layout {
 					depth,
 					note: noteHeight(part.node, size.width),
 				});
-				pins[part.node.id] = Object.fromEntries([
-					...part.node.inputs.map(pin => [pin.id, pinOffset(part.node, pin.id, 'in')] as const),
-					...part.node.outputs.map(pin => [pin.id, pinOffset(part.node, pin.id, 'out')] as const),
-				]);
+				pins[part.node.id] = {
+					in: Object.fromEntries(part.node.inputs.map(pin => [pin.id, pinOffset(part.node, pin.id, 'in')])),
+					out: Object.fromEntries(part.node.outputs.map(pin => [pin.id, pinOffset(part.node, pin.id, 'out')])),
+				};
 				if (part.node === item.node) {
 					statementX = x + part.dx;
 				}
 			}
 			widest = Math.max(widest, x + cluster.width);
-			bandBottom = Math.max(bandBottom, y + cluster.height);
+			bottom = Math.max(bottom, y + cluster.height);
 			placed.push({ item, x: statementX });
 			x += cluster.width + COLUMN_GAP;
 		}
-
-		// Then whatever any of them contains, each under the statement that opened it and each in
-		// its own band, so no two nested bodies can ever land on top of one another.
-		for (const { item, x: at } of placed) {
-			if (item.children.length) {
-				bandBottom = place(item.children, at + INDENT, bandBottom + ROW_GAP, depth + 1);
-			}
-		}
-		return bandBottom;
+		return { placed, next: 0, bottom, depth };
 	};
 
-	const bottom = place(tree(blueprint), MARGIN, MARGIN, 0);
+	// Then whatever any of them contains, each under the statement that opened it and each in its
+	// own band, so no two nested bodies can ever land on top of one another. Walked with a stack
+	// of its own rather than by recursion, because an `else if` is a body inside the one before
+	// and generated code chains thousands of them, which is as many bands deep.
+	const open: Band[] = [run(tree(blueprint), MARGIN, MARGIN, 0)];
+	let bottom = MARGIN;
+	while (open.length) {
+		const band = open[open.length - 1];
+		if (band.next < band.placed.length) {
+			const { item, x } = band.placed[band.next++];
+			if (item.children.length) {
+				open.push(run(item.children, x + INDENT, band.bottom + ROW_GAP, band.depth + 1));
+			}
+			continue;
+		}
+		open.pop();
+		if (open.length) {
+			open[open.length - 1].bottom = band.bottom;
+		} else {
+			bottom = band.bottom;
+		}
+	}
 	return { boxes, pins, width: widest + MARGIN, height: bottom + MARGIN };
+}
+
+/** A run laid out, with how many of its statements have had their bodies placed under it. */
+interface Band {
+	readonly placed: readonly { item: Item; x: number }[];
+	next: number;
+	/** The lowest edge anything in this band, or under it so far, reaches. */
+	bottom: number;
+	readonly depth: number;
 }

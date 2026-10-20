@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import { blueprintsFromSource } from '../fromSource';
 import { Box, layoutBlueprint, nodeSize, pinOffset } from '../layout';
-import { Blueprint, isValueNode } from '../model';
+import { Blueprint, dataPin, execPin, isValueNode } from '../model';
 
 function only(code: string): Blueprint {
 	return blueprintsFromSource('sample.ts', code)[0];
@@ -167,7 +167,7 @@ suite('Nexus Blueprint - arranging the canvas', () => {
 
 		const missing = blueprint.nodes.flatMap(node =>
 			[...node.inputs, ...node.outputs]
-				.filter(pin => !layout.pins[node.id]?.[pin.id])
+				.filter(pin => !layout.pins[node.id]?.[node.inputs.includes(pin) ? 'in' : 'out'][pin.id])
 				.map(pin => `${node.id}:${pin.id}`));
 
 		assert.deepStrictEqual({ missing, nodes: Object.keys(layout.pins).length }, { missing: [], nodes: blueprint.nodes.length });
@@ -182,6 +182,24 @@ suite('Nexus Blueprint - arranging the canvas', () => {
 
 	test('arranging the same function twice gives the same arrangement', () => {
 		assert.deepStrictEqual(layoutBlueprint(only(NESTED)), layoutBlueprint(only(NESTED)));
+	});
+
+	// Kept in one map, an output with the same id as an input took its place, and the wire into the
+	// input was drawn from the far side of the box. The reader no longer hands out two such pins,
+	// so this one is written by hand.
+	test('an input and an output of the same id are each where they are', () => {
+		const node = {
+			id: 'n1',
+			kind: 'set' as const,
+			title: 'value',
+			inputs: [execPin('in'), dataPin('value', 'value')],
+			outputs: [execPin('out'), dataPin('value', 'value')],
+			span: { start: 0, end: 1, startLine: 1, endLine: 1 },
+		};
+		const blueprint: Blueprint = { ...only(NESTED), nodes: [node], wires: [] };
+		const pins = layoutBlueprint(blueprint).pins.n1;
+
+		assert.deepStrictEqual([pins.in.value, pins.out.value], [pinOffset(node, 'value', 'in'), pinOffset(node, 'value', 'out')]);
 	});
 });
 
