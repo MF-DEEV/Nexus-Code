@@ -44,6 +44,12 @@ export interface DrawingContext {
 	 * the canvas keep a selection across a redraw that renumbered every node.
 	 */
 	readonly keys: Record<string, string>;
+	/**
+	 * What the editor knows about a statement that the drawing cannot: the first error reported in
+	 * it, and whether a breakpoint stops on its line. Unreal shows both on the node, and without them
+	 * a graph that compiles nothing looks exactly like one that compiles.
+	 */
+	readonly marks: Record<string, { readonly problem?: string; readonly breakpoint?: boolean }>;
 	/** Where the reader last put each node, for the nodes they have moved. */
 	readonly places: Record<string, { readonly x: number; readonly y: number }>;
 	/**
@@ -236,6 +242,8 @@ export type FromCanvas =
 	| { readonly type: 'cut'; readonly nodes: readonly string[] }
 	/** Write these statements again after the last of them, leaving the clipboard alone. */
 	| { readonly type: 'duplicate'; readonly nodes: readonly string[] }
+	/** Stop, or stop stopping, on the line of each of these statements when the code runs under a debugger. */
+	| { readonly type: 'toggleBreakpoint'; readonly nodes: readonly string[] }
 	/** Take back the last change to the file, or put it back. */
 	| { readonly type: 'undo'; readonly redo: boolean }
 	/** The review was put away without an answer, so nothing is waiting on it any more. */
@@ -312,6 +320,7 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 				: undefined;
 		case 'cut':
 		case 'duplicate':
+		case 'toggleBreakpoint':
 			return Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
 				? { type: message.type, nodes: message.nodes as string[] }
 				: undefined;

@@ -708,8 +708,24 @@
 	function renderNode(node, box) {
 		const at = placeOf(box);
 		const element = document.createElement('div');
-		element.className = `node kind-${node.kind}${node.kind === 'lambda' ? ' opens' : ''}`;
+		const mark = (current.marks || {})[node.id] || {};
+		element.className = `node kind-${node.kind}${node.kind === 'lambda' ? ' opens' : ''}${mark.problem ? ' has-problem' : ''}${mark.breakpoint ? ' has-breakpoint' : ''}`;
 		element.dataset.node = node.id;
+		// What the editor says is wrong here, on the node it is about, the way a Blueprint that does
+		// not compile marks the node that stops it.
+		if (mark.problem) {
+			const problem = document.createElement('div');
+			problem.className = 'node-problem';
+			problem.textContent = '!';
+			problem.title = mark.problem;
+			element.appendChild(problem);
+		}
+		if (mark.breakpoint) {
+			const dot = document.createElement('div');
+			dot.className = 'node-breakpoint';
+			dot.title = 'Stops here when debugging (F9)';
+			element.appendChild(dot);
+		}
 		element.style.left = `${at.x}px`;
 		element.style.top = `${at.y}px`;
 		element.style.width = `${box.width}px`;
@@ -1753,6 +1769,7 @@
 				...(groupOf(nodeId) >= 0
 					? [{ label: 'Take the Ring Away', run: () => vscode.postMessage({ type: 'group', at: groupOf(nodeId), title: '', nodes: [] }) }]
 					: []),
+				{ label: 'Toggle Breakpoint', shortcut: 'F9', run: () => vscode.postMessage({ type: 'toggleBreakpoint', nodes: selection.has(nodeId) ? [...selection] : [nodeId] }) },
 				{ label: 'Copy', shortcut: 'Ctrl+C', run: copySelected },
 				{ label: 'Paste After', shortcut: 'Ctrl+V', run: () => pasteAfter(nodeId) },
 				{ label: 'Delete', shortcut: 'Del', run: removeSelected },
@@ -3050,6 +3067,12 @@
 			groupSelected();
 		} else if (event.key === 'Home' && !held) {
 			frameAll();
+		} else if (event.key === 'F9') {
+			if (selection.size) {
+				vscode.postMessage({ type: 'toggleBreakpoint', nodes: [...selection] });
+			} else {
+				say('Pick out a statement to stop on', true);
+			}
 		} else if (event.key === 'Escape') {
 			closeMenu();
 			closeFind();

@@ -241,6 +241,18 @@ export class CanvasPanel {
 			}
 		}));
 
+		// Errors and breakpoints are drawn on the nodes, and both change without the text changing.
+		this.disposables.push(vscode.languages.onDidChangeDiagnostics(event => {
+			if (event.uris.some(uri => uri.toString() === this.known.uri.toString()) && !this.diff) {
+				this.renderSoon();
+			}
+		}));
+		this.disposables.push(vscode.debug.onDidChangeBreakpoints(() => {
+			if (!this.diff) {
+				this.renderSoon();
+			}
+		}));
+
 		this.disposables.push(this.panel.onDidDispose(() => this.dispose()));
 
 		this.read();
@@ -436,6 +448,84 @@ export class CanvasPanel {
 	}
 
 	/**
+	 * The statement an offset in the file belongs to: the innermost one holding it, since an error in
+	 * the condition of an `if` is about the `if` and one inside its body is about the line it is on.
+	 */
+	private statementAt(blueprint: Blueprint, offset: number): Blueprint['nodes'][number] | undefined {
+		return blueprint.nodes
+			.filter(node => node.kind !== 'entry' && !isValueNode(node) && node.span.start <= offset && offset <= node.span.end)
+			.sort((left, right) => (left.span.end - left.span.start) - (right.span.end - right.span.start))[0];
+	}
+
+	/** The breakpoints set in this file, by the line they stop on, counted from zero. */
+	private breakpointsHere(): vscode.SourceBreakpoint[] {
+		const uri = this.document.uri.toString();
+		return vscode.debug.breakpoints.filter((breakpoint): breakpoint is vscode.SourceBreakpoint =>
+			breakpoint instanceof vscode.SourceBreakpoint && breakpoint.location.uri.toString() === uri);
+	}
+
+	private marksFor(blueprint: Blueprint): DrawingContext['marks'] {
+		const marks: Record<string, { problem?: string; breakpoint?: boolean }> = {};
+		const document = this.document;
+		for (const diagnostic of vscode.languages.getDiagnostics(document.uri)) {
+			if (diagnostic.severity !== vscode.DiagnosticSeverity.Error) {
+				continue;
+			}
+			const offset = document.offsetAt(diagnostic.range.start);
+			if (offset < blueprint.span.start || offset > blueprint.span.end) {
+				continue;
+			}
+			const node = this.statementAt(blueprint, offset) ?? blueprint.nodes.find(candidate => candidate.kind === 'entry');
+			if (node && !marks[node.id]?.problem) {
+				marks[node.id] = { ...marks[node.id], problem: diagnostic.message };
+			}
+		}
+		for (const breakpoint of this.breakpointsHere()) {
+			if (!breakpoint.enabled) {
+				continue;
+			}
+			const line = breakpoint.location.range.start.line + 1;
+			// The first statement on that line, which is where a debugger stops on it.
+			const node = blueprint.nodes
+				.filter(candidate => candidate.kind !== 'entry' && !isValueNode(candidate) && candidate.span.startLine === line)
+				.sort((left, right) => left.span.start - right.span.start)[0];
+			if (node) {
+				marks[node.id] = { ...marks[node.id], breakpoint: true };
+			}
+		}
+		return marks;
+	}
+
+	/**
+	 * F9, as in Unreal: a breakpoint on the line each statement starts on, or none where there is one.
+	 * They are the editor's own breakpoints, so the gutter, the debugger and the canvas agree.
+	 */
+	private toggleBreakpoints(nodes: readonly string[]): void {
+		const blueprint = this.blueprints[this.active];
+		if (!blueprint) {
+			return;
+		}
+		const lines = new Set(blueprint.nodes
+			.filter(node => nodes.includes(node.id) && node.kind !== 'entry' && !isValueNode(node))
+			.map(node => node.span.startLine - 1));
+		if (!lines.size) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('A breakpoint stops on a statement; pick one out first.') });
+			return;
+		}
+		const existing = this.breakpointsHere();
+		const removing = existing.filter(breakpoint => lines.has(breakpoint.location.range.start.line));
+		const adding = [...lines]
+			.filter(line => !existing.some(breakpoint => breakpoint.location.range.start.line === line))
+			.map(line => new vscode.SourceBreakpoint(new vscode.Location(this.document.uri, new vscode.Position(line, 0))));
+		if (removing.length) {
+			vscode.debug.removeBreakpoints(removing);
+		}
+		if (adding.length) {
+			vscode.debug.addBreakpoints(adding);
+		}
+	}
+
+	/**
 	 * Takes back the last change to the file, in the editor's own history - where every edit the
 	 * canvas made already is, one gesture to one step. Undo is a command of whatever has the focus,
 	 * and here that is the canvas, which has no history of its own; so the file's editor is given the
@@ -491,6 +581,7 @@ export class CanvasPanel {
 			types: pinTypesOf(blueprint),
 			connected: connectedIn(blueprint),
 			keys: Object.fromEntries(blueprint.nodes.map(node => [node.id, nodeKey(blueprint, node)])),
+			marks: this.marksFor(blueprint),
 			places,
 			showTour: !this.context.globalState.get(TOUR_SEEN, false),
 			groups: this.groupsFor(blueprint),
@@ -911,6 +1002,9 @@ export class CanvasPanel {
 				return;
 			case 'undo':
 				await this.undo(message.redo);
+				return;
+			case 'toggleBreakpoint':
+				this.toggleBreakpoints(message.nodes);
 				return;
 			case 'reviewDismissed':
 				this.pending = undefined;

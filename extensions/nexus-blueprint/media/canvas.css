@@ -327,6 +327,37 @@ glance, it costs the title no contrast, and it works in a light theme. */
 	border-style: dashed;
 }
 
+/* A node the editor reports an error in, marked where Unreal marks a node that will not compile. */
+.node.has-problem {
+	border-color: var(--vscode-editorError-foreground, #f14c4c);
+}
+
+.node-problem {
+	position: absolute;
+	top: -8px;
+	right: -8px;
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	background: var(--vscode-editorError-foreground, #f14c4c);
+	color: var(--vscode-editor-background, #1e1e1e);
+	font: 700 11px/16px var(--vscode-font-family);
+	text-align: center;
+	cursor: help;
+}
+
+/* A breakpoint on the statement's line: the gutter's own red dot, on the node's corner. */
+.node-breakpoint {
+	position: absolute;
+	top: -6px;
+	left: -6px;
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	background: var(--vscode-debugIcon-breakpointForeground, #e51400);
+	box-shadow: 0 0 0 2px var(--vscode-editor-background, #1e1e1e);
+}
+
 /* The comment the code was written with, under the title, where the line's own comment would be. */
 .node-note {
 	padding: 4px 10px 5px 11px;
