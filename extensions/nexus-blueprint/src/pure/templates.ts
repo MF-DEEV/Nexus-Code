@@ -78,6 +78,22 @@ export const EXPRESSION_TEMPLATES: readonly Template[] = [
 	{ id: 'object', label: 'put in an object', kind: 'make', pattern: '{ value: {0} }' },
 ];
 
+/**
+ * What can be done with a name, offered when a wire is pulled off the pin that hands it out and
+ * let go over nothing: Unreal's list of what could read that value. `{0}` is the name, which is
+ * always a bare identifier and so never needs brackets. Each is written after the statement that
+ * introduces the name, which is the first place it can be read.
+ */
+export const READING_TEMPLATES: readonly Template[] = [
+	{ id: 'readPass', label: 'pass it to a call', kind: 'call', pattern: 'doSomething({0});', placeholder: 'doSomething' },
+	{ id: 'readMethod', label: 'call a method on it', kind: 'call', pattern: '{0}.doSomething();', placeholder: 'doSomething' },
+	{ id: 'readField', label: 'read a field of it', kind: 'set', pattern: 'const value = {0}.field;', placeholder: 'field' },
+	{ id: 'readIf', label: 'branch on it', kind: 'branch', pattern: 'if ({0}) {\n}' },
+	{ id: 'readForEach', label: 'for each item in it', kind: 'loop', pattern: 'for (const item of {0}) {\n}' },
+	{ id: 'readLog', label: 'log it', kind: 'call', pattern: 'console.log({0});' },
+	{ id: 'readReturn', label: 'return it', kind: 'return', pattern: 'return {0};' },
+];
+
 /** The kinds of block a set of statements can be put inside. */
 export type WrapKind = 'if' | 'try' | 'forEach' | 'while';
 
@@ -116,7 +132,8 @@ export function wrapById(id: string): WrapTemplate | undefined {
 }
 
 export function templateById(id: string): Template | undefined {
-	return STATEMENT_TEMPLATES.find(one => one.id === id) ?? EXPRESSION_TEMPLATES.find(one => one.id === id);
+	return STATEMENT_TEMPLATES.find(one => one.id === id) ?? EXPRESSION_TEMPLATES.find(one => one.id === id)
+		?? READING_TEMPLATES.find(one => one.id === id);
 }
 
 /**

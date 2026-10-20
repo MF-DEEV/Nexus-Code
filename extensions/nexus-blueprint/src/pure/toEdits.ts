@@ -44,6 +44,8 @@ export type BlueprintEdit =
 	 * execution output leads instead: first inside the body of a `then`, a loop's `body`, a case.
 	 */
 	| { readonly op: 'insertAfter'; readonly node: string; readonly text: string; readonly pin?: string }
+	/** Add a statement immediately before a node: a wire pulled back off its execution input. */
+	| { readonly op: 'insertBefore'; readonly node: string; readonly text: string }
 	/** Move a node to sit immediately after another one, or first where one of its outputs leads. */
 	| { readonly op: 'move'; readonly node: string; readonly after: string; readonly pin?: string }
 	/** Write the comment on a statement, or clear it by giving nothing. */
@@ -407,6 +409,7 @@ const STATEMENT_VERBS: Record<string, string> = {
 	remove: 'remove',
 	move: 'move',
 	insertAfter: 'add anything after',
+	insertBefore: 'add anything before',
 	addElse: 'add an else to',
 };
 
@@ -916,6 +919,27 @@ function planWithoutChecking(blueprint: Blueprint, text: string, edit: Blueprint
 			const at = insertionPointAfter(text, node.span, context);
 			const indent = indentOf(text, node.span.start);
 			return { ok: true, edits: [afterOnItsOwnLine(text, at, `${lineEndingOf(text)}${indented(written, indent, lineEndingOf(text), blueprint.fileName)}`, indent)] };
+		}
+
+		case 'insertBefore': {
+			if (edit.text.trim() === '') {
+				return { ok: false, reason: 'nothing to insert' };
+			}
+			const context = contextOf(text, blueprint.fileName, node.span);
+			if (context.braceless) {
+				return { ok: false, reason: 'that statement is the whole body of a branch written without braces' };
+			}
+			// Above the statement and above its own comment and directives, which belong to it; on a
+			// line of its own unless something else starts this one, a `case 1:` or another statement.
+			const written = inFileIndent(edit.text, indentUnitOf(text), blueprint.fileName);
+			const indent = indentOf(text, node.span.start);
+			const lineEnding = lineEndingOf(text);
+			if (!aloneOnItsLine(text, node.span).before) {
+				return { ok: true, edits: [{ start: node.span.start, end: node.span.start, newText: `${indented(written, indent, lineEnding, blueprint.fileName).slice(indent.length)}${lineEnding}${indent}` }] };
+			}
+			const above = node.note && node.note.span.start < node.span.start ? lineStartOf(text, node.note.span.start) : lineStartOf(text, node.span.start);
+			const at = directiveStart(text, above);
+			return { ok: true, edits: [{ start: at, end: at, newText: `${indented(written, indent, lineEnding, blueprint.fileName)}${lineEnding}` }] };
 		}
 
 		case 'move': {

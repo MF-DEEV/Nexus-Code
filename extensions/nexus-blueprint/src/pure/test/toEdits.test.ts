@@ -1579,4 +1579,17 @@ suite('Nexus Blueprint - edits that parse and still change what the code does', 
 			loopStep: 'function f(n) {\n\tfor (let i = 0, j = n; i < n; i++) {\n\t\tgo(i);\n\t}\n}',
 		});
 	});
+
+	test('a step written before another goes above its comment and directives, or in front of it on a shared line', () => {
+		const own = 'function f() {\n\t// why\n\t// eslint-disable-next-line\n\tgo();\n}';
+		const shared = 'function f(v) {\n\tswitch (v) {\n\t\tcase 1: go(); break;\n\t}\n}';
+		const at = (source: string, title: string) => blueprintsFromSource('sample.ts', source)[0].nodes.find(node => node.title === title)!.id;
+		assert.deepStrictEqual([
+			edited({ op: 'insertBefore', node: at(own, 'go'), text: 'first();' }, own),
+			edited({ op: 'insertBefore', node: at(shared, 'go'), text: 'first();' }, shared),
+		], [
+			'function f() {\n\tfirst();\n\t// why\n\t// eslint-disable-next-line\n\tgo();\n}',
+			'function f(v) {\n\tswitch (v) {\n\t\tcase 1: first();\n\t\tgo(); break;\n\t}\n}',
+		]);
+	});
 });

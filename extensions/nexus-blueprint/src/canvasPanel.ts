@@ -27,7 +27,7 @@ import { Blueprint, checksumOf, isValueNode, SourceSpan } from './pure/model';
 import { connectedIn, HEADER_FAMILIES, pinTypesOf } from './pure/palette';
 import { DiffDrawing, DrawingContext, FromCanvas, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
 import { AvailableName, enclosingStatement, namesInScopeAt } from './pure/scope';
-import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, templateById, wrapById, WRAP_TEMPLATES } from './pure/templates';
+import { EXPRESSION_TEMPLATES, expand, READING_TEMPLATES, STATEMENT_TEMPLATES, templateById, wrapById, WRAP_TEMPLATES } from './pure/templates';
 import { applyEdits, planEdit, planRemovals, standingAlone, TextEdit } from './pure/toEdits';
 
 /**
@@ -579,7 +579,7 @@ export class CanvasPanel {
 			places,
 			showTour: !this.context.globalState.get(TOUR_SEEN, false),
 			groups: this.groupsFor(blueprint),
-			templates: { statements: STATEMENT_TEMPLATES, expressions: EXPRESSION_TEMPLATES, wraps: WRAP_TEMPLATES },
+			templates: { statements: STATEMENT_TEMPLATES, expressions: EXPRESSION_TEMPLATES, wraps: WRAP_TEMPLATES, readings: READING_TEMPLATES },
 		};
 	}
 
@@ -915,7 +915,7 @@ export class CanvasPanel {
 	 * one thing a reader can still reach from a list that a comparison is covering.
 	 */
 	private static readonly WRITES: ReadonlySet<FromCanvas['type']> = new Set<FromCanvas['type']>([
-		'edit', 'insertTemplate', 'wrapPin', 'removeNodes', 'paste', 'applyChanges', 'arrange', 'place', 'rearrange',
+		'edit', 'insertTemplate', 'insertReading', 'wrapPin', 'removeNodes', 'paste', 'applyChanges', 'arrange', 'place', 'rearrange',
 		'cut', 'duplicate', 'undo',
 		// A ring writes to workspace state and draws again. It is safe today only because a comparison
 		// names its nodes `u1..` and a ring is kept under the file's own names, so nothing matches and
@@ -969,7 +969,10 @@ export class CanvasPanel {
 				await this.ask();
 				return;
 			case 'insertTemplate':
-				await this.insertTemplate(message.template, message.after, message.pin);
+				await this.insertTemplate(message.template, message.after, message.pin, message.before);
+				return;
+			case 'insertReading':
+				await this.insertReading(message.template, message.node, message.pin);
 				return;
 			case 'askPreviews':
 				await this.sendPreviews(message.node, message.pin);
@@ -1062,13 +1065,32 @@ export class CanvasPanel {
 	}
 
 	/** Puts a statement from the palette into the file, as its template writes it. */
-	private async insertTemplate(id: string, after: string, pin?: string): Promise<void> {
+	private async insertTemplate(id: string, after: string, pin?: string, before?: boolean): Promise<void> {
 		const template = templateById(id);
 		if (!template) {
 			this.post({ type: 'refused', reason: vscode.l10n.t('That is not something the palette can add.') });
 			return;
 		}
-		await this.applyTemplate(template, { op: 'insertAfter', node: after, text: expand(template), pin });
+		await this.applyTemplate(template, before
+			? { op: 'insertBefore', node: after, text: expand(template) }
+			: { op: 'insertAfter', node: after, text: expand(template), pin });
+	}
+
+	/**
+	 * Writes something that reads a name, where the name can first be read: after the statement that
+	 * introduces it, first in the body for a parameter, and inside the body for a loop's element or a
+	 * catch's error, which exist nowhere else.
+	 */
+	private async insertReading(id: string, nodeId: string, pinId: string): Promise<void> {
+		const template = READING_TEMPLATES.find(one => one.id === id);
+		const node = this.blueprints[this.active]?.nodes.find(candidate => candidate.id === nodeId);
+		const pin = node?.outputs.find(candidate => candidate.id === pinId);
+		if (!template || !node || !pin || pin.kind !== 'data' || !pin.name) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('That pin hands out no name to read.') });
+			return;
+		}
+		const inside = node.kind === 'loop' ? 'body' : node.kind === 'try' ? 'catch' : undefined;
+		await this.applyTemplate(template, { op: 'insertAfter', node: nodeId, text: expand(template, pin.name), pin: inside });
 	}
 
 	/**

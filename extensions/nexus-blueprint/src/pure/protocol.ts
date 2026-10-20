@@ -69,6 +69,8 @@ export interface DrawingContext {
 		readonly expressions: readonly Template[];
 		/** The blocks a run of statements can be put inside. Sent for the same reason as the rest. */
 		readonly wraps: readonly WrapTemplate[];
+		/** What can be done with a name, offered when a wire off the pin handing it out is let go. */
+		readonly readings: readonly Template[];
 	};
 }
 
@@ -224,7 +226,9 @@ export type FromCanvas =
 	 * Put a statement from the palette after this node. The entry node means "first in the body",
 	 * and `pin` - an execution output - means wherever that output leads, as a wire from it would.
 	 */
-	| { readonly type: 'insertTemplate'; readonly template: string; readonly after: string; readonly pin?: string }
+	| { readonly type: 'insertTemplate'; readonly template: string; readonly after: string; readonly pin?: string; readonly before?: boolean }
+	/** Write something that reads the name this output pin hands out, where the name can first be read. */
+	| { readonly type: 'insertReading'; readonly template: string; readonly node: string; readonly pin: string }
 	/** What would each expression template write on this pin? Answered with `previews`. */
 	| { readonly type: 'askPreviews'; readonly node: string; readonly pin: string }
 	/** Build a template around what this pin already reads. */
@@ -299,7 +303,12 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 			return { type: 'ask' };
 		case 'insertTemplate':
 			return typeof message.template === 'string' && typeof message.after === 'string' && optionalString(message.pin)
-				? { type: 'insertTemplate', template: message.template, after: message.after, ...pinOf(message) }
+				&& (message.before === undefined || typeof message.before === 'boolean')
+				? { type: 'insertTemplate', template: message.template, after: message.after, ...pinOf(message), ...(message.before ? { before: true } : {}) }
+				: undefined;
+		case 'insertReading':
+			return typeof message.template === 'string' && typeof message.node === 'string' && typeof message.pin === 'string'
+				? { type: 'insertReading', template: message.template, node: message.node, pin: message.pin }
 				: undefined;
 		case 'askPreviews':
 			return typeof message.node === 'string' && typeof message.pin === 'string'
@@ -413,6 +422,8 @@ function parseEdit(raw: unknown): BlueprintEdit | undefined {
 			return { op: 'addElse', node };
 		case 'insertAfter':
 			return typeof edit.text === 'string' && optionalString(edit.pin) ? { op: 'insertAfter', node, text: edit.text, ...pinOf(edit) } : undefined;
+		case 'insertBefore':
+			return typeof edit.text === 'string' ? { op: 'insertBefore', node, text: edit.text } : undefined;
 		case 'move':
 			return typeof edit.after === 'string' && optionalString(edit.pin) ? { op: 'move', node, after: edit.after, ...pinOf(edit) } : undefined;
 		case 'setNote':

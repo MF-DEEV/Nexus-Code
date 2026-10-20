@@ -1101,6 +1101,16 @@
 				openStatementPalette(upEvent.clientX, upEvent.clientY, from.dataset.node, from.dataset.pin);
 				return;
 			}
+			// Let go over nothing from a pin that hands out a name: what could be done with it.
+			if (from.dataset.side === 'output' && from.dataset.pinKind === 'data' && from.dataset.pinName) {
+				openReadingPalette(upEvent.clientX, upEvent.clientY, from.dataset.node, from.dataset.pin, from.dataset.pinName);
+				return;
+			}
+			// And from an execution input: what could run first, written just before this step.
+			if (from.dataset.side === 'input' && from.dataset.pinKind === 'exec' && !nodeIs(from.dataset.node, 'entry')) {
+				openStatementPalette(upEvent.clientX, upEvent.clientY, from.dataset.node, undefined, true);
+				return;
+			}
 			// Let go over nothing while holding a wire from something that works a value out. There is
 			// no name to write into another pin, so the offer is to give it one.
 			if (from.dataset.side === 'output' && from.dataset.pinKind === 'data' && !from.dataset.pinName) {
@@ -1770,13 +1780,21 @@
 		return steps.length ? steps[steps.length - 1].id : undefined;
 	}
 
-	function openStatementPalette(clientX, clientY, after, pin) {
+	function openStatementPalette(clientX, clientY, after, pin, before) {
 		const anchor = after || anchorForInsert();
 		if (!anchor) {
 			return;
 		}
 		openPalette(clientX, clientY, current && current.templates ? current.templates.statements : [], {
-			run: entry => vscode.postMessage({ type: 'insertTemplate', template: entry.id, after: anchor, ...(pin ? { pin } : {}) }),
+			run: entry => vscode.postMessage({ type: 'insertTemplate', template: entry.id, after: anchor, ...(pin ? { pin } : {}), ...(before ? { before: true } : {}) }),
+		});
+	}
+
+	/** What could read a name, each row showing the line it would write with that name in it. */
+	function openReadingPalette(clientX, clientY, nodeId, pinId, name) {
+		const readings = current && current.templates && current.templates.readings ? current.templates.readings : [];
+		openPalette(clientX, clientY, readings.map(entry => ({ ...entry, preview: entry.pattern.replace('{0}', name) })), {
+			run: entry => vscode.postMessage({ type: 'insertReading', template: entry.id, node: nodeId, pin: pinId }),
 		});
 	}
 

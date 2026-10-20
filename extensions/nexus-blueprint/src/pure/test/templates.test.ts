@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import * as ts from 'typescript';
 import { blueprintsFromSource } from '../fromSource';
-import { EXPRESSION_TEMPLATES, expand, STATEMENT_TEMPLATES, Template, templateById, WRAP_TEMPLATES } from '../templates';
+import { EXPRESSION_TEMPLATES, expand, READING_TEMPLATES, STATEMENT_TEMPLATES, Template, templateById, WRAP_TEMPLATES } from '../templates';
 import { applyEdits, planEdit } from '../toEdits';
 
 const HOST = [
@@ -62,6 +62,16 @@ suite('Nexus Blueprint - what the palette can add', () => {
 
 	// An expression template is built around what is already there, so losing it would be a delete
 	// wearing the wrong name - and the pin would quietly stop reading what it read.
+	test('everything offered for a name is accepted written after the statement that introduces it', () => {
+		const blueprint = blueprintsFromSource('sample.ts', HOST)[0];
+		const producer = blueprint.nodes.find(node => node.outputs.some(pin => pin.name === 'total'))!;
+		const refused = READING_TEMPLATES.map(template => {
+			const plan = planEdit(blueprint, HOST, { op: 'insertAfter', node: producer.id, text: expand(template, 'total') });
+			return plan.ok ? undefined : `${template.id}: ${plan.reason}`;
+		}).filter(reason => !!reason);
+		assert.deepStrictEqual(refused, []);
+	});
+
 	test('every expression keeps what the pin already read', () => {
 		assert.deepStrictEqual(
 			EXPRESSION_TEMPLATES.filter(template => !expand(template, 'total').includes('total')).map(one => one.id),
@@ -119,7 +129,7 @@ suite('Nexus Blueprint - what the palette can add', () => {
 suite('Nexus Blueprint - no template writes a name nobody declared', () => {
 
 	/** Globals any file can read without declaring them, plus what the substituted value stands in for. */
-	const ALWAYS_THERE = new Set(['undefined', 'NaN', 'Infinity', 'Error', 'here']);
+	const ALWAYS_THERE = new Set(['undefined', 'NaN', 'Infinity', 'Error', 'console', 'here']);
 
 	/**
 	 * Every name the expanded template reads. Property names are left out - `x.field` names a field
@@ -164,6 +174,7 @@ suite('Nexus Blueprint - no template writes a name nobody declared', () => {
 		return [
 			...STATEMENT_TEMPLATES.map(template => ({ id: template.id, placeholder: template.placeholder, written: expand(template, 'here'), asExpression: false })),
 			...EXPRESSION_TEMPLATES.map(template => ({ id: template.id, placeholder: template.placeholder, written: expand(template, 'here'), asExpression: true })),
+			...READING_TEMPLATES.map(template => ({ id: template.id, placeholder: template.placeholder, written: expand(template, 'here'), asExpression: false })),
 			...WRAP_TEMPLATES.map(template => ({ id: template.id, placeholder: template.placeholder, written: `${template.header}\n${template.footer}`, asExpression: false })),
 		];
 	}
