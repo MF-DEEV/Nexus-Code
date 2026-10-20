@@ -198,6 +198,11 @@
 		event.preventDefault();
 
 		if (event.button === 0) {
+			// A press on a wire is the first half of a double-click putting a knot on it. A box
+			// started here would capture the pointer and take the double-click for itself.
+			if (event.target.classList && event.target.classList.contains('wire-hit')) {
+				return;
+			}
 			startMarquee(event);
 			return;
 		}
@@ -522,9 +527,24 @@
 			path.style.color = wireColor(wire);
 			path.setAttribute('stroke', 'currentColor');
 			path.setAttribute('stroke-width', wire.kind === 'exec' ? '2.2' : '1.6');
-			path.setAttribute('d', pathFor(wire));
+			path.setAttribute('d', pathFor(wire, index));
 			wiresLayer.appendChild(path);
+			// A wire is a stroke a pixel or two wide, which no pointer can be asked to find; a wide clear
+			// copy of it is what a double-click lands on to put a knot there.
+			if (!diff) {
+				const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+				hit.setAttribute('class', 'wire-hit');
+				hit.dataset.wire = String(index);
+				hit.setAttribute('d', path.getAttribute('d'));
+				hit.addEventListener('dblclick', event => {
+					event.stopPropagation();
+					addKnot(index, event.clientX, event.clientY);
+				});
+				path.hitPath = hit;
+				wiresLayer.appendChild(hit);
+			}
 		});
+		drawKnots();
 
 		paintSelection();
 		paintFound();
@@ -561,9 +581,143 @@
 		return { from: anchor(wire.from.node, wire.from.pin, 'out'), to: anchor(wire.to.node, wire.to.pin, 'in') };
 	}
 
-	function pathFor(wire) {
+	/** The points a wire is pulled through, which a comparison never has: its wires are of other readings. */
+	function routeOf(index) {
+		return (!diff && current && current.reroutes && current.reroutes[String(index)]) || [];
+	}
+
+	function pathFor(wire, index) {
 		const { from, to } = endsOf(wire);
-		return spline(from, to, from.axis);
+		const points = index === undefined ? [] : routeOf(index);
+		if (!points.length) {
+			return spline(from, to, from.axis);
+		}
+		// Through each knot in turn, leaving it sideways as a reroute node's pin does, so a wire
+		// pulled round a box still reads left to right.
+		const stops = [from, ...points.map(point => ({ x: point.x, y: point.y, axis: 'x' })), to];
+		let d = '';
+		for (let at = 0; at + 1 < stops.length; at++) {
+			const piece = spline(stops[at], stops[at + 1], at === 0 ? from.axis : 'x');
+			d += at === 0 ? piece : piece.replace(/^M[^C]*/, ' ');
+		}
+		return d;
+	}
+
+	function setWirePath(path) {
+		const index = Number(path.dataset.wire);
+		const d = pathFor(current.blueprint.wires[index], index);
+		path.setAttribute('d', d);
+		if (path.hitPath) {
+			path.hitPath.setAttribute('d', d);
+		}
+	}
+
+	// --- reroute knots --------------------------------------------------------------------------
+
+	/** Unreal's reroute nodes: a knot on a wire, dragged to route it round a box. View state only. */
+	function drawKnots() {
+		for (const knot of nodesLayer.querySelectorAll('.reroute')) {
+			knot.remove();
+		}
+		if (diff || !current || !current.reroutes) {
+			return;
+		}
+		for (const [index, points] of Object.entries(current.reroutes)) {
+			const wire = current.blueprint.wires[Number(index)];
+			if (!wire) {
+				continue;
+			}
+			points.forEach((point, at) => nodesLayer.appendChild(knotFor(Number(index), at, point, wire)));
+		}
+	}
+
+	function knotFor(index, at, point, wire) {
+		const knot = document.createElement('div');
+		knot.className = `reroute${wire.kind === 'exec' ? ' is-exec' : ''}`;
+		knot.style.left = `${point.x}px`;
+		knot.style.top = `${point.y}px`;
+		knot.style.color = wireColor(wire);
+		knot.title = 'Drag to route the wire, double-click to take the knot away';
+		knot.addEventListener('dblclick', event => {
+			event.stopPropagation();
+			setRoute(index, routeOf(index).filter((_, other) => other !== at));
+		});
+		knot.addEventListener('pointerdown', event => {
+			if (event.button !== 0) {
+				return;
+			}
+			event.preventDefault();
+			event.stopPropagation();
+			capture(knot, event.pointerId);
+			const start = { x: event.clientX, y: event.clientY };
+			const from = { ...routeOf(index)[at] };
+			let moved = false;
+			const move = moveEvent => {
+				const x = Math.round(from.x + (moveEvent.clientX - start.x) / view.scale);
+				const y = Math.round(from.y + (moveEvent.clientY - start.y) / view.scale);
+				moved = true;
+				const points = routeOf(index).slice();
+				points[at] = { x, y };
+				current.reroutes = { ...current.reroutes, [String(index)]: points };
+				knot.style.left = `${x}px`;
+				knot.style.top = `${y}px`;
+				const path = wiresLayer.querySelector(`.wire[data-wire="${index}"]`);
+				if (path) {
+					setWirePath(path);
+				}
+			};
+			const up = () => {
+				knot.removeEventListener('pointermove', move);
+				knot.removeEventListener('pointerup', up);
+				if (moved) {
+					vscode.postMessage({ type: 'reroute', wire: index, points: routeOf(index) });
+				}
+			};
+			knot.addEventListener('pointermove', move);
+			knot.addEventListener('pointerup', up);
+		});
+		return knot;
+	}
+
+	/** A knot where the wire was double-clicked, between the two stops it is nearest the line of. */
+	function addKnot(index, clientX, clientY) {
+		const wire = current.blueprint.wires[index];
+		if (!wire) {
+			return;
+		}
+		const at = toGraph(clientX, clientY);
+		const point = { x: Math.round(at.x), y: Math.round(at.y) };
+		const points = routeOf(index).slice();
+		const { from, to } = endsOf(wire);
+		const stops = [from, ...points, to];
+		const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+		let best = 0;
+		let cost = Infinity;
+		for (let between = 0; between + 1 < stops.length; between++) {
+			const detour = distance(stops[between], point) + distance(point, stops[between + 1]) - distance(stops[between], stops[between + 1]);
+			if (detour < cost) {
+				cost = detour;
+				best = between;
+			}
+		}
+		points.splice(best, 0, point);
+		setRoute(index, points);
+	}
+
+	function setRoute(index, points) {
+		const routes = { ...(current.reroutes || {}) };
+		if (points.length) {
+			routes[String(index)] = points;
+		} else {
+			delete routes[String(index)];
+		}
+		current.reroutes = routes;
+		const path = wiresLayer.querySelector(`.wire[data-wire="${index}"]`);
+		if (path) {
+			setWirePath(path);
+		}
+		drawKnots();
+		vscode.postMessage({ type: 'reroute', wire: index, points });
 	}
 
 	// The tangent grows with the distance the wire has to cover and pulls harder still when it has
@@ -584,7 +738,7 @@
 	function repaintWires(ids) {
 		for (const path of wiresLayer.querySelectorAll('.wire')) {
 			if (ids.has(path.dataset.from) || ids.has(path.dataset.to)) {
-				path.setAttribute('d', pathFor(current.blueprint.wires[Number(path.dataset.wire)]));
+				setWirePath(path);
 			}
 		}
 	}
@@ -2540,7 +2694,7 @@
 
 	function repaintAllWires() {
 		for (const path of wiresLayer.querySelectorAll('.wire')) {
-			path.setAttribute('d', pathFor(current.blueprint.wires[Number(path.dataset.wire)]));
+			setWirePath(path);
 		}
 	}
 

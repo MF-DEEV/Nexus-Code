@@ -223,6 +223,33 @@ button {
 	opacity: 0.85;
 }
 
+/* What a double-click on a wire lands on: the same line, wide and clear. */
+.wire-hit {
+	fill: none;
+	stroke: transparent;
+	stroke-width: 12;
+	pointer-events: stroke;
+	cursor: copy;
+}
+
+/* A reroute knot: Unreal's small round node a wire is pulled through. */
+.reroute {
+	position: absolute;
+	width: 10px;
+	height: 10px;
+	margin: -5px 0 0 -5px;
+	border-radius: 50%;
+	background: currentColor;
+	box-shadow: 0 0 0 2px var(--surface);
+	cursor: move;
+	z-index: 2;
+}
+
+.reroute.is-exec {
+	border-radius: 2px;
+	transform: rotate(45deg);
+}
+
 .wire.is-lit {
 	opacity: 1;
 	filter: drop-shadow(0 0 3px currentColor);

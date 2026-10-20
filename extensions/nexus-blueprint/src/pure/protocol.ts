@@ -14,6 +14,7 @@ import { DiffChange, DiffCounts, DiffNode, DiffSide, DiffWire } from './diffMode
 import { Hit } from './find';
 import { BlueprintEdit } from './toEdits';
 import { Layout } from './layout';
+import { pointsFrom } from './reroutes';
 import { Blueprint } from './model';
 import { AvailableName } from './scope';
 import { Template, WRAP_TEMPLATES, WrapKind, WrapTemplate } from './templates';
@@ -50,6 +51,8 @@ export interface DrawingContext {
 	 * a graph that compiles nothing looks exactly like one that compiles.
 	 */
 	readonly marks: Record<string, { readonly problem?: string; readonly breakpoint?: boolean }>;
+	/** The points each wire is pulled through, by its index in this reading: Unreal's reroute nodes. */
+	readonly reroutes: Record<string, readonly { readonly x: number; readonly y: number }[]>;
 	/** Where the reader last put each node, for the nodes they have moved. */
 	readonly places: Record<string, { readonly x: number; readonly y: number }>;
 	/**
@@ -208,6 +211,8 @@ export type FromCanvas =
 	| { readonly type: 'reveal'; readonly node: string }
 	/** Remember where a node was dragged to. This moves nothing in the file. */
 	| { readonly type: 'place'; readonly node: string; readonly x: number; readonly y: number }
+	/** Draw this wire through these points, or straight again when there are none. Moves nothing in the file. */
+	| { readonly type: 'reroute'; readonly wire: number; readonly points: readonly { readonly x: number; readonly y: number }[] }
 	/** Forget every remembered position and lay the function out again. */
 	| { readonly type: 'rearrange' }
 	/** The walkthrough was finished or skipped, so it should not open itself again. */
@@ -289,6 +294,10 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 				: undefined;
 		case 'rearrange':
 			return { type: 'rearrange' };
+		case 'reroute': {
+			const points = pointsFrom(message.points);
+			return Number.isInteger(message.wire) && points ? { type: 'reroute', wire: message.wire as number, points } : undefined;
+		}
 		case 'tourDone':
 			return { type: 'tourDone' };
 		case 'applyChanges':

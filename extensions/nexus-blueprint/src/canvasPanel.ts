@@ -16,6 +16,7 @@ import { findInBlueprint } from './pure/find';
 import { BlueprintDiff, slideMsFor } from './pure/diff';
 import { DiffSide } from './pure/diffModel';
 import { describeDiffRefusal, diffTexts } from './pure/diffTexts';
+import { reroutesFor, reroutesFrom, withRoute } from './pure/reroutes';
 import { simulateChanges } from './pure/simulate';
 import { sourceNameOf } from './sourceName';
 import { keysOf, lookUp, rebind, refuse } from './pure/changes';
@@ -575,6 +576,7 @@ export class CanvasPanel {
 			types: pinTypesOf(blueprint),
 			connected: connectedIn(blueprint),
 			keys: Object.fromEntries(blueprint.nodes.map(node => [node.id, nodeKey(blueprint, node)])),
+			reroutes: reroutesFor(blueprint, reroutesFrom(this.context.workspaceState.get(this.reroutesKey()))),
 			marks: this.marksFor(blueprint),
 			places,
 			showTour: !this.context.globalState.get(TOUR_SEEN, false),
@@ -846,6 +848,20 @@ export class CanvasPanel {
 		return `nexusBlueprint.places:${this.document.uri.toString()}:${key}`;
 	}
 
+	private reroutesKey(): string {
+		return this.storageKey().replace('nexusBlueprint.places:', 'nexusBlueprint.reroutes:');
+	}
+
+	/** One wire's knots, kept by what its two ends are so an edit that renumbers the nodes keeps them. */
+	private keepRoute(wireIndex: number, points: readonly { x: number; y: number }[]): void {
+		const blueprint = this.blueprints[this.active];
+		if (!blueprint || wireIndex < 0 || wireIndex >= blueprint.wires.length) {
+			return;
+		}
+		const routes = withRoute(blueprint, reroutesFrom(this.context.workspaceState.get(this.reroutesKey())), wireIndex, points);
+		void this.context.workspaceState.update(this.reroutesKey(), Object.keys(routes).length ? { version: PLACES_VERSION, wires: routes } : undefined);
+	}
+
 	private remembered(): Record<string, { x: number; y: number }> {
 		return placesFrom(this.context.workspaceState.get(this.storageKey()));
 	}
@@ -916,7 +932,7 @@ export class CanvasPanel {
 	 */
 	private static readonly WRITES: ReadonlySet<FromCanvas['type']> = new Set<FromCanvas['type']>([
 		'edit', 'insertTemplate', 'insertReading', 'wrapPin', 'removeNodes', 'paste', 'applyChanges', 'arrange', 'place', 'rearrange',
-		'cut', 'duplicate', 'undo',
+		'cut', 'duplicate', 'undo', 'reroute',
 		// A ring writes to workspace state and draws again. It is safe today only because a comparison
 		// names its nodes `u1..` and a ring is kept under the file's own names, so nothing matches and
 		// nothing is written - which is a coincidence of two id schemes rather than a rule.
@@ -958,6 +974,11 @@ export class CanvasPanel {
 				return;
 			case 'rearrange':
 				void this.context.workspaceState.update(this.storageKey(), undefined);
+				// Knots were placed among the boxes as they stood, and the boxes are about to move.
+				void this.context.workspaceState.update(this.reroutesKey(), undefined);
+				return;
+			case 'reroute':
+				this.keepRoute(message.wire, message.points);
 				return;
 			case 'tourDone':
 				void this.context.globalState.update(TOUR_SEEN, true);
