@@ -891,3 +891,42 @@ suite('Nexus Blueprint - every part of a line has a drawing', () => {
 		]);
 	});
 });
+
+suite('Nexus Blueprint - input the editor must survive', () => {
+
+	// Generated code reaches depths no person writes. Each of these ran the stack out, and a throw
+	// here is a panel that never opens.
+	test('very long expressions, very long else-if chains and very deep nesting never throw', () => {
+		const sum = `function f(a) {\n\treturn ${Array.from({ length: 5000 }, () => 'a').join(' + ')};\n}`;
+		const chain = `function f(x) {\n${Array.from({ length: 3000 }, (_, index) => `${index ? 'else ' : ''}if (x === ${index}) { a${index}(); }`).join('\n')}\n}`;
+		const read = (text: string) => blueprintsFromSource('deep.ts', text).map(blueprint => ({
+			nodes: blueprint.nodes.length,
+			code: blueprint.nodes.filter(node => node.kind === 'code').length,
+		}));
+
+		// The sum stops making nodes at the depth cap and keeps the rest on the pin; the chain is
+		// drawn in full, a branch, a test and a call for each of its links.
+		assert.deepStrictEqual({ sum: read(sum), chain: read(chain) }, {
+			sum: [{ nodes: 27, code: 0 }],
+			chain: [{ nodes: 9001, code: 0 }],
+		});
+	});
+
+	// How deep is too deep depends on the stack the editor was given, so this says only what must
+	// hold at any depth: a drawing or nothing, never a throw. Nested deep enough, the parser itself
+	// gives out and there is nothing to draw from; less deep, the function falls back to its
+	// top-level statements as code rather than taking the panel down.
+	test('nesting deep enough to run any stack out is read as nothing or as code', () => {
+		const nested = (depth: number) => `function f(a) {\n${'if (a) {\n'.repeat(depth)}x();\n${'}\n'.repeat(depth)}}`;
+		const outcome = (depth: number) => {
+			const drawn = blueprintsFromSource('deep.ts', nested(depth));
+			if (!drawn.length) {
+				return 'nothing';
+			}
+			const [entry, first] = drawn[0].nodes;
+			return entry.kind === 'entry' && (first.kind === 'branch' || first.opaqueReason === 'a statement nested too deeply to draw') ? 'drawn' : 'broken';
+		};
+
+		assert.deepStrictEqual([100, 2000, 4000, 8000].map(outcome).filter(result => result === 'broken'), []);
+	});
+});

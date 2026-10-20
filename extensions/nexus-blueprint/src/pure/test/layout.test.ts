@@ -201,6 +201,15 @@ suite('Nexus Blueprint - arranging the canvas', () => {
 
 		assert.deepStrictEqual([pins.in.value, pins.out.value], [pinOffset(node, 'value', 'in'), pinOffset(node, 'value', 'out')]);
 	});
+
+	// An `else if` is a body inside the one before it, so a chain is as many bands deep as it is
+	// long, and a band placed by recursion ran the stack out on the 3000 that generated code writes.
+	test('a chain of thousands of else ifs is laid out', () => {
+		const chain = `function f(x) {\n${Array.from({ length: 3000 }, (_, index) => `${index ? 'else ' : ''}if (x === ${index}) { a${index}(); }`).join('\n')}\n}`;
+		const blueprint = only(chain);
+
+		assert.strictEqual(layoutBlueprint(blueprint).boxes.length, blueprint.nodes.length);
+	});
 });
 
 suite('Nexus Blueprint - where a worked-out value sits', () => {

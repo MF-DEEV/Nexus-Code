@@ -1185,50 +1185,22 @@ export type FunctionLike = ts.FunctionDeclaration | ts.MethodDeclaration | ts.Fu
 
 /** Turns one function into a Blueprint. Returns undefined when it has no body to draw. */
 export function blueprintFromFunction(source: ts.SourceFile, fn: FunctionLike, name: string, anonymous = false, fileNames: readonly string[] = []): Blueprint | undefined {
-	if (!fn.body) {
+	const body = fn.body;
+	if (!body) {
 		return undefined;
 	}
 
-	const builder = new Builder(source);
-	const entryId = builder.nextId('entry');
-	// A parameter taken apart on the way in - `function f({ progress, label })` - names just as
-	// much as a plain one does, and every one of those names is something the body reads. Left out,
-	// each of them is a value nobody on the canvas produces, and the whole of a React component
-	// draws with its props written on the pins instead of wired from where they arrive.
-	const parameterPins = fn.parameters.flatMap(parameter =>
-		ts.isIdentifier(parameter.name)
-			? [dataPin(namePinId(parameter.name.text), parameter.name.text, parameter.type ? builder.textOf(parameter.type) : undefined)]
-			: boundNames(parameter.name).map(name => dataPin(namePinId(name), name)));
-
-	builder.nodes.push({
-		id: entryId,
-		kind: 'entry',
-		title: name,
-		inputs: [],
-		outputs: [execPin('out'), ...parameterPins],
-		span: builder.spanOf(fn),
-	});
-	for (const pin of parameterPins) {
-		builder.produce(pin.name, entryId, pin.id);
-	}
-
-	if (ts.isBlock(fn.body)) {
-		emitStatements(builder, fn.body.statements, [{ node: entryId, pin: 'out' }]);
-	} else {
-		// `x => x + 1`. A body written without braces is one expression handed straight back, which
-		// is a return with no `return` written down; drawn as anything else it would be the one
-		// shape of function that has a value but no node saying where the value goes.
-		const body = fn.body;
-		const id = builder.nextId('n');
-		builder.add({
-			id,
-			kind: 'return',
-			title: 'return',
-			inputs: [execPin('in'), builder.input('value', 'value', body, id)],
-			outputs: [],
-			span: builder.spanOf(body),
-		});
-		builder.connectExec([{ node: entryId, pin: 'out' }], id);
+	let builder: Builder;
+	try {
+		builder = readFunction(source, fn, name, body, false);
+	} catch (error) {
+		// Statements nested thousands deep run the stack out however carefully they are read. The
+		// editor must still open the file, so the function is drawn the one way that needs no
+		// nesting at all: its top-level statements as code, said to be code, rather than a throw.
+		if (!(error instanceof RangeError)) {
+			throw error;
+		}
+		builder = readFunction(source, fn, name, body, true);
 	}
 
 	return {
@@ -1242,6 +1214,63 @@ export function blueprintFromFunction(source: ts.SourceFile, fn: FunctionLike, n
 		coverage: computeCoverage(builder.nodes),
 		fileNames,
 	};
+}
+
+function readFunction(source: ts.SourceFile, fn: FunctionLike, name: string, body: ts.ConciseBody, shallow: boolean): Builder {
+	const builder = new Builder(source);
+	const entryId = builder.nextId('entry');
+	// A parameter taken apart on the way in - `function f({ progress, label })` - names just as
+	// much as a plain one does, and every one of those names is something the body reads. Left out,
+	// each of them is a value nobody on the canvas produces, and the whole of a React component
+	// draws with its props written on the pins instead of wired from where they arrive.
+	const parameterPins = fn.parameters.flatMap(parameter =>
+		ts.isIdentifier(parameter.name)
+			? [dataPin(namePinId(parameter.name.text), parameter.name.text, parameter.type ? builder.textOf(parameter.type) : undefined)]
+			: boundNames(parameter.name).map(bound => dataPin(namePinId(bound), bound)));
+
+	builder.nodes.push({
+		id: entryId,
+		kind: 'entry',
+		title: name,
+		inputs: [],
+		outputs: [execPin('out'), ...parameterPins],
+		span: builder.spanOf(fn),
+	});
+	for (const pin of parameterPins) {
+		builder.produce(pin.name, entryId, pin.id);
+	}
+
+	const entry: ExecEnd[] = [{ node: entryId, pin: 'out' }];
+	if (ts.isBlock(body)) {
+		if (!shallow) {
+			emitStatements(builder, body.statements, entry);
+			return builder;
+		}
+		let previous = entry;
+		for (const statement of body.statements) {
+			const node = emitOpaque(builder, statement, 'a statement nested too deeply to draw');
+			builder.connectExec(previous, node.id);
+			previous = [{ node: node.id, pin: 'out' }];
+		}
+		return builder;
+	}
+
+	// `x => x + 1`. A body written without braces is one expression handed straight back, which
+	// is a return with no `return` written down; drawn as anything else it would be the one
+	// shape of function that has a value but no node saying where the value goes.
+	const id = builder.nextId('n');
+	builder.add({
+		id,
+		kind: 'return',
+		title: 'return',
+		inputs: [execPin('in'), shallow
+			? dataPin('value', label(builder.textOf(body)), undefined, builder.spanOf(body), builder.textOf(body))
+			: builder.input('value', 'value', body, id)],
+		outputs: [],
+		span: builder.spanOf(body),
+	});
+	builder.connectExec(entry, id);
+	return builder;
 }
 
 /**
@@ -1341,19 +1370,37 @@ function nameOf(source: ts.SourceFile, fn: FunctionLike): { name: string; anonym
  * one written inline is the one they cannot open in any other view.
  */
 export function blueprintsFromSource(fileName: string, text: string): Blueprint[] {
-	const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
+	let source: ts.SourceFile;
+	try {
+		source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
+	} catch (error) {
+		// Blocks nested some thousands deep run the parser itself out of stack. There is then
+		// nothing to draw from, and saying so is better than taking the panel down with it.
+		if (error instanceof RangeError) {
+			return [];
+		}
+		throw error;
+	}
 	const blueprints: Blueprint[] = [];
 
 	const fileNames = fileNamesOf(source);
-	const visit = (node: ts.Node): void => {
+	// Walked with a list of its own rather than by recursion: `a + a + ... + a` five thousand terms
+	// long is five thousand nodes deep, which the parser reads and a recursive walk did not. The
+	// children go on reversed, so they come off in source order and the functions stay in it.
+	const pending: ts.Node[] = [source];
+	while (pending.length) {
+		const node = pending.pop()!;
 		if (isFunctionLike(node)) {
 			const { name, anonymous } = nameOf(source, node);
 			const blueprint = blueprintFromFunction(source, node, name, anonymous, fileNames);
 			if (blueprint) { blueprints.push(blueprint); }
 		}
-		ts.forEachChild(node, visit);
-	};
-	ts.forEachChild(source, visit);
+		const children: ts.Node[] = [];
+		ts.forEachChild(node, child => { children.push(child); });
+		for (let index = children.length - 1; index >= 0; index--) {
+			pending.push(children[index]);
+		}
+	}
 
 	return blueprints;
 }
