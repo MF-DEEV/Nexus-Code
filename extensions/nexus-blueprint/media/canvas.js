@@ -2001,6 +2001,7 @@
 				...(groupOf(nodeId) >= 0
 					? [{ label: 'Take the Ring Away', run: () => vscode.postMessage({ type: 'group', at: groupOf(nodeId), title: '', nodes: [] }) }]
 					: []),
+				{ label: 'Collapse to Function', run: () => vscode.postMessage({ type: 'collapse', nodes: selection.has(nodeId) ? [...selection] : [nodeId] }) },
 				{ label: 'Toggle Breakpoint', shortcut: 'F9', run: () => vscode.postMessage({ type: 'toggleBreakpoint', nodes: selection.has(nodeId) ? [...selection] : [nodeId] }) },
 				{ label: 'Copy', shortcut: 'Ctrl+C', run: copySelected },
 				{ label: 'Paste After', shortcut: 'Ctrl+V', run: () => pasteAfter(nodeId) },

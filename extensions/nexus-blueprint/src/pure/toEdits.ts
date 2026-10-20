@@ -496,18 +496,14 @@ function statementLists(source: ts.SourceFile): Map<string, { list: readonly ts.
 	return found;
 }
 
-/**
- * Puts a run of statements inside a new block. The statements themselves are never reprinted: the
- * header goes above them, the footer below, and the only thing that happens to what is between them
- * is one tab of indentation.
- */
-function planWrap(blueprint: Blueprint, text: string, edit: { readonly nodes: readonly string[]; readonly kind: WrapKind }): EditPlan {
-	const template = wrapById(edit.kind);
-	if (!template) {
-		return { ok: false, reason: `there is no way to wrap statements in ${edit.kind}` };
-	}
-	const picked: BlueprintNode[] = [];
-	for (const id of new Set(edit.nodes)) {
+/** A run of whole statements, one after another in one block, as wrapping and collapsing need. */
+type Run =
+	| { readonly ok: true; readonly picked: readonly BlueprintNode[]; readonly found: readonly { list: readonly ts.Statement[]; index: number }[]; readonly source: ts.SourceFile }
+	| { readonly ok: false; readonly reason: string };
+
+function runOf(blueprint: Blueprint, text: string, ids: readonly string[], verb: string): Run {
+	const named: BlueprintNode[] = [];
+	for (const id of new Set(ids)) {
 		const node = findNode(blueprint, id);
 		if (!node) {
 			return { ok: false, reason: `no node ${id} on this canvas` };
@@ -519,12 +515,14 @@ function planWrap(blueprint: Blueprint, text: string, edit: { readonly nodes: re
 			return { ok: false, reason: 'the entry node is the function signature, not a statement' };
 		}
 		if (isValueNode(node)) {
-			return { ok: false, reason: `${node.title} works out a value inside a statement, so there is no line here to wrap` };
+			return { ok: false, reason: `${node.title} works out a value inside a statement, so there is no line here to ${verb}` };
 		}
-		picked.push(node);
+		named.push(node);
 	}
+	// A statement inside another one picked goes with it: select-all holds a branch and its body.
+	const picked = named.filter(node => !named.some(other => other !== node && other.span.start <= node.span.start && node.span.end <= other.span.end));
 	if (!picked.length) {
-		return { ok: false, reason: 'nothing to wrap' };
+		return { ok: false, reason: `nothing to ${verb}` };
 	}
 	picked.sort((left, right) => left.span.start - right.span.start);
 
@@ -541,8 +539,38 @@ function planWrap(blueprint: Blueprint, text: string, edit: { readonly nodes: re
 		return { ok: false, reason: 'these statements are not in the same block, so there is no one place to put them' };
 	}
 	if (found[found.length - 1].index - found[0].index !== found.length - 1) {
-		return { ok: false, reason: 'these statements do not follow one another, and what is between them would be wrapped too' };
+		return { ok: false, reason: `these statements do not follow one another, and what is between them would be ${verb === 'wrap' ? 'wrapped' : 'collapsed'} too` };
 	}
+	return { ok: true, picked, found, source };
+}
+
+/**
+ * The bytes a run of statements covers, for an edit somebody else works out - collapsing them into a
+ * function of their own is the language service's refactoring, asked about exactly this range.
+ */
+export function statementRun(blueprint: Blueprint, text: string, ids: readonly string[]): { ok: true; start: number; end: number } | { ok: false; reason: string } {
+	if (checksumOf(text) !== blueprint.checksum) {
+		return { ok: false, reason: 'the file changed since this drawing was made' };
+	}
+	const run = runOf(blueprint, text, ids, 'collapse');
+	return run.ok ? { ok: true, start: run.picked[0].span.start, end: run.picked[run.picked.length - 1].span.end } : run;
+}
+
+/**
+ * Puts a run of statements inside a new block. The statements themselves are never reprinted: the
+ * header goes above them, the footer below, and the only thing that happens to what is between them
+ * is one tab of indentation.
+ */
+function planWrap(blueprint: Blueprint, text: string, edit: { readonly nodes: readonly string[]; readonly kind: WrapKind }): EditPlan {
+	const template = wrapById(edit.kind);
+	if (!template) {
+		return { ok: false, reason: `there is no way to wrap statements in ${edit.kind}` };
+	}
+	const run = runOf(blueprint, text, edit.nodes, 'wrap');
+	if (!run.ok) {
+		return run;
+	}
+	const { picked, found, source } = run;
 
 	const first = picked[0];
 	const last = picked[picked.length - 1];

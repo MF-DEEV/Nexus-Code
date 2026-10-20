@@ -253,6 +253,8 @@ export type FromCanvas =
 	| { readonly type: 'duplicate'; readonly nodes: readonly string[] }
 	/** Stop, or stop stopping, on the line of each of these statements when the code runs under a debugger. */
 	| { readonly type: 'toggleBreakpoint'; readonly nodes: readonly string[] }
+	/** Put these statements into a function of their own and call it where they were. */
+	| { readonly type: 'collapse'; readonly nodes: readonly string[] }
 	/** Take back the last change to the file, or put it back. */
 	| { readonly type: 'undo'; readonly redo: boolean }
 	/** The review was put away without an answer, so nothing is waiting on it any more. */
@@ -339,6 +341,7 @@ export function parseFromCanvas(raw: unknown): FromCanvas | undefined {
 		case 'cut':
 		case 'duplicate':
 		case 'toggleBreakpoint':
+		case 'collapse':
 			return Array.isArray(message.nodes) && message.nodes.every(node => typeof node === 'string')
 				? { type: message.type, nodes: message.nodes as string[] }
 				: undefined;

@@ -29,7 +29,7 @@ import { connectedIn, HEADER_FAMILIES, pinTypesOf } from './pure/palette';
 import { DiffDrawing, DrawingContext, FromCanvas, FunctionEntry, parseFromCanvas, ReviewItem, ToCanvas } from './pure/protocol';
 import { AvailableName, enclosingStatement, namesInScopeAt } from './pure/scope';
 import { EXPRESSION_TEMPLATES, expand, READING_TEMPLATES, STATEMENT_TEMPLATES, templateById, wrapById, WRAP_TEMPLATES } from './pure/templates';
-import { applyEdits, planEdit, planRemovals, standingAlone, TextEdit } from './pure/toEdits';
+import { applyEdits, planEdit, planRemovals, standingAlone, statementRun, TextEdit, whatBreaks } from './pure/toEdits';
 
 /**
  * How many names the palette will offer at once. The editor's own completions run to hundreds at a
@@ -521,6 +521,71 @@ export class CanvasPanel {
 	}
 
 	/**
+	 * Unreal's Collapse to Function: the statements become a function of their own, called where they
+	 * were. Working out what it takes and hands back is TypeScript's own refactoring - the one the
+	 * lightbulb offers - asked about exactly the run's bytes, rather than a second guess at it here.
+	 * Its edit is still held to the rule every edit from the canvas is: it has to leave the file
+	 * loading. A method is preferred, as a Blueprint's function belongs to its class, then a function
+	 * beside this one, then one inside it; TypeScript then opens the rename on the name it made up.
+	 */
+	private async collapse(nodes: readonly string[]): Promise<void> {
+		const blueprint = this.blueprints[this.active];
+		const document = this.document;
+		const text = document.getText();
+		if (!blueprint) {
+			return;
+		}
+		const run = statementRun(blueprint, text, nodes);
+		if (!run.ok) {
+			this.post({ type: 'refused', reason: run.reason });
+			return;
+		}
+		const range = new vscode.Range(document.positionAt(run.start), document.positionAt(run.end));
+		let actions: vscode.CodeAction[] | undefined;
+		try {
+			actions = await vscode.commands.executeCommand<vscode.CodeAction[]>(
+				'vscode.executeCodeActionProvider', document.uri, range, vscode.CodeActionKind.RefactorExtract.append('function').value, 8);
+		} catch {
+			actions = undefined;
+		}
+		const offered = (actions ?? []).filter(action => !action.disabled && action.edit);
+		// By what the title starts with: "Extract to inner function in method 'total'" names a method too.
+		const rank = (action: vscode.CodeAction) => /^Extract to method\b/i.test(action.title) ? 0
+			: /\b(module|global) scope\b/i.test(action.title) ? 1 : 2;
+		const chosen = offered.sort((left, right) => rank(left) - rank(right))[0];
+		if (!chosen?.edit) {
+			const why = (actions ?? []).find(action => action.disabled)?.disabled?.reason;
+			this.post({ type: 'refused', reason: why ?? vscode.l10n.t('TypeScript cannot make a function of these statements.') });
+			return;
+		}
+		const changes = chosen.edit.entries();
+		if (changes.length !== 1 || changes[0][0].toString() !== document.uri.toString()) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('Collapsing these would change other files too.') });
+			return;
+		}
+		const planned = applyEdits(text, changes[0][1].map(change => ({
+			start: document.offsetAt(change.range.start), end: document.offsetAt(change.range.end), newText: change.newText,
+		})));
+		const broken = planned.ok ? whatBreaks(text, planned.text, blueprint.fileName, 'collapsing these') : planned.reason;
+		if (broken) {
+			this.post({ type: 'refused', reason: broken });
+			return;
+		}
+		if (!await vscode.workspace.applyEdit(chosen.edit)) {
+			this.post({ type: 'refused', reason: vscode.l10n.t('The editor would not accept that change.') });
+			return;
+		}
+		// The rename it ends with opens on whatever editor has the focus; the file's own one, not a
+		// second copy of it beside the canvas.
+		if (chosen.command) {
+			const uri = document.uri.toString();
+			const shown = vscode.window.visibleTextEditors.find(editor => editor.document.uri.toString() === uri);
+			await vscode.window.showTextDocument(document, { viewColumn: shown?.viewColumn ?? vscode.ViewColumn.One, preserveFocus: false });
+			await vscode.commands.executeCommand(chosen.command.command, ...(chosen.command.arguments ?? []));
+		}
+	}
+
+	/**
 	 * Takes back the last change to the file, in the editor's own history - where every edit the
 	 * canvas made already is, one gesture to one step. Undo is a command of whatever has the focus,
 	 * and here that is the canvas, which has no history of its own; so the file's editor is given the
@@ -932,7 +997,7 @@ export class CanvasPanel {
 	 */
 	private static readonly WRITES: ReadonlySet<FromCanvas['type']> = new Set<FromCanvas['type']>([
 		'edit', 'insertTemplate', 'insertReading', 'wrapPin', 'removeNodes', 'paste', 'applyChanges', 'arrange', 'place', 'rearrange',
-		'cut', 'duplicate', 'undo', 'reroute',
+		'cut', 'duplicate', 'undo', 'reroute', 'collapse',
 		// A ring writes to workspace state and draws again. It is safe today only because a comparison
 		// names its nodes `u1..` and a ring is kept under the file's own names, so nothing matches and
 		// nothing is written - which is a coincidence of two id schemes rather than a rule.
@@ -1023,6 +1088,9 @@ export class CanvasPanel {
 				return;
 			case 'toggleBreakpoint':
 				this.toggleBreakpoints(message.nodes);
+				return;
+			case 'collapse':
+				await this.collapse(message.nodes);
 				return;
 			case 'reviewDismissed':
 				this.pending = undefined;
