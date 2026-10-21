@@ -131,8 +131,8 @@ suite('Nexus AI - Agent mode handing the question to a CLI', () => {
 			settledAfter: method.includes('this.checkpoints.settle(turn, inside, uri)'),
 			sessionKept: method.includes('answer.claudeSession = outcome.session') && method.includes('await attempt(earlier?.claudeSession ?? randomUUID(), earlier !== undefined)'),
 			// A session that is gone starts a new one once, rather than failing every question after.
-			// The gathered context goes with the question; a conversation no session holds yet is written out above it.
-			askedWithContext: method.includes('prompt: promptFrom(earlier ? said.slice(-1) : said).stdin') && provider.includes('this.askClaudeAgent(run, answerIndex, question.id!, model, messages)'),
+			// The gathered context and the pictures go with the question; a conversation no session holds yet is written out above it.
+			askedWithContext: method.includes('const asked = promptFrom(earlier ? said.slice(-1) : said);') && method.includes('prompt: asked.stdin,') && method.includes('images: asked.images,') && provider.includes('this.askClaudeAgent(run, answerIndex, question.id!, model, messages)'),
 			goneStartsOver: /if \(earlier && sessionGone\(outcome\.failure\) && !signal\.aborted\) \{\s*outcome = await attempt\(randomUUID\(\), false\);/.test(method),
 			// Stop settles a card still waiting as a no, and the run as stopped.
 			stopSettles: /if \(signal\.aborted \|\| !live\(\)\) \{[\s\S]*?if \(run === this\.run\) \{\s*this\.recordCall\(answerIndex, \{ \.\.\.card, state: 'cancelled' \}\);/.test(method),

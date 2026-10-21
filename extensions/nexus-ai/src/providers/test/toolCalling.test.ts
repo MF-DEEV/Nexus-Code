@@ -274,12 +274,29 @@ suite('Nexus AI - tools over the three wires', () => {
 		} as never).supportsVision('anything'), false);
 	});
 
-	test('a CLI refuses a picture outright rather than dropping it from the prompt', async () => {
-		const provider = new CliProvider('claude', 'Claude Code', 'claudeCli', 'claude', async () => ({ code: 0 }));
-		assert.strictEqual(await provider.supportsVision(), false);
-		await assert.rejects(
-			provider.chat('claude-sonnet-5', [{ role: 'user', content: 'what is this?', images: [{ mediaType: 'image/png', data: 'QUJD' }] }],
-				() => { }, new AbortController().signal),
-			/cannot be handed an image/);
+	// Claude Code takes a user message on stdin that holds the bytes; the other two read a picture
+	// only from a path in the workspace, so they refuse it rather than answer about nothing.
+	test('Claude Code is handed the picture, and the other CLIs refuse it outright', async () => {
+		let stdin = '';
+		const claude = new CliProvider('claude', 'Claude Code', 'claudeCli', 'claude', async (_command, _args, input) => {
+			stdin = input;
+			return { code: 0 };
+		});
+		const codex = new CliProvider('codex', 'Codex', 'codexCli', 'codex', async () => ({ code: 0 }));
+		const asking: ChatMessage[] = [{ role: 'user', content: 'what is this?', images: [{ mediaType: 'image/png', data: 'QUJD' }] }];
+		await claude.chat('haiku', asking, () => { }, new AbortController().signal);
+		assert.deepStrictEqual({ claude: await claude.supportsVision(), codex: await codex.supportsVision(), sent: JSON.parse(stdin) }, {
+			claude: true,
+			codex: false,
+			sent: {
+				type: 'user', message: {
+					role: 'user', content: [
+						{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } },
+						{ type: 'text', text: 'what is this?' },
+					],
+				},
+			},
+		});
+		await assert.rejects(codex.chat('gpt-5.1-codex', asking, () => { }, new AbortController().signal), /cannot be handed an image/);
 	});
 });

@@ -7,7 +7,9 @@ import { spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { claudeInput } from '../providers/cliProvider';
 import { CompletionStats } from '../providers/modelProvider';
+import { ChatImage } from '../pure/images';
 import { approvalConfig, claudeAgentArgs, claudeAgentEnv, ClaudeAgentHooks, ClaudeAgentReader } from '../pure/claudeAgent';
 import { ApprovalHandler, ApprovalServer } from './approvalServer';
 
@@ -19,6 +21,8 @@ export interface ClaudeAgentRun {
 	/** The workspace folder, where Claude Code works. */
 	readonly cwd: string;
 	readonly prompt: string;
+	/** The pictures the question carries, sent as image blocks ahead of its words. */
+	readonly images: readonly ChatImage[];
 	readonly signal: AbortSignal;
 	readonly ask: ApprovalHandler;
 	readonly hooks: ClaudeAgentHooks;
@@ -35,7 +39,8 @@ export interface ClaudeAgentOutcome {
 /**
  * Runs Claude Code headless on the workspace for one question of a conversation.
  *
- * The question goes on stdin, never on the command line. The MCP config naming the approval server
+ * The question goes on stdin, never on the command line, as a stream-json user message so that the
+ * pictures attached to it go with it. The MCP config naming the approval server
  * is written to a file only this user can read, because it carries the run's token, and is gone
  * when the run is. Stop kills the process; an action waiting on the reader is settled by the panel.
  */
@@ -93,7 +98,7 @@ export async function runClaudeAgent(server: ApprovalServer, run: ClaudeAgentRun
 				resolve(exit);
 			});
 			child.stdin.on('error', () => { /* a process that exits before reading its question says why on stdout */ });
-			child.stdin.end(run.prompt);
+			child.stdin.end(claudeInput(run.prompt, run.images));
 		});
 		if (run.signal.aborted) {
 			return { session: reader.session, failure: undefined, stats: reader.stats, cancelled: true };

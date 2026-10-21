@@ -47,7 +47,7 @@ suite('Nexus AI - Agent mode on Claude Code, in the panel', () => {
 			next: claudeAgentArgs({ model: 'opus[1m]', session: 's-1', resume: true, mcpConfig: '/tmp/c.json' }).slice(-5),
 			config: JSON.parse(approvalConfig(4123, 'tok')),
 		}, {
-			first: ['-p', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--permission-mode', 'default', '--mcp-config', '/tmp/c.json', '--permission-prompt-tool', 'mcp__nexus__approve', '--model', 'haiku', '--session-id', 's-1'],
+			first: ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--permission-mode', 'default', '--mcp-config', '/tmp/c.json', '--permission-prompt-tool', 'mcp__nexus__approve', '--model', 'haiku', '--session-id', 's-1'],
 			next: ['--model', 'opus[1m]', '--resume', 's-1', '--fork-session'],
 			config: { mcpServers: { nexus: { type: 'http', url: 'http://127.0.0.1:4123/mcp', headers: { Authorization: 'Bearer tok' } } } },
 		});

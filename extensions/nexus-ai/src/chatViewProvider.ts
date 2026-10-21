@@ -4232,12 +4232,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			this.recordCall(answerIndex, running);
 			return approvalReply(true, request.input);
 		};
+		// A resumed session already holds the earlier turns and their pictures; only the new one goes.
+		const asked = promptFrom(earlier ? said.slice(-1) : said);
 		const attempt = (session: string, resume: boolean) => runClaudeAgent(this.approvals, {
 			model: splitModel(model)?.model ?? model,
 			session,
 			resume,
 			cwd: root,
-			prompt: promptFrom(earlier ? said.slice(-1) : said).stdin,
+			prompt: asked.stdin,
+			images: asked.images,
 			signal,
 			ask,
 			hooks: {
