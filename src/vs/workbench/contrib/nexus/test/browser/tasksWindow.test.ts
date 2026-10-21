@@ -11,7 +11,10 @@ import { nexusMotion } from '../../../../../base/common/nexusMotion.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
+import { INexusTaskDetail, INexusTaskTurn } from '../../browser/tasksDetail.js';
 import { elapsedLabel, INexusTaskRow, INexusTasksState, NEXUS_TASK_STATES, NexusTasks } from '../../browser/tasksWindow.js';
 
 /** The clock the rows are stamped against: the window works elapsed time out from `Date.now()`. */
@@ -44,6 +47,9 @@ function row(over: Partial<INexusTaskRow> = {}): INexusTaskRow {
 		canOpenWindow: false,
 		canContinue: false,
 		canForget: false,
+		canAllowAlways: false,
+		progress: 0.28,
+		step: 'Step 7 of 25',
 		...over,
 	};
 }
@@ -60,6 +66,9 @@ function asking(over: Partial<INexusTaskRow> = {}): INexusTaskRow {
 		startedAt: NOW - 60_000,
 		spoken: 'Fix the flaky test. Needs you: wants to run npm test. Running for 1 minute.',
 		canAnswer: true,
+		canAllowAlways: true,
+		progress: -1,
+		step: '',
 		...over,
 	});
 }
@@ -81,18 +90,64 @@ function finished(over: Partial<INexusTaskRow> = {}): INexusTaskRow {
 		canKeep: true,
 		canDiscard: true,
 		canOpenWindow: true,
+		progress: -1,
+		step: '',
 		...over,
 	});
 }
 
 function state(over: Partial<INexusTasksState> = {}): INexusTasksState {
 	return {
+		selected: 't2',
 		tasks: [finished(), row(), asking()],
 		summary: '1 running · 1 needs you · 1 finished',
 		footer: '2 of 3 running.',
 		empty: 'No background task yet.',
 		model: 'qwen2.5-coder:7b',
+		models: [
+			{ id: 'qwen2.5-coder:7b', label: 'qwen2.5-coder:7b', detail: '7B · 4.7 GB', disabled: false, because: '' },
+			{ id: 'llama3.2:1b', label: 'llama3.2:1b', detail: '1B', disabled: false, because: '' },
+			{ id: 'claude-cli/haiku', label: 'claude-cli/haiku', detail: 'claude-cli', disabled: true, because: 'claude-cli/haiku is a coding agent in its own right and cannot drive a background task yet.' },
+		],
 		newTaskNote: 'Runs with qwen2.5-coder:7b, the model chosen in the panel, in a fresh worktree of this repository.',
+		...over,
+	};
+}
+
+function turn(over: Partial<INexusTaskTurn> = {}): INexusTaskTurn {
+	return {
+		id: 'q1',
+		asked: 'Add retries to the fetch helper',
+		text: 'Adding',
+		done: false,
+		error: '',
+		steps: [
+			{ key: 'q1:0', kind: 'tool', label: 'Read src/net.ts', detail: 'export function fetchJson() {}', ms: 40, state: 'done' },
+			{ key: 'q1:1', kind: 'tool', label: 'Edit src/net.ts', detail: '', ms: 0, state: 'running' },
+		],
+		tests: '',
+		testsTone: '',
+		usage: '',
+		...over,
+	};
+}
+
+function detail(over: Partial<INexusTaskDetail> = {}): INexusTaskDetail {
+	return {
+		id: 't1',
+		rev: 1,
+		turns: [turn()],
+		earlier: '',
+		files: [
+			{ path: 'src/net.ts', kind: 'M', added: '+12', removed: '-3' },
+			{ path: 'src/retry.ts', kind: 'A', added: '+30', removed: '' },
+		],
+		filesTitle: '2 files changed',
+		usage: '1.2k↑ 300↓ · qwen2.5-coder:7b',
+		asking: '',
+		error: '',
+		worktree: '~/.nexus/worktrees/add-retries',
+		base: 'Started from your last commit at 14:12',
 		...over,
 	};
 }
@@ -134,6 +189,7 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 	let container: HTMLElement;
 	let commands: RecordingCommands;
 	let window: NexusTasks;
+	let menus: IContextMenuDelegate[];
 
 	setup(() => {
 		container = mainWindow.document.createElement('div');
@@ -143,6 +199,8 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 		const services = store.add(new TestInstantiationService());
 		services.stub(ILayoutService, { activeContainer: container } as ILayoutService);
 		services.stub(ICommandService, commands);
+		menus = [];
+		services.stub(IContextMenuService, { showContextMenu: (delegate: IContextMenuDelegate) => { menus.push(delegate); } } as Partial<IContextMenuService>);
 		window = store.add(services.createInstance(NexusTasks));
 	});
 
@@ -161,14 +219,20 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 		return found;
 	}
 
+	function detailButtons(id: string): HTMLButtonElement[] {
+		return [...container.querySelectorAll<HTMLButtonElement>(`.nexus-tasks-detail button.nexus-tasks-button[data-nexus-task="${id}"]`)];
+	}
+
 	function buttonFor(id: string, action: string): HTMLButtonElement {
-		const found = rowFor(id).querySelector<HTMLButtonElement>(`.nexus-tasks-actions [data-nexus-action="${action}"]`);
+		const found = detailButtons(id).find(one => one.getAttribute('data-nexus-action') === action);
 		assert.ok(found, `no ${action} on ${id}`);
 		return found;
 	}
 
-	function labelsOf(id: string): string[] {
-		return [...rowFor(id).querySelectorAll<HTMLElement>('.nexus-tasks-actions button')].map(one => one.textContent ?? '');
+	/** The buttons the detail draws for a task, selected by a push as the extension would. */
+	function labelsOf(id: string, from: INexusTasksState): string[] {
+		window.update({ ...from, selected: id });
+		return detailButtons(id).map(one => one.textContent ?? '');
 	}
 
 	function input(): HTMLInputElement {
@@ -181,11 +245,20 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 		return container.querySelector('.nexus-tasks-announcer')?.textContent ?? '';
 	}
 
-	function pressEnter(on: HTMLElement): void {
-		on.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+	function key(on: HTMLElement, name: string, keyCode: number): void {
+		on.dispatchEvent(new KeyboardEvent('keydown', { key: name, keyCode, bubbles: true, cancelable: true }));
 	}
 
-	test('opening asks the extension what is running, and draws a row per task with its state on the row and the mark', async () => {
+	/** A step's state classes, in a fixed order. */
+	function classesOf(element: Element): string {
+		return [...element.classList].filter(name => name !== 'nexus-tasks-step').sort().join(' ');
+	}
+
+	function pressEnter(on: HTMLElement): void {
+		key(on, 'Enter', 13);
+	}
+
+	test('opening asks the extension what is running, and draws a card per task with its state on the card and the mark', async () => {
 		await window.show();
 
 		assert.deepStrictEqual({
@@ -201,6 +274,8 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 			// The elapsed time is worked out here from the two stamps, not sent: a live row from now,
 			// a finished one from when it ended.
 			elapsed: rows().map(one => one.querySelector('.nexus-tasks-elapsed')?.textContent),
+			// The bar of the step budget, only on the task that has one.
+			progress: rows().map(one => one.classList.contains('has-progress') ? one.querySelector('.nexus-tasks-row-step')?.textContent : ''),
 		}, {
 			dimmed: true,
 			asked: ['nexusAi.tasks.opened'],
@@ -211,36 +286,68 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 			footer: '2 of 3 running.',
 			note: 'Runs with qwen2.5-coder:7b, the model chosen in the panel, in a fresh worktree of this repository.',
 			elapsed: ['1 min', '3 min', '4 min'],
+			progress: ['', 'Step 7 of 25', ''],
 		});
 	});
 
-	test('a row is a button that reads as one sentence, and says why a task is asking', async () => {
+	test('a card is an option that reads as one sentence, and says why a task is asking', async () => {
 		await window.show();
-		const main = rowFor('t2').querySelector<HTMLElement>('.nexus-tasks-main');
 
 		assert.deepStrictEqual({
+			list: container.querySelector('.nexus-tasks-list')?.getAttribute('role'),
 			role: rowFor('t2').getAttribute('role'),
-			spoken: main?.getAttribute('aria-label'),
-			title: main?.getAttribute('title'),
+			spoken: rowFor('t2').getAttribute('aria-label'),
+			title: rowFor('t2').getAttribute('title'),
 			because: rowFor('t2').querySelector('.nexus-tasks-because')?.textContent,
-			// Not on a row that is not asking anything.
+			// Not on a card that is not asking anything.
 			quiet: rowFor('t1').querySelector('.nexus-tasks-because')?.textContent,
 			hiddenMark: rowFor('t1').querySelector('.nexus-tasks-mark')?.getAttribute('aria-hidden'),
+			// The list is one stop in the Tab ring: the selected card.
+			selected: rows().map(one => [one.getAttribute('aria-selected'), one.tabIndex]),
 		}, {
-			role: 'listitem',
+			list: 'listbox',
+			role: 'option',
 			spoken: 'Fix the flaky test. Needs you: wants to run npm test. Running for 1 minute.',
 			title: 'Wants to run: npm test',
 			because: 'To see whether the fix holds.',
 			quiet: '',
 			hiddenMark: 'true',
+			selected: [['true', 0], ['false', -1], ['false', -1]],
+		});
+	});
+
+	test('the selected task is drawn beside the list, with its header and the question it is asking', async () => {
+		await window.show();
+		const page = container.querySelector<HTMLElement>('.nexus-tasks-page');
+
+		assert.deepStrictEqual({
+			title: page?.querySelector('.nexus-tasks-detail-title')?.textContent,
+			pill: page?.querySelector('.nexus-tasks-pill')?.textContent,
+			model: page?.querySelector('.nexus-tasks-chip')?.textContent,
+			asking: !page?.querySelector<HTMLElement>('.nexus-tasks-ask')?.hidden,
+			what: page?.querySelector('.nexus-tasks-ask-what')?.textContent,
+			because: page?.querySelector('.nexus-tasks-ask-because')?.textContent,
+			answers: [...(page?.querySelectorAll('.nexus-tasks-ask-buttons button') ?? [])].map(one => one.textContent),
+			welcome: container.querySelector<HTMLElement>('.nexus-tasks-hero')?.hidden,
+		}, {
+			title: 'Fix the flaky test',
+			pill: 'Needs you',
+			model: 'qwen2.5-coder:7b',
+			asking: true,
+			// The label stands in until the detail says it in full.
+			what: 'Wants to run: npm test',
+			because: 'To see whether the fix holds.',
+			answers: ['Allow', 'Always Allow', 'Deny'],
+			welcome: true,
 		});
 	});
 
 	test('each state offers its own buttons, and only the ones the extension allows', async () => {
-		commands.answer = state({
+		const all = state({
 			tasks: [
 				row(),
 				asking(),
+				asking({ id: 't9', canAllowAlways: false }),
 				finished(),
 				finished({ id: 't4', state: 'applied', word: 'Applied' }),
 				finished({ id: 't5', state: 'interrupted', word: 'Interrupted', canContinue: true }),
@@ -249,27 +356,35 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 				finished({ id: 't8', state: 'failed', word: 'Failed', canApply: false }),
 			],
 		});
+		commands.answer = all;
 		await window.show();
+		const primary = (id: string) => {
+			window.update({ ...all, selected: id });
+			return detailButtons(id).filter(one => one.classList.contains('is-primary')).map(one => one.textContent);
+		};
 
 		assert.deepStrictEqual({
-			running: labelsOf('t1'),
-			asking: labelsOf('t2'),
-			done: labelsOf('t3'),
-			applied: labelsOf('t4'),
-			interrupted: labelsOf('t5'),
-			kept: labelsOf('t6'),
-			lost: labelsOf('t7'),
-			failed: labelsOf('t8'),
-			primary: ['t2', 't3', 't4', 't5'].map(id => [...rowFor(id).querySelectorAll('.is-primary')].map(one => one.textContent)),
+			running: labelsOf('t1', all),
+			asking: labelsOf('t2', all),
+			// "Always" only where the question takes it.
+			askingOnce: labelsOf('t9', all),
+			done: labelsOf('t3', all),
+			applied: labelsOf('t4', all),
+			interrupted: labelsOf('t5', all),
+			kept: labelsOf('t6', all),
+			lost: labelsOf('t7', all),
+			failed: labelsOf('t8', all),
+			primary: ['t2', 't3', 't4', 't5'].map(primary),
 		}, {
-			running: ['Stop'],
-			asking: ['Allow', 'Always Allow', 'Deny'],
-			done: ['Review', 'Apply to Workspace', 'Keep the Branch', 'Discard', 'Open in a New Window'],
-			applied: ['Review', 'Apply to Workspace', 'Keep the Branch', 'Discard', 'Open in a New Window'],
-			interrupted: ['Continue', 'Review', 'Apply to Workspace', 'Keep the Branch', 'Discard', 'Open in a New Window'],
-			kept: ['Delete Branch', 'Forget'],
-			lost: ['Keep the Branch', 'Forget'],
-			failed: ['Review', 'Keep the Branch', 'Discard', 'Open in a New Window'],
+			running: ['Stop', 'Open in Panel'],
+			asking: ['Allow', 'Always Allow', 'Deny', 'Stop', 'Open in Panel'],
+			askingOnce: ['Allow', 'Deny', 'Stop', 'Open in Panel'],
+			done: ['Apply to Workspace', 'Review', 'Keep the Branch', 'Open in a New Window', 'Discard', 'Open in Panel'],
+			applied: ['Apply to Workspace', 'Review', 'Keep the Branch', 'Open in a New Window', 'Discard', 'Open in Panel'],
+			interrupted: ['Continue', 'Apply to Workspace', 'Review', 'Keep the Branch', 'Open in a New Window', 'Discard', 'Open in Panel'],
+			kept: ['Delete Branch', 'Forget', 'Open in Panel'],
+			lost: ['Keep the Branch', 'Forget', 'Open in Panel'],
+			failed: ['Review', 'Keep the Branch', 'Open in a New Window', 'Discard', 'Open in Panel'],
 			// Apply is the one thing to press until it has been pressed; on an interrupted task it is Continue.
 			primary: [['Allow'], ['Apply to Workspace'], [], ['Continue']],
 		});
@@ -290,25 +405,201 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 		});
 	});
 
-	test('a click on the glyph inside a mark counts as a click on the row', async () => {
+	test('a click on a card selects it at once and asks for its detail, and a click on its mark counts as one', async () => {
 		await window.show();
 		rowFor('t3').querySelector<HTMLElement>('.nexus-tasks-mark')?.click();
+		const first = {
+			asked: commands.argsFor('nexusAi.tasks.select'),
+			selected: rows().map(one => one.getAttribute('aria-selected')),
+			title: container.querySelector('.nexus-tasks-detail-title')?.textContent,
+			reading: container.querySelector('.nexus-tasks-body')?.classList.contains('is-reading'),
+		};
+		rowFor('t3').click();
 
-		assert.deepStrictEqual(commands.argsFor('nexusAi.tasks.open'), [['t3']]);
+		assert.deepStrictEqual({ first, again: commands.argsFor('nexusAi.tasks.select') }, {
+			first: {
+				asked: [['t3']],
+				selected: ['false', 'false', 'true'],
+				title: 'Rename the checkout helper',
+				reading: true,
+			},
+			// Selecting what is selected asks for nothing.
+			again: [['t3']],
+		});
 	});
 
-	test('the row itself opens its conversation, which is what Enter on it does', async () => {
+	test('a selection made here outranks a push that crossed it, until a push agrees', async () => {
 		await window.show();
-		const main = rowFor('t1').querySelector<HTMLButtonElement>('.nexus-tasks-main');
-		main?.click();
+		rowFor('t1').click();
+		// Sent before the click reached the extension: it still names the old selection.
+		window.update(state({ selected: 't2' }));
+		const crossed = rows().find(one => one.getAttribute('aria-selected') === 'true')?.getAttribute('data-nexus-task');
+		window.update(state({ selected: 't1' }));
+		window.update(state({ selected: 't3' }));
 
 		assert.deepStrictEqual({
-			asked: commands.argsFor('nexusAi.tasks.open'),
-			// The row is not a one-shot button: opening a conversation twice opens it once.
-			off: main?.hasAttribute('disabled'),
+			crossed,
+			// Once a push agreed, the extension's word is the selection again.
+			after: rows().find(one => one.getAttribute('aria-selected') === 'true')?.getAttribute('data-nexus-task'),
 		}, {
-			asked: [['t1']],
-			off: false,
+			crossed: 't1',
+			after: 't3',
+		});
+	});
+
+	test('the arrows walk the list and Enter goes into the task', async () => {
+		await window.show();
+		const list = container.querySelector<HTMLElement>('.nexus-tasks-list')!;
+		rowFor('t2').focus();
+		key(list, 'ArrowDown', 40);
+		const down = mainWindow.document.activeElement?.getAttribute('data-nexus-task');
+		key(list, 'End', 35);
+		const end = mainWindow.document.activeElement?.getAttribute('data-nexus-task');
+		key(list, 'Home', 36);
+		const home = mainWindow.document.activeElement?.getAttribute('data-nexus-task');
+		pressEnter(list);
+
+		assert.deepStrictEqual({
+			down,
+			end,
+			home,
+			asked: commands.argsFor('nexusAi.tasks.select'),
+			// Into the task: its first button, which on a task asking something is Allow.
+			entered: mainWindow.document.activeElement?.getAttribute('data-nexus-action'),
+		}, {
+			down: 't1',
+			end: 't3',
+			home: 't2',
+			asked: [['t1'], ['t3'], ['t2']],
+			entered: 'allow',
+		});
+	});
+
+	test('the detail draws each turn, rewrites a step in place, and appends what is new', async () => {
+		commands.answer = state({ selected: 't1' });
+		await window.show();
+		window.updateDetail(detail());
+		const step = container.querySelector<HTMLElement>('[data-nexus-step="q1:1"]');
+		const first = {
+			asked: container.querySelector('.nexus-tasks-asked')?.textContent,
+			steps: [...container.querySelectorAll('.nexus-tasks-step')].map(one => `${classesOf(one)} ${one.querySelector('.nexus-tasks-step-label')?.textContent}`),
+			answer: container.querySelector('.nexus-tasks-answer')?.textContent,
+			live: container.querySelector('.nexus-tasks-turn')?.classList.contains('is-live'),
+			files: [...container.querySelectorAll('.nexus-tasks-file')].map(one => one.getAttribute('aria-label')),
+			filesTitle: container.querySelector('.nexus-tasks-files-section .nexus-tasks-section-title')?.textContent,
+			where: container.querySelector('.nexus-tasks-detail-where')?.getAttribute('title'),
+		};
+
+		window.updateDetail(detail({
+			rev: 2,
+			turns: [turn({
+				text: 'Adding retries with a backoff.',
+				done: true,
+				steps: [
+					turn().steps[0],
+					{ ...turn().steps[1], state: 'done', ms: 1200 },
+					{ key: 'q1:2', kind: 'answer', label: 'Answered', detail: '', ms: 0, state: 'done' },
+				],
+				tests: 'Tests passed · `npm test`',
+				testsTone: 'good',
+			})],
+		}));
+		// Late, and about the same task: dropped.
+		window.updateDetail(detail({ rev: 1, turns: [turn({ text: 'stale' })] }));
+		// About a task that is not selected: dropped.
+		window.updateDetail(detail({ id: 't3', rev: 9, turns: [turn({ text: 'other task' })] }));
+
+		assert.deepStrictEqual({
+			first,
+			same: container.querySelector('[data-nexus-step="q1:1"]') === step,
+			steps: [...container.querySelectorAll('.nexus-tasks-step')].map(one => `${classesOf(one)} ${one.querySelector('.nexus-tasks-step-ms')?.textContent}`),
+			answer: container.querySelector('.nexus-tasks-answer')?.textContent,
+			tests: container.querySelector('.nexus-tasks-tests')?.getAttribute('data-nexus-tone'),
+			live: container.querySelector('.nexus-tasks-turn')?.classList.contains('is-live'),
+		}, {
+			first: {
+				asked: 'Add retries to the fetch helper',
+				steps: ['has-detail is-done Read src/net.ts', 'is-running Edit src/net.ts'],
+				answer: 'Adding',
+				live: true,
+				files: ['src/net.ts, modified, +12 -3', 'src/retry.ts, added, +30'],
+				filesTitle: '2 files changed',
+				where: 'Started from your last commit at 14:12',
+			},
+			same: true,
+			steps: ['has-detail is-done 40 ms', 'is-done 1.2 s', 'is-done '],
+			answer: 'Adding retries with a backoff.',
+			tests: 'good',
+			live: false,
+		});
+	});
+
+	test('a step with something behind it opens and closes, and stays open across a push', async () => {
+		commands.answer = state({ selected: 't1' });
+		await window.show();
+		window.updateDetail(detail());
+		container.querySelector<HTMLElement>('[data-nexus-step="q1:0"] .nexus-tasks-step-toggle')?.click();
+		const opened = container.querySelector('[data-nexus-step="q1:0"] .nexus-tasks-step-detail')?.textContent;
+		window.updateDetail(detail({ rev: 2 }));
+		const kept = container.querySelector('[data-nexus-step="q1:0"] .nexus-tasks-step-detail')?.textContent;
+		container.querySelector<HTMLElement>('[data-nexus-step="q1:0"] .nexus-tasks-step-toggle')?.click();
+
+		assert.deepStrictEqual({
+			opened,
+			kept,
+			closed: container.querySelector('[data-nexus-step="q1:0"] .nexus-tasks-step-detail')?.textContent,
+		}, {
+			opened: 'export function fetchJson() {}',
+			kept: 'export function fetchJson() {}',
+			closed: '',
+		});
+	});
+
+	test('a changed file opens its own diff, as many times as it is clicked', async () => {
+		commands.answer = state({ selected: 't1' });
+		await window.show();
+		window.updateDetail(detail());
+		const file = container.querySelector<HTMLElement>('.nexus-tasks-file[data-nexus-path="src/retry.ts"]');
+		file?.click();
+		file?.click();
+
+		assert.deepStrictEqual(commands.argsFor('nexusAi.tasks.openFile'), [['t1', 'src/retry.ts', 'A'], ['t1', 'src/retry.ts', 'A']]);
+	});
+
+	test('Back leaves the task for the list in a narrow window', async () => {
+		await window.show();
+		rowFor('t1').click();
+		const reading = container.querySelector('.nexus-tasks-body')?.classList.contains('is-reading');
+		container.querySelector<HTMLElement>('.nexus-tasks-back')?.click();
+
+		assert.deepStrictEqual({
+			reading,
+			back: container.querySelector('.nexus-tasks-body')?.classList.contains('is-reading'),
+			focused: mainWindow.document.activeElement?.getAttribute('data-nexus-task'),
+		}, {
+			reading: true,
+			back: false,
+			focused: 't1',
+		});
+	});
+
+	test('the model of the next task is a menu of the models that can run one, the chosen one checked', async () => {
+		await window.show();
+		const picker = container.querySelector<HTMLButtonElement>('.nexus-tasks-picker')!;
+		const shown = {
+			label: picker.querySelector('.nexus-tasks-picker-label')?.textContent,
+			aria: picker.getAttribute('aria-label'),
+		};
+		picker.click();
+		const actions = await menus[0]?.getActions();
+		const offered = actions?.map(one => [one.id, one.checked === true, one.enabled]);
+		await actions?.[1].run();
+
+		assert.deepStrictEqual({ shown, offered, chosen: commands.argsFor('nexusAi.tasks.chooseModel') }, {
+			shown: { label: 'qwen2.5-coder:7b', aria: 'Model for the next task: qwen2.5-coder:7b' },
+			// One that cannot drive a task is there and switched off, so the reader sees why.
+			offered: [['qwen2.5-coder:7b', true, true], ['llama3.2:1b', false, true], ['claude-cli/haiku', false, false]],
+			chosen: [['llama3.2:1b']],
 		});
 	});
 
@@ -373,11 +664,12 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 	});
 
 	test('a push that changes a label leaves the reader on the button they were on', async () => {
+		commands.answer = state({ selected: 't1' });
 		await window.show();
 		const stop = buttonFor('t1', 'stop');
 		stop.focus();
 
-		window.update(state({ tasks: [finished(), row({ label: 'Running npm test' }), asking()] }));
+		window.update(state({ selected: 't1', tasks: [finished(), row({ label: 'Running npm test' }), asking()] }));
 
 		assert.deepStrictEqual({
 			focused: mainWindow.document.activeElement === stop,
@@ -392,11 +684,12 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 	});
 
 	test('a change of state rebuilds the buttons and puts the focus on the same one by name', async () => {
+		commands.answer = state({ selected: 't3' });
 		await window.show();
 		const review = buttonFor('t3', 'review');
 		review.focus();
 
-		window.update(state({ tasks: [finished({ state: 'applied', word: 'Applied', label: 'Applied to the workspace at 14:12' }), row(), asking()] }));
+		window.update(state({ selected: 't3', tasks: [finished({ state: 'applied', word: 'Applied', label: 'Applied to the workspace at 14:12' }), row(), asking()] }));
 		const active = mainWindow.document.activeElement;
 
 		assert.deepStrictEqual({
@@ -431,8 +724,8 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 			action: mainWindow.document.activeElement?.getAttribute('data-nexus-action'),
 			task: mainWindow.document.activeElement?.getAttribute('data-nexus-task'),
 		}, {
-			// Allow is gone with the question; the row it was on is the next best place.
-			action: 'open',
+			// Allow is gone with the question; the card of its task is the next best place.
+			action: 'select',
 			task: 't2',
 		});
 	});
@@ -482,14 +775,14 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 	});
 
 	test('a screen reader hears a change of state, and not a label that changed', async () => {
-		commands.answer = state({ tasks: [row()] });
+		commands.answer = state({ selected: 't1', tasks: [row()] });
 		await window.show();
 
-		window.update(state({ tasks: [row({ label: 'Running npm test' })] }));
+		window.update(state({ selected: 't1', tasks: [row({ label: 'Running npm test' })] }));
 		await timeout(80);
 		const afterLabel = announcer();
 
-		window.update(state({ tasks: [row({ state: 'done', word: 'Finished', label: '2 files changed', endedAt: NOW, spoken: 'Add retries to the fetch helper. Finished.' })] }));
+		window.update(state({ selected: 't1', tasks: [row({ state: 'done', word: 'Finished', label: '2 files changed', endedAt: NOW, spoken: 'Add retries to the fetch helper. Finished.' })] }));
 		await timeout(80);
 
 		assert.deepStrictEqual({ afterLabel, afterState: announcer() }, {
@@ -500,22 +793,22 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 
 	test('starting is said once, whatever the task waited on first, and not again after an answer', async () => {
 		const queued = row({ id: 't9', state: 'queued', word: 'Queued', label: 'Waiting for a slot', spoken: 'Write the changelog. Queued.' });
-		commands.answer = state({ tasks: [queued] });
+		commands.answer = state({ selected: 't9', tasks: [queued] });
 		await window.show();
 
-		window.update(state({ tasks: [row({ ...queued, state: 'waiting', word: 'Waiting', spoken: 'Write the changelog. Waiting.' })] }));
+		window.update(state({ selected: 't9', tasks: [row({ ...queued, state: 'waiting', word: 'Waiting', spoken: 'Write the changelog. Waiting.' })] }));
 		await timeout(80);
 		const afterWaiting = announcer();
-		window.update(state({ tasks: [row({ ...queued, state: 'setting-up', word: 'Setting up', spoken: 'Write the changelog. Setting up.' })] }));
+		window.update(state({ selected: 't9', tasks: [row({ ...queued, state: 'setting-up', word: 'Setting up', spoken: 'Write the changelog. Setting up.' })] }));
 		await timeout(80);
 		const afterSetup = announcer();
-		window.update(state({ tasks: [row({ ...queued, state: 'running', word: 'Running', spoken: 'Write the changelog. Running.' })] }));
+		window.update(state({ selected: 't9', tasks: [row({ ...queued, state: 'running', word: 'Running', spoken: 'Write the changelog. Running.' })] }));
 		await timeout(80);
 		const afterRunning = announcer();
-		window.update(state({ tasks: [row({ ...queued, state: 'needs-you', word: 'Needs you', spoken: 'Write the changelog. Needs you.', canAnswer: true })] }));
+		window.update(state({ selected: 't9', tasks: [row({ ...queued, state: 'needs-you', word: 'Needs you', spoken: 'Write the changelog. Needs you.', canAnswer: true })] }));
 		await timeout(80);
 		const afterQuestion = announcer();
-		window.update(state({ tasks: [row({ ...queued, state: 'running', word: 'Running', spoken: 'Write the changelog. Running again.' })] }));
+		window.update(state({ selected: 't9', tasks: [row({ ...queued, state: 'running', word: 'Running', spoken: 'Write the changelog. Running again.' })] }));
 		await timeout(80);
 
 		assert.deepStrictEqual({ afterWaiting, afterSetup, afterRunning, afterQuestion, afterAnswer: announcer() }, {
@@ -558,36 +851,46 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 		before.remove();
 	});
 
-	test('with nothing running it says so, rather than drawing an empty list', async () => {
-		commands.answer = state({ tasks: [], summary: '', footer: 'Nothing is running.' });
+	test('with nothing started it welcomes, and a starting point fills the field', async () => {
+		commands.answer = state({ selected: '', tasks: [], summary: '', footer: 'Nothing is running.' });
 		await window.show();
+		const welcome = {
+			rows: rows().length,
+			empty: container.querySelector('.nexus-tasks')?.classList.contains('is-empty'),
+			shown: !container.querySelector<HTMLElement>('.nexus-tasks-hero')?.hidden,
+			said: container.querySelector('.nexus-tasks-hero-text')?.textContent,
+			starters: container.querySelectorAll('.nexus-tasks-starter').length,
+			focused: mainWindow.document.activeElement === input(),
+		};
+		const starter = container.querySelector<HTMLElement>('.nexus-tasks-starter');
+		starter?.click();
 
 		assert.deepStrictEqual({
-			rows: rows().length,
-			said: container.querySelector('.nexus-tasks-empty')?.textContent,
+			welcome,
+			filled: input().value === starter?.getAttribute('data-nexus-starter'),
 			focused: mainWindow.document.activeElement === input(),
 		}, {
-			rows: 0,
-			said: 'No background task yet.',
+			welcome: { rows: 0, empty: true, shown: true, said: 'No background task yet.', starters: 4, focused: true },
+			filled: true,
 			focused: true,
 		});
 	});
 
-	test('the row whose conversation is in the panel is marked as the one', async () => {
+	test('the card whose conversation is in the panel is marked as the one', async () => {
 		commands.answer = state({ tasks: [finished(), row({ current: true }), asking()] });
 		await window.show();
 
 		assert.deepStrictEqual(rows().map(one => one.classList.contains('is-current')), [false, true, false]);
 	});
 
-	test('every one of the twelve states is drawn as a class on the row and on the mark', async () => {
+	test('every one of the twelve states is drawn as a class on the card and on the mark', async () => {
 		commands.answer = state({ tasks: NEXUS_TASK_STATES.map((name, index) => row({ id: `s${index}`, state: name, startedAt: NOW - index })) });
 		await window.show();
 
 		assert.deepStrictEqual({
 			count: NEXUS_TASK_STATES.length,
 			rows: NEXUS_TASK_STATES.map(name => container.querySelectorAll(`.nexus-tasks-row.is-${name}`).length),
-			marks: NEXUS_TASK_STATES.map(name => container.querySelectorAll(`.nexus-tasks-row.is-${name} > .nexus-tasks-main > .nexus-tasks-mark.is-${name}`).length),
+			marks: NEXUS_TASK_STATES.map(name => container.querySelectorAll(`.nexus-tasks-row.is-${name} .nexus-tasks-mark.is-${name}`).length),
 		}, {
 			count: 12,
 			rows: NEXUS_TASK_STATES.map(() => 1),

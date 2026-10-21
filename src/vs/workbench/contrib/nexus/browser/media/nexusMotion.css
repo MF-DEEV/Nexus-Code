@@ -37,6 +37,7 @@
 	.nexus-session-close,
 	.nexus-tasks-button,
 	.nexus-tasks-new-go,
+	.nexus-tasks-picker,
 	.nexus-prompt-button,
 	.nexus-terminal-prompt-button,
 	.nexus-inline-actions button,
@@ -66,6 +67,7 @@
 	.nexus-session-close,
 	.nexus-tasks-button,
 	.nexus-tasks-new-go,
+	.nexus-tasks-picker,
 	.nexus-prompt-button,
 	.nexus-terminal-prompt-button,
 	.nexus-inline-actions button,
@@ -89,6 +91,7 @@
 	.nexus-session-close,
 	.nexus-tasks-button,
 	.nexus-tasks-new-go,
+	.nexus-tasks-picker,
 	.nexus-prompt-button,
 	.nexus-terminal-prompt-button,
 	.nexus-inline-actions button,
@@ -102,7 +105,7 @@
  * rows are separate cards, so the tint fades in place instead of sliding from one to the next.
  */
 
-.monaco-workbench.monaco-enable-motion :is(.nexus-tasks-main, .nexus-library-card, .nexus-node-code, .nexus-node-code-pin) {
+.monaco-workbench.monaco-enable-motion :is(.nexus-tasks-starter, .nexus-tasks-file, .nexus-library-card, .nexus-node-code, .nexus-node-code-pin) {
 	transition:
 		color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight),
 		background-color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight),
@@ -115,10 +118,11 @@
 	transition: opacity var(--nexus-motion-duration-tween) var(--nexus-motion-ease-tween);
 }
 
-/* A task's row keeps its place between pushes, so what its state says - current, needs you - is a
-change on an element that stays, and fades with the colours. */
+/* A task's card keeps its place between pushes, so what its state says - current, needs you - is a
+change on an element that stays, and fades with the colours; its hover tint is the highlight's. */
 .monaco-workbench.monaco-enable-motion .nexus-tasks-row {
 	transition:
+		background-color var(--nexus-motion-spring-highlight-duration) var(--nexus-motion-spring-highlight),
 		border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
 		opacity var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
 }
@@ -216,15 +220,15 @@ change on an element that stays, and fades with the colours. */
  * with the colours; the text fields Nexus draws take it too.
  */
 
-.monaco-workbench.monaco-enable-motion :is(.nexus-library-search, .nexus-library-field, .nexus-tasks-new-input, .nexus-prompt-body, .nexus-terminal-prompt-body, .nexus-node-code-rename) {
+.monaco-workbench.monaco-enable-motion :is(.nexus-library-search, .nexus-library-field, .nexus-tasks-new-field, .nexus-prompt-body, .nexus-terminal-prompt-body, .nexus-node-code-rename) {
 	transition:
 		border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
 		box-shadow var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors),
 		outline-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
 }
 
-:is(.nexus-library-search, .nexus-library-field, .nexus-tasks-new-input, .nexus-node-code-rename):focus,
-:is(.nexus-prompt-body, .nexus-terminal-prompt-body):focus-within {
+:is(.nexus-library-search, .nexus-library-field, .nexus-node-code-rename):focus,
+:is(.nexus-prompt-body, .nexus-terminal-prompt-body, .nexus-tasks-new-field):focus-within {
 	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent);
 }
 
@@ -246,7 +250,13 @@ change on an element that stays, and fades with the colours. */
 	.nexus-session-close,
 	.nexus-tasks-button,
 	.nexus-tasks-new-go,
-	.nexus-tasks-main,
+	.nexus-tasks-picker,
+	.nexus-tasks-row,
+	.nexus-tasks-starter,
+	.nexus-tasks-file,
+	.nexus-tasks-step-toggle,
+	.nexus-tasks-back,
+	.nexus-tasks-jump,
 	.nexus-prompt-button,
 	.nexus-terminal-prompt-button,
 	.nexus-inline-actions button,

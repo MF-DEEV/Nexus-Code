@@ -5,6 +5,7 @@
 
 import { countLabel, filesLabel } from '../changes';
 import { isAgentItself, splitModel } from '../cloud';
+import type { ModelFace } from '../models';
 import { isLive, TASK_STATUSES, TaskCounts, TaskQuestion, TaskRecord, TaskStatus, TaskVerb, verbsFor } from './taskState';
 
 // Every word a person reads or hears about a background task.
@@ -323,15 +324,26 @@ export interface TaskRow {
 	readonly canContinue: boolean;
 	readonly canForget: boolean;
 	readonly canOpen: boolean;
+	/** Whether "Always" is an answer the question it is asking takes. */
+	readonly canAllowAlways: boolean;
+	/** How far into its step budget the turn is, 0 to 1; -1 where there is no bar to draw. */
+	readonly progress: number;
+	/** `Step 7 of 25`, beside the bar; empty with it. */
+	readonly step: string;
 }
 
 /** The whole window as it crosses to core: the rows, and the sentences around them. */
 export interface TasksState {
+	/** The task read in full beside the list, by id; empty with none. */
+	readonly selected: string;
 	readonly tasks: readonly TaskRow[];
 	readonly summary: string;
 	readonly footer: string;
 	readonly empty: string;
+	/** The model the next task starts with. */
 	readonly model: string;
+	/** What the picker offers instead. */
+	readonly models: readonly TaskChoice[];
 	readonly newTaskNote: string;
 }
 
@@ -341,9 +353,10 @@ export interface TasksState {
  * would open an empty diff and write nothing. Apply is offered whenever there are changes; the
  * engine masks it where nothing is new since the last Apply, because only it knows that.
  */
-export function rowOf(record: TaskRecord, now: number, current: boolean): TaskRow {
+export function rowOf(record: TaskRecord, now: number, current: boolean, maxSteps = 0): TaskRow {
 	const verbs = new Set(verbsFor(record.status));
 	const changed = record.counts.files > 0;
+	const progress = progressOf(record, maxSteps);
 	return {
 		id: record.id,
 		title: record.title,
@@ -370,7 +383,23 @@ export function rowOf(record: TaskRecord, now: number, current: boolean): TaskRo
 		canContinue: verbs.has('continue'),
 		canForget: verbs.has('forget'),
 		canOpen: verbs.has('open'),
+		canAllowAlways: verbs.has('allow') && record.question?.offerAlways === true,
+		progress: progress?.value ?? -1,
+		step: progress?.label ?? '',
 	};
+}
+
+/**
+ * How far into its step budget the current turn is, for the bar on the card. Undefined where there
+ * is no budget to be part of: before the first step, and once it is not running.
+ */
+export function progressOf(record: TaskRecord, maxSteps: number): { readonly value: number; readonly label: string } | undefined {
+	const taken = record.stepsTaken ?? 0;
+	if (record.status !== 'running' || taken <= 0 || maxSteps <= 0) {
+		return undefined;
+	}
+	const step = Math.min(taken, maxSteps);
+	return { value: step / maxSteps, label: `Step ${step} of ${maxSteps}` };
 }
 
 // --- the window's head and foot ----------------------------------------------------------------------
@@ -502,10 +531,43 @@ export function emptySentence(isMac: boolean): string {
 }
 
 /** Under the window's input: which model a new task would run with, or that none is chosen. */
-export function newTaskNote(model: string): string {
-	return model
+export function newTaskNote(model: string, fromPanel = true): string {
+	if (!model) {
+		return 'Choose a model in the panel first.';
+	}
+	return fromPanel
 		? `Runs with ${model}, the model chosen in the panel, in a fresh worktree of this repository.`
-		: 'Choose a model in the panel first.';
+		: `Runs with ${model} in a fresh worktree of this repository.`;
+}
+
+/** One model the window's picker offers for the next task. */
+export interface TaskChoice {
+	readonly id: string;
+	readonly label: string;
+	/** `7B · 4.7 GB`, or the service it is answered by. */
+	readonly detail: string;
+	readonly disabled: boolean;
+	/** Why it cannot run a task, where it cannot; empty otherwise. */
+	readonly because: string;
+}
+
+/**
+ * The models a task can be started with: every one that chats, in the panel's own order, with the
+ * ones that cannot drive a task left in and switched off, so the reader sees why rather than
+ * wondering where their model went.
+ */
+export function modelChoicesOf(faces: readonly ModelFace[]): TaskChoice[] {
+	return faces.filter(one => one.chats).map(one => {
+		const split = splitModel(one.name);
+		const agent = isAgentItself(one.name);
+		return {
+			id: one.name,
+			label: one.name,
+			detail: split ? split.service : [one.parameters, one.size].filter(Boolean).join(' · '),
+			disabled: agent,
+			because: agent ? `${one.name} is a coding agent in its own right and cannot drive a background task yet.` : '',
+		};
+	});
 }
 
 // --- status bar, badge, toasts, announcements --------------------------------------------------------
@@ -1046,6 +1108,12 @@ export function committedLabel(n: number, branch: string, counts: TaskCounts): s
 /** The multi-diff tab's title, with the base named: the reader's files as they were, not `origin/main`. */
 export function reviewTitle(title: string): string {
 	return `Nexus AI · what "${title}" changed, against your files as they were when it started`;
+}
+
+/** The tab of one file's change, from the window's list of files: `checkout.ts (Fix the tests)`. */
+export function fileReviewTitle(title: string, relative: string): string {
+	const name = relative.split('/').pop() || relative;
+	return `${name} (${title})`;
 }
 
 /** Review pressed on a task that has changed no file yet. */

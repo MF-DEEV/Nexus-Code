@@ -40,7 +40,7 @@ import { ProjectRules, Read } from '../projectRules';
 import { ModelProvider } from '../providers/modelProvider';
 import { splitModel } from '../pure/cloud';
 import { titleOf } from '../pure/history';
-import { countsOf, planApply, TouchedFile } from '../pure/tasks/gitPlan';
+import { countsOf, NameStatusRow, NumstatRow, planApply, TouchedFile } from '../pure/tasks/gitPlan';
 import { ModelGate, planNext } from '../pure/tasks/scheduler';
 import {
 	applyTurnId, BASE_MESSAGE, branchNameFor, fallbackWorktreeFolderFor, markerText,
@@ -509,6 +509,30 @@ export class TaskManager implements vscode.Disposable {
 		}
 		if (!await this.deps.review.open(record)) {
 			void vscode.window.showInformationMessage(nothingToReviewSentence());
+		}
+	}
+
+	/**
+	 * What the task has changed, file by file, against the base it started from. Empty where the
+	 * worktree is gone or git cannot be asked: the window says nothing changed rather than failing.
+	 */
+	async changedFiles(id: string): Promise<{ readonly names: readonly NameStatusRow[]; readonly counts: readonly NumstatRow[] }> {
+		const record = this.find(id);
+		if (!record || !hasWorktree(record.status) || !record.baseCommit) {
+			return { names: [], counts: [] };
+		}
+		const [names, counts] = await Promise.all([
+			this.deps.git.nameStatus(record.worktreePath, record.baseCommit).catch(() => []),
+			this.deps.git.numstat(record.worktreePath, record.baseCommit).catch(() => []),
+		]);
+		return { names, counts };
+	}
+
+	/** One file's change, opened from the window's list of files. */
+	async reviewFile(id: string, relative: string, kind: string): Promise<void> {
+		const record = this.find(id);
+		if (record && hasWorktree(record.status)) {
+			await this.deps.review.openFile(record, relative, kind);
 		}
 	}
 

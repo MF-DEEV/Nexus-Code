@@ -195,6 +195,7 @@ export class TaskRun {
 		const first = this.committed === 0;
 		const setupSteps = first ? [...this.deps.setupSteps] : [];
 		answer.steps = setupSteps;
+		this.hooks.patch({ stepsTaken: 0 });
 		this.hooks.turns();
 
 		const taught = await this.deps.taught();
@@ -247,9 +248,7 @@ export class TaskRun {
 				onSteps: next => {
 					steps = next;
 					const label = [...next].reverse().find(one => one.state === 'running')?.label;
-					if (label) {
-						this.hooks.patch({ lastLabel: label });
-					}
+					this.hooks.patch({ ...(label ? { lastLabel: label } : {}), stepsTaken: next.length });
 				},
 				onUsage: usage => { answer.stats = usage; },
 			}, aborter.signal, tests);

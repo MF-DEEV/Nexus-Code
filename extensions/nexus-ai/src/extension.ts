@@ -167,6 +167,8 @@ export function activate(context: vscode.ExtensionContext): void {
 		shownConversation: () => chatView.shownConversation(),
 		openConversation: id => chatView.openConversation(id),
 		chosenModel: () => chatView.chosenModel,
+		conversationTurns: id => chatView.conversationStore.find(id)?.turns ?? [],
+		models: () => chatView.modelFaces(),
 	});
 	const tasksIndicator = new TasksIndicator(
 		tasks, tasksWindow,

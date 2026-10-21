@@ -6,7 +6,8 @@
 /* NEXUS PATCH */
 
 /*
- * The window that lists the tasks running on their own.
+ * The window of tasks running on their own: the frame, the list of cards on the left, and the field
+ * at the foot. The task read in full on the right is `tasksDetail.css`.
  *
  * It sits on the model library's shell, so the ground, the box, the head and the foot are the
  * shell's own classes and these rules only add to them - with two classes each, so they win over
@@ -20,9 +21,12 @@
 	background: rgba(0, 0, 0, 0.5);
 }
 
+/* A fixed size, so the window does not jump as tasks arrive and transcripts grow. */
 .nexus-library.nexus-tasks {
-	width: min(920px, 84vw);
-	height: min(720px, 84vh);
+	width: min(1200px, 94vw);
+	height: min(820px, 88vh);
+	container-type: inline-size;
+	container-name: nexus-tasks;
 }
 
 /*
@@ -34,73 +38,293 @@
 	outline: none;
 }
 
+.nexus-library-head.nexus-tasks-head {
+	border-bottom: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	padding-bottom: 14px;
+}
+
 .nexus-tasks-summary {
 	flex: 1;
 	min-width: 0;
 	font-size: 12px;
-	opacity: 0.8;
+	color: var(--vscode-descriptionForeground);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-/* A column, not the library's card grid: a task is a row with its buttons on the right. */
-.nexus-library-list.nexus-tasks-list {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	padding: 0 18px 12px;
+/* Two columns: the list, and the task beside it. Each scrolls on its own; the body does not. */
+.nexus-library-list.nexus-tasks-body {
+	display: grid;
+	grid-template-columns: minmax(280px, 34%) minmax(0, 1fr);
+	gap: 0;
+	padding: 0;
+	overflow: hidden;
+	align-content: stretch;
 }
 
-/* The workbench's own scrollbar, not the platform's: no arrows, no track, theme colours. */
-.nexus-tasks-list::-webkit-scrollbar {
-	width: 14px;
+/* With nothing started there is no list to show: the right half's welcome takes the whole width. */
+.nexus-tasks.is-empty .nexus-tasks-body {
+	grid-template-columns: minmax(0, 1fr);
 }
 
-.nexus-tasks-list::-webkit-scrollbar-track,
-.nexus-tasks-list::-webkit-scrollbar-corner {
-	background: transparent;
-}
-
-.nexus-tasks-list::-webkit-scrollbar-button {
+.nexus-tasks.is-empty .nexus-tasks-list {
 	display: none;
 }
 
-.nexus-tasks-list::-webkit-scrollbar-thumb {
+.nexus-tasks-list {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-height: 0;
+	overflow-x: hidden;
+	overflow-y: auto;
+	padding: 10px 8px 10px 10px;
+	background-color: var(--vscode-sideBar-background, transparent);
+	border-right: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	outline: none;
+}
+
+/* The workbench's own scrollbar, not the platform's: no arrows, no track, theme colours. */
+.nexus-tasks-list::-webkit-scrollbar,
+.nexus-tasks-scroll::-webkit-scrollbar {
+	width: 10px;
+}
+
+.nexus-tasks-list::-webkit-scrollbar-track,
+.nexus-tasks-list::-webkit-scrollbar-corner,
+.nexus-tasks-scroll::-webkit-scrollbar-track,
+.nexus-tasks-scroll::-webkit-scrollbar-corner {
+	background: transparent;
+}
+
+.nexus-tasks-list::-webkit-scrollbar-button,
+.nexus-tasks-scroll::-webkit-scrollbar-button {
+	display: none;
+}
+
+.nexus-tasks-list::-webkit-scrollbar-thumb,
+.nexus-tasks-scroll::-webkit-scrollbar-thumb {
 	background-color: var(--vscode-scrollbarSlider-background);
-	border: 4px solid transparent;
-	border-radius: 7px;
+	border: 3px solid transparent;
+	border-radius: 5px;
 	background-clip: padding-box;
 }
 
-.nexus-tasks-list::-webkit-scrollbar-thumb:hover {
+.nexus-tasks-list::-webkit-scrollbar-thumb:hover,
+.nexus-tasks-scroll::-webkit-scrollbar-thumb:hover {
 	background-color: var(--vscode-scrollbarSlider-hoverBackground);
 }
 
-.nexus-tasks-list::-webkit-scrollbar-thumb:active {
-	background-color: var(--vscode-scrollbarSlider-activeBackground);
+/*
+ * The mark under the selected card, which slides from card to card on Animate UI's highlight spring.
+ * It is the selection's ground; the bar on its left edge says "this one" where the ground is too
+ * close to the list's own colour to see.
+ */
+.nexus-tasks-list > .nexus-tasks-selection {
+	border-radius: 8px;
+	background-color: var(--vscode-list-inactiveSelectionBackground, var(--vscode-list-hoverBackground));
+	box-shadow: inset 2px 0 0 var(--vscode-focusBorder);
 }
 
-.nexus-tasks-empty {
-	padding: 24px 4px;
-	max-width: 60ch;
+/* --- a card --------------------------------------------------------------------------------- */
+
+.nexus-tasks-row {
+	position: relative;
+	z-index: 1;
+	flex: 0 0 auto;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 10px 12px 10px 14px;
+	border-radius: 8px;
+	cursor: pointer;
+	outline: none;
+	transition: background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.nexus-tasks-row:hover:not(.is-selected) {
+	background-color: var(--vscode-list-hoverBackground);
+}
+
+.nexus-tasks-row:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+/* While the sliding mark is there it is the selection's ground; before it is placed, the card's own. */
+.nexus-tasks-list:not(.nexus-motion-indicated) .nexus-tasks-row.is-selected {
+	background-color: var(--vscode-list-inactiveSelectionBackground, var(--vscode-list-hoverBackground));
+	box-shadow: inset 2px 0 0 var(--vscode-focusBorder);
+}
+
+.nexus-tasks-row-top {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.nexus-tasks-title {
+	flex: 1;
+	min-width: 0;
 	font-size: 13px;
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-tasks-elapsed {
+	flex: 0 0 auto;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	font-variant-numeric: tabular-nums;
+}
+
+.nexus-tasks-line {
+	display: flex;
+	gap: 6px;
+	padding-left: 18px;
+	font-size: 12px;
+	min-width: 0;
+}
+
+.nexus-tasks-word {
+	flex: 0 0 auto;
+	font-weight: 500;
+}
+
+.nexus-tasks-label {
+	flex: 1;
+	min-width: 0;
+	color: var(--vscode-descriptionForeground);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-tasks-because {
+	margin-left: 18px;
+	padding: 4px 8px;
+	font-size: 12px;
+	border-radius: 4px;
+	color: var(--vscode-foreground);
+	background-color: var(--vscode-inputValidation-warningBackground, var(--vscode-editorWidget-background));
+	border: 1px solid var(--vscode-inputValidation-warningBorder, transparent);
+}
+
+.nexus-tasks-row-progress {
+	display: none;
+	align-items: center;
+	gap: 8px;
+	padding-left: 18px;
+}
+
+.nexus-tasks-row.has-progress .nexus-tasks-row-progress {
+	display: flex;
+}
+
+.nexus-tasks-row-step {
+	flex: 0 0 auto;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	font-variant-numeric: tabular-nums;
+}
+
+/*
+ * The bar of a turn's step budget, shared with the detail: a track and a fill scaled along it, so
+ * the change is a transform and moves on Animate UI's progress spring.
+ */
+.nexus-tasks-progress-track {
+	position: relative;
+	flex: 1;
+	height: 4px;
+	min-width: 40px;
+	overflow: hidden;
+	border-radius: 2px;
+	background-color: var(--vscode-editorWidget-border, var(--vscode-input-background));
+}
+
+.nexus-tasks-progress-fill {
+	position: absolute;
+	inset: 0;
+	transform-origin: left center;
+	transform: scaleX(0);
+	border-radius: 2px;
+	background-color: var(--vscode-progressBar-background, var(--vscode-focusBorder));
+}
+
+.monaco-enable-motion .nexus-tasks-progress-fill {
+	transition: transform var(--nexus-motion-spring-progress-duration) var(--nexus-motion-spring-progress);
+}
+
+.nexus-tasks-row-bottom {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding-left: 18px;
+	min-width: 0;
+}
+
+/* A small rounded label for a model, shared with the detail's header. */
+.nexus-tasks-chip {
+	flex: 0 1 auto;
+	min-width: 0;
+	padding: 1px 7px;
+	font-size: 11px;
+	line-height: 16px;
+	border-radius: 999px;
+	color: var(--vscode-badge-foreground, var(--vscode-foreground));
+	background-color: var(--vscode-badge-background, var(--vscode-editorWidget-background));
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-tasks-counts {
+	flex: 0 0 auto;
+	display: flex;
+	gap: 6px;
+	margin-left: auto;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
 	color: var(--vscode-descriptionForeground);
 }
 
-.nexus-tasks-row {
-	display: flex;
-	align-items: flex-start;
-	gap: 10px;
-	padding: 10px 12px;
-	background-color: var(--vscode-editor-background);
-	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
-	border-radius: 8px;
+/*
+ * Git's own added and removed colours, with a fallback. They are contributed by the git extension
+ * rather than registered in core, so a `var()` without a fallback paints nothing at all wherever
+ * git is turned off - and these counts must stay readable there.
+ */
+.nexus-tasks-added {
+	color: var(--vscode-gitDecoration-addedResourceForeground, inherit);
 }
 
-/* The row whose conversation is in the panel: the library card's hover border, meaning "this one". */
-.nexus-tasks-row.is-current {
-	border-color: var(--vscode-focusBorder);
+.nexus-tasks-removed {
+	color: var(--vscode-gitDecoration-deletedResourceForeground, inherit);
+}
+
+/* Nothing to say takes no room: a gap where a count would go reads as something missing. */
+.nexus-tasks-chip:empty,
+.nexus-tasks-because:empty,
+.nexus-tasks-files:empty,
+.nexus-tasks-added:empty,
+.nexus-tasks-removed:empty {
+	display: none;
+}
+
+/* The task whose conversation is in the panel: a ring, meaning "the one you have open". */
+.nexus-tasks-row.is-current .nexus-tasks-title::after {
+	content: '';
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	margin-left: 6px;
+	vertical-align: middle;
+	border-radius: 50%;
+	border: 1px solid var(--vscode-focusBorder);
 }
 
 /*
@@ -122,8 +346,17 @@
 	opacity: 1;
 }
 
-.nexus-tasks-row.is-needs-you {
-	border-color: var(--vscode-inputValidation-warningBorder, var(--vscode-editorWidget-border, transparent));
+.nexus-tasks-row.is-needs-you .nexus-tasks-word {
+	color: var(--vscode-editorWarning-foreground, var(--vscode-foreground));
+}
+
+.nexus-tasks-row.is-failed .nexus-tasks-word {
+	color: var(--vscode-errorForeground);
+}
+
+.nexus-tasks-row.is-done .nexus-tasks-word,
+.nexus-tasks-row.is-applied .nexus-tasks-word {
+	color: var(--vscode-charts-green, var(--vscode-foreground));
 }
 
 .nexus-tasks-row.is-stopped,
@@ -136,33 +369,6 @@
 	opacity: 0.6;
 }
 
-.nexus-tasks-main {
-	flex: 1;
-	min-width: 0;
-	display: flex;
-	align-items: flex-start;
-	gap: 10px;
-	padding: 0;
-	color: inherit;
-	background: transparent;
-	border: none;
-	font: inherit;
-	text-align: left;
-	cursor: pointer;
-}
-
-.nexus-tasks-main:hover {
-	background-color: var(--vscode-list-hoverBackground);
-}
-
-.nexus-tasks-main:focus-visible,
-.nexus-tasks-button:focus-visible,
-.nexus-tasks-new-input:focus,
-.nexus-tasks-new-go:focus-visible {
-	outline: 1px solid var(--vscode-focusBorder);
-	outline-offset: 1px;
-}
-
 /*
  * Marks by shape first, hue second, because the default themes here are monochrome: a dotted ring
  * waits, a filled dot that breathes is running, a thick ring with a dot in it is asking, a check
@@ -173,7 +379,6 @@
 	flex: 0 0 auto;
 	width: 10px;
 	height: 10px;
-	margin-top: 4px;
 	box-sizing: border-box;
 	border: 1px solid currentColor;
 	border-radius: 50%;
@@ -187,15 +392,16 @@
 
 .nexus-tasks-mark.is-setting-up,
 .nexus-tasks-mark.is-running {
-	color: var(--vscode-foreground);
+	color: var(--vscode-progressBar-background, var(--vscode-foreground));
 	background: currentColor;
+	box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 22%, transparent);
 	animation: nexus-tasks-pulse 1.2s ease-in-out infinite;
 }
 
 .nexus-tasks-mark.is-needs-you {
 	position: relative;
 	border-width: 2px;
-	color: var(--vscode-inputValidation-warningBorder, var(--vscode-foreground));
+	color: var(--vscode-editorWarning-foreground, var(--vscode-inputValidation-warningBorder, var(--vscode-foreground)));
 }
 
 .nexus-tasks-mark.is-needs-you::after {
@@ -215,7 +421,6 @@
 .nexus-tasks-mark.is-lost {
 	width: 12px;
 	height: 12px;
-	margin-top: 3px;
 	border: none;
 	border-radius: 0;
 	font-size: 12px;
@@ -238,7 +443,7 @@
 .nexus-tasks-mark.is-stopped {
 	width: 8px;
 	height: 8px;
-	margin: 5px 1px 0;
+	margin: 0 1px;
 	border-radius: 1px;
 	background: currentColor;
 }
@@ -246,7 +451,7 @@
 .nexus-tasks-mark.is-interrupted {
 	width: 9px;
 	height: 9px;
-	margin: 4px 1px 0 0;
+	margin: 0 1px 0 0;
 	border-radius: 1px;
 	border-style: dashed;
 }
@@ -256,135 +461,19 @@
 	opacity: 0.6;
 }
 
-.nexus-tasks-text {
-	flex: 1;
-	min-width: 0;
-	display: flex;
-	flex-direction: column;
-	gap: 3px;
-}
-
-.nexus-tasks-title-row {
-	display: flex;
-	align-items: baseline;
-	gap: 8px;
-	min-width: 0;
-}
-
-.nexus-tasks-title {
-	flex: 0 1 auto;
-	min-width: 0;
-	font-size: 13px;
-	font-weight: 600;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.nexus-tasks-model,
-.nexus-tasks-branch {
-	flex: 0 1 auto;
-	min-width: 0;
-	font-size: 11px;
-	opacity: 0.7;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.nexus-tasks-branch {
-	font-family: var(--monaco-monospace-font);
-}
-
-.nexus-tasks-line {
-	display: flex;
-	gap: 6px;
-	font-size: 12px;
-	min-width: 0;
-}
-
-.nexus-tasks-word {
-	flex: 0 0 auto;
-}
-
-.nexus-tasks-label {
-	flex: 1;
-	min-width: 0;
-	opacity: 0.85;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.nexus-tasks-row.is-failed .nexus-tasks-word {
-	color: var(--vscode-errorForeground);
-}
-
-.nexus-tasks-because {
-	font-size: 12px;
-	opacity: 0.85;
-}
-
-/* Nothing to say takes no room: a gap where a branch name would go reads as something missing. */
-.nexus-tasks-model:empty,
-.nexus-tasks-branch:empty,
-.nexus-tasks-because:empty,
-.nexus-tasks-files:empty,
-.nexus-tasks-added:empty,
-.nexus-tasks-removed:empty {
-	display: none;
-}
-
-.nexus-tasks-counts {
-	flex: 0 0 auto;
-	display: flex;
-	gap: 8px;
-	font-size: 12px;
-	font-variant-numeric: tabular-nums;
-	margin-top: 2px;
-}
-
-/*
- * Git's own added and removed colours, with a fallback. They are contributed by the git extension
- * rather than registered in core, so a `var()` without a fallback paints nothing at all wherever
- * git is turned off - and these counts must stay readable there.
- */
-.nexus-tasks-added {
-	color: var(--vscode-gitDecoration-addedResourceForeground, inherit);
-}
-
-.nexus-tasks-removed {
-	color: var(--vscode-gitDecoration-deletedResourceForeground, inherit);
-}
-
-.nexus-tasks-elapsed {
-	flex: 0 0 auto;
-	min-width: 5ch;
-	text-align: right;
-	font-size: 11px;
-	opacity: 0.7;
-	font-variant-numeric: tabular-nums;
-	margin-top: 2px;
-}
-
-.nexus-tasks-actions {
-	flex: 0 0 auto;
-	display: flex;
-	flex-wrap: wrap;
-	justify-content: flex-end;
-	gap: 6px;
-	max-width: 46%;
-}
+/* --- buttons, shared with the detail ---------------------------------------------------------- */
 
 .nexus-tasks-button {
-	padding: 3px 12px;
+	min-height: 28px;
+	padding: 4px 14px;
 	color: inherit;
 	background: transparent;
-	border: 1px solid var(--vscode-contrastBorder, var(--vscode-editorWidget-border, transparent));
-	border-radius: 999px;
+	border: 1px solid var(--vscode-button-secondaryBackground, var(--vscode-contrastBorder, var(--vscode-editorWidget-border, transparent)));
+	border-radius: 6px;
 	font-family: inherit;
 	font-size: 12px;
 	cursor: pointer;
+	transition: background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
 }
 
 .nexus-tasks-button:hover {
@@ -406,11 +495,19 @@
 	cursor: default;
 }
 
-/* The foot is two lines here - a field to start a task, and a sentence about what is running. */
+.nexus-tasks-button:focus-visible,
+.nexus-tasks-new-go:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+/* --- the foot: a field to start a task, and a line about what is running ---------------------- */
+
 .nexus-library-foot.nexus-tasks-foot {
 	flex-direction: column;
 	align-items: stretch;
-	gap: 8px;
+	gap: 6px;
+	border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
 }
 
 .nexus-tasks-new {
@@ -419,17 +516,87 @@
 	gap: 8px;
 }
 
+/* The model of the next task, a button that opens a menu: its name, and a chevron saying it opens. */
+.nexus-tasks-picker {
+	flex: 0 1 auto;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	max-width: 240px;
+	height: 36px;
+	padding: 0 10px;
+	color: inherit;
+	background-color: transparent;
+	border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, var(--vscode-editorWidget-border, transparent)));
+	border-radius: 8px;
+	font-family: inherit;
+	font-size: 12px;
+	cursor: pointer;
+	transition: background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.nexus-tasks-picker:hover:not(:disabled) {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.nexus-tasks-picker:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.nexus-tasks-picker-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-tasks-picker > .codicon {
+	flex: 0 0 auto;
+	color: var(--vscode-descriptionForeground);
+}
+
+.nexus-tasks-new-field {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 36px;
+	padding: 0 12px;
+	background-color: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+	border-radius: 8px;
+	transition: border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.nexus-tasks-new-field:focus-within {
+	border-color: var(--vscode-focusBorder);
+}
+
+.nexus-tasks-new-icon {
+	flex: 0 0 auto;
+	color: var(--vscode-descriptionForeground);
+}
+
 .nexus-tasks-new-input {
 	flex: 1;
 	min-width: 0;
-	height: 28px;
-	padding: 0 10px;
+	height: 100%;
+	padding: 0;
 	color: var(--vscode-input-foreground);
-	background-color: var(--vscode-input-background);
-	border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
-	border-radius: 4px;
+	background: transparent;
+	border: none;
+	outline: none;
 	font-family: inherit;
 	font-size: 13px;
+}
+
+/* The field draws the ring, around the icon and the input together; the input draws none of its own. */
+.monaco-workbench .nexus-tasks .nexus-tasks-new-input:focus {
+	outline: none;
+	outline-width: 0;
 }
 
 .nexus-tasks-new-input::placeholder {
@@ -438,13 +605,18 @@
 
 .nexus-tasks-new-go {
 	flex: 0 0 auto;
-	padding: 4px 12px;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 36px;
+	padding: 0 16px;
 	color: var(--vscode-button-foreground);
 	background-color: var(--vscode-button-background);
 	border: 1px solid var(--vscode-button-border, transparent);
-	border-radius: 4px;
+	border-radius: 8px;
 	font-family: inherit;
-	font-size: 12px;
+	font-size: 13px;
+	font-weight: 500;
 	cursor: pointer;
 }
 
@@ -457,10 +629,13 @@
 	opacity: 0.5;
 }
 
-.nexus-tasks-new-note,
-.nexus-tasks-footer {
+.nexus-tasks-foot-line {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	min-width: 0;
 	font-size: 11px;
-	opacity: 0.7;
+	color: var(--vscode-descriptionForeground);
 }
 
 .nexus-tasks-new-note {
@@ -471,15 +646,12 @@
 	white-space: nowrap;
 }
 
-.nexus-tasks-foot-line {
-	display: flex;
-	justify-content: space-between;
-	gap: 12px;
-	min-width: 0;
+.nexus-tasks-footer {
+	flex: 0 0 auto;
 }
 
 .nexus-tasks-note {
-	font-size: 11px;
+	font-size: 12px;
 	color: var(--vscode-errorForeground);
 }
 
@@ -500,12 +672,56 @@
 }
 
 /*
- * Motion. A row that arrives fades in on the spring Animate UI's tab panels use, staggered by its
- * place in the list (the delay is written on the row itself, 30ms a place); a row whose state
+ * Too narrow for two columns: the list alone, and a task read in full covers it, with a way back.
+ */
+@container nexus-tasks (max-width: 760px) {
+	.nexus-library-list.nexus-tasks-body {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.nexus-tasks-body.is-reading .nexus-tasks-list {
+		display: none;
+	}
+
+	.nexus-tasks-body:not(.is-reading) .nexus-tasks-detail {
+		display: none;
+	}
+
+	.nexus-tasks.is-empty .nexus-tasks-body .nexus-tasks-detail {
+		display: flex;
+	}
+
+	.nexus-tasks-list {
+		border-right: none;
+	}
+
+	.nexus-tasks-new-note {
+		display: none;
+	}
+
+	/* The sentence gets the whole width; the model and Start share the line under it. */
+	.nexus-tasks-new {
+		flex-wrap: wrap;
+	}
+
+	.nexus-tasks-new-field {
+		order: -1;
+		flex-basis: 100%;
+	}
+
+	.nexus-tasks-picker {
+		flex: 1 1 auto;
+		max-width: none;
+	}
+}
+
+/*
+ * Motion. A card that arrives fades in on the spring Animate UI's tab panels use, staggered by its
+ * place in the list (the delay is written on the card itself, 30ms a place); a card whose state
  * changed has its mark and its word fade in again, as a popover arrives (200ms, inside the 300ms
- * timer that marks the change off); a row that is gone collapses as Animate UI's accordion closes
- * (350ms, and the timer that removes it waits for that). The running mark breathes at the trail's own rate,
- * so the two surfaces pulse together.
+ * timer that marks the change off); a card that is gone collapses as Animate UI's accordion closes
+ * (350ms, and the timer that removes it waits for that). The running mark breathes at the trail's
+ * own rate, so the two surfaces pulse together.
  */
 .nexus-tasks-row.is-arriving {
 	animation: nexus-tasks-arrive var(--nexus-motion-spring-tabs-panel-duration) var(--nexus-motion-spring-tabs-panel) both;
@@ -524,28 +740,32 @@
 
 @keyframes nexus-tasks-pulse {
 	0%, 100% { opacity: 1; }
-	50% { opacity: 0.3; }
+	50% { opacity: 0.35; }
 }
 
 @keyframes nexus-tasks-arrive {
-	from { opacity: 0; transform: translateY(2px); }
+	from { opacity: 0; transform: translateY(4px); }
 	to { opacity: 1; transform: none; }
 }
 
 @keyframes nexus-tasks-collapse {
 	from { max-height: 160px; opacity: 1; }
-	to { max-height: 0; opacity: 0; padding-top: 0; padding-bottom: 0; margin: 0; border-width: 0; }
+	to { max-height: 0; opacity: 0; padding-top: 0; padding-bottom: 0; margin: 0; }
 }
 
 .hc-black .nexus-tasks,
-.hc-light .nexus-tasks,
-.hc-black .nexus-tasks-row,
-.hc-light .nexus-tasks-row {
+.hc-light .nexus-tasks {
 	border-color: var(--vscode-contrastBorder);
 }
 
-.hc-black .nexus-tasks-main:hover,
-.hc-light .nexus-tasks-main:hover {
+.hc-black .nexus-tasks-row.is-selected,
+.hc-light .nexus-tasks-row.is-selected {
+	outline: 1px solid var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+	outline-offset: -1px;
+}
+
+.hc-black .nexus-tasks-row:hover,
+.hc-light .nexus-tasks-row:hover {
 	outline: 1px dotted var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
 	outline-offset: -1px;
 }
@@ -556,7 +776,7 @@
  * left on auto - so both are honoured, and each says the same thing.
  */
 @media (prefers-reduced-motion: reduce) {
-	/* Solid, not frozen mid-fade: a mark stuck at 30% reads as a task that stalled. */
+	/* Solid, not frozen mid-fade: a mark stuck at 35% reads as a task that stalled. */
 	.nexus-tasks-mark.is-setting-up,
 	.nexus-tasks-mark.is-running {
 		animation: none;
@@ -570,7 +790,7 @@
 		animation: none;
 	}
 
-	/* A removed row is gone at once rather than shrinking. */
+	/* A removed card is gone at once rather than shrinking. */
 	.nexus-tasks-row.is-leaving {
 		animation: none;
 		display: none;

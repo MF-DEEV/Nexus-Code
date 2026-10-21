@@ -5,40 +5,50 @@
 
 // NEXUS PATCH
 
-import { $, addDisposableListener, addStandardDisposableListener, clearNode, disposableWindowInterval, EventType, isHTMLElement, isSVGElement } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, addStandardDisposableListener, disposableWindowInterval, EventType, isHTMLElement, isSVGElement } from '../../../../base/browser/dom.js';
+import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
+import { SlidingIndicator } from '../../../../base/browser/ui/nexusMotion/slidingIndicator.js';
+import { IAction, toAction } from '../../../../base/common/actions.js';
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
-import { KeyCode } from '../../../../base/common/keyCodes.js';
+import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
-import { nexusMotion } from '../../../../base/common/nexusMotion.js';
+import { nexusMotion, nexusSprings } from '../../../../base/common/nexusMotion.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { NexusOverlay } from './nexusOverlay.js';
+import { glyphFor, INexusTaskAction, INexusTaskDetail, NexusTaskDetail, setAttribute, setText } from './tasksDetail.js';
 
-// The tasks that run on their own, in one window.
+// The tasks that run on their own, in one window: a list of them, and one of them read in full.
 //
-// A background task is a conversation pinned to a git worktree, and this is the list of them: what
-// each is doing, what it changed, and the thing to press about it. It is drawn in core for the
-// reason the model library and the session window are - a window over the workbench is core's to
-// draw or nobody's - and it sits on the same shell, so a reader who has opened one has opened all
-// of them. The split is the shell's too: the extension composes every sentence and decides which
-// buttons exist (the `can*` flags), and this draws that and answers with intents.
+// A background task is a conversation pinned to a git worktree. The left of this window is the list
+// of them - what each is doing, how far it has got, what it changed, whether it wants something -
+// and the right is the selected one (`tasksDetail.ts`): its steps, its answer, its files, its
+// buttons. It is drawn in core for the reason the model library and the session window are - a
+// window over the workbench is core's to draw or nobody's - and it sits on the same shell. The split
+// is the shell's too: the extension composes every sentence, decides which buttons exist (the
+// `can*` flags) and which task is selected, and this draws that and answers with intents.
 //
-// What is different here is that the list is alive. A row changes every few hundred milliseconds
-// while a task runs, and the shell's `redraw()` only rescues the focus to the box once the element
-// under it is gone - so a list cleared and rebuilt on every push would put the reader back at the
-// top of the Tab ring each tick. Rows are reconciled by task id in place instead: the element is
-// reused, a text is rewritten only where it differs, and the action strip is rebuilt only when the
-// set of actions changed, with the focus put back on the same action by name. Elapsed time ticks
-// here rather than on the wire, from `startedAt` and `endedAt`, because a push a second to redraw
-// one number is a push a second.
+// The list is alive. A card changes every few hundred milliseconds while a task runs, and the
+// shell's `redraw()` only rescues the focus to the box once the element under it is gone - so a list
+// cleared and rebuilt on every push would put the reader back at the top of the Tab ring each tick.
+// Cards are reconciled by task id in place instead: the element is reused, a text is rewritten only
+// where it differs, and the focus is put back on the same thing by name. Elapsed time ticks here
+// rather than on the wire, from `startedAt` and `endedAt`, because a push a second to redraw one
+// number is a push a second.
+//
+// The list is one stop in the Tab ring, a listbox the arrows walk, so a long list is not forty
+// presses to get past; the selected card is the stop. Selection is asked of the extension, which
+// remembers it, and drawn here at once; a push that set off before the click arrived would put it
+// back, so a selection made here outranks the pushed one until a push agrees with it. In a window
+// too narrow for two columns the detail covers the list, with a way back.
 //
 // Two things the shell does not do and this one must. `hide()` tells nobody, so `onHidden` is
 // overridden to send `nexusAi.tasks.closed` - or the extension goes on pushing at a window that is
-// not there (the MCP window inherits that silence; it is noted, not fixed here). And a screen
-// reader is told about a task only when its state changes, through a single polite region, never
-// on a label or a count - which would read the whole list out loud every tick.
+// not there. And a screen reader is told about a task only when its state changes, through a single
+// polite region, never on a label or a count - which would read the whole list out loud every tick.
 
 export interface INexusTaskRow {
 	readonly id: string;
@@ -67,14 +77,29 @@ export interface INexusTaskRow {
 	readonly canOpenWindow: boolean;
 	readonly canContinue: boolean;
 	readonly canForget: boolean;
+	readonly canAllowAlways: boolean;
+	/** 0 to 1 into the turn's step budget; -1 where there is no bar. */
+	readonly progress: number;
+	readonly step: string;
+}
+
+/** One model the picker offers for the next task. */
+export interface INexusTaskChoice {
+	readonly id: string;
+	readonly label: string;
+	readonly detail: string;
+	readonly disabled: boolean;
+	readonly because: string;
 }
 
 export interface INexusTasksState {
+	readonly selected: string;
 	readonly tasks: readonly INexusTaskRow[];
 	readonly summary: string;
 	readonly footer: string;
 	readonly empty: string;
 	readonly model: string;
+	readonly models: readonly INexusTaskChoice[];
 	readonly newTaskNote: string;
 }
 
@@ -97,37 +122,27 @@ export const NEXUS_TASK_STATES: readonly string[] = [
 /** The states before a task runs. Together they are one event, said once when it does. */
 const PRELUDE = new Set(['queued', 'waiting', 'setting-up']);
 
-const EMPTY: INexusTasksState = { tasks: [], summary: '', footer: '', empty: '', model: '', newTaskNote: '' };
+const EMPTY: INexusTasksState = { selected: '', tasks: [], summary: '', footer: '', empty: '', model: '', models: [], newTaskNote: '' };
 
-/** One row's elements, kept so a push rewrites what changed rather than rebuilding the row. */
+/** One card's elements, kept so a push rewrites what changed rather than rebuilding the card. */
 interface IRowElements {
 	readonly id: string;
 	readonly root: HTMLElement;
-	readonly main: HTMLButtonElement;
 	readonly mark: HTMLElement;
 	readonly title: HTMLElement;
-	readonly model: HTMLElement;
-	readonly branch: HTMLElement;
+	readonly elapsed: HTMLElement;
 	readonly word: HTMLElement;
 	readonly label: HTMLElement;
 	readonly because: HTMLElement;
+	readonly progress: HTMLElement;
+	readonly progressFill: HTMLElement;
+	readonly step: HTMLElement;
+	readonly model: HTMLElement;
 	readonly files: HTMLElement;
 	readonly added: HTMLElement;
 	readonly removed: HTMLElement;
-	readonly elapsed: HTMLElement;
-	readonly actions: HTMLElement;
-	/** The strip's buttons, in order, kept so nothing is looked up by selector afterwards. */
-	buttons: HTMLButtonElement[];
-	/** The row as it was last drawn; undefined before the first draw. */
+	/** The card as it was last drawn; undefined before the first draw. */
 	drawn: INexusTaskRow | undefined;
-	/** The strip as it was last built, so it is rebuilt only when its buttons change. */
-	actionKey: string;
-}
-
-interface IAction {
-	readonly action: string;
-	readonly label: string;
-	readonly primary: boolean;
 }
 
 /** A button the focus was on, named rather than held: the element may be rebuilt under it. */
@@ -139,11 +154,18 @@ interface IFocusedAction {
 export class NexusTasks extends NexusOverlay {
 
 	private state: INexusTasksState = EMPTY;
+	/** The task drawn on the right, by id; empty with none. */
+	private selected = '';
+	/** A selection made here that no push has agreed with yet, which a push does not overrule. */
+	private chosenHere: string | undefined;
 	private summary: HTMLElement | undefined;
 	private list: HTMLElement | undefined;
-	private emptyText: HTMLElement | undefined;
+	private detail: NexusTaskDetail | undefined;
+	private selection: SlidingIndicator | undefined;
 	private input: HTMLInputElement | undefined;
 	private startButton: HTMLButtonElement | undefined;
+	private modelButton: HTMLButtonElement | undefined;
+	private modelLabel: HTMLElement | undefined;
 	private newNote: HTMLElement | undefined;
 	private footerText: HTMLElement | undefined;
 	private refusal: HTMLElement | undefined;
@@ -159,6 +181,7 @@ export class NexusTasks extends NexusOverlay {
 
 	constructor(
 		@ICommandService private readonly commandService: ICommandService,
+		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 		@ILayoutService layoutService: ILayoutService,
 	) {
 		super(localize('nexus.tasks.window', "Background Tasks"), layoutService);
@@ -182,6 +205,10 @@ export class NexusTasks extends NexusOverlay {
 
 	update(state: INexusTasksState): void {
 		this.state = state ?? EMPTY;
+		if (this.chosenHere === undefined || this.chosenHere === this.state.selected) {
+			this.chosenHere = undefined;
+			this.selected = this.state.selected;
+		}
 		if (!this.isOpen || !this.list) {
 			return;
 		}
@@ -190,6 +217,16 @@ export class NexusTasks extends NexusOverlay {
 		// a rebuilt strip is, and the box is not where the reader was.
 		const focus = this.focusedAction();
 		this.redraw(() => this.reconcile());
+		this.restoreFocus(focus);
+	}
+
+	/** The selected task in full. One about another task is a push that crossed a click, and is dropped. */
+	updateDetail(detail: INexusTaskDetail): void {
+		if (!this.isOpen || !this.detail || !detail || detail.id !== this.selected) {
+			return;
+		}
+		const focus = this.focusedAction();
+		this.redraw(() => this.detail?.setDetail(detail));
 		this.restoreFocus(focus);
 	}
 
@@ -206,27 +243,39 @@ export class NexusTasks extends NexusOverlay {
 			this.summary = head.insertBefore($('span.nexus-tasks-summary'), head.lastElementChild);
 		}
 
-		this.list = body;
-		body.classList.add('nexus-tasks-list');
-		body.setAttribute('role', 'list');
-		body.setAttribute('aria-label', localize('nexus.tasks.list', "Background tasks"));
-		this.emptyText = $('.nexus-tasks-empty');
+		body.classList.add('nexus-tasks-body');
+		const list = this.list = body.appendChild($('.nexus-tasks-list'));
+		list.setAttribute('role', 'listbox');
+		list.setAttribute('aria-label', localize('nexus.tasks.list', "Background tasks"));
+		this.selection = this.whileOpen.add(new SlidingIndicator(list, 'nexus-tasks-selection', { spring: nexusSprings.highlight }));
+		this.detail = new NexusTaskDetail(body.appendChild($('.nexus-tasks-detail')), this.whileOpen, text => this.fillInput(text));
 
 		const foot = this.foot;
 		if (foot) {
 			const row = foot.appendChild($('.nexus-tasks-new'));
-			const input = this.input = row.appendChild($<HTMLInputElement>('input.nexus-tasks-new-input'));
+			// The model the next task runs on, which need not be the panel's: a task is often the
+			// thing to hand a slower, better model while the panel stays on a quick one.
+			const picker = this.modelButton = row.appendChild($<HTMLButtonElement>('button.nexus-tasks-picker'));
+			picker.setAttribute('aria-haspopup', 'menu');
+			picker.appendChild($('span.codicon.codicon-hubot')).setAttribute('aria-hidden', 'true');
+			this.modelLabel = picker.appendChild($('span.nexus-tasks-picker-label'));
+			picker.appendChild($('span.codicon.codicon-chevron-down')).setAttribute('aria-hidden', 'true');
+			this.whileOpen.add(addDisposableListener(picker, EventType.CLICK, () => this.pickModel()));
+			const field = row.appendChild($('.nexus-tasks-new-field'));
+			field.appendChild($('span.nexus-tasks-new-icon.codicon.codicon-sparkle')).setAttribute('aria-hidden', 'true');
+			const input = this.input = field.appendChild($<HTMLInputElement>('input.nexus-tasks-new-input'));
 			input.type = 'text';
 			input.placeholder = localize('nexus.tasks.placeholder', "Describe a task to run in the background");
 			input.setAttribute('aria-label', localize('nexus.tasks.newTask', "New background task"));
 			input.spellcheck = false;
 			const go = this.startButton = row.appendChild($<HTMLButtonElement>('button.nexus-tasks-new-go'));
-			go.textContent = localize('nexus.tasks.startTask', "Start");
-			this.newNote = row.appendChild($('span.nexus-tasks-new-note'));
+			go.appendChild($('span.codicon.codicon-play')).setAttribute('aria-hidden', 'true');
+			go.appendChild($('span')).textContent = localize('nexus.tasks.startTask', "Start");
 
 			const line = foot.appendChild($('.nexus-tasks-foot-line'));
+			this.newNote = line.appendChild($('span.nexus-tasks-new-note'));
 			this.footerText = line.appendChild($('span.nexus-tasks-footer'));
-			const refusal = this.refusal = line.appendChild($('span.nexus-tasks-note'));
+			const refusal = this.refusal = foot.appendChild($('span.nexus-tasks-note'));
 			refusal.setAttribute('role', 'status');
 
 			this.whileOpen.add(addDisposableListener(go, EventType.CLICK, () => {
@@ -252,15 +301,50 @@ export class NexusTasks extends NexusOverlay {
 		this.box?.appendChild(announcer);
 
 		this.whileOpen.add(addDisposableListener(body, EventType.CLICK, event => this.onClick(event)));
+		this.whileOpen.add(addStandardDisposableListener(list, EventType.KEY_DOWN, event => this.onListKey(event)));
+		if (this.box) {
+			this.whileOpen.add(addDisposableListener(this.box, EventType.KEY_DOWN, event => this.onBoxKey(new StandardKeyboardEvent(event))));
+		}
 		this.whileOpen.add(disposableWindowInterval(this.ownWindow(), () => this.tick(), 1000));
 		this.reconcile();
 	}
 
+	/** The models a task can run on, as a menu under the button, the chosen one checked. */
+	private pickModel(): void {
+		const anchor = this.modelButton;
+		if (!anchor || this.state.models.length === 0) {
+			return;
+		}
+		const actions: IAction[] = this.state.models.map(one => toAction({
+			id: one.id,
+			label: one.detail ? `${one.label}  ·  ${one.detail}` : one.label,
+			tooltip: one.because,
+			enabled: !one.disabled,
+			checked: one.id === this.state.model,
+			run: () => this.commandService.executeCommand('nexusAi.tasks.chooseModel', one.id),
+		}));
+		this.contextMenuService.showContextMenu({
+			getAnchor: () => anchor,
+			getActions: () => actions,
+			// Over the window: a menu is drawn at the same height as the windows Nexus lays over the
+			// workbench, and the later of two equals is the one on top.
+			layer: 1,
+			onHide: () => anchor.focus(),
+		});
+	}
+
 	protected override focusOrder(): HTMLElement[] {
-		// The list first, then the footer: what a reader came here to do is answer a row.
+		// The list is one stop, its selected card; then what there is to press about that task;
+		// then the field.
 		const order: HTMLElement[] = [];
-		for (const row of this.rowsInOrder()) {
-			order.push(row.main, ...row.buttons);
+		const rows = this.rowsInOrder();
+		const stop = this.rows.get(this.selected) ?? rows[0];
+		if (stop) {
+			order.push(stop.root);
+		}
+		order.push(...(this.detail?.focusables() ?? []));
+		if (this.modelButton && !this.modelButton.disabled) {
+			order.push(this.modelButton);
 		}
 		if (this.input) {
 			order.push(this.input);
@@ -272,20 +356,27 @@ export class NexusTasks extends NexusOverlay {
 	}
 
 	protected override firstFocus(): HTMLElement | undefined {
-		// A question first: a task waiting on an answer is the one thing here that is waiting on
-		// the reader. Then the newest task, then the field.
-		const rows = this.rowsInOrder();
-		const asking = rows.find(row => row.drawn?.state === 'needs-you');
-		const allow = asking ? buttonOf(asking, 'allow') : undefined;
-		return allow ?? rows[0]?.main ?? this.input;
+		// A question first: a task waiting on an answer is the one thing here waiting on the
+		// reader. Then the selected card, then the field.
+		const selected = this.rows.get(this.selected);
+		if (selected?.drawn?.state === 'needs-you') {
+			const allow = this.detail?.buttonFor('allow');
+			if (allow) {
+				return allow;
+			}
+		}
+		return selected?.root ?? this.rowsInOrder()[0]?.root ?? this.input;
 	}
 
 	protected override onHidden(): void {
 		this.summary = undefined;
 		this.list = undefined;
-		this.emptyText = undefined;
+		this.detail = undefined;
+		this.selection = undefined;
 		this.input = undefined;
 		this.startButton = undefined;
+		this.modelButton = undefined;
+		this.modelLabel = undefined;
 		this.newNote = undefined;
 		this.footerText = undefined;
 		this.refusal = undefined;
@@ -297,6 +388,8 @@ export class NexusTasks extends NexusOverlay {
 		this.started.clear();
 		this.pressed = undefined;
 		this.state = EMPTY;
+		this.selected = '';
+		this.chosenHere = undefined;
 		// Told, so the extension stops pushing at a window that is not there.
 		this.commandService.executeCommand('nexusAi.tasks.closed').then(undefined, () => { });
 	}
@@ -317,9 +410,19 @@ export class NexusTasks extends NexusOverlay {
 		if (this.newNote) {
 			setText(this.newNote, this.state.newTaskNote);
 		}
+		if (this.modelButton && this.modelLabel) {
+			setText(this.modelLabel, this.state.model || localize('nexus.tasks.noModel', "No Model"));
+			const label = localize('nexus.tasks.modelLabel', "Model for the next task: {0}", this.state.model || localize('nexus.tasks.noModel', "No Model"));
+			setAttribute(this.modelButton, 'aria-label', label);
+			setAttribute(this.modelButton, 'title', label);
+			this.modelButton.disabled = this.state.models.length === 0;
+		}
 
 		// Newest first: the task somebody came here about is nearly always the last one started.
 		const tasks = [...this.state.tasks].sort((a, b) => b.startedAt - a.startedAt);
+		if (this.selected && !tasks.some(one => one.id === this.selected)) {
+			this.selected = tasks[0]?.id ?? '';
+		}
 		const seen = new Set<string>();
 		const said: string[] = [];
 		let arriving = 0;
@@ -351,59 +454,51 @@ export class NexusTasks extends NexusOverlay {
 				this.leave(id, row.root);
 			}
 		}
-
-		const empty = this.emptyText;
-		if (empty) {
-			if (tasks.length === 0) {
-				if (!empty.isConnected) {
-					list.insertBefore(empty, list.firstChild);
-				}
-				setText(empty, this.state.empty);
-			} else {
-				empty.remove();
-			}
-		}
+		this.box?.classList.toggle('is-empty', tasks.length === 0);
+		this.detail?.setEmptyText(this.state.empty);
+		this.drawSelection();
 		if (said.length > 0) {
 			this.announce(said.join(' '));
 		}
 	}
 
 	private createRow(id: string): IRowElements {
+		// The card is an option of the listbox: Enter reads it, the arrows walk past it, and a
+		// screen reader is given the whole sentence rather than the punctuation of the pieces.
 		const root = $('.nexus-tasks-row');
-		root.setAttribute('role', 'listitem');
+		root.setAttribute('role', 'option');
 		root.setAttribute('data-nexus-task', id);
+		root.setAttribute('data-nexus-action', 'select');
+		root.tabIndex = -1;
 
-		// The row is a button: Enter and Space open its conversation, and a screen reader is given
-		// the whole sentence rather than the punctuation of the pieces.
-		const main = root.appendChild($<HTMLButtonElement>('button.nexus-tasks-main'));
-		main.setAttribute('data-nexus-action', 'open');
-		main.setAttribute('data-nexus-task', id);
-		const mark = main.appendChild($('span.nexus-tasks-mark'));
+		const top = root.appendChild($('.nexus-tasks-row-top'));
+		const mark = top.appendChild($('span.nexus-tasks-mark'));
 		mark.setAttribute('aria-hidden', 'true');
+		const title = top.appendChild($('span.nexus-tasks-title'));
+		// Not read out: the elapsed time is already in the spoken sentence, and a number that
+		// changes every second would otherwise be a sentence that changes every second.
+		const elapsed = top.appendChild($('span.nexus-tasks-elapsed'));
+		elapsed.setAttribute('aria-hidden', 'true');
 
-		const text = main.appendChild($('span.nexus-tasks-text'));
-		const titleRow = text.appendChild($('span.nexus-tasks-title-row'));
-		const title = titleRow.appendChild($('span.nexus-tasks-title'));
-		const model = titleRow.appendChild($('span.nexus-tasks-model'));
-		const branch = titleRow.appendChild($('span.nexus-tasks-branch'));
-		const line = text.appendChild($('span.nexus-tasks-line'));
+		const line = root.appendChild($('.nexus-tasks-line'));
 		const word = line.appendChild($('span.nexus-tasks-word'));
 		const label = line.appendChild($('span.nexus-tasks-label'));
-		const because = text.appendChild($('span.nexus-tasks-because'));
+		const because = root.appendChild($('.nexus-tasks-because'));
 
-		const counts = main.appendChild($('span.nexus-tasks-counts'));
+		const progress = root.appendChild($('.nexus-tasks-row-progress'));
+		progress.setAttribute('aria-hidden', 'true');
+		const track = progress.appendChild($('.nexus-tasks-progress-track'));
+		const progressFill = track.appendChild($('.nexus-tasks-progress-fill'));
+		const step = progress.appendChild($('span.nexus-tasks-row-step'));
+
+		const bottom = root.appendChild($('.nexus-tasks-row-bottom'));
+		const model = bottom.appendChild($('span.nexus-tasks-chip.nexus-tasks-model'));
+		const counts = bottom.appendChild($('span.nexus-tasks-counts'));
 		const files = counts.appendChild($('span.nexus-tasks-files'));
 		const added = counts.appendChild($('span.nexus-tasks-added'));
 		const removed = counts.appendChild($('span.nexus-tasks-removed'));
 
-		// Not read out: the elapsed time is already in the spoken sentence, and a number that
-		// changes every second would otherwise be a sentence that changes every second.
-		const elapsed = main.appendChild($('span.nexus-tasks-elapsed'));
-		elapsed.setAttribute('aria-hidden', 'true');
-
-		const actions = root.appendChild($('.nexus-tasks-actions'));
-
-		return { id, root, main, mark, title, model, branch, word, label, because, files, added, removed, elapsed, actions, buttons: [], drawn: undefined, actionKey: '' };
+		return { id, root, mark, title, elapsed, word, label, because, progress, progressFill, step, model, files, added, removed, drawn: undefined };
 	}
 
 	/** Draws what differs. Returns what to say about it, where the state changed. */
@@ -431,43 +526,50 @@ export class NexusTasks extends NexusOverlay {
 		}
 		row.root.classList.toggle('is-current', task.current);
 
-		setAttribute(row.main, 'aria-label', task.spoken);
-		setAttribute(row.main, 'title', task.label);
+		setAttribute(row.root, 'aria-label', task.spoken);
+		setAttribute(row.root, 'title', task.label);
 		setText(row.title, task.title);
-		setText(row.model, task.model);
-		setText(row.branch, task.branch);
 		setText(row.word, task.word);
 		setText(row.label, task.label);
 		setText(row.because, task.state === 'needs-you' ? task.because : '');
+		const bar = task.progress >= 0;
+		row.root.classList.toggle('has-progress', bar);
+		if (bar) {
+			row.progressFill.style.transform = `scaleX(${task.progress})`;
+		}
+		setText(row.step, bar ? task.step : '');
+		setText(row.model, task.model);
 		setText(row.files, task.files);
 		setText(row.added, task.added);
 		setText(row.removed, task.removed);
 		setAttribute(row.elapsed, 'data-nexus-started', String(task.startedAt));
 		setAttribute(row.elapsed, 'data-nexus-ended', String(task.endedAt));
 		setText(row.elapsed, elapsedOf(task.startedAt, task.endedAt, Date.now()));
+		return transition;
+	}
 
-		const actions = actionsFor(task);
-		const key = actions.map(one => one.primary ? `${one.action}!` : one.action).join(' ');
-		if (key !== row.actionKey) {
-			row.actionKey = key;
-			clearNode(row.actions);
-			row.buttons = actions.map(one => {
-				const button = row.actions.appendChild($<HTMLButtonElement>('button.nexus-tasks-button'));
-				button.classList.toggle('is-primary', one.primary);
-				button.textContent = one.label;
-				button.setAttribute('data-nexus-action', one.action);
-				button.setAttribute('data-nexus-task', row.id);
-				return button;
-			});
-		} else {
-			// Switched back on by every push. A button is disabled the moment it is pressed, and a
-			// strip that is not rebuilt would otherwise keep it dead - which is what the pending
-			// bar did to its second answer.
-			for (const button of row.buttons) {
-				button.removeAttribute('disabled');
+	/** The selected card marked, the rest not, and the right half told which task it is about. */
+	private drawSelection(): void {
+		const selected = this.rows.get(this.selected);
+		for (const row of this.rows.values()) {
+			const on = row === selected;
+			setAttribute(row.root, 'aria-selected', String(on));
+			row.root.tabIndex = on ? 0 : -1;
+			row.root.classList.toggle('is-selected', on);
+		}
+		// With nothing selected the first card is still the list's stop in the Tab ring.
+		if (!selected) {
+			const first = this.rowsInOrder()[0];
+			if (first) {
+				first.root.tabIndex = 0;
 			}
 		}
-		return transition;
+		this.selection?.moveTo(selected?.root);
+		const task = selected?.drawn;
+		if (!task) {
+			this.body?.classList.remove('is-reading');
+		}
+		this.detail?.setRow(task, task ? actionsFor(task) : [], task ? elapsedOf(task.startedAt, task.endedAt, Date.now()) : '');
 	}
 
 	/**
@@ -495,6 +597,10 @@ export class NexusTasks extends NexusOverlay {
 			root.style.removeProperty('animation-delay');
 			this.whileOpen.delete(listener);
 			this.whileOpen.delete(timer);
+			// The card moved while it rose; the selection mark is put back under it.
+			if (this.rows.get(this.selected)?.root === root) {
+				this.selection?.layout(root);
+			}
 		};
 		// Dropped when its own animation ends. The timer is for the reader whose motion is off,
 		// where nothing ends because nothing ran, and it allows for the longest stagger.
@@ -514,11 +620,13 @@ export class NexusTasks extends NexusOverlay {
 	private leave(id: string, root: HTMLElement): void {
 		root.classList.add('is-leaving');
 		root.setAttribute('aria-hidden', 'true');
+		root.removeAttribute('role');
 		// Removed by a timer whatever the animation does: with motion off it never ends, and a row
 		// that only looks gone is a row a push can still find.
 		const timer = disposableTimeout(() => {
 			root.remove();
 			this.leaving.delete(id);
+			this.selection?.layout(this.rows.get(this.selected)?.root);
 		}, nexusMotion.durationMs.accordion + 30, this.whileOpen);
 		this.leaving.set(id, { root, timer });
 	}
@@ -555,6 +663,10 @@ export class NexusTasks extends NexusOverlay {
 				setText(row.elapsed, elapsedLabel(now - started));
 			}
 		}
+		const selected = this.rows.get(this.selected)?.drawn;
+		if (selected) {
+			this.detail?.setElapsed(elapsedOf(selected.startedAt, selected.endedAt, now));
+		}
 	}
 
 	/**
@@ -573,6 +685,94 @@ export class NexusTasks extends NexusOverlay {
 		}, 50, this.whileOpen);
 	}
 
+	// --- selection -------------------------------------------------------------------------------
+
+	/**
+	 * Draws the task as selected at once and tells the extension, which sends its detail. `read`
+	 * is a click or Enter, which in a narrow window is the reader asking to read it: the detail
+	 * covers the list. The arrows only move the selection.
+	 */
+	private select(id: string, read: boolean): void {
+		const changed = id !== this.selected;
+		this.selected = id;
+		this.chosenHere = id;
+		if (read) {
+			this.body?.classList.add('is-reading');
+		}
+		if (changed) {
+			this.drawSelection();
+			void this.commandService.executeCommand('nexusAi.tasks.select', id);
+		}
+	}
+
+	private onListKey(event: { readonly keyCode: KeyCode; preventDefault(): void; stopPropagation(): void }): void {
+		const rows = this.rowsInOrder();
+		if (rows.length === 0) {
+			return;
+		}
+		const at = Math.max(0, rows.findIndex(row => row.id === this.selected));
+		let next: IRowElements | undefined;
+		switch (event.keyCode) {
+			case KeyCode.DownArrow: next = rows[Math.min(rows.length - 1, at + 1)]; break;
+			case KeyCode.UpArrow: next = rows[Math.max(0, at - 1)]; break;
+			case KeyCode.Home: next = rows[0]; break;
+			case KeyCode.End: next = rows[rows.length - 1]; break;
+			case KeyCode.Enter:
+			case KeyCode.Space:
+			case KeyCode.RightArrow: {
+				event.preventDefault();
+				event.stopPropagation();
+				this.select(rows[at].id, true);
+				this.detail?.focusables()[0]?.focus();
+				return;
+			}
+			default: return;
+		}
+		event.preventDefault();
+		event.stopPropagation();
+		if (next) {
+			this.select(next.id, false);
+			next.root.focus();
+		}
+	}
+
+	/** F6 moves between the list, the task and the field; Ctrl+Enter presses the task's primary button, Ctrl+. stops it. */
+	private onBoxKey(event: StandardKeyboardEvent): void {
+		if (event.equals(KeyCode.F6) || event.equals(KeyMod.Shift | KeyCode.F6)) {
+			const active = this.box?.ownerDocument.activeElement;
+			const regions: { readonly holds: HTMLElement | undefined; readonly entry: HTMLElement | undefined }[] = [
+				{ holds: this.list, entry: this.rows.get(this.selected)?.root ?? this.rowsInOrder()[0]?.root },
+				{ holds: this.detail?.root, entry: this.detail?.focusables()[0] },
+				{ holds: this.foot, entry: this.input },
+			].filter(one => !!one.entry);
+			const at = regions.findIndex(one => isHTMLElement(active) && !!one.holds?.contains(active));
+			const step = event.shiftKey ? -1 : 1;
+			regions[(Math.max(0, at) + step + regions.length) % regions.length]?.entry?.focus();
+			event.preventDefault();
+			event.stopPropagation();
+			return;
+		}
+		if (event.target === this.input) {
+			return;
+		}
+		if (event.equals(KeyMod.CtrlCmd | KeyCode.Enter)) {
+			const task = this.rows.get(this.selected)?.drawn;
+			const primary = task ? actionsFor(task).find(one => one.primary) : undefined;
+			if (primary) {
+				this.detail?.buttonFor(primary.action)?.click();
+				event.preventDefault();
+				event.stopPropagation();
+			}
+		} else if (event.equals(KeyMod.CtrlCmd | KeyCode.Period)) {
+			const stop = this.detail?.buttonFor('stop');
+			if (stop) {
+				stop.click();
+				event.preventDefault();
+				event.stopPropagation();
+			}
+		}
+	}
+
 	// --- focus -----------------------------------------------------------------------------------
 
 	private focusedAction(): IFocusedAction | undefined {
@@ -585,9 +785,9 @@ export class NexusTasks extends NexusOverlay {
 	}
 
 	/**
-	 * Puts the focus back where it was, by name. The same action on the same row first, since a
-	 * rebuilt strip has a new button under the old name; then the row itself; then the top row,
-	 * for a reader whose row has gone; then the field.
+	 * Puts the focus back where it was, by name. The same action on the same task first, since a
+	 * rebuilt strip has a new button under the old name; then the task's card; then the top card,
+	 * for a reader whose task has gone; then the field.
 	 */
 	private restoreFocus(was: IFocusedAction | undefined): void {
 		const box = this.box;
@@ -604,8 +804,8 @@ export class NexusTasks extends NexusOverlay {
 			return;
 		}
 		const row = this.rows.get(wanted.id);
-		const same = row ? (wanted.action === 'open' ? row.main : buttonOf(row, wanted.action)) : undefined;
-		(same ?? row?.main ?? this.rowsInOrder()[0]?.main ?? this.input ?? box).focus();
+		const same = row ? (wanted.action === 'select' ? row.root : wanted.id === this.selected ? this.detail?.buttonFor(wanted.action) : undefined) : undefined;
+		(same ?? row?.root ?? this.rowsInOrder()[0]?.root ?? this.input ?? box).focus();
 	}
 
 	// --- intents ---------------------------------------------------------------------------------
@@ -616,16 +816,25 @@ export class NexusTasks extends NexusOverlay {
 		// the glyph as its target, and a handler that narrows to HTMLElement first throws away
 		// every click a mouse makes on one.
 		const source = isHTMLElement(target) || isSVGElement(target) ? target : undefined;
+		if (source?.closest('[data-nexus-back]')) {
+			this.body?.classList.remove('is-reading');
+			this.rows.get(this.selected)?.root.focus();
+			return;
+		}
 		const button = source?.closest<HTMLElement>('[data-nexus-action]');
 		const action = button?.getAttribute('data-nexus-action') ?? '';
 		const id = button?.getAttribute('data-nexus-task') ?? '';
 		if (!button || !action || !id || button.hasAttribute('disabled')) {
 			return;
 		}
+		if (action === 'select') {
+			this.select(id, true);
+			return;
+		}
 		// Disabled the moment it is pressed, and switched back on by the next push: two clicks in
-		// the time one round trip takes would apply a change twice. The row's own button is left
-		// alone, because it is the row, and opening a conversation twice opens it once.
-		if (action !== 'open') {
+		// the time one round trip takes would apply a change twice. Opening something twice opens
+		// it once, so those are left alone.
+		if (action !== 'open' && action !== 'openFile') {
 			button.setAttribute('disabled', '');
 			this.pressed = { id, action };
 		}
@@ -636,6 +845,9 @@ export class NexusTasks extends NexusOverlay {
 		switch (action) {
 			case 'open':
 				void this.commandService.executeCommand('nexusAi.tasks.open', id);
+				return;
+			case 'openFile':
+				void this.commandService.executeCommand('nexusAi.tasks.openFile', id, button.getAttribute('data-nexus-path') ?? '', button.getAttribute('data-nexus-kind') ?? 'M');
 				return;
 			case 'stop':
 				void this.commandService.executeCommand('nexusAi.tasks.stop', id);
@@ -673,6 +885,18 @@ export class NexusTasks extends NexusOverlay {
 			default:
 				return;
 		}
+	}
+
+	/** A starting point from the empty window: the field filled with it, and the caret at its end. */
+	private fillInput(text: string): void {
+		const input = this.input;
+		if (!input || !text) {
+			return;
+		}
+		input.value = text;
+		this.sayRefusal('');
+		input.focus();
+		input.setSelectionRange(text.length, text.length);
 	}
 
 	/**
@@ -721,8 +945,8 @@ export class NexusTasks extends NexusOverlay {
 
 /**
  * The first row after `anchor` that is a row and is staying, or the first in the list where there is
- * no anchor. Rows on their way out and the empty sentence are stepped over: they are in the list
- * but not in the order.
+ * no anchor. Rows on their way out, the selection mark and anything else that is not a task are
+ * stepped over: they are in the list but not in the order.
  */
 function keptAfter(anchor: Element | null, list: HTMLElement): Element | null {
 	let next = anchor ? anchor.nextElementSibling : list.firstElementChild;
@@ -732,60 +956,29 @@ function keptAfter(anchor: Element | null, list: HTMLElement): Element | null {
 	return next;
 }
 
-/** The strip's button for an action, where the row has one. */
-function buttonOf(row: IRowElements, action: string): HTMLButtonElement | undefined {
-	return row.buttons.find(button => button.getAttribute('data-nexus-action') === action);
-}
-
-function setText(element: HTMLElement, text: string): void {
-	if (element.textContent !== text) {
-		element.textContent = text;
-	}
-}
-
-function setAttribute(element: HTMLElement, name: string, value: string): void {
-	if (element.getAttribute(name) !== value) {
-		element.setAttribute(name, value);
-	}
-}
-
-/** The codicon a mark wears, where a shape drawn with a border would not say it. */
-function glyphFor(state: string): string[] {
-	switch (state) {
-		case 'done':
-		case 'applied':
-			return ['codicon', 'codicon-check'];
-		case 'failed':
-			return ['codicon', 'codicon-close'];
-		case 'lost':
-			return ['codicon', 'codicon-circle-slash'];
-		default:
-			return [];
-	}
-}
-
-function action(name: string, label: string, primary = false): IAction {
+function action(name: string, label: string, primary = false): INexusTaskAction {
 	return { action: name, label, primary };
 }
 
 /** What a finished task offers, in the order the buttons sit. Each only where the extension says it may. */
-function finishedActions(row: INexusTaskRow, applyIsPrimary: boolean): IAction[] {
+function finishedActions(row: INexusTaskRow, applyIsPrimary: boolean): INexusTaskAction[] {
 	return [
-		...(row.canReview ? [action('review', localize('nexus.tasks.review', "Review"))] : []),
 		...(row.canApply ? [action('apply', localize('nexus.tasks.apply', "Apply to Workspace"), applyIsPrimary)] : []),
+		...(row.canReview ? [action('review', localize('nexus.tasks.review', "Review"))] : []),
 		...(row.canKeep ? [action('keep', localize('nexus.tasks.keep', "Keep the Branch"))] : []),
-		...(row.canDiscard ? [action('discard', localize('nexus.tasks.discard', "Discard"))] : []),
 		...(row.canOpenWindow ? [action('openWindow', localize('nexus.tasks.openWindow', "Open in a New Window"))] : []),
+		...(row.canDiscard ? [action('discard', localize('nexus.tasks.discard', "Discard"))] : []),
 	];
 }
 
 /**
- * The buttons a row gets for its state. The extension decides whether each may be pressed (the
+ * The buttons a task gets for its state. The extension decides whether each may be pressed (the
  * `can*` flags); this decides only which ones a state is about and which is the primary - the
  * one thing to press. Apply is primary until it has been applied; Continue outranks it on a task
- * the editor closed under, since finishing is what that row is for.
+ * the editor closed under, since finishing is what that task is for. "Always" only where the
+ * question takes it.
  */
-function actionsFor(row: INexusTaskRow): IAction[] {
+export function actionsFor(row: INexusTaskRow): INexusTaskAction[] {
 	const stop = row.canStop ? [action('stop', localize('nexus.tasks.stop', "Stop"))] : [];
 	switch (row.state) {
 		case 'queued':
@@ -797,8 +990,9 @@ function actionsFor(row: INexusTaskRow): IAction[] {
 			return row.canAnswer
 				? [
 					action('allow', localize('nexus.tasks.allow', "Allow"), true),
-					action('allowAlways', localize('nexus.tasks.allowAlways', "Always Allow")),
+					...(row.canAllowAlways ? [action('allowAlways', localize('nexus.tasks.allowAlways', "Always Allow"))] : []),
 					action('deny', localize('nexus.tasks.deny', "Deny")),
+					...stop,
 				]
 				: stop;
 		case 'done':

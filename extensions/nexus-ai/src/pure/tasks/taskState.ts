@@ -85,6 +85,8 @@ export interface TaskRecord {
 	readonly counts: TaskCounts;
 	/** The current step, or the waiting sentence. */
 	readonly lastLabel: string;
+	/** Steps the current turn has taken out of its budget, for the bar on the card. */
+	readonly stepsTaken?: number;
 	/** While `needsYou`. */
 	readonly question?: TaskQuestion;
 	readonly error?: string;

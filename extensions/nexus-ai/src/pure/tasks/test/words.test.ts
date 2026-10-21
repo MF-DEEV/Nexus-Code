@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
+import { facesOf } from '../../models';
 import { NO_COUNTS, QuestionKind, TASK_STATUSES, TaskRecord, TaskStatus } from '../taskState';
 import {
 	announcementFor, applyReport, BackgroundCheck, badgeOf, busyLabel, committedLabel, continueRefusal, countsLabel, discardQuestion,
-	elapsedLabel, emptySentence, interruptedSentence, interruptedToast, keptSentence, keyName, labelFor, lostSentence, newTaskNote,
+	elapsedLabel, emptySentence, interruptedSentence, interruptedToast, keptSentence, keyName, labelFor, lostSentence, modelChoicesOf, newTaskNote,
 	parallelismSentence, questionWords, reviewTitle, rowOf, RUN_IN_PANEL, setupDone, setupLabel, spokenCounts, spokenElapsed, spokenOf,
 	stateOf, statusItemOf, stripOf, summaryOf, TaskRow, timeOfDay, toastFor, waitingLabel, whyNotBackground, WIRE_STATES, wordFor,
 } from '../words';
@@ -255,7 +256,35 @@ suite('Nexus AI - the row of a task', () => {
 			canContinue: false,
 			canForget: false,
 			canOpen: true,
+			canAllowAlways: true,
+			progress: -1,
+			step: '',
 		});
+	});
+
+	test('the bar of the step budget, only while a turn is running and has taken a step', () => {
+		assert.deepStrictEqual([
+			rowOf(record('running', { stepsTaken: 7 }), NOW, false, 25),
+			rowOf(record('running', { stepsTaken: 40 }), NOW, false, 25),
+			rowOf(record('running', { stepsTaken: 0 }), NOW, false, 25),
+			rowOf(record('running', { stepsTaken: 7 }), NOW, false),
+			rowOf(record('needsYou', { stepsTaken: 7, question: question('command', 'npm test') }), NOW, false, 25),
+		].map(one => [one.progress, one.step]), [
+			[0.28, 'Step 7 of 25'],
+			// A loop that ran past the setting it was started with still draws a full bar, never more.
+			[1, 'Step 25 of 25'],
+			[-1, ''],
+			[-1, ''],
+			[-1, ''],
+		]);
+	});
+
+	test('"Always" is offered only where the question takes it', () => {
+		assert.deepStrictEqual([
+			rowOf(record('needsYou', { question: { ...question('command', 'npm test')!, offerAlways: true } }), NOW, false).canAllowAlways,
+			rowOf(record('needsYou', { question: { ...question('command', 'npm test')!, offerAlways: false } }), NOW, false).canAllowAlways,
+			rowOf(record('running'), NOW, false).canAllowAlways,
+		], [true, false, false]);
 	});
 
 	test('the counts and the end, for a task that finished', () => {
@@ -271,7 +300,7 @@ suite('Nexus AI - the row of a task', () => {
 			waiting: 'canStop canOpenWindow canOpen',
 			settingUp: 'canStop canOpenWindow canOpen',
 			running: 'canStop canOpenWindow canOpen',
-			needsYou: 'canStop canAnswer canOpenWindow canOpen',
+			needsYou: 'canStop canAnswer canOpenWindow canOpen canAllowAlways',
 			done: 'canReview canApply canKeep canDiscard canOpenWindow canContinue canOpen',
 			failed: 'canKeep canDiscard canOpenWindow canContinue canOpen',
 			stopped: 'canReview canApply canKeep canDiscard canOpenWindow canContinue canOpen',
@@ -371,9 +400,22 @@ suite('Nexus AI - the head and foot of the tasks window', () => {
 	});
 
 	test('the note under the input names the model, or asks for one', () => {
-		assert.deepStrictEqual([newTaskNote('qwen2.5-coder:7b'), newTaskNote('')], [
+		assert.deepStrictEqual([newTaskNote('qwen2.5-coder:7b'), newTaskNote('llama3.2:1b', false), newTaskNote('')], [
 			'Runs with qwen2.5-coder:7b, the model chosen in the panel, in a fresh worktree of this repository.',
+			'Runs with llama3.2:1b in a fresh worktree of this repository.',
 			'Choose a model in the panel first.',
+		]);
+	});
+
+	test('the picker offers every model that chats, and keeps the ones that cannot run a task, switched off', () => {
+		const faces = facesOf([
+			{ name: 'qwen2.5-coder:7b', sizeBytes: 4_700_000_000 },
+			{ name: 'embeddinggemma:latest' },
+			{ name: 'claude-cli/haiku', remote: true },
+		]);
+		assert.deepStrictEqual(modelChoicesOf(faces).map(one => [one.id, one.disabled, one.because !== '']), [
+			['qwen2.5-coder:7b', false, false],
+			['claude-cli/haiku', true, true],
 		]);
 	});
 });

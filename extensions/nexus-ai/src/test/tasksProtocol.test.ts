@@ -25,8 +25,10 @@ function commandsIn(source: string, pattern: RegExp): string[] {
 }
 
 const CORE = 'src/vs/workbench/contrib/nexus/browser/tasksWindow.ts';
+const DETAIL = 'src/vs/workbench/contrib/nexus/browser/tasksDetail.ts';
 const CONTRIBUTION = 'src/vs/workbench/contrib/nexus/browser/nexus.contribution.ts';
 const WORDS = 'extensions/nexus-ai/src/pure/tasks/words.ts';
+const DETAIL_WORDS = 'extensions/nexus-ai/src/pure/tasks/detail.ts';
 
 suite('Nexus AI - the tasks window speaks to the editor', () => {
 
@@ -35,21 +37,33 @@ suite('Nexus AI - the tasks window speaks to the editor', () => {
 	// showing something.
 	test('the state the extension sends is the state the workbench declares', () => {
 		const core = read(CORE);
+		const detail = read(DETAIL);
 		const words = read(WORDS);
+		const detailWords = read(DETAIL_WORDS);
 
 		assert.deepStrictEqual({
 			row: fieldsOf(core, 'INexusTaskRow'),
 			state: fieldsOf(core, 'INexusTasksState'),
+			choice: fieldsOf(core, 'INexusTaskChoice'),
+			detail: fieldsOf(detail, 'INexusTaskDetail'),
+			turn: fieldsOf(detail, 'INexusTaskTurn'),
+			step: fieldsOf(detail, 'INexusTaskStep'),
+			file: fieldsOf(detail, 'INexusTaskFile'),
 		}, {
 			row: fieldsOf(words, 'TaskRow'),
 			state: fieldsOf(words, 'TasksState'),
+			choice: fieldsOf(words, 'TaskChoice'),
+			detail: fieldsOf(detailWords, 'TaskDetail'),
+			turn: fieldsOf(detailWords, 'DetailTurn'),
+			step: fieldsOf(detailWords, 'DetailStep'),
+			file: fieldsOf(detailWords, 'DetailFile'),
 		});
 	});
 
 	// Neither side can see the other's registry, and executeCommand of an unknown id fails quietly:
 	// a renamed command is a button that does nothing at all.
 	test('every command one side calls, the other side registers', () => {
-		const editor = read(CORE);
+		const editor = read(CORE) + read(DETAIL);
 		const extension = ['tasksWindow.ts', 'tasksIndicator.ts', 'extension.ts'].map(one => read('extensions/nexus-ai/src', one)).join('\n');
 		const registeredByTheExtension = commandsIn(extension, /registerCommand\('(nexusAi\.tasks\.[\w.]+)'/g);
 		const registeredByTheEditor = commandsIn(read(CONTRIBUTION), /registerCommand\('(nexus\.tasks\.[\w.]+)'/g);
