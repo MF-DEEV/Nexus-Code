@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import { TaskManager } from './tasks/taskManager';
-import { emptySentence, newTaskNote, rowOf, summaryOf } from './pure/tasks/words';
+import { emptySentence, newTaskNote, rowOf, summaryOf, TasksState } from './pure/tasks/words';
 
 // The extension's half of the window that lists the background tasks.
 //
@@ -25,45 +25,6 @@ const CLOSE_IN_EDITOR = 'nexus.tasks.close';
 
 /** How often a state reaches the window while a task is working. The model library's own rate. */
 const PUSH_EVERY_MS = 100;
-
-/** One task as the window lists it. Mirrored in core; a test holds the two field lists together. */
-export interface TaskRow {
-	readonly id: string;
-	readonly title: string;
-	readonly model: string;
-	/** queued | waiting | setting-up | running | needs-you | done | failed | stopped | interrupted | applied | kept | lost */
-	readonly state: string;
-	readonly word: string;
-	readonly label: string;
-	readonly because: string;
-	readonly files: string;
-	readonly added: string;
-	readonly removed: string;
-	readonly branch: string;
-	readonly startedAt: number;
-	readonly endedAt: number;
-	readonly spoken: string;
-	readonly current: boolean;
-	readonly canOpen: boolean;
-	readonly canStop: boolean;
-	readonly canAnswer: boolean;
-	readonly canReview: boolean;
-	readonly canApply: boolean;
-	readonly canKeep: boolean;
-	readonly canDiscard: boolean;
-	readonly canOpenWindow: boolean;
-	readonly canContinue: boolean;
-	readonly canForget: boolean;
-}
-
-export interface TasksState {
-	readonly tasks: readonly TaskRow[];
-	readonly summary: string;
-	readonly footer: string;
-	readonly empty: string;
-	readonly model: string;
-	readonly newTaskNote: string;
-}
 
 /** What the window needs of the panel, kept as an interface so neither side owns the other. */
 export interface TasksHost {

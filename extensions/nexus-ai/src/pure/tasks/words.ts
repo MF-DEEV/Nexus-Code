@@ -325,6 +325,16 @@ export interface TaskRow {
 	readonly canOpen: boolean;
 }
 
+/** The whole window as it crosses to core: the rows, and the sentences around them. */
+export interface TasksState {
+	readonly tasks: readonly TaskRow[];
+	readonly summary: string;
+	readonly footer: string;
+	readonly empty: string;
+	readonly model: string;
+	readonly newTaskNote: string;
+}
+
 /**
  * The row for a record. Which buttons it carries comes from `verbsFor`, with two of them also
  * asking whether there is anything to look at: Review and Apply on a task that changed no file
