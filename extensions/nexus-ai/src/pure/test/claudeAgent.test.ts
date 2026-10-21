@@ -125,6 +125,7 @@ suite('Nexus AI - Agent mode on Claude Code, in the panel', () => {
 			outside: claudeStepLabel({ name: 'Write', input: { file_path: '/etc/hosts' } }, root, true),
 			ran: claudeStepLabel({ name: 'Bash', input: { command: 'npm test\nmore' } }, root, true),
 			other: claudeStepLabel({ name: 'mcp__x__y', input: {} }, root, false),
+			delegated: claudeStepLabel({ name: 'mcp__nexus__delegate_task', input: { agent: 'reviewer', task: 'look' } }, root, true),
 			windows: claudeStepLabel({ name: 'Read', input: { file_path: 'C:\\Proj\\src\\a.ts' } }, 'c:\\proj', true),
 			writes: [fileChangedBy({ name: 'Edit', input: { file_path: '/w/a' } }), fileChangedBy({ name: 'NotebookEdit', input: { notebook_path: '/w/n.ipynb' } }), fileChangedBy({ name: 'Read', input: { file_path: '/w/a' } })],
 		}, {
@@ -133,6 +134,7 @@ suite('Nexus AI - Agent mode on Claude Code, in the panel', () => {
 			outside: 'Changed /etc/hosts',
 			ran: 'Ran `npm test`',
 			other: 'Using mcp__x__y',
+			delegated: 'Handed work to reviewer',
 			windows: 'Read src/a.ts',
 			writes: ['/w/a', '/w/n.ipynb', undefined],
 		});

@@ -64,4 +64,43 @@ suite('Nexus AI - the approval server Claude Code asks for leave through', () =>
 			server.dispose();
 		}
 	});
+	test('a run can serve tools of its own beside the approval tool, which no other run sees', async () => {
+		const server = new ApprovalServer();
+		try {
+			const port = await server.port();
+			const called: string[] = [];
+			const helper = server.register(async () => 'yes', {
+				tools: [{ name: 'delegate_task', description: 'Hand part of this task to another agent.', inputSchema: { type: 'object' } }],
+				call: async (name, args) => {
+					called.push(`${name} ${JSON.stringify(args)}`);
+					return args['agent'] === 'nobody' ? { text: 'There is no agent called nobody.', isError: true } : { text: 'reviewer answered: fine' };
+				},
+			});
+			const plain = server.register(async () => 'yes');
+			const listed = await post(port, helper.token, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+			const elsewhere = await post(port, plain.token, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
+			const asked = await post(port, helper.token, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'delegate_task', arguments: { agent: 'reviewer', task: 'look' } } });
+			const refused = await post(port, helper.token, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'delegate_task', arguments: { agent: 'nobody', task: 'look' } } });
+			const notTheirs = await post(port, plain.token, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'delegate_task', arguments: { agent: 'reviewer', task: 'look' } } });
+			helper.dispose();
+			plain.dispose();
+			assert.deepStrictEqual({
+				listed: (listed.body as { result: { tools: { name: string }[] } }).result.tools.map(tool => tool.name),
+				elsewhere: (elsewhere.body as { result: { tools: { name: string }[] } }).result.tools.map(tool => tool.name),
+				asked: (asked.body as { result: unknown }).result,
+				refused: (refused.body as { result: unknown }).result,
+				notTheirs: (notTheirs.body as { result: unknown }).result,
+				called,
+			}, {
+				listed: ['approve', 'delegate_task'],
+				elsewhere: ['approve'],
+				asked: { content: [{ type: 'text', text: 'reviewer answered: fine' }] },
+				refused: { content: [{ type: 'text', text: 'There is no agent called nobody.' }], isError: true },
+				notTheirs: { content: [{ type: 'text', text: 'Unknown tool.' }], isError: true },
+				called: ['delegate_task {"agent":"reviewer","task":"look"}', 'delegate_task {"agent":"nobody","task":"look"}'],
+			});
+		} finally {
+			server.dispose();
+		}
+	});
 });

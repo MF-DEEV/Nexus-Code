@@ -11,7 +11,7 @@ import { claudeInput } from '../providers/cliProvider';
 import { CompletionStats } from '../providers/modelProvider';
 import { ChatImage } from '../pure/images';
 import { approvalConfig, claudeAgentArgs, claudeAgentEnv, ClaudeAgentHooks, ClaudeAgentReader } from '../pure/claudeAgent';
-import { ApprovalHandler, ApprovalServer } from './approvalServer';
+import { ApprovalHandler, ApprovalServer, RunTools } from './approvalServer';
 
 export interface ClaudeAgentRun {
 	/** The model as Claude Code names it: `haiku`, `opus[1m]`. */
@@ -26,6 +26,8 @@ export interface ClaudeAgentRun {
 	readonly signal: AbortSignal;
 	readonly ask: ApprovalHandler;
 	readonly hooks: ClaudeAgentHooks;
+	/** Tools served to this run beside the approval tool, where it has any. */
+	readonly tools?: RunTools;
 }
 
 export interface ClaudeAgentOutcome {
@@ -46,7 +48,7 @@ export interface ClaudeAgentOutcome {
  */
 export async function runClaudeAgent(server: ApprovalServer, run: ClaudeAgentRun): Promise<ClaudeAgentOutcome> {
 	const port = await server.port();
-	const registration = server.register(run.ask);
+	const registration = server.register(run.ask, run.tools);
 	const config = path.join(os.tmpdir(), `nexus-claude-${registration.token.slice(0, 16)}.json`);
 	const reader = new ClaudeAgentReader(run.hooks);
 	try {
@@ -77,8 +79,10 @@ export async function runClaudeAgent(server: ApprovalServer, run: ClaudeAgentRun
 			run.signal.addEventListener('abort', stop, { once: true });
 			child.on('close', () => run.signal.removeEventListener('abort', stop));
 			let partial = '';
-			child.stdout.on('data', (chunk: Buffer) => {
-				partial += chunk.toString('utf8');
+			// Decoded across chunks, so a character split between two of them arrives whole.
+			child.stdout.setEncoding('utf8');
+			child.stdout.on('data', (chunk: string) => {
+				partial += chunk;
 				let at = partial.indexOf('\n');
 				while (at >= 0) {
 					reader.line(partial.slice(0, at));
@@ -116,7 +120,7 @@ export async function runClaudeAgent(server: ApprovalServer, run: ClaudeAgentRun
 }
 
 /** One word as cmd.exe will read it back, or nothing where it holds what cmd.exe acts on. */
-function winWord(word: string): string | undefined {
+export function winWord(word: string): string | undefined {
 	if (/["%^&|<>!\r\n]/.test(word)) {
 		return undefined;
 	}

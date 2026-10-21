@@ -109,8 +109,8 @@ suite('Nexus AI - Agent mode handing the question to a CLI', () => {
 			// The mark has no words beside it, so a screen reader is told what it means.
 			said: panel.includes('opens ${away}'),
 			redrawnWithTheModel: chooser.includes('drawMode();'),
-			// A background task is the panel's own loop, which a CLI cannot drive: the caret is not
-			// offered, and its shortcut sends as Send does rather than coming back refused.
+			// A CLI that can run no background task (Gemini CLI) is not offered the caret, and its
+			// shortcut sends as Send does rather than coming back refused.
 			noBackgroundCaret: panel.includes('backgroundButton.hidden = !here.tools || cliChosen();'),
 			shortcutSends: /if \(cliChosen\(\)\) \{\s*ask\(promptText\(\)\);\s*return;/.test(background),
 		}, { onlyForATerminalCli: true, onTheButton: true, inTheMenu: true, said: true, redrawnWithTheModel: true, noBackgroundCaret: true, shortcutSends: true });

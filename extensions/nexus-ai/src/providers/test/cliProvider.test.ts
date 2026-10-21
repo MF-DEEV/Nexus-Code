@@ -287,4 +287,15 @@ suite('Nexus AI - answering through a vendor\'s own command', () => {
 			present: { available: true, baseUrl: 'tool', version: '2.1.224 (Claude Code)' },
 		});
 	});
+
+	test('Codex lists what its own sign-in reaches, and the others list nothing', async () => {
+		const table = JSON.stringify({ models: [{ slug: 'gpt-5.6-luna', visibility: 'list', priority: 9 }, { slug: 'gpt-6-luna', visibility: 'list', priority: 5 }, { slug: 'codex-auto-review', visibility: 'hide', priority: 43 }] });
+		const codex = (read: () => Promise<string>) => new CliProvider('codex-cli', 'Codex', 'codexCli', 'codex', printing([]).run, () => undefined, 8000, read);
+		assert.deepStrictEqual({
+			codex: await codex(async () => table).listModels(),
+			// Codex never ran here: the curated list stands.
+			none: await codex(async () => { throw new Error('ENOENT'); }).listModels(),
+			claude: await new CliProvider('claude-cli', 'Claude Code', 'claudeCli', 'claude', printing([]).run, () => undefined, 8000, async () => table).listModels(),
+		}, { codex: [{ name: 'gpt-6-luna' }, { name: 'gpt-5.6-luna' }], none: [], claude: [] });
+	});
 });

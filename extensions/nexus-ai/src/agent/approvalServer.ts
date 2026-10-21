@@ -17,6 +17,15 @@ export interface ApprovalRequest {
 /** Answers one request with the text the approval tool returns. */
 export type ApprovalHandler = (request: ApprovalRequest) => Promise<string>;
 
+/**
+ * Tools one run serves beside the approval tool, which Claude Code is then taught as its own: how a
+ * background task on it hands work to another agent (`pure/tasks/delegation.ts`).
+ */
+export interface RunTools {
+	readonly tools: readonly { readonly name: string; readonly description: string; readonly inputSchema: Record<string, unknown> }[];
+	call(name: string, args: Record<string, unknown>): Promise<{ readonly text: string; readonly isError?: boolean }>;
+}
+
 /** A message is a few kilobytes of tool input; anything near this is not one. */
 const MOST_BODY_BYTES = 4 * 1024 * 1024;
 
@@ -34,6 +43,7 @@ export class ApprovalServer {
 	private server: http.Server | undefined;
 	private listening: Promise<number> | undefined;
 	private readonly handlers = new Map<string, ApprovalHandler>();
+	private readonly extras = new Map<string, RunTools>();
 
 	/** Starts the server if it is not running, and says which port it is on. */
 	port(): Promise<number> {
@@ -50,14 +60,23 @@ export class ApprovalServer {
 	}
 
 	/** Takes the requests made with a new token until the returned disposable is called. */
-	register(handler: ApprovalHandler): { readonly token: string; dispose(): void } {
+	register(handler: ApprovalHandler, extra?: RunTools): { readonly token: string; dispose(): void } {
 		const token = randomBytes(24).toString('hex');
 		this.handlers.set(token, handler);
-		return { token, dispose: () => this.handlers.delete(token) };
+		if (extra) {
+			this.extras.set(token, extra);
+		}
+		return {
+			token, dispose: () => {
+				this.handlers.delete(token);
+				this.extras.delete(token);
+			}
+		};
 	}
 
 	dispose(): void {
 		this.handlers.clear();
+		this.extras.clear();
 		this.server?.close();
 		this.server = undefined;
 		this.listening = undefined;
@@ -66,6 +85,7 @@ export class ApprovalServer {
 	private answer(request: http.IncomingMessage, response: http.ServerResponse): void {
 		const token = /^Bearer (?<token>\S+)$/.exec(request.headers['authorization'] ?? '')?.groups?.token;
 		const handler = token ? this.handlers.get(token) : undefined;
+		const extra = token ? this.extras.get(token) : undefined;
 		if (!handler) {
 			response.writeHead(401).end();
 			return;
@@ -89,7 +109,7 @@ export class ApprovalServer {
 			if (response.writableEnded) {
 				return;
 			}
-			let message: { readonly id?: number | string; readonly method?: string; readonly params?: { readonly protocolVersion?: string; readonly name?: string; readonly arguments?: ApprovalRequest } };
+			let message: { readonly id?: number | string; readonly method?: string; readonly params?: { readonly protocolVersion?: string; readonly name?: string; readonly arguments?: ApprovalRequest & Record<string, unknown> } };
 			try {
 				message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
 			} catch {
@@ -120,11 +140,18 @@ export class ApprovalServer {
 							name: APPROVAL_TOOL,
 							description: 'Asks the reader in the Nexus panel whether an action may run.',
 							inputSchema: { type: 'object', properties: { tool_name: { type: 'string' }, input: { type: 'object' }, tool_use_id: { type: 'string' } }, required: ['tool_name', 'input'] },
-						}],
+						}, ...(extra?.tools ?? [])],
 					});
 					return;
 				case 'tools/call': {
 					const asked = message.params?.arguments;
+					const named = message.params?.name;
+					if (extra && named && named !== APPROVAL_TOOL && extra.tools.some(one => one.name === named)) {
+						void extra.call(named, asked ?? {}).then(
+							done => reply({ content: [{ type: 'text', text: done.text }], ...(done.isError ? { isError: true } : {}) }),
+							error => reply({ content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true }));
+						return;
+					}
 					if (message.params?.name !== APPROVAL_TOOL || !asked || typeof asked.tool_name !== 'string') {
 						reply({ content: [{ type: 'text', text: 'Unknown tool.' }], isError: true });
 						return;

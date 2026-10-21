@@ -26,18 +26,18 @@
 
 import { AgentSession, AgentStep } from '../agent/agentSession';
 import { ChatMessage, ModelProvider } from '../providers/modelProvider';
-import { countsOf } from '../pure/tasks/gitPlan';
-import { turnMessageFor } from '../pure/tasks/naming';
 import { namedFilesNote } from '../pure/tasks/taskPrompt';
 import { TaskCounts, TaskRecord } from '../pure/tasks/taskState';
-import { commitFailedLabel, committedLabel, hooksSkippedLabel } from '../pure/tasks/words';
 import { promptFor } from '../pure/modes';
 import { answerStep, splitReasoning, Step, stoppedStep } from '../pure/reasoning';
 import { describeTests, TestsHook, testsPrompt } from '../pure/testLoop';
+import { HELPER_STEPS } from '../pure/tasks/delegation';
+import { addUsage, UsageCounts } from '../pure/usage';
 import { toolProtocol, ToolSpec } from '../pure/tools';
 import { Read } from '../projectRules';
 import { Turn } from '../turn';
 import { WorktreeGit } from './worktreeGit';
+import { TurnCommitter } from './turnCommit';
 import { WorktreeTools } from './worktreeTools';
 
 /** How often what the model is writing reaches whoever is drawing it. The panel's own rate. */
@@ -149,16 +149,17 @@ export class TaskRun {
 	private readonly agent: AgentSession;
 	private aborter: AbortController | undefined;
 	private timer: ReturnType<typeof setInterval> | undefined;
-	/** How many turns have been committed, which is also what the next commit is numbered. */
-	private committed = 0;
-	/** Said once per task: every git call runs with the repository's hooks switched off. */
-	private saidAboutHooks = false;
+	private readonly committer: TurnCommitter;
+	/** What helpers this turn handed work to spent, and the files they wrote. */
+	private asideUsage: UsageCounts | undefined;
+	private readonly asideWrote = new Set<string>();
 
 	constructor(
 		private readonly deps: TaskRunDeps,
 		private readonly hooks: TaskRunHooks,
 	) {
 		this.agent = new AgentSession(deps.provider, deps.tools);
+		this.committer = new TurnCommitter(deps);
 	}
 
 	/** True while a turn is being answered, which is the only time `stop` means anything. */
@@ -168,12 +169,12 @@ export class TaskRun {
 
 	/** How many turns this task has run, for the commit messages and the row. */
 	get turnCount(): number {
-		return this.committed;
+		return this.committer.count;
 	}
 
 	/** Set when a conversation is put back after a reload, so the numbering carries on. */
 	set turnCount(value: number) {
-		this.committed = value;
+		this.committer.count = value;
 	}
 
 	stop(): void {
@@ -192,33 +193,21 @@ export class TaskRun {
 		const history = historyOf(this.turns);
 		const answer: Turn = { role: 'assistant', text: '', model: this.deps.model, of: question.id };
 		this.turns.push(question, answer);
-		const first = this.committed === 0;
+		const first = this.committer.count === 0;
 		const setupSteps = first ? [...this.deps.setupSteps] : [];
 		answer.steps = setupSteps;
+		this.hooks.patch({ stepsTaken: 0 });
 		this.hooks.turns();
 
+		this.asideUsage = undefined;
+		this.asideWrote.clear();
 		const taught = await this.deps.taught();
 		const read = await this.deps.rules();
-		const rules = read.prompt;
 		const tests = await this.deps.tests?.(read);
-		const listing = (await this.deps.tools.listing('', 2, 200)).join('\n');
 		const limits = this.deps.limits();
 		const capable = await this.deps.contextLimit?.(this.deps.model);
 		const messages: ChatMessage[] = [
-			{
-				role: 'system',
-				content: promptFor('agent', {
-					shell: shellName(),
-					root: this.deps.repoName,
-					checkout: this.deps.checkout(),
-					...(listing ? { listing } : {}),
-					...(rules ? { rules } : {}),
-					...(tests?.known ? { tests: testsPrompt(tests.known) } : {}),
-					// `false`: nothing in a worktree is in a tab, so no language server looks at it and
-					// no errors arrive after a change. Promised and then silent, the model reads the
-					// silence as the change having been clean.
-				}, toolProtocol(taught, false)),
-			},
+			await this.systemFor(taught, read, tests),
 			...history,
 			{ role: 'user', content: `${question.said ?? question.text}${namedFilesNote(named)}` },
 		];
@@ -247,9 +236,7 @@ export class TaskRun {
 				onSteps: next => {
 					steps = next;
 					const label = [...next].reverse().find(one => one.state === 'running')?.label;
-					if (label) {
-						this.hooks.patch({ lastLabel: label });
-					}
+					this.hooks.patch({ ...(label ? { lastLabel: label } : {}), stepsTaken: next.length });
 				},
 				onUsage: usage => { answer.stats = usage; },
 			}, aborter.signal, tests);
@@ -264,10 +251,11 @@ export class TaskRun {
 		const outOfSteps = outcome.steps.some(one => one.state === 'failed' && one.label.startsWith('Used all '));
 		const status = outcome.error ? 'failed' : outcome.stopped ? 'stopped' : 'done';
 		answer.text = outcome.text;
-		answer.stats = outcome.stats;
+		// What a helper this turn handed work to spent and wrote is this turn's too.
+		answer.stats = this.asideUsage ? addUsage(outcome.stats, this.asideUsage) : outcome.stats;
 		answer.error = outcome.error;
 		answer.stopped = outcome.stopped;
-		answer.wrote = outcome.wrote;
+		answer.wrote = [...new Set([...outcome.wrote, ...this.asideWrote])];
 		answer.tests = outcome.tests;
 		const ending = outcome.stopped ? 'stopped' : undefined;
 		const ended: Step = outcome.error
@@ -275,7 +263,7 @@ export class TaskRun {
 			: outcome.stopped ? stoppedStep(0) : answerStep('done');
 		const rows: Step[] = [...setupSteps, ...outcome.steps.map(one => ({ kind: 'tool' as const, ...one })), ended];
 
-		const counts = await this.commit(rows, ending);
+		const counts = await this.committer.commit(rows, ending);
 		answer.steps = rows;
 		this.hooks.turns();
 		return {
@@ -284,46 +272,67 @@ export class TaskRun {
 			outOfSteps,
 			...(outcome.stopped ? { stoppedBy: outOfSteps ? 'steps' as const : 'you' as const } : {}),
 			counts,
-			wrote: outcome.wrote,
+			wrote: answer.wrote,
+		};
+	}
+
+	/** The system message of a run in this worktree, taught `taught`. */
+	private async systemFor(taught: readonly ToolSpec[], read?: Read, tests?: TestsHook): Promise<ChatMessage> {
+		const rules = (read ?? await this.deps.rules()).prompt;
+		const listing = (await this.deps.tools.listing('', 2, 200)).join('\n');
+		return {
+			role: 'system',
+			content: promptFor('agent', {
+				shell: shellName(),
+				root: this.deps.repoName,
+				checkout: this.deps.checkout(),
+				...(listing ? { listing } : {}),
+				...(rules ? { rules } : {}),
+				...(tests?.known ? { tests: testsPrompt(tests.known) } : {}),
+				// `false`: nothing in a worktree is in a tab, so no language server looks at it and
+				// no errors arrive after a change. Promised and then silent, the model reads the
+				// silence as the change having been clean.
+			}, toolProtocol(taught, false)),
 		};
 	}
 
 	/**
-	 * The turn's own commit, and what the task has changed altogether.
-	 *
-	 * Counted from `baseCommit` rather than from the last commit: the row and the review are about
-	 * the task, not about its most recent minute.
+	 * Another agent's answer to one question, in this same worktree, while this turn waits in the
+	 * tool call that asked for it (`pure/tasks/delegation.ts`). A run of its own - a session of its
+	 * own and `HELPER_STEPS` steps - on the same provider and the same tools, so it takes turns at
+	 * the gate and asks on the row like the task does. Nothing is committed here: what it changed
+	 * goes into this turn's commit.
 	 */
-	private async commit(rows: Step[], ending?: 'stopped' | 'interrupted'): Promise<TaskCounts> {
-		const number = this.committed + 1;
-		try {
-			const done = await this.deps.git.commitAll(this.deps.worktreePath, turnMessageFor(number, this.deps.title, ending));
-			this.committed = number;
-			const counts = countsOf(await this.deps.git.numstat(this.deps.worktreePath, this.deps.baseCommit));
-			if (done.committed) {
-				rows.push({ kind: 'tool', label: committedLabel(number, this.deps.branch, counts), state: 'done' });
-				if (!this.saidAboutHooks) {
-					this.saidAboutHooks = true;
-					rows.push({ kind: 'tool', label: hooksSkippedLabel(), state: 'done' });
+	async aside(asked: string, taught: readonly ToolSpec[], signal: AbortSignal, onLabel: (label: string) => void): Promise<{ readonly text: string; readonly steps: readonly AgentStep[]; readonly wrote: readonly string[]; readonly failure?: string }> {
+		const limits = this.deps.limits();
+		const capable = await this.deps.contextLimit?.(this.deps.model);
+		const session = new AgentSession(this.deps.provider, this.deps.tools);
+		let usage: UsageCounts | undefined;
+		const outcome = await session.run(this.deps.model, [await this.systemFor(taught), { role: 'user', content: asked }], {
+			maxSteps: HELPER_STEPS,
+			contextWindow: capable ? Math.min(capable, limits.contextWindow) : limits.contextWindow,
+			replyTokens: REPLY_TOKENS,
+			tools: taught,
+		}, {
+			onText: () => { /* The helper's words come back whole, as the tool's result. */ },
+			onThought: () => { /* Its own. */ },
+			onSteps: next => {
+				const label = [...next].reverse().find(one => one.state === 'running')?.label;
+				if (label) {
+					onLabel(label);
 				}
-			}
-			return counts;
-		} catch (error) {
-			const because = error instanceof Error ? error.message : String(error);
-			rows.push({ kind: 'tool', label: commitFailedLabel(number), detail: because, state: 'failed' });
-			// The work is still in the worktree either way, so the counts are still worth asking for -
-			// they are simply of the last commit rather than of this turn. An index left locked by a
-			// killed editor is the ordinary reason to be here.
-			return await this.counted();
+			},
+			onUsage: counted => { usage = counted; },
+		}, signal);
+		this.asideUsage = addUsage(this.asideUsage, outcome.stats ?? usage);
+		for (const one of outcome.wrote) {
+			this.asideWrote.add(one);
 		}
-	}
-
-	/** What the task has changed altogether, or nothing where even that cannot be asked. */
-	private async counted(): Promise<TaskCounts> {
-		try {
-			return countsOf(await this.deps.git.numstat(this.deps.worktreePath, this.deps.baseCommit));
-		} catch {
-			return { files: 0, added: 0, removed: 0 };
-		}
+		return {
+			text: outcome.text,
+			steps: outcome.steps,
+			wrote: outcome.wrote,
+			...(outcome.error ? { failure: outcome.error } : outcome.stopped ? { failure: 'it was stopped' } : {}),
+		};
 	}
 }

@@ -38,9 +38,9 @@ import { CheckpointStore } from '../checkpointStore';
 import { ConversationStore } from '../conversationStore';
 import { ProjectRules, Read } from '../projectRules';
 import { ModelProvider } from '../providers/modelProvider';
-import { splitModel } from '../pure/cloud';
+import { drivesAgentHere, splitModel } from '../pure/cloud';
 import { titleOf } from '../pure/history';
-import { countsOf, planApply, TouchedFile } from '../pure/tasks/gitPlan';
+import { countsOf, NameStatusRow, NumstatRow, planApply, TouchedFile } from '../pure/tasks/gitPlan';
 import { ModelGate, planNext } from '../pure/tasks/scheduler';
 import {
 	applyTurnId, BASE_MESSAGE, branchNameFor, fallbackWorktreeFolderFor, markerText,
@@ -49,7 +49,7 @@ import {
 import { checkoutParagraph, setupNote } from '../pure/tasks/taskPrompt';
 import { backgroundTools } from '../pure/tasks/taskTools';
 import {
-	hasWorktree, isLive, reconcile as reconcileRecords, TaskEvent, TaskQuestion,
+	hasWorktree, isLive, reconcile as reconcileRecords, TaskAgentRef, TaskEvent, TaskQuestion,
 	TaskRecord, TASKS_KEY, transition, verbsFor,
 } from '../pure/tasks/taskState';
 import {
@@ -61,7 +61,14 @@ import { Step } from '../pure/reasoning';
 import { newId, Turn } from '../turn';
 import { GatedProvider } from './gatedProvider';
 import { refusedSentence, setUpWorktree, tearDownLinks } from './taskSetup';
-import { TaskRun } from './taskRun';
+import { ApprovalServer } from '../agent/approvalServer';
+import { ClaudeTaskRun } from './claudeTaskRun';
+import { CodexTaskRun } from './codexTaskRun';
+import { TaskRun, TaskRunHooks } from './taskRun';
+import { agentMessage, TaskAgent } from '../pure/agents';
+import { DELEGATE_TOOL, delegateBody, delegateDetail, delegateLabel, delegatesOf, delegateSpec, whyNotDelegate } from '../pure/tasks/delegation';
+import { ToolCall } from '../pure/tools';
+import { ToolOutcome } from '../pure/agentLoop';
 import { TaskReview } from './taskReview';
 import { WorktreeGit } from './worktreeGit';
 import { WorktreeTools } from './worktreeTools';
@@ -114,17 +121,27 @@ export interface TaskManagerDeps {
 	readonly panelModel: () => string;
 	/** Where the local backend is, for the sentence a start writes when nothing answers there. */
 	readonly ollamaAddress: () => string;
+	/** The panel's approval server, which a task on Claude Code asks through too: one token per run. */
+	readonly approvals: ApprovalServer;
+	/** The named agents there are, for the ones an agent may hand work to. */
+	readonly agents: { catalog(): Promise<{ readonly agents: readonly TaskAgent[] }> };
 }
+
+/** The tools a read-only agent is not taught. */
+const WRITING_TOOLS = new Set(['edit_file', 'write_file']);
 
 /** One task while it is running: everything that dies with the window. */
 interface Live {
-	readonly run: TaskRun;
+	/** The panel's own loop in the worktree, or Claude Code or Codex there, which answer a turn the same way. */
+	readonly run: TaskRun | ClaudeTaskRun | CodexTaskRun;
 	readonly commands: CommandRunner;
 	readonly aborter: AbortController;
 	/** The reader's answer to what the task is asking, where it is asking. */
 	pending?: (answer: Approval) => void;
 	/** The command a pending question is about, so an "always" writes the right prefix. */
 	asking?: string;
+	/** The last question asked, which the next one waits behind. */
+	asked?: Promise<Approval>;
 	written?: number;
 }
 
@@ -132,6 +149,8 @@ export class TaskManager implements vscode.Disposable {
 
 	private ledger: TaskRecord[] = [];
 	private readonly live = new Map<string, Live>();
+	/** Applies under way, which a routine's save trigger looks at. */
+	private applying = 0;
 	private readonly watchers = new Map<string, Set<() => void>>();
 	private readonly changed = new vscode.EventEmitter<TaskEvent>();
 	/** One hold for all the tasks on local models, given back when the last of them ends. */
@@ -175,6 +194,18 @@ export class TaskManager implements vscode.Disposable {
 		return this.ledger.find(one => one.conversationId === conversationId);
 	}
 
+	/** True while an Apply is writing into the reader's checkout, so a routine does not take it for the reader saving. */
+	get isApplying(): boolean {
+		return this.applying > 0;
+	}
+
+	/** The repository open in this window, as the main checkout's real path, or nothing where there is none. */
+	async repositoryHere(): Promise<string | undefined> {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		const top = folder ? await this.deps.git.topLevel(folder.uri.fsPath) : undefined;
+		return top ? await this.deps.git.realRoot(top) : undefined;
+	}
+
 	/** The live conversation of a running task, which the panel mirrors rather than reads from storage. */
 	liveTurns(id: string): readonly Turn[] | undefined {
 		return this.live.get(id)?.run.turns;
@@ -212,7 +243,7 @@ export class TaskManager implements vscode.Disposable {
 
 	// --- starting --------------------------------------------------------------------------------
 
-	async start(request: { readonly model?: string; readonly text: string; readonly said?: string; readonly command?: Turn['command']; readonly named?: readonly string[] }): Promise<StartOutcome> {
+	async start(request: { readonly model?: string; readonly text: string; readonly said?: string; readonly command?: Turn['command']; readonly named?: readonly string[]; readonly agent?: TaskAgent; readonly routine?: { readonly id: string; readonly name: string } }): Promise<StartOutcome> {
 		const model = request.model || this.deps.panelModel();
 		const folder = vscode.workspace.workspaceFolders?.[0];
 		const repoRoot = folder ? await this.deps.git.topLevel(folder.uri.fsPath) : undefined;
@@ -255,13 +286,18 @@ export class TaskManager implements vscode.Disposable {
 			turns: 0,
 			counts: { files: 0, added: 0, removed: 0 },
 			lastLabel: '',
+			...(request.agent ? { agent: agentRefOf(request.agent) } : {}),
+			...(request.routine ? { routine: request.routine } : {}),
 		};
 		this.ledger = [...this.ledger, record];
+		// As an agent, the task's model is sent the agent's brief with what was typed; the title and the
+		// transcript keep what was typed, as they do for a project command.
+		const said = request.agent ? agentMessage(request.agent, request.said ?? request.text) : request.said;
 		await this.write();
 		await this.writeConversation(record, [
 			// The title and the transcript keep what was typed; `said` is what the task's model is sent,
 			// where the reader ran one of the project's commands.
-			{ role: 'user', text: request.text, id: newId(), ...commandOf(request), ...(request.named?.length ? { named: request.named } : {}) },
+			{ role: 'user', text: request.text, id: newId(), ...commandOf({ said, command: request.command }), ...(request.named?.length ? { named: request.named } : {}) },
 			{ role: 'assistant', text: '', model },
 		]);
 		this.fire('started', record);
@@ -343,6 +379,16 @@ export class TaskManager implements vscode.Disposable {
 	 * and applied twice does not read its own first Apply as the reader's uncommitted work.
 	 */
 	async apply(id: string): Promise<string> {
+		this.applying++;
+		try {
+			return await this.applyNow(id);
+		} finally {
+			// A save the apply set off arrives a moment after it; the flag outlives it by that much.
+			setTimeout(() => { this.applying = Math.max(0, this.applying - 1); }, 1500);
+		}
+	}
+
+	private async applyNow(id: string): Promise<string> {
 		const record = this.find(id);
 		if (!record) {
 			return 'That task is no longer here.';
@@ -512,6 +558,30 @@ export class TaskManager implements vscode.Disposable {
 		}
 	}
 
+	/**
+	 * What the task has changed, file by file, against the base it started from. Empty where the
+	 * worktree is gone or git cannot be asked: the window says nothing changed rather than failing.
+	 */
+	async changedFiles(id: string): Promise<{ readonly names: readonly NameStatusRow[]; readonly counts: readonly NumstatRow[] }> {
+		const record = this.find(id);
+		if (!record || !hasWorktree(record.status) || !record.baseCommit) {
+			return { names: [], counts: [] };
+		}
+		const [names, counts] = await Promise.all([
+			this.deps.git.nameStatus(record.worktreePath, record.baseCommit).catch(() => []),
+			this.deps.git.numstat(record.worktreePath, record.baseCommit).catch(() => []),
+		]);
+		return { names, counts };
+	}
+
+	/** One file's change, opened from the window's list of files. */
+	async reviewFile(id: string, relative: string, kind: string): Promise<void> {
+		const record = this.find(id);
+		if (record && hasWorktree(record.status)) {
+			await this.deps.review.openFile(record, relative, kind);
+		}
+	}
+
 	async openInNewWindow(id: string): Promise<void> {
 		const record = this.find(id);
 		if (record) {
@@ -610,43 +680,55 @@ export class TaskManager implements vscode.Disposable {
 		}
 
 		const settled = this.find(id)!;
-		const tools = this.toolsFor(settled, commands, id);
-		const provider = new GatedProvider(this.deps.provider, this.deps.gate, { id, title: `"${settled.title}"` }, {
-			waiting: (model, heldBy) => this.patch(id, { status: 'waiting', waitingOn: { model, heldBy: heldBy?.title ?? 'the panel' } }),
-			acquired: () => this.patch(id, { status: 'running', waitingOn: undefined, busy: undefined }),
-			busy: (attempt, nextInMs) => this.patch(id, { busy: { attempt, nextInMs } }),
-		});
-		const run = new TaskRun({
-			worktreePath: settled.worktreePath,
+		const checkout = () => `${checkoutParagraph({
 			repoName: path.basename(settled.repoRoot),
-			branch: settled.branch,
-			title: settled.title,
-			model: settled.model,
-			baseCommit: settled.baseCommit,
-			git: this.deps.git,
-			provider,
-			tools,
-			limits: () => {
-				const settings = readAgentSettings();
-				return { maxSteps: settings.maxSteps, contextWindow: settings.contextWindow };
-			},
-			taught: async () => backgroundTools(this.deps.index?.searchable() === true, []),
-			rules: () => this.deps.rules.read(undefined, 8000, vscode.workspace.isTrusted),
-			// Handed the rules this turn already read: `read` walks 26 candidate paths, which is a
-			// round trip each over a remote file system, and reading them twice a turn buys nothing.
-			tests: read => this.testsFor(settled.worktreePath, read),
-			checkout: () => `${checkoutParagraph({
-				repoName: path.basename(settled.repoRoot),
-				worktreePath: settled.worktreePath,
-				...(install ? { install } : {}),
-				...(linked.length ? { linked } : {}),
-			})}${setupExit !== undefined && setupExit !== 0 ? `\n${setupNote(setupExit ?? null, this.setting<string>('setupCommand', ''))}` : ''}`,
-			...(this.deps.provider.contextLimit ? { contextLimit: (model: string) => this.deps.provider.contextLimit!(model) } : {}),
-			setupSteps,
-		}, {
-			patch: fields => this.patch(id, fields),
+			worktreePath: settled.worktreePath,
+			...(install ? { install } : {}),
+			...(linked.length ? { linked } : {}),
+		})}${setupExit !== undefined && setupExit !== 0 ? `\n${setupNote(setupExit ?? null, this.setting<string>('setupCommand', ''))}` : ''}`;
+		const hooks = {
+			patch: (fields: Partial<TaskRecord>) => this.patch(id, fields),
 			turns: () => this.tellWatchers(id),
-		});
+		};
+		// Who this task's agent may hand work to, read now so an agent file edited since applies.
+		const catalog = settled.agent ? (await this.deps.agents.catalog().catch(() => ({ agents: [] as TaskAgent[] }))).agents : [];
+		const helpers = delegatesOf(catalog.find(one => one.id === settled.agent?.id), catalog);
+		// Claude Code and Codex do the work themselves, so a task on either is that agent in the
+		// worktree; any other model is driven by the panel's own loop there.
+		let run: Live['run'];
+		if (splitModel(settled.model)?.service === 'codex-cli') {
+			run = new CodexTaskRun({
+				worktreePath: settled.worktreePath,
+				branch: settled.branch,
+				title: settled.title,
+				model: settled.model,
+				baseCommit: settled.baseCommit,
+				git: this.deps.git,
+				repoRoot: settled.repoRoot,
+				checkout,
+				readOnly: settled.agent?.readOnly === true,
+				briefNamesHelpers: helpers.length > 0,
+				setupSteps,
+			}, hooks);
+		} else if (drivesAgentHere(settled.model)) {
+			run = new ClaudeTaskRun({
+				worktreePath: settled.worktreePath,
+				branch: settled.branch,
+				title: settled.title,
+				model: settled.model,
+				baseCommit: settled.baseCommit,
+				git: this.deps.git,
+				server: this.deps.approvals,
+				checkout,
+				allowedCommands: () => readAgentSettings().allowedCommands,
+				readOnly: settled.agent?.readOnly === true,
+				helpers,
+				ask: (kind, what, because, offerAlways) => this.ask(id, what, because, offerAlways, kind),
+				setupSteps,
+			}, hooks);
+		} else {
+			run = this.loopRun(id, settled, commands, checkout, setupSteps, hooks, helpers);
+		}
 		run.turnCount = settled.turns;
 
 		const one: Live = { run, commands, aborter };
@@ -688,6 +770,74 @@ export class TaskManager implements vscode.Disposable {
 		});
 		await this.writeConversation(this.find(id)!, run.turns);
 		await this.finish(id, outcome.status === 'done' ? 'finished' : outcome.status === 'failed' ? 'failed' : 'stopped');
+	}
+
+	/** The panel's own loop in the worktree, behind the gate that takes turns with the panel. */
+	private loopRun(id: string, settled: TaskRecord, commands: CommandRunner, checkout: () => string, setupSteps: Step[], hooks: TaskRunHooks, helpers: readonly TaskAgent[]): TaskRun {
+		const readOnly = settled.agent?.readOnly === true;
+		const searchable = () => this.deps.index?.searchable() === true;
+		// The tools a run in this worktree is taught: none that write for a read-only agent, and the
+		// delegation tool only for the task itself - a helper is never taught it, so no cycle forms.
+		const taughtFor = (writes: boolean, delegates: readonly TaskAgent[]) => backgroundTools(searchable(), delegates.length ? [delegateSpec(delegates)] : [])
+			.filter(one => writes || !WRITING_TOOLS.has(one.name));
+		let delegated = 0;
+		// Called only once the run below is answering a turn, by which time `run` is there.
+		const delegate = async (call: ToolCall, signal: AbortSignal): Promise<ToolOutcome | undefined> => {
+			if (call.name !== DELEGATE_TOOL) {
+				return undefined;
+			}
+			const asked = call.args['agent'] ?? '';
+			const task = call.args['task'] ?? '';
+			const refused = whyNotDelegate(asked, task, helpers, delegated);
+			if (refused) {
+				return { ok: false, body: refused, label: `Could not hand work on: ${refused}` };
+			}
+			delegated++;
+			const helper = helpers.find(one => one.id === asked.trim().toLowerCase())!;
+			const started = Date.now();
+			// A helper is never given more than the task: a read-only task's helper reads too.
+			const done = await run.aside(agentMessage(helper, task), taughtFor(!readOnly && !helper.readOnly, []), signal,
+				label => this.patch(id, { lastLabel: delegateLabel(helper.name, task, 'running', label) }));
+			return {
+				ok: done.failure === undefined,
+				body: delegateBody(helper.name, done.text, done.wrote, done.failure),
+				label: delegateLabel(helper.name, task, done.failure === undefined ? 'done' : 'failed'),
+				detail: delegateDetail(done.steps, done.text),
+				ms: Date.now() - started,
+			};
+		};
+		const tools = this.toolsFor(settled, commands, id, delegate);
+		const provider = new GatedProvider(this.deps.provider, this.deps.gate, { id, title: `"${settled.title}"` }, {
+			waiting: (model, heldBy) => this.patch(id, { status: 'waiting', waitingOn: { model, heldBy: heldBy?.title ?? 'the panel' } }),
+			acquired: () => this.patch(id, { status: 'running', waitingOn: undefined, busy: undefined }),
+			busy: (attempt, nextInMs) => this.patch(id, { busy: { attempt, nextInMs } }),
+		});
+		const run: TaskRun = new TaskRun({
+			worktreePath: settled.worktreePath,
+			repoName: path.basename(settled.repoRoot),
+			branch: settled.branch,
+			title: settled.title,
+			model: settled.model,
+			baseCommit: settled.baseCommit,
+			git: this.deps.git,
+			provider,
+			tools,
+			limits: () => {
+				const settings = readAgentSettings();
+				return { maxSteps: settings.maxSteps, contextWindow: settings.contextWindow };
+			},
+			// A read-only agent is not taught the tools that write: a call to one is then a tool it was
+			// never given, which the loop already refuses.
+			taught: async () => taughtFor(!readOnly, helpers),
+			rules: () => this.deps.rules.read(undefined, 8000, vscode.workspace.isTrusted),
+			// Handed the rules this turn already read: `read` walks 26 candidate paths, which is a
+			// round trip each over a remote file system, and reading them twice a turn buys nothing.
+			tests: read => this.testsFor(settled.worktreePath, read),
+			checkout,
+			...(this.deps.provider.contextLimit ? { contextLimit: (model: string) => this.deps.provider.contextLimit!(model) } : {}),
+			setupSteps,
+		}, hooks);
+		return run;
 	}
 
 	private async finish(id: string, kind: TaskEvent['kind']): Promise<void> {
@@ -741,7 +891,7 @@ export class TaskManager implements vscode.Disposable {
 		let snapshot = { tracked: 0, untracked: 0 };
 		try {
 			const dirty = await git.status(record.repoRoot);
-			if (dirty.length > 0 && await this.mayCarry(record.repoRoot, dirty.filter(one => one.index === '?').map(one => one.path))) {
+			if (dirty.length > 0 && await this.mayCarry(record.repoRoot, dirty.filter(one => one.index === '?').map(one => one.path), record.routine !== undefined)) {
 				this.patch(id, { lastLabel: setupLabel('carry') });
 				const carried = await git.carryIn(record.repoRoot, worktreePath);
 				const committed = await git.commitAll(worktreePath, BASE_MESSAGE);
@@ -778,7 +928,7 @@ export class TaskManager implements vscode.Disposable {
 	}
 
 	/** Whether an unusually large set of untracked files travels. A start is a gesture, so it may ask. */
-	private async mayCarry(repoRoot: string, untracked: readonly string[]): Promise<boolean> {
+	private async mayCarry(repoRoot: string, untracked: readonly string[], unattended: boolean): Promise<boolean> {
 		if (untracked.length === 0) {
 			return true;
 		}
@@ -792,6 +942,11 @@ export class TaskManager implements vscode.Disposable {
 		}
 		if (untracked.length <= MOST_CARRIED_FILES && bytes <= MOST_CARRIED_BYTES) {
 			return true;
+		}
+		// A routine starts with nobody there to answer a modal: it starts from the last commit, which
+		// the task's base line then says.
+		if (unattended) {
+			return false;
 		}
 		const asked = carryQuestion(untracked.length, Math.round(bytes / 1e6));
 		const answer = await vscode.window.showWarningMessage(asked.message, { modal: true, detail: asked.detail }, asked.carry, asked.fromHead);
@@ -828,7 +983,7 @@ export class TaskManager implements vscode.Disposable {
 	 * either, in this first version - the agreements they run under are the panel's, and a task
 	 * running unattended is not the panel.
 	 */
-	private toolsFor(record: TaskRecord, commands: CommandRunner, id: string): WorktreeTools {
+	private toolsFor(record: TaskRecord, commands: CommandRunner, id: string, elsewhere?: (call: ToolCall, signal: AbortSignal) => Promise<ToolOutcome | undefined>): WorktreeTools {
 		const searchable = this.deps.index?.searchable() === true ? this.deps.index : undefined;
 		return new WorktreeTools(
 			record.worktreePath,
@@ -838,21 +993,35 @@ export class TaskManager implements vscode.Disposable {
 			// The prefix is written down where the decision is made, so that an "always" answered on
 			// a row and an "always" answered in the panel's own modal are the same one setting.
 			async () => { /* see `answer` */ },
-			undefined,
+			elsewhere,
 			searchable,
 		);
 	}
 
 	/** What a task asks the reader, and how it waits. Never a modal: nobody is looking at the screen. */
-	private ask(id: string, what: string, because: string, offerAlways: boolean): Promise<Approval> {
+	private ask(id: string, what: string, because: string, offerAlways: boolean, given?: TaskQuestion['kind']): Promise<Approval> {
 		const one = this.live.get(id);
 		if (!one) {
 			return Promise.resolve('skip');
 		}
-		const kind: TaskQuestion['kind'] = what.startsWith('change ') ? 'change'
+		// One question on the row at a time. Claude Code may ask about two actions at once, and a second
+		// question put over the first would leave the first waiting for an answer that can never come.
+		const asked = (one.asked ?? Promise.resolve('skip' as Approval)).then(() => this.askNow(id, what, because, offerAlways, given));
+		one.asked = asked;
+		return asked;
+	}
+
+	private askNow(id: string, what: string, because: string, offerAlways: boolean, given?: TaskQuestion['kind']): Promise<Approval> {
+		const one = this.live.get(id);
+		if (!one) {
+			return Promise.resolve('skip');
+		}
+		// The loop's executor says what it wants as the modal would ("change src/a.ts"); Claude Code's
+		// rules name the kind outright, with the thing alone.
+		const kind: TaskQuestion['kind'] = given ?? (what.startsWith('change ') ? 'change'
 			: what.startsWith('create ') ? 'create'
-				: what.startsWith('replace ') ? 'replace' : 'command';
-		const question: TaskQuestion = { kind, what: kind === 'command' ? what : what.slice(what.indexOf(' ') + 1), because, offerAlways, askedAt: Date.now() };
+				: what.startsWith('replace ') ? 'replace' : 'command');
+		const question: TaskQuestion = { kind, what: given || kind === 'command' ? what : what.slice(what.indexOf(' ') + 1), because, offerAlways, askedAt: Date.now() };
 		one.asking = kind === 'command' ? what : undefined;
 		this.patch(id, { status: 'needsYou', question });
 		void this.write();
@@ -1121,6 +1290,10 @@ export class TaskManager implements vscode.Disposable {
  * the task's model is sent, and `command` is what draws the pill in the task's own transcript. The
  * title and `text` stay what the reader typed.
  */
+function agentRefOf(agent: TaskAgent): TaskAgentRef {
+	return { id: agent.id, name: agent.name, icon: agent.icon, readOnly: agent.readOnly, from: agent.from, hash: agent.hash };
+}
+
 function commandOf(request: { readonly said?: string; readonly command?: Turn['command'] }): Partial<Turn> {
 	return {
 		...(request.said ? { said: request.said } : {}),

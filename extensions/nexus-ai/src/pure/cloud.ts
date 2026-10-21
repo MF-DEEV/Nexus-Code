@@ -129,7 +129,9 @@ export const CLOUD_SERVICES: readonly CloudService[] = [
 		// Codex carries its own model table and this is it, read out of the binary rather than
 		// remembered: slug, description and the 272000-token window each one runs at. `codex-auto-
 		// review` is in there too and is not offered - it is the model Codex reviews its own
-		// approvals with, not one to hold a conversation with.
+		// approvals with, not one to hold a conversation with. It is only the list until Codex has
+		// run once: from then on the table Codex keeps for the account signed in replaces it
+		// (`codexListed`), because a ChatGPT sign-in is refused models from this one.
 		models: [
 			{ id: 'gpt-5.5', title: 'GPT-5.5', blurb: 'Frontier model for complex coding, research and real-world work.', contextTokens: 272000 },
 			{ id: 'gpt-5.4', title: 'GPT-5.4', blurb: 'Strong model for everyday coding.', contextTokens: 272000 },
@@ -404,6 +406,25 @@ export function drivesAgentHere(name: string): boolean {
 /** Whether Agent mode hands this model's questions to its own agent in a terminal instead. */
 export function agentInTerminal(name: string): boolean {
 	return isAgentItself(name) && !drivesAgentHere(name);
+}
+
+/**
+ * Whether a background task on this model is run by the CLI's own headless agent in the task's
+ * worktree: Claude Code (`tasks/claudeTaskRun.ts`), which asks on the task's row, and Codex
+ * (`tasks/codexTaskRun.ts`), which cannot ask and runs in its own sandbox instead. Both say on JSON
+ * what they are doing, which is what a task's trail is drawn from.
+ */
+export function runsTaskItself(name: string): boolean {
+	const service = splitModel(name)?.service;
+	return service === 'claude-cli' || service === 'codex-cli';
+}
+
+/**
+ * Whether no background task can run on this model: a CLI agent that does neither - Gemini CLI,
+ * whose one-shot mode prints prose and nothing a trail could be drawn from, and asks nothing.
+ */
+export function taskRefused(name: string): boolean {
+	return isAgentItself(name) && !runsTaskItself(name);
 }
 
 /**

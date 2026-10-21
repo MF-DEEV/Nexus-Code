@@ -10,6 +10,7 @@ import './media/modelLibrary.css';
 import './media/nexusMotion.css';
 import './media/sessionChanges.css';
 import './media/tasksWindow.css';
+import './media/tasksDetail.css';
 import './media/terminalPrompt.css';
 import './media/webviewTip.css';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
@@ -32,6 +33,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { INexusLibraryProgress, INexusLibraryState, NexusModelLibrary } from './modelLibrary.js';
 import { INexusMcpWindowState, NexusMcpWindow } from './mcpWindow.js';
 import { INexusSessionState, NexusSessionChanges } from './sessionChanges.js';
+import { INexusTaskDetail } from './tasksDetail.js';
 import { INexusTasksState, NexusTasks } from './tasksWindow.js';
 import { registerTerminalContribution } from '../../terminal/browser/terminalExtensions.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -352,6 +354,13 @@ CommandsRegistry.registerCommand('nexus.tasks.open', async accessor => {
 CommandsRegistry.registerCommand('nexus.tasks.update', (accessor, state: INexusTasksState) => {
 	if (tasksWindow?.isOpen) {
 		tasksWindow.update(state);
+	}
+});
+
+// The selected task in full, pushed beside the list on the same throttle as the list itself.
+CommandsRegistry.registerCommand('nexus.tasks.detail', (accessor, detail: INexusTaskDetail) => {
+	if (tasksWindow?.isOpen) {
+		tasksWindow.updateDetail(detail);
 	}
 });
 

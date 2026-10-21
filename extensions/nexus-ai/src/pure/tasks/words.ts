@@ -4,7 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { countLabel, filesLabel } from '../changes';
-import { isAgentItself, splitModel } from '../cloud';
+import { runsTaskItself, splitModel, taskRefused } from '../cloud';
+import type { ModelFace } from '../models';
+import type { TaskAgent } from '../agents';
+import { titleOf } from '../history';
+import { lastSentence, nextSentence, Routine, triggerIcon, triggerSentence, WHEN_CHOICES } from '../routines';
 import { isLive, TASK_STATUSES, TaskCounts, TaskQuestion, TaskRecord, TaskStatus, TaskVerb, verbsFor } from './taskState';
 
 // Every word a person reads or hears about a background task.
@@ -323,6 +327,130 @@ export interface TaskRow {
 	readonly canContinue: boolean;
 	readonly canForget: boolean;
 	readonly canOpen: boolean;
+	/** Whether "Always" is an answer the question it is asking takes. */
+	readonly canAllowAlways: boolean;
+	/** How far into its step budget the turn is, 0 to 1; -1 where there is no bar to draw. */
+	readonly progress: number;
+	/** `Step 7 of 25`, beside the bar; empty with it. */
+	readonly step: string;
+	/** The named agent it runs as, and the codicon it wears; both empty where it runs as none. */
+	readonly agent: string;
+	readonly agentIcon: string;
+	/** The routine that started it, by name; empty where it was started by hand. */
+	readonly routine: string;
+}
+
+/** The whole window as it crosses to core: the rows, and the sentences around them. */
+export interface TasksState {
+	/** The task read in full beside the list, by id; empty with none. */
+	readonly selected: string;
+	readonly tasks: readonly TaskRow[];
+	readonly summary: string;
+	readonly footer: string;
+	readonly empty: string;
+	/** The model the next task starts with. */
+	readonly model: string;
+	/** What the picker offers instead. */
+	readonly models: readonly TaskChoice[];
+	/** The agent the next task runs as, by id; empty for none. */
+	readonly agent: string;
+	/** The agents it may run as, which the welcome draws as cards too. */
+	readonly agents: readonly TaskAgentCard[];
+	/** Why the project's own agents are missing, where they are; empty otherwise. */
+	readonly agentsNote: string;
+	/** When the next task runs: `now`, or a routine's trigger. */
+	readonly when: string;
+	readonly whens: readonly TaskChoice[];
+	/** This repository's routines. */
+	readonly routines: readonly RoutineRow[];
+	readonly newTaskNote: string;
+}
+
+/** One routine, as the window lists it above the tasks. */
+export interface RoutineRow {
+	readonly id: string;
+	readonly title: string;
+	/** `Every weekday at 09:00`. */
+	readonly trigger: string;
+	readonly icon: string;
+	/** When it runs next, or what it waits for, or why it is paused. */
+	readonly next: string;
+	readonly last: string;
+	readonly enabled: boolean;
+	readonly paused: boolean;
+	readonly agent: string;
+	readonly agentIcon: string;
+	readonly model: string;
+}
+
+/** The routines, as the window lists them. */
+export function routineRowsOf(routines: readonly Routine[], agents: readonly TaskAgent[], now: number): RoutineRow[] {
+	return routines.map(one => {
+		const agent = agents.find(candidate => candidate.id === one.agent);
+		return {
+			id: one.id,
+			title: titleOf(one.prompt),
+			trigger: triggerSentence(one.trigger),
+			icon: triggerIcon(one.trigger),
+			next: nextSentence(one, now),
+			last: lastSentence(one),
+			enabled: one.enabled && !one.paused,
+			paused: !!one.paused,
+			agent: one.agentName,
+			agentIcon: agent?.icon ?? (one.agent ? 'hubot' : ''),
+			model: one.model,
+		};
+	});
+}
+
+/** The "When" picker's choices. */
+export function whenChoicesOf(): TaskChoice[] {
+	return WHEN_CHOICES.map(one => ({ id: one.id, label: one.label, detail: one.trigger ? 'routine' : '', disabled: false, because: '' }));
+}
+
+/** The note under the field while the next start saves a routine rather than starting a task. */
+export function routineNote(trigger: string, model: string, agent?: string): string {
+	return `Saves a routine: ${trigger.charAt(0).toLowerCase()}${trigger.slice(1)}, a fresh worktree each time${agent ? `, as ${agent}` : ''}, with ${model}. It runs while the editor is open.${codexFence(model)}`;
+}
+
+/**
+ * Codex cannot ask, so it is fenced in instead, and the reader is told before it starts - including
+ * the one thing the fence does not cover: measured, its sandbox lets it read outside the copy.
+ */
+function codexFence(model: string): string {
+	return splitModel(model)?.service === 'codex-cli' ? ' Codex works in a sandbox: it writes only to this copy, has no network and asks nothing. It can still read files outside the copy.' : '';
+}
+
+/** One agent as the window draws it: in the picker, and as a card on the welcome. */
+export interface TaskAgentCard {
+	readonly id: string;
+	readonly name: string;
+	readonly description: string;
+	readonly icon: string;
+	/** The sentence its card fills the field with. */
+	readonly starter: string;
+	readonly readOnly: boolean;
+	/** `project`, `Claude`, `personal` or `built-in`. */
+	readonly source: string;
+}
+
+/** The agents, as the window draws them. */
+export function agentCardsOf(agents: readonly TaskAgent[]): TaskAgentCard[] {
+	const sources: Record<TaskAgent['source'], string> = { nexus: 'project', claude: 'Claude', personal: 'personal', builtIn: 'built-in' };
+	return agents.map(one => ({
+		id: one.id,
+		name: one.name,
+		description: one.description,
+		icon: one.icon,
+		starter: one.starter,
+		readOnly: one.readOnly,
+		source: sources[one.source],
+	}));
+}
+
+/** Said under the agents where the project keeps some and they were not read. */
+export function agentsBlockedSentence(): string {
+	return 'This project has agents of its own, which are not read until you trust the workspace.';
 }
 
 /**
@@ -331,9 +459,10 @@ export interface TaskRow {
  * would open an empty diff and write nothing. Apply is offered whenever there are changes; the
  * engine masks it where nothing is new since the last Apply, because only it knows that.
  */
-export function rowOf(record: TaskRecord, now: number, current: boolean): TaskRow {
+export function rowOf(record: TaskRecord, now: number, current: boolean, maxSteps = 0): TaskRow {
 	const verbs = new Set(verbsFor(record.status));
 	const changed = record.counts.files > 0;
+	const progress = progressOf(record, maxSteps);
 	return {
 		id: record.id,
 		title: record.title,
@@ -360,7 +489,28 @@ export function rowOf(record: TaskRecord, now: number, current: boolean): TaskRo
 		canContinue: verbs.has('continue'),
 		canForget: verbs.has('forget'),
 		canOpen: verbs.has('open'),
+		canAllowAlways: verbs.has('allow') && record.question?.offerAlways === true,
+		progress: progress?.value ?? -1,
+		step: progress?.label ?? '',
+		agent: record.agent ? `${record.agent.name}${record.agent.readOnly ? ' (read-only)' : ''}` : '',
+		agentIcon: record.agent?.icon ?? '',
+		routine: record.routine?.name ?? '',
 	};
+}
+
+/**
+ * How far into its step budget the current turn is, for the bar on the card. Undefined where there
+ * is no budget to be part of: before the first step, once it is not running, and on Claude Code or
+ * Codex, which take as many steps as they take - `maxSteps` is the panel's own loop's, and a bar
+ * saying "Step 14 of 25" over Codex was a limit nothing enforced.
+ */
+export function progressOf(record: TaskRecord, maxSteps: number): { readonly value: number; readonly label: string } | undefined {
+	const taken = record.stepsTaken ?? 0;
+	if (record.status !== 'running' || taken <= 0 || maxSteps <= 0 || runsTaskItself(record.model)) {
+		return undefined;
+	}
+	const step = Math.min(taken, maxSteps);
+	return { value: step / maxSteps, label: `Step ${step} of ${maxSteps}` };
 }
 
 // --- the window's head and foot ----------------------------------------------------------------------
@@ -492,10 +642,51 @@ export function emptySentence(isMac: boolean): string {
 }
 
 /** Under the window's input: which model a new task would run with, or that none is chosen. */
-export function newTaskNote(model: string): string {
-	return model
-		? `Runs with ${model}, the model chosen in the panel, in a fresh worktree of this repository.`
-		: 'Choose a model in the panel first.';
+export function newTaskNote(model: string, fromPanel = true, agent?: { readonly name: string; readonly because?: string }): string {
+	if (!model) {
+		return 'Choose a model in the panel first.';
+	}
+	if (taskRefused(model)) {
+		return `${model} cannot run a background task: it does not report its steps. Pick another model.`;
+	}
+	const fenced = codexFence(model);
+	if (agent) {
+		const runs = `Runs as ${agent.name} with ${model} in a fresh worktree of this repository.${fenced}`;
+		return agent.because ? `${runs} ${agent.name} asks for another model, but ${agent.because}.` : runs;
+	}
+	return fromPanel
+		? `Runs with ${model}, the model chosen in the panel, in a fresh worktree of this repository.${fenced}`
+		: `Runs with ${model} in a fresh worktree of this repository.${fenced}`;
+}
+
+/** One model the window's picker offers for the next task. */
+export interface TaskChoice {
+	readonly id: string;
+	readonly label: string;
+	/** `7B · 4.7 GB`, or the service it is answered by. */
+	readonly detail: string;
+	readonly disabled: boolean;
+	/** Why it cannot run a task, where it cannot; empty otherwise. */
+	readonly because: string;
+}
+
+/**
+ * The models a task can be started with: every one that chats, in the panel's own order, with the
+ * ones that cannot drive a task left in and switched off, so the reader sees why rather than
+ * wondering where their model went.
+ */
+export function modelChoicesOf(faces: readonly ModelFace[]): TaskChoice[] {
+	return faces.filter(one => one.chats).map(one => {
+		const split = splitModel(one.name);
+		const refused = taskRefused(one.name);
+		return {
+			id: one.name,
+			label: one.name,
+			detail: split ? split.service : [one.parameters, one.size].filter(Boolean).join(' · '),
+			disabled: refused,
+			because: refused ? `${one.name} does not report its steps, so it cannot run a background task.` : '',
+		};
+	});
 }
 
 // --- status bar, badge, toasts, announcements --------------------------------------------------------
@@ -817,8 +1008,8 @@ export function whyNotBackground(check: BackgroundCheck): Refusal | undefined {
 		// The panel needs one too, so it is not offered.
 		return { because: 'Choose a model in the panel first.', offerPanel: false };
 	}
-	if (isAgentItself(check.model)) {
-		return { because: `${check.model} is a coding agent in its own right and cannot drive a background task. Pick a local model or a service connected with an API key.`, offerPanel: false };
+	if (taskRefused(check.model)) {
+		return { because: `${check.model} cannot run a background task: it does not report its steps. Pick Claude Code, Codex, a local model or a service connected with an API key.`, offerPanel: false };
 	}
 	if (!check.modelAnswers && splitModel(check.model) === undefined) {
 		return { because: `Ollama is not answering at ${check.ollamaAddress}, so the task cannot start. Start Ollama and try again.`, offerPanel: true };
@@ -1036,6 +1227,12 @@ export function committedLabel(n: number, branch: string, counts: TaskCounts): s
 /** The multi-diff tab's title, with the base named: the reader's files as they were, not `origin/main`. */
 export function reviewTitle(title: string): string {
 	return `Nexus AI · what "${title}" changed, against your files as they were when it started`;
+}
+
+/** The tab of one file's change, from the window's list of files: `checkout.ts (Fix the tests)`. */
+export function fileReviewTitle(title: string, relative: string): string {
+	const name = relative.split('/').pop() || relative;
+	return `${name} (${title})`;
 }
 
 /** Review pressed on a task that has changed no file yet. */

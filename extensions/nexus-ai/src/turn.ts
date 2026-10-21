@@ -148,6 +148,8 @@ export interface Turn {
 	stats?: CompletionStats;
 	/** For an answer Claude Code gave in Agent mode: its session, which the next question resumes. */
 	claudeSession?: string;
+	/** For an answer Codex gave a background task: its thread, which the task's next turn resumes. */
+	codexThread?: string;
 	error?: string;
 	/**
 	 * What a checkpoint is filed under. An index is not an identity here: a retry slices the array,

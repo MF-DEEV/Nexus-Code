@@ -264,6 +264,11 @@
         "category": "Nexus AI"
       },
       {
+        "command": "nexusAi.tasks.newAgent",
+        "title": "New Agent…",
+        "category": "Nexus AI"
+      },
+      {
         "command": "nexusAi.generateCommitMessage",
         "title": "Generate Commit Message",
         "category": "Nexus AI",
@@ -632,6 +637,7 @@
         },
         "nexusAi.agent.allowedCommands": {
           "type": "array",
+          "restricted": true,
           "items": {
             "type": "string"
           },
@@ -741,6 +747,14 @@
           "minimum": 1,
           "maximum": 8,
           "description": "How many background tasks may be alive at once. This is a count of tasks and not of requests: two tasks on the same local model still take turns, because Ollama answers one request per model at a time, and the Background Tasks window says which of them is waiting and on what. Tasks on a connected service really do run side by side."
+        },
+        "nexusAi.tasks.routineRunsPerDay": {
+          "type": "number",
+          "default": 12,
+          "minimum": 1,
+          "maximum": 200,
+          "scope": "machine",
+          "description": "How many tasks routines may start in a day, all of them together. A routine that would go past it is skipped and its row says so. Kept on this machine: a repository cannot raise it."
         },
         "nexusAi.tasks.maxWorktrees": {
           "type": "number",

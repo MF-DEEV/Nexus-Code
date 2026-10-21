@@ -56,7 +56,7 @@ The full vision, phased plan, and MVP scope are in `docs/ROADMAP.md` and `docs/M
   - `browser/{mcpBridge,mcpWindow,mcpMarks}.ts` → [`extensions/nexus-ai/notes/tools-and-mcp.md`](extensions/nexus-ai/notes/tools-and-mcp.md) (and `browser.md`)
   - `browser/nexusOverlay.ts`, the window every overlay shares → [`extensions/nexus-ai/notes/tools-and-mcp.md`](extensions/nexus-ai/notes/tools-and-mcp.md) (and `background-tasks.md`)
   - `browser/{modelLibrary,makerMarks}.ts` → [`extensions/nexus-ai/notes/cloud-and-models.md`](extensions/nexus-ai/notes/cloud-and-models.md)
-  - `browser/tasksWindow.ts` → [`extensions/nexus-ai/notes/background-tasks.md`](extensions/nexus-ai/notes/background-tasks.md)
+  - `browser/{tasksWindow,tasksDetail}.ts` → [`extensions/nexus-ai/notes/background-tasks.md`](extensions/nexus-ai/notes/background-tasks.md)
   - `browser/nodeCode*.ts`, `common/nodeCode*.ts` → Node-Code, above, and [`extensions/nexus-ai/notes/structure.md`](extensions/nexus-ai/notes/structure.md)
   - `browser/webviewTip.ts`, a menu row's tooltip drawn beside the AI panel → [`extensions/nexus-ai/notes/panel.md`](extensions/nexus-ai/notes/panel.md)
   - `browser/profileTransfer.ts` → the "Moving a setup" line above

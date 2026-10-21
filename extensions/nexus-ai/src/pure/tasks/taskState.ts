@@ -34,8 +34,12 @@ export type TaskStatus =
 	| 'kept'         // worktree removed, branch kept
 	| 'lost';        // worktree gone from disk
 
-/** What an approval is about, in the words the foreground already uses for the same question. */
-export type QuestionKind = 'command' | 'change' | 'create' | 'replace' | 'mcp' | 'browserless';
+/**
+ * What an approval is about, in the words the foreground already uses for the same question. The
+ * last three are Claude Code's when it runs a task: a file outside the copy, the network, and a tool
+ * the task has no rule for.
+ */
+export type QuestionKind = 'command' | 'change' | 'create' | 'replace' | 'mcp' | 'browserless' | 'read' | 'fetch' | 'use';
 
 export interface TaskQuestion {
 	readonly kind: QuestionKind;
@@ -45,6 +49,17 @@ export interface TaskQuestion {
 	/** Whether "Always" is an answer this question takes. */
 	readonly offerAlways: boolean;
 	readonly askedAt: number;
+}
+
+/** What a task keeps of the agent it was started as: enough to draw it and to hold it to its tools. */
+export interface TaskAgentRef {
+	readonly id: string;
+	readonly name: string;
+	readonly icon: string;
+	readonly readOnly: boolean;
+	/** Where its file was read from; empty for a built-in. */
+	readonly from: string;
+	readonly hash: string;
 }
 
 /** `base..HEAD` in the worktree, as `git diff --numstat` counts it. */
@@ -85,6 +100,12 @@ export interface TaskRecord {
 	readonly counts: TaskCounts;
 	/** The current step, or the waiting sentence. */
 	readonly lastLabel: string;
+	/** Steps the current turn has taken out of its budget, for the bar on the card. */
+	readonly stepsTaken?: number;
+	/** The named agent it runs as, where it was started as one (`pure/agents.ts`). */
+	readonly agent?: TaskAgentRef;
+	/** The routine that started it, where one did; such a task runs with nobody asked first. */
+	readonly routine?: { readonly id: string; readonly name: string };
 	/** While `needsYou`. */
 	readonly question?: TaskQuestion;
 	readonly error?: string;

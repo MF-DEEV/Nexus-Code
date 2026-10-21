@@ -94,7 +94,7 @@ export class TasksNotifier implements vscode.Disposable {
 			void vscode.commands.executeCommand(command, task.id);
 			return;
 		}
-		void vscode.commands.executeCommand('nexusAi.tasks.show');
+		void vscode.commands.executeCommand('nexusAi.tasks.show', task.id);
 	}
 
 	/** What the setting allows, read at the moment of saying rather than held. */

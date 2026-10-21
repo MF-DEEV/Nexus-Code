@@ -48,7 +48,7 @@ import { Block, blocksFrom, deltaFrom } from './pure/markdown';
 import { answerStep, commandStep, EditOutcome, editStep, gatherStep, readingStep, Reasoning, retryStep, rulesStep, splitReasoning, Step, stepsDelta, stoppedStep, thoughtSteps, toolStep, untrustedStep } from './pure/reasoning';
 import { describeRung } from './pure/index/retrieval';
 import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './pure/modes';
-import { defaultModel, facesOf } from './pure/models';
+import { defaultModel, facesOf, ModelFace } from './pure/models';
 import { PickerTab, pickerViews } from './pure/picker';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider, ToolCall } from './providers/modelProvider';
 import { promptFrom } from './providers/cliProvider';
@@ -2722,6 +2722,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
 	get chosenModel(): string {
 		return this.model;
+	}
+
+	/** The approval server Claude Code asks through, which a background task on it shares. */
+	get approvalServer(): ApprovalServer {
+		return this.approvals;
+	}
+
+	/**
+	 * Every model the provider lists, in the picker's order, for the tasks window's own picker. Asked
+	 * for here where the panel has not been opened yet, since the list otherwise arrives with it.
+	 */
+	async modelFaces(): Promise<readonly ModelFace[]> {
+		await this.listedModels();
+		return facesOf(this.installed);
 	}
 
 	/**

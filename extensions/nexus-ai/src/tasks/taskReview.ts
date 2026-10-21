@@ -24,7 +24,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { ChangesReview } from '../changesReview';
-import { reviewTitle } from '../pure/tasks/words';
+import { fileReviewTitle, reviewTitle } from '../pure/tasks/words';
 import { TaskRecord } from '../pure/tasks/taskState';
 import { WorktreeGit } from './worktreeGit';
 
@@ -131,6 +131,25 @@ export class TaskReview implements vscode.Disposable {
 			resources,
 			vscode.Uri.from({ scheme: SOURCE_SCHEME, path: `/task/${record.id}` }),
 			tab => this.isOwnTab(tab, record.id));
+	}
+
+	/**
+	 * Opens one file's change, base against the worktree, for a row in the window's list of files.
+	 * A file the task made is opened as itself, and one it deleted as its text before: a diff with
+	 * one side missing says nothing the plain file does not.
+	 */
+	async openFile(record: TaskRecord, relative: string, kind: string): Promise<void> {
+		const after = vscode.Uri.file(path.join(record.worktreePath, relative));
+		if (kind === 'A') {
+			await vscode.window.showTextDocument(after, { preview: true });
+			return;
+		}
+		const before = this.baseUri(record, relative);
+		if (kind === 'D') {
+			await vscode.window.showTextDocument(before, { preview: true });
+			return;
+		}
+		await vscode.commands.executeCommand('vscode.diff', before, after, fileReviewTitle(record.title, relative), { preview: true });
 	}
 
 	private baseUri(record: TaskRecord, relative: string): vscode.Uri {

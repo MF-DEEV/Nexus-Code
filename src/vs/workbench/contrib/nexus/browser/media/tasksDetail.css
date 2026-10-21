@@ -1,0 +1,902 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* NEXUS PATCH */
+
+/*
+ * One background task read in full, beside the list: the header, the question it is asking, its
+ * steps and its answer, the files it changed, and its buttons. Shapes and colours come from
+ * `tasksWindow.css` where the list already has them (the marks, the chips, the buttons, the bar);
+ * these rules are the page around them. Every colour is a theme token.
+ */
+
+.nexus-tasks-detail {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	background-color: var(--vscode-editor-background, transparent);
+}
+
+/* `hidden` wins over every display these rules give: an element told to go is gone. */
+.nexus-tasks-detail [hidden] {
+	display: none !important;
+}
+
+/* --- the welcome, with nothing started -------------------------------------------------------- */
+
+.nexus-tasks-hero {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 10px;
+	padding: 32px 24px;
+	text-align: center;
+}
+
+.nexus-tasks-hero-art {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 6px;
+}
+
+.nexus-tasks-hero-art > .nexus-tasks-hero-glyph.codicon {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 40px;
+	height: 40px;
+	border-radius: 12px;
+	font-size: 18px !important;
+	color: var(--vscode-descriptionForeground);
+	background-color: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+}
+
+/* The middle one is the agent, so it is the one in the accent. */
+.nexus-tasks-hero-art > .nexus-tasks-hero-glyph.codicon:nth-child(2) {
+	width: 48px;
+	height: 48px;
+	font-size: 22px !important;
+	color: var(--vscode-button-foreground);
+	background-color: var(--vscode-button-background);
+	border-color: transparent;
+}
+
+.nexus-tasks-hero-title {
+	margin: 0;
+	font-size: 18px;
+	font-weight: 600;
+}
+
+.nexus-tasks-hero-text,
+.nexus-tasks-hero-promise {
+	margin: 0;
+	max-width: 56ch;
+	font-size: 13px;
+	line-height: 1.5;
+	color: var(--vscode-descriptionForeground);
+}
+
+.nexus-tasks-hero-promise {
+	font-size: 12px;
+}
+
+.nexus-tasks-starters {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+	gap: 10px;
+	width: min(640px, 100%);
+	margin-top: 14px;
+}
+
+.nexus-tasks-starter {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	grid-template-rows: auto auto;
+	column-gap: 10px;
+	row-gap: 2px;
+	align-items: start;
+	min-height: 64px;
+	padding: 12px 14px;
+	text-align: left;
+	color: inherit;
+	background-color: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	border-radius: 10px;
+	font-family: inherit;
+	cursor: pointer;
+	transition: border-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors), background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.nexus-tasks-starter:hover {
+	border-color: var(--vscode-focusBorder);
+	background-color: var(--vscode-list-hoverBackground);
+}
+
+.nexus-tasks-starter:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.monaco-enable-motion .nexus-tasks-starter:active {
+	scale: var(--nexus-motion-scale-tap);
+}
+
+.nexus-tasks-starter-icon {
+	grid-row: span 2;
+	margin-top: 1px;
+	color: var(--vscode-textLink-foreground, var(--vscode-focusBorder));
+}
+
+.nexus-tasks-starter-title {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.nexus-tasks-starter-tag {
+	padding: 0 6px;
+	font-size: 10px;
+	font-weight: 500;
+	line-height: 16px;
+	border-radius: 999px;
+	color: var(--vscode-descriptionForeground);
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+}
+
+.nexus-tasks-hero-note {
+	margin: 4px 0 0;
+	font-size: 12px;
+	color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground));
+}
+
+.nexus-tasks-hero-note:empty {
+	display: none;
+}
+
+.nexus-tasks-starter-text {
+	font-size: 12px;
+	line-height: 1.4;
+	color: var(--vscode-descriptionForeground);
+}
+
+/* --- one task ----------------------------------------------------------------------------------- */
+
+.nexus-tasks-page {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.nexus-tasks-detail-head {
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+	padding: 16px 20px 12px;
+}
+
+.nexus-tasks-detail-head > .nexus-tasks-back.codicon {
+	display: none;
+	flex: 0 0 auto;
+	width: 28px;
+	height: 28px;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	color: inherit;
+	background: transparent;
+	border: none;
+	border-radius: 6px;
+	cursor: pointer;
+}
+
+.nexus-tasks-back:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.nexus-tasks-back:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+@container nexus-tasks (max-width: 760px) {
+	.nexus-tasks-detail-head > .nexus-tasks-back.codicon {
+		display: flex;
+	}
+}
+
+.nexus-tasks-mark.nexus-tasks-detail-mark {
+	margin-top: 6px;
+}
+
+.nexus-tasks-detail-titles {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.nexus-tasks-detail-title-line {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+
+.nexus-tasks-detail-title {
+	flex: 0 1 auto;
+	min-width: 0;
+	margin: 0;
+	font-size: 16px;
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The state in words, on a ground of its own hue so it reads at a glance as well as aloud. */
+.nexus-tasks-pill {
+	flex: 0 0 auto;
+	padding: 1px 8px;
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 16px;
+	border-radius: 999px;
+	color: var(--vscode-descriptionForeground);
+	border: 1px solid currentColor;
+}
+
+.nexus-tasks-pill[data-nexus-state="running"],
+.nexus-tasks-pill[data-nexus-state="setting-up"] {
+	color: var(--vscode-progressBar-background, var(--vscode-foreground));
+}
+
+.nexus-tasks-pill[data-nexus-state="needs-you"] {
+	color: var(--vscode-editorWarning-foreground, var(--vscode-foreground));
+}
+
+.nexus-tasks-pill[data-nexus-state="done"],
+.nexus-tasks-pill[data-nexus-state="applied"] {
+	color: var(--vscode-charts-green, var(--vscode-foreground));
+}
+
+.nexus-tasks-pill[data-nexus-state="failed"] {
+	color: var(--vscode-errorForeground);
+}
+
+.nexus-tasks-detail-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 14px;
+	font-size: 12px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.nexus-tasks-meta {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	max-width: 100%;
+}
+
+.nexus-tasks-meta > span:last-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-tasks-meta > span:last-child:empty {
+	display: none;
+}
+
+.nexus-tasks-meta:has(> span:last-child:empty) {
+	display: none;
+}
+
+.nexus-tasks-detail-branch > span:last-child,
+.nexus-tasks-detail-where > span:last-child {
+	font-family: var(--monaco-monospace-font);
+	font-size: 11px;
+}
+
+.nexus-tasks-detail-elapsed > span:last-child {
+	font-variant-numeric: tabular-nums;
+}
+
+.nexus-tasks-progress {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 0 20px 12px 42px;
+}
+
+.nexus-tasks-progress-label {
+	flex: 0 0 auto;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	font-variant-numeric: tabular-nums;
+}
+
+/* --- the question, pinned over the transcript ---------------------------------------------------- */
+
+.nexus-tasks-ask {
+	margin: 0 20px 12px;
+	padding: 12px 14px;
+	border-radius: 10px;
+	background-color: var(--vscode-inputValidation-warningBackground, var(--vscode-editorWidget-background));
+	border: 1px solid var(--vscode-inputValidation-warningBorder, var(--vscode-editorWarning-foreground, transparent));
+	box-shadow: inset 3px 0 0 var(--vscode-editorWarning-foreground, var(--vscode-inputValidation-warningBorder, transparent));
+}
+
+.nexus-tasks-ask-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--vscode-editorWarning-foreground, var(--vscode-foreground));
+}
+
+/* A command can be a page long; it scrolls inside the card, so the transcript under it stays in view. */
+.nexus-tasks-ask-what {
+	display: block;
+	max-height: 140px;
+	overflow: auto;
+	margin: 8px 0 6px;
+	padding: 8px 10px;
+	font-family: var(--monaco-monospace-font);
+	font-size: 12px;
+	white-space: pre-wrap;
+	word-break: break-word;
+	border-radius: 6px;
+	color: var(--vscode-textPreformat-foreground, var(--vscode-foreground));
+	background-color: var(--vscode-textCodeBlock-background, var(--vscode-editor-background));
+}
+
+.nexus-tasks-ask-because {
+	margin: 0 0 10px;
+	font-size: 12px;
+	line-height: 1.5;
+}
+
+.nexus-tasks-ask-because:empty {
+	display: none;
+}
+
+.nexus-tasks-ask-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+/* --- the transcript -------------------------------------------------------------------------- */
+
+.nexus-tasks-scroll {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 4px 20px 20px;
+	border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+}
+
+.nexus-tasks-section {
+	padding-top: 14px;
+}
+
+.nexus-tasks-section-title {
+	margin: 0 0 10px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--vscode-descriptionForeground);
+}
+
+.nexus-tasks-section-title:empty {
+	display: none;
+}
+
+.nexus-tasks-earlier {
+	margin-bottom: 10px;
+	font-size: 12px;
+	font-style: italic;
+	color: var(--vscode-descriptionForeground);
+}
+
+.nexus-tasks-earlier:empty {
+	display: none;
+}
+
+.nexus-tasks-turns {
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+}
+
+.nexus-tasks-turn {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+/* What was asked, as the reader wrote it, set apart as their own words. */
+.nexus-tasks-asked {
+	align-self: flex-start;
+	max-width: 100%;
+	padding: 8px 12px;
+	font-size: 13px;
+	line-height: 1.5;
+	white-space: pre-wrap;
+	word-break: break-word;
+	border-radius: 10px;
+	background-color: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, var(--vscode-editorWidget-border, transparent));
+}
+
+/*
+ * The steps, as a line with a dot on it per step: hollow while it runs and breathing, filled when it
+ * is done, a cross when it failed. The line ties them into one run rather than a list of facts.
+ */
+.nexus-tasks-steps {
+	position: relative;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.nexus-tasks-steps:empty {
+	display: none;
+}
+
+.nexus-tasks-steps::before {
+	content: '';
+	position: absolute;
+	left: 4px;
+	top: 10px;
+	bottom: 10px;
+	width: 1px;
+	background-color: var(--vscode-editorWidget-border, var(--vscode-descriptionForeground));
+	opacity: 0.6;
+}
+
+.nexus-tasks-step {
+	position: relative;
+	display: grid;
+	grid-template-columns: 9px minmax(0, 1fr);
+	column-gap: 10px;
+	align-items: start;
+}
+
+.nexus-tasks-step-dot {
+	position: relative;
+	z-index: 1;
+	width: 9px;
+	height: 9px;
+	margin-top: 7px;
+	box-sizing: border-box;
+	border-radius: 50%;
+	border: 1px solid var(--vscode-descriptionForeground);
+	background-color: var(--vscode-editor-background, var(--vscode-editorWidget-background));
+}
+
+.nexus-tasks-step.is-done .nexus-tasks-step-dot {
+	border-color: var(--vscode-charts-green, var(--vscode-descriptionForeground));
+	background-color: var(--vscode-charts-green, var(--vscode-descriptionForeground));
+}
+
+.nexus-tasks-step.is-running .nexus-tasks-step-dot {
+	border-color: var(--vscode-progressBar-background, var(--vscode-foreground));
+	animation: nexus-tasks-pulse 1.2s ease-in-out infinite;
+}
+
+.nexus-tasks-step.is-failed .nexus-tasks-step-dot {
+	border-color: var(--vscode-errorForeground);
+	background-color: var(--vscode-errorForeground);
+}
+
+.nexus-tasks-step-toggle {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+	min-height: 24px;
+	padding: 3px 6px;
+	margin-left: -6px;
+	color: inherit;
+	background: transparent;
+	border: none;
+	border-radius: 4px;
+	font-family: inherit;
+	font-size: 12px;
+	text-align: left;
+	cursor: default;
+}
+
+.nexus-tasks-step.has-detail .nexus-tasks-step-toggle {
+	cursor: pointer;
+}
+
+.nexus-tasks-step.has-detail .nexus-tasks-step-toggle:hover {
+	background-color: var(--vscode-list-hoverBackground);
+}
+
+.nexus-tasks-step-toggle:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.nexus-tasks-step-label {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-tasks-step.is-running .nexus-tasks-step-label {
+	font-weight: 500;
+}
+
+.nexus-tasks-step.is-failed .nexus-tasks-step-label {
+	color: var(--vscode-errorForeground);
+}
+
+.nexus-tasks-step[data-nexus-kind="answer"] .nexus-tasks-step-label {
+	color: var(--vscode-descriptionForeground);
+}
+
+.nexus-tasks-step-ms {
+	flex: 0 0 auto;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	font-variant-numeric: tabular-nums;
+}
+
+.nexus-tasks-step-chevron {
+	flex: 0 0 auto;
+	align-self: center;
+	font-size: 12px !important;
+	color: var(--vscode-descriptionForeground);
+	visibility: hidden;
+	transition: rotate var(--nexus-motion-duration-menu) var(--nexus-motion-ease-in-out);
+}
+
+.nexus-tasks-step.has-detail .nexus-tasks-step-chevron {
+	visibility: visible;
+}
+
+.nexus-tasks-step.is-open .nexus-tasks-step-chevron {
+	rotate: 90deg;
+}
+
+.nexus-tasks-step-detail {
+	grid-column: 2;
+	margin: 2px 0 6px;
+	max-height: 260px;
+	overflow: auto;
+	padding: 8px 10px;
+	font-family: var(--monaco-monospace-font);
+	font-size: 11px;
+	line-height: 1.5;
+	white-space: pre-wrap;
+	word-break: break-word;
+	border-radius: 6px;
+	color: var(--vscode-textPreformat-foreground, var(--vscode-foreground));
+	background-color: var(--vscode-textCodeBlock-background, var(--vscode-editorWidget-background));
+}
+
+.nexus-tasks-step-detail:empty {
+	display: none;
+}
+
+.nexus-tasks-answer {
+	font-size: 13px;
+	line-height: 1.6;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.nexus-tasks-answer:empty {
+	display: none;
+}
+
+/* While it is still being written, a caret at its end says so. */
+.nexus-tasks-turn.is-live .nexus-tasks-answer:not(:empty)::after {
+	content: '';
+	display: inline-block;
+	width: 7px;
+	height: 14px;
+	margin-left: 2px;
+	vertical-align: text-bottom;
+	background-color: var(--vscode-editorCursor-foreground, var(--vscode-foreground));
+	animation: nexus-tasks-pulse 1.2s ease-in-out infinite;
+}
+
+.nexus-tasks-turn-error,
+.nexus-tasks-error {
+	padding: 8px 12px;
+	font-size: 12px;
+	line-height: 1.5;
+	white-space: pre-wrap;
+	word-break: break-word;
+	border-radius: 6px;
+	color: var(--vscode-errorForeground);
+	background-color: var(--vscode-inputValidation-errorBackground, transparent);
+	border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));
+}
+
+.nexus-tasks-error {
+	margin-top: 14px;
+}
+
+.nexus-tasks-turn-error:empty,
+.nexus-tasks-error:empty {
+	display: none;
+}
+
+.nexus-tasks-tests {
+	align-self: flex-start;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 10px;
+	font-size: 12px;
+	border-radius: 999px;
+	border: 1px solid currentColor;
+	color: var(--vscode-descriptionForeground);
+}
+
+
+.nexus-tasks-tests[data-nexus-tone="good"] {
+	color: var(--vscode-charts-green, var(--vscode-foreground));
+}
+
+.nexus-tasks-tests[data-nexus-tone="bad"] {
+	color: var(--vscode-errorForeground);
+}
+
+.nexus-tasks-tests[data-nexus-tone="unproven"] {
+	color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground));
+}
+
+.nexus-tasks-tests:has(> span:last-child:empty) {
+	display: none;
+}
+
+.nexus-tasks-turn-usage,
+.nexus-tasks-usage {
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	font-variant-numeric: tabular-nums;
+}
+
+.nexus-tasks-usage {
+	margin-top: 16px;
+	padding-top: 10px;
+	border-top: 1px dashed var(--vscode-editorWidget-border, transparent);
+}
+
+.nexus-tasks-turn-usage:empty,
+.nexus-tasks-usage:empty {
+	display: none;
+}
+
+/* --- the files ------------------------------------------------------------------------------------ */
+
+.nexus-tasks-file-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	border-radius: 8px;
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	overflow: hidden;
+}
+
+.nexus-tasks-file-list:empty {
+	display: none;
+}
+
+.nexus-tasks-file-list > li + li {
+	border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+}
+
+.nexus-tasks-file {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	min-height: 34px;
+	padding: 6px 12px;
+	color: inherit;
+	background: transparent;
+	border: none;
+	font-family: inherit;
+	font-size: 12px;
+	text-align: left;
+	cursor: pointer;
+	transition: background-color var(--nexus-motion-duration-colors) var(--nexus-motion-ease-colors);
+}
+
+.nexus-tasks-file:hover {
+	background-color: var(--vscode-list-hoverBackground);
+}
+
+.nexus-tasks-file:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.nexus-tasks-file-kind {
+	flex: 0 0 auto;
+	width: 18px;
+	height: 18px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-family: var(--monaco-monospace-font);
+	font-size: 10px;
+	font-weight: 700;
+	border-radius: 4px;
+	border: 1px solid currentColor;
+	color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-foreground));
+}
+
+.nexus-tasks-file-kind[data-nexus-kind="A"] {
+	color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-foreground));
+}
+
+.nexus-tasks-file-kind[data-nexus-kind="D"] {
+	color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-foreground));
+}
+
+.nexus-tasks-file-name {
+	flex: 0 1 auto;
+	min-width: 0;
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-tasks-file-folder {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	direction: rtl;
+	text-align: left;
+}
+
+.nexus-tasks-file-counts {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+}
+
+.nexus-tasks-diffbar {
+	display: flex;
+	gap: 2px;
+	margin-left: 2px;
+}
+
+.nexus-tasks-diffbar-cell {
+	width: 7px;
+	height: 7px;
+	border-radius: 1.5px;
+	background-color: var(--vscode-editorWidget-border, var(--vscode-descriptionForeground));
+	opacity: 0.6;
+}
+
+.nexus-tasks-diffbar-cell.is-added {
+	opacity: 1;
+	background-color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, var(--vscode-foreground)));
+}
+
+.nexus-tasks-diffbar-cell.is-removed {
+	opacity: 1;
+	background-color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-errorForeground));
+}
+
+/* --- going back down, and the buttons ------------------------------------------------------------ */
+
+.nexus-tasks-jump {
+	position: absolute;
+	left: 50%;
+	bottom: 64px;
+	z-index: 2;
+	translate: -50% 0;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 12px;
+	font-family: inherit;
+	font-size: 12px;
+	color: var(--vscode-button-foreground);
+	background-color: var(--vscode-button-background);
+	border: none;
+	border-radius: 999px;
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+	cursor: pointer;
+}
+
+.nexus-tasks-jump:hover {
+	background-color: var(--vscode-button-hoverBackground);
+}
+
+.nexus-tasks-jump:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.nexus-tasks-detail-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 12px 20px;
+	border-top: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	background-color: var(--vscode-editorWidget-background, transparent);
+}
+
+/* The quieter verbs sit apart from the one to press: Discard is not next to Apply by accident. */
+.nexus-tasks-detail-actions > [data-nexus-action="discard"],
+.nexus-tasks-detail-actions > [data-nexus-action="forget"] {
+	margin-left: auto;
+}
+
+.nexus-tasks-detail-actions > [data-nexus-action="discard"] + [data-nexus-action="open"],
+.nexus-tasks-detail-actions > [data-nexus-action="forget"] + [data-nexus-action="open"] {
+	margin-left: 0;
+}
+
+.nexus-tasks-detail-actions > [data-nexus-action="discard"]:hover {
+	color: var(--vscode-errorForeground);
+}
+
+.hc-black .nexus-tasks-starter,
+.hc-light .nexus-tasks-starter,
+.hc-black .nexus-tasks-file-list,
+.hc-light .nexus-tasks-file-list {
+	border-color: var(--vscode-contrastBorder);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.nexus-tasks-step.is-running .nexus-tasks-step-dot,
+	.nexus-tasks-turn.is-live .nexus-tasks-answer:not(:empty)::after {
+		animation: none;
+	}
+
+	.nexus-tasks-step-chevron {
+		transition: none;
+	}
+}
+
+.monaco-workbench.monaco-reduce-motion .nexus-tasks-step.is-running .nexus-tasks-step-dot,
+.monaco-workbench.monaco-reduce-motion .nexus-tasks-turn.is-live .nexus-tasks-answer:not(:empty)::after {
+	animation: none;
+}
+
+.monaco-workbench.monaco-reduce-motion .nexus-tasks-step-chevron {
+	transition: none;
+}

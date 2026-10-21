@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
+import { facesOf } from '../../models';
 import { NO_COUNTS, QuestionKind, TASK_STATUSES, TaskRecord, TaskStatus } from '../taskState';
 import {
 	announcementFor, applyReport, BackgroundCheck, badgeOf, busyLabel, committedLabel, continueRefusal, countsLabel, discardQuestion,
-	elapsedLabel, emptySentence, interruptedSentence, interruptedToast, keptSentence, keyName, labelFor, lostSentence, newTaskNote,
+	elapsedLabel, emptySentence, interruptedSentence, interruptedToast, keptSentence, keyName, labelFor, lostSentence, modelChoicesOf, newTaskNote,
 	parallelismSentence, questionWords, reviewTitle, rowOf, RUN_IN_PANEL, setupDone, setupLabel, spokenCounts, spokenElapsed, spokenOf,
 	stateOf, statusItemOf, stripOf, summaryOf, TaskRow, timeOfDay, toastFor, waitingLabel, whyNotBackground, WIRE_STATES, wordFor,
 } from '../words';
@@ -255,7 +256,54 @@ suite('Nexus AI - the row of a task', () => {
 			canContinue: false,
 			canForget: false,
 			canOpen: true,
+			canAllowAlways: true,
+			progress: -1,
+			step: '',
+			agent: '',
+			agentIcon: '',
+			routine: '',
 		});
+	});
+
+	test('the bar of the step budget, only while a turn is running and has taken a step', () => {
+		assert.deepStrictEqual([
+			rowOf(record('running', { stepsTaken: 7 }), NOW, false, 25),
+			rowOf(record('running', { stepsTaken: 40 }), NOW, false, 25),
+			rowOf(record('running', { stepsTaken: 0 }), NOW, false, 25),
+			rowOf(record('running', { stepsTaken: 7 }), NOW, false),
+			rowOf(record('needsYou', { stepsTaken: 7, question: question('command', 'npm test') }), NOW, false, 25),
+			rowOf(record('running', { stepsTaken: 7, model: 'codex-cli/gpt-5.6-luna' }), NOW, false, 25),
+			rowOf(record('running', { stepsTaken: 7, model: 'claude-cli/haiku' }), NOW, false, 25),
+		].map(one => [one.progress, one.step]), [
+			[0.28, 'Step 7 of 25'],
+			// A loop that ran past the setting it was started with still draws a full bar, never more.
+			[1, 'Step 25 of 25'],
+			[-1, ''],
+			[-1, ''],
+			[-1, ''],
+			// Claude Code and Codex have no budget of ours to be part of.
+			[-1, ''],
+			[-1, ''],
+		]);
+	});
+
+	test('the agent a task runs as, on its row', () => {
+		const ref = { id: 'reviewer', name: 'Reviewer', icon: 'eye', readOnly: true, from: '', hash: 'abc' };
+		assert.deepStrictEqual([
+			[rowOf(record('running', { agent: ref }), NOW, false).agent, rowOf(record('running', { agent: ref }), NOW, false).agentIcon],
+			[rowOf(record('running', { agent: { ...ref, name: 'Test fixer', icon: 'beaker', readOnly: false } }), NOW, false).agent, rowOf(record('running'), NOW, false).agentIcon],
+		], [
+			['Reviewer (read-only)', 'eye'],
+			['Test fixer', ''],
+		]);
+	});
+
+	test('"Always" is offered only where the question takes it', () => {
+		assert.deepStrictEqual([
+			rowOf(record('needsYou', { question: { ...question('command', 'npm test')!, offerAlways: true } }), NOW, false).canAllowAlways,
+			rowOf(record('needsYou', { question: { ...question('command', 'npm test')!, offerAlways: false } }), NOW, false).canAllowAlways,
+			rowOf(record('running'), NOW, false).canAllowAlways,
+		], [true, false, false]);
 	});
 
 	test('the counts and the end, for a task that finished', () => {
@@ -271,7 +319,7 @@ suite('Nexus AI - the row of a task', () => {
 			waiting: 'canStop canOpenWindow canOpen',
 			settingUp: 'canStop canOpenWindow canOpen',
 			running: 'canStop canOpenWindow canOpen',
-			needsYou: 'canStop canAnswer canOpenWindow canOpen',
+			needsYou: 'canStop canAnswer canOpenWindow canOpen canAllowAlways',
 			done: 'canReview canApply canKeep canDiscard canOpenWindow canContinue canOpen',
 			failed: 'canKeep canDiscard canOpenWindow canContinue canOpen',
 			stopped: 'canReview canApply canKeep canDiscard canOpenWindow canContinue canOpen',
@@ -371,9 +419,41 @@ suite('Nexus AI - the head and foot of the tasks window', () => {
 	});
 
 	test('the note under the input names the model, or asks for one', () => {
-		assert.deepStrictEqual([newTaskNote('qwen2.5-coder:7b'), newTaskNote('')], [
+		assert.deepStrictEqual([
+			newTaskNote('qwen2.5-coder:7b'),
+			newTaskNote('llama3.2:1b', false),
+			newTaskNote(''),
+			newTaskNote('qwen2.5-coder:7b', true, { name: 'Reviewer' }),
+			newTaskNote('qwen2.5-coder:7b', true, { name: 'Reviewer', because: 'sonnet is not installed' }),
+			newTaskNote('codex-cli/gpt-5.6-luna'),
+			newTaskNote('gemini-cli/pro'),
+		], [
 			'Runs with qwen2.5-coder:7b, the model chosen in the panel, in a fresh worktree of this repository.',
+			'Runs with llama3.2:1b in a fresh worktree of this repository.',
 			'Choose a model in the panel first.',
+			'Runs as Reviewer with qwen2.5-coder:7b in a fresh worktree of this repository.',
+			'Runs as Reviewer with qwen2.5-coder:7b in a fresh worktree of this repository. Reviewer asks for another model, but sonnet is not installed.',
+			// Codex cannot ask, and says so before it starts.
+			'Runs with codex-cli/gpt-5.6-luna, the model chosen in the panel, in a fresh worktree of this repository. Codex works in a sandbox: it writes only to this copy, has no network and asks nothing. It can still read files outside the copy.',
+			// The note does not promise what Start would refuse.
+			'gemini-cli/pro cannot run a background task: it does not report its steps. Pick another model.',
+		]);
+	});
+
+	test('the picker offers every model that chats, and keeps the ones that cannot run a task, switched off', () => {
+		const faces = facesOf([
+			{ name: 'qwen2.5-coder:7b', sizeBytes: 4_700_000_000 },
+			{ name: 'embeddinggemma:latest' },
+			{ name: 'claude-cli/haiku', remote: true },
+			{ name: 'gemini-cli/gemini-2.5-pro', remote: true },
+			{ name: 'codex-cli/gpt-5.6-luna', remote: true },
+		]);
+		assert.deepStrictEqual(modelChoicesOf(faces).map(one => [one.id, one.disabled, one.because !== '']).sort(), [
+			// Claude Code and Codex run the task themselves; Gemini CLI reports no steps and cannot.
+			['claude-cli/haiku', false, false],
+			['codex-cli/gpt-5.6-luna', false, false],
+			['gemini-cli/gemini-2.5-pro', true, true],
+			['qwen2.5-coder:7b', false, false],
 		]);
 	});
 });
@@ -633,7 +713,7 @@ suite('Nexus AI - why a task cannot start', () => {
 			whyNotBackground({ ...FINE, submodules: true }),
 			whyNotBackground({ ...FINE, trusted: false }),
 			whyNotBackground({ ...FINE, model: '' }),
-			whyNotBackground({ ...FINE, model: 'claude-cli/opus' }),
+			whyNotBackground({ ...FINE, model: 'gemini-cli/pro' }),
 			whyNotBackground({ ...FINE, modelAnswers: false }),
 			whyNotBackground({ ...FINE, worktrees: 10 }),
 			whyNotBackground({ ...FINE, worktrees: 12 }),
@@ -646,7 +726,7 @@ suite('Nexus AI - why a task cannot start', () => {
 			{ because: 'This repository has submodules, and git calls a second checkout of such a repository experimental. Run this task in the panel instead.', offerPanel: true },
 			{ because: 'This workspace is not trusted, and a background task would run its setup and commands unattended. Trust the workspace, or run it in the panel instead.', offerPanel: true },
 			{ because: 'Choose a model in the panel first.', offerPanel: false },
-			{ because: 'claude-cli/opus is a coding agent in its own right and cannot drive a background task. Pick a local model or a service connected with an API key.', offerPanel: false },
+			{ because: 'gemini-cli/pro cannot run a background task: it does not report its steps. Pick Claude Code, Codex, a local model or a service connected with an API key.', offerPanel: false },
 			{ because: 'Ollama is not answering at http://localhost:11434, so the task cannot start. Start Ollama and try again.', offerPanel: true },
 			{ because: 'There are already 10 task worktrees, which is the most nexusAi.tasks.maxWorktrees allows. Keep or discard a finished task first.', offerPanel: true },
 			{ because: 'There are already 12 task worktrees, more than the 10 nexusAi.tasks.maxWorktrees allows. Keep or discard a finished task first.', offerPanel: true },
@@ -657,12 +737,19 @@ suite('Nexus AI - why a task cannot start', () => {
 		assert.deepStrictEqual([
 			whyNotBackground({ ...FINE, folderOpen: false, gitFound: false, isRepo: false })!.because,
 			whyNotBackground({ ...FINE, hasCommit: false, worktrees: 10 })!.because,
-			whyNotBackground({ ...FINE, model: 'claude-cli/opus', modelAnswers: false })!.because,
+			whyNotBackground({ ...FINE, model: 'gemini-cli/pro', modelAnswers: false })!.because,
 		], [
 			'There is no folder open, so there is nowhere to make a worktree.',
 			'This repository has no commits yet, so there is nothing to make a worktree from. Make a first commit, or run it in the panel instead.',
-			'claude-cli/opus is a coding agent in its own right and cannot drive a background task. Pick a local model or a service connected with an API key.',
+			'gemini-cli/pro cannot run a background task: it does not report its steps. Pick Claude Code, Codex, a local model or a service connected with an API key.',
 		]);
+	});
+
+	test('Claude Code and Codex run a task themselves, in the task\'s worktree, and are not refused', () => {
+		assert.deepStrictEqual([
+			whyNotBackground({ ...FINE, model: 'claude-cli/haiku', modelAnswers: false }),
+			whyNotBackground({ ...FINE, model: 'codex-cli/gpt-5.6-luna', modelAnswers: false }),
+		], [undefined, undefined]);
 	});
 
 	test('a service off this machine is not asked whether Ollama answers', () => {
