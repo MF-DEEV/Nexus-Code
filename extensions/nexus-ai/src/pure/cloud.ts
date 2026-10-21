@@ -408,17 +408,18 @@ function answeredByCli(name: string): boolean {
 	return split ? serviceOf(split.service)?.kind === 'cli' : false;
 }
 
-/** The command line that would put this model's own agent in a terminal, and what to call it. */
+/** What puts this model's own agent in a terminal: the program and its arguments, and what to call it. */
 export interface CliHandoff {
-	readonly command: string;
+	readonly executable: string;
+	readonly args: readonly string[];
 	/** The service's name, for the terminal's tab and the line the panel answers with. */
 	readonly title: string;
-	/** Whether the question is on that line. Where the shell could not be spelled for, it is not. */
+	/** Whether the question is among the arguments. Where it could not be passed safely, it is not. */
 	readonly asked: boolean;
 }
 
 /**
- * What Agent mode does with a signed-in CLI: opens it in a terminal on this folder, asked the question.
+ * What Agent mode does with a signed-in CLI: runs it in a terminal on this folder, asked the question.
  *
  * It cannot drive the panel's own loop, and `isAgentItself` says so: the vendor's tool has its own
  * tools, its own permissions and its own idea of the workspace, so a run through this panel would
@@ -426,64 +427,55 @@ export interface CliHandoff {
  * picking Agent with it wants is an agent working on this folder, and that is exactly what the tool
  * is, running where it does work. So the question goes there instead of coming back refused.
  *
- * The model is named on the command line where it can be, so the choice made in the picker is the
- * choice the terminal runs. `spawnable` decides that, and it is the same guard the provider already
- * spends on the same words for the same reason: this is a shell line, and a metacharacter in an
- * argument is not a bad argument, it is a second command. Anything it refuses runs bare, which is
- * the tool's own default and never the wrong tool. The question, which is anything at all, is quoted
- * for the shell the terminal will run (`quoteFor`), and left off where that cannot be done safely.
+ * The tool *is* the terminal's process, with no shell in front of it, and that is what makes this
+ * safe and simple. A line typed into a shell was a minefield, every mine measured: a tab completed a
+ * quoted word as a file name and ran the `$(...)` after it, `opus[1m]` was a glob zsh refused, and a
+ * line written before the shell's editor was up was cut at 1024 bytes. Arguments handed to a process
+ * are none of those things. And the panel knows whether the agent is still there to take the next
+ * question, because the terminal's own exit status says so - a shell left at its prompt is never
+ * mistaken for it.
+ *
+ * Windows is the exception. npm installs these tools as `.cmd` shims, and a shim's arguments are read
+ * again by cmd.exe, which acts on `" & | < > ^ % !` and ends the command at a line break; a question
+ * holding any of those is left off, to go by the clipboard instead. The model id passes `spawnable`,
+ * the guard the provider spends on the same words, and is left off where it does not.
  *
  * After `--`, because a question starting with a dash is otherwise read as an option (measured on
  * Claude Code: `claude -p -- '-v ...'` answers the question). Gemini CLI takes the opening prompt as
  * the value of `--prompt-interactive`, joined with `=` for the same reason.
  */
-export function cliHandoff(name: string, question = '', shell = ''): CliHandoff | undefined {
+export function cliHandoff(name: string, question = '', windows = false): CliHandoff | undefined {
 	const split = splitModel(name);
 	const service = split ? serviceOf(split.service) : undefined;
-	if (!service || service.kind !== 'cli' || !service.command) {
+	if (!split || !service || service.kind !== 'cli' || !service.command) {
 		return undefined;
 	}
-	// `opus[1m]` is a glob to a POSIX shell: zsh refuses the line ("no matches found") and bash
-	// swaps in a file called `opusm` if there is one. So a model id with anything but plain word
-	// characters is quoted like the question, and left off where the shell cannot be quoted for.
-	const spelled = split && spawnable(split.model) ? (/^[\w.:@,+=/-]+$/.test(split.model) ? split.model : quoteFor(shell, split.model)) : undefined;
-	const model = spelled ? ` --model ${spelled}` : '';
-	// The line is typed into an interactive shell, whose line editor acts on keys even inside quotes:
-	// a tab is completion, which in bash and zsh finished `'fix` as a file name, closed the quote and
-	// ran the `$(...)` after it (measured in a pty). So a tab becomes spaces, and every other control
-	// character but the line break goes.
-	const said = question.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim();
-	const quoted = said ? quoteFor(shell, said) : undefined;
-	const ask = quoted === undefined ? '' : service.id === 'gemini-cli' ? ` --prompt-interactive=${quoted}` : ` -- ${quoted}`;
-	return { command: `${service.command}${model}${ask}`, title: service.title, asked: quoted !== undefined };
+	const model = spawnable(split.model) ? ['--model', split.model] : [];
+	const said = typable(question);
+	const passed = said.length > 0 && !(windows && /["&|<>^%!\n]/.test(said));
+	const ask = !passed ? [] : service.id === 'gemini-cli' ? [`--prompt-interactive=${said}`] : ['--', said];
+	return { executable: service.command, args: [...model, ...ask], title: service.title, asked: passed };
 }
 
-const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'ash']);
+/**
+ * The next question of the same conversation, typed into the CLI still running in its terminal:
+ * pasted, so a line break stays in the question instead of sending half of it, and so nothing in it
+ * is read as a key. `sendText` adds the Enter that sends it. Nothing where there is nothing to say.
+ *
+ * Bracketed paste is what Claude Code, Codex and Gemini CLI all turn on for their own input, and the
+ * question can never close it early: `typable` has already taken out the escape that would.
+ */
+export function cliFollowUp(question: string): string | undefined {
+	const said = typable(question);
+	return said ? `\x1b[200~${said}\x1b[201~` : undefined;
+}
 
 /**
- * One argument, spelled so the named shell hands it over exactly as written, or nothing where that
- * cannot be promised.
- *
- * Single quotes everywhere, since nothing inside them is expanded: POSIX shells close, escape and
- * reopen around a quote; fish also reads `\\` and `\'` inside them, so both are escaped; PowerShell
- * doubles a quote and counts the typographic ones as quotes too. PowerShell then hands the argument to
- * a native program through rules that drop embedded double quotes (5.1) and, for the `.cmd` shim npm
- * installs, through cmd.exe, which acts on `& | < > ^ %` - so a question holding any of those is left
- * off rather than half-delivered, and a line break, which a native argument may carry but the prompt
- * cannot be trusted to, becomes a space. cmd.exe and any shell not named here get nothing.
+ * A question as it can be handed to a terminal program: one kind of line break, a tab as spaces, and
+ * no other control character - escape among them, which would end a paste or start a key sequence.
  */
-export function quoteFor(shell: string, text: string): string | undefined {
-	const name = (shell.split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.exe$/, '');
-	if (POSIX_SHELLS.has(name)) {
-		return `'${text.replace(/'/g, `'\\''`)}'`;
-	}
-	if (name === 'fish') {
-		return `'${text.replace(/[\\']/g, one => `\\${one}`)}'`;
-	}
-	if (name === 'pwsh' || name === 'powershell') {
-		return /["&|<>^%]/.test(text) ? undefined : `'${text.replace(/\n/g, ' ').replace(/['\u2018\u2019\u201a\u201b]/g, one => one + one)}'`;
-	}
-	return undefined;
+function typable(question: string): string {
+	return question.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim();
 }
 
 export function serviceOf(id: string): CloudService | undefined {

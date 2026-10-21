@@ -70,7 +70,7 @@ import {
 import { whyNoTools } from './pure/toolPolicy';
 import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure/tools';
 import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
-import { CliHandoff, cliHandoff, isAgentItself, serviceOf, splitModel } from './pure/cloud';
+import { cliFollowUp, CliHandoff, cliHandoff, isAgentItself, serviceOf, splitModel } from './pure/cloud';
 import { describeTerminal, lastFailure, lastFinished, questionAbout, RanCommand } from './pure/terminal';
 import { explainQuestion, Pinned, pinnedLabel, samePinned } from './pure/picked';
 import { Scopes, scopesOf } from './pure/scopes';
@@ -112,8 +112,13 @@ const MOST_MODELS_ASKED = 20;
  * into one repaint a frame, short enough that nobody sees it arrive in steps. */
 const STREAM_INTERVAL_MS = 60;
 
-/** How long a CLI's terminal waits for its shell integration before it is sent the line anyway. */
-const SHELL_READY_MS = 4000;
+/** A CLI that Agent mode opened in a terminal for one conversation. */
+interface CliSession {
+	readonly terminal: vscode.Terminal;
+	readonly model: string;
+	/** Forgets the session when its terminal is closed. */
+	readonly closing: vscode.Disposable;
+}
 
 /**
  * The share of a message a terminal transcript may take.
@@ -354,6 +359,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private lastEditor: vscode.TextEditor | undefined;
 	/** Which conversation is on screen. A fresh one is only written down once it has been used. */
 	private conversation = newId();
+	/**
+	 * The CLI each conversation handed Agent mode's questions to, by conversation id, so its next
+	 * question goes to the same session rather than opening another. Not cleared in `dispose()`, which
+	 * runs whenever the sidebar hides the panel: the terminal and the agent in it keep going.
+	 */
+	private readonly cliSessions = new Map<string, CliSession>();
 	/**
 	 * The list of past conversations, and the only thing that writes it. Public because a task
 	 * running in the background keeps its conversation in the same list, through this same store.
@@ -3742,9 +3753,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// the panel could not then put back. What this reader wanted is an agent working on this
 				// folder, and they are already paying for one, so the question goes to it, in a terminal
 				// on this workspace, and the answer here says where it went rather than refusing.
-				const handoff = cliHandoff(model, expanded, vscode.env.shell);
-				if (handoff) {
-					this.openCliTerminal(handoff);
+				const handoff = cliHandoff(model, expanded, process.platform === 'win32');
+				// The same conversation, the same model, and that agent still running in its terminal:
+				// the question is its next message there. A new chat, another model, or an agent that
+				// has since exited starts a session of its own.
+				const session = this.cliSessions.get(this.conversation);
+				const next = session && session.model === model && !session.terminal.exitStatus ? cliFollowUp(expanded) : undefined;
+				if (handoff && session && next) {
+					session.terminal.show();
+					session.terminal.sendText(next, true);
+					if (this.stream) {
+						this.stream.raw = vscode.l10n.t('Sent to {0} in its terminal.', handoff.title);
+					}
+				} else if (handoff) {
+					this.openCliTerminal(handoff, model);
 					// A shell the question could not be spelled for still gets the agent, and the
 					// question is where a paste will find it.
 					if (!handoff.asked) {
@@ -4092,48 +4114,37 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
-	 * Opens the vendor's own agent in a terminal on this workspace.
+	 * Opens the vendor's own agent in a terminal on this workspace, as that terminal's own process.
 	 *
 	 * A real terminal and not the `Nexus Agent` pseudoterminal the runner mirrors into: that one
 	 * shows what a spawned command printed and takes no input, and this is a thing the reader is
-	 * about to talk to. The line is run rather than left at the prompt - `sendText` with the newline,
-	 * because a command a person has to press Enter on is a command half of them will think did not
-	 * work.
-	 *
-	 * Sent once the shell is ready rather than at once. Written as the terminal is created, the line
-	 * reaches the pty before the shell's line editor is running, where macOS holds at most 1024 bytes
-	 * of it: a question longer than that left half a line in an open quote and ran nothing. Ready is
-	 * the shell integration reporting in; a shell that never does is sent the line after a few
-	 * seconds, by which time it is at its prompt.
+	 * about to talk to. No shell in front of it (`cliHandoff` says why), so when the agent exits the
+	 * terminal says so and its `exitStatus` is set - which is how the next question knows whether it
+	 * can still be sent there.
 	 *
 	 * Nothing here pretends the panel is watching: what happens in that terminal is between the
 	 * reader and that tool, which is the whole reason this is a terminal and not a mode.
 	 */
-	private openCliTerminal(handoff: CliHandoff): void {
+	private openCliTerminal(handoff: CliHandoff, model: string): void {
 		const terminal = vscode.window.createTerminal({
 			name: handoff.title,
 			cwd: vscode.workspace.workspaceFolders?.[0]?.uri,
 			iconPath: new vscode.ThemeIcon('terminal'),
+			shellPath: handoff.executable,
+			shellArgs: [...handoff.args],
 		});
 		terminal.show();
-		let sent = false;
-		const send = () => {
-			if (!sent) {
-				sent = true;
-				ready.dispose();
-				clearTimeout(timer);
-				terminal.sendText(handoff.command);
-			}
-		};
-		const ready = vscode.window.onDidChangeTerminalShellIntegration(event => {
-			if (event.terminal === terminal) {
-				send();
+		const conversation = this.conversation;
+		this.cliSessions.get(conversation)?.closing.dispose();
+		const closing = vscode.window.onDidCloseTerminal(closed => {
+			if (closed === terminal) {
+				closing.dispose();
+				if (this.cliSessions.get(conversation)?.terminal === terminal) {
+					this.cliSessions.delete(conversation);
+				}
 			}
 		});
-		const timer = setTimeout(send, SHELL_READY_MS);
-		if (terminal.shellIntegration) {
-			send();
-		}
+		this.cliSessions.set(conversation, { terminal, model, closing });
 	}
 
 	/**

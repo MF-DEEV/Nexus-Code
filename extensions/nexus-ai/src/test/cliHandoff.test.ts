@@ -44,14 +44,14 @@ suite('Nexus AI - Agent mode handing the question to a CLI', () => {
 	});
 
 	// Not a refusal any more: the question goes to the agent, with what was actually asked (a project
-	// command already expanded) and spelled for the shell the terminal will run. Where that shell
-	// cannot carry it, the agent still opens and the question waits on the clipboard.
+	// command already expanded). Where it cannot be passed safely, the agent still opens and the
+	// question waits on the clipboard.
 	test('the question is handed to the agent instead of coming back refused', () => {
 		const provider = read('src', 'chatViewProvider.ts');
 		const branch = /\} else if \(working && isAgentItself\(model\)\) \{[\s\S]*?\} else if \(working\) \{/.exec(provider)?.[0] ?? '';
 		assert.deepStrictEqual({
-			handedTheQuestion: branch.includes('cliHandoff(model, expanded, vscode.env.shell)'),
-			opened: branch.includes('this.openCliTerminal(handoff);'),
+			handedTheQuestion: branch.includes(`cliHandoff(model, expanded, process.platform === 'win32')`),
+			opened: branch.includes('this.openCliTerminal(handoff, model);'),
 			clipboardWhereNotAsked: /if \(!handoff\.asked\) \{\s*await vscode\.env\.clipboard\.writeText\(expanded\);/.test(branch),
 			// Said as an answer, not as a failure: the red line was what this change is for.
 			answeredNotFailed: branch.includes('this.stream.raw = handoff.asked') && !/failure = [^;]*handoff/.test(branch),
@@ -60,21 +60,34 @@ suite('Nexus AI - Agent mode handing the question to a CLI', () => {
 		}, { handedTheQuestion: true, opened: true, clipboardWhereNotAsked: true, answeredNotFailed: true, noButton: true });
 	});
 
+	// One conversation is one session with the agent: every question after the first opened a terminal
+	// of its own, so the agent never knew what it had been told a moment before. The next one is typed
+	// into the agent already running - the same conversation, the same model, its process not exited.
+	test('the next question of a conversation goes to the agent already running', () => {
+		const provider = read('src', 'chatViewProvider.ts');
+		const branch = /\} else if \(working && isAgentItself\(model\)\) \{[\s\S]*?\} else if \(working\) \{/.exec(provider)?.[0] ?? '';
+		assert.deepStrictEqual({
+			perConversation: branch.includes('this.cliSessions.get(this.conversation)'),
+			onlyWhileItRuns: branch.includes('session.model === model && !session.terminal.exitStatus ? cliFollowUp(expanded)'),
+			typedThere: branch.includes('session.terminal.sendText(next, true);'),
+		}, { perConversation: true, onlyWhileItRuns: true, typedThere: true });
+	});
+
 	// A real terminal, not the `Nexus Agent` pseudoterminal the tool runner mirrors spawned output
 	// into: that one takes no input, and this is a thing the reader is about to talk to. On this
-	// folder, or the handoff is an agent pointed at somebody's home directory.
-	test('it opens a terminal the reader can type in, on this workspace', () => {
+	// folder, or the handoff is an agent pointed at somebody's home directory. The agent is the
+	// terminal's process, with no shell to type a line into: its exit is the terminal's exit status,
+	// and a closed terminal is forgotten.
+	test('it runs the agent as the process of a terminal on this workspace', () => {
 		const provider = read('src', 'chatViewProvider.ts');
-		const method = /private openCliTerminal\(handoff: CliHandoff\): void \{[\s\S]*?\n\t\}/.exec(provider)?.[0] ?? '';
+		const method = /private openCliTerminal\(handoff: CliHandoff, model: string\): void \{[\s\S]*?\n\t\}/.exec(provider)?.[0] ?? '';
 		assert.deepStrictEqual({
 			createsOne: method.includes('vscode.window.createTerminal'),
 			inTheWorkspace: method.includes('cwd: vscode.workspace.workspaceFolders?.[0]?.uri'),
-			shownAndRun: method.includes('terminal.show()') && method.includes('terminal.sendText(handoff.command)'),
-			// Not at once: a line written before the shell's editor runs is cut at 1024 bytes on macOS.
-			// Once the shell integration reports in, or after a few seconds where it never does.
-			waitsForTheShell: method.includes('onDidChangeTerminalShellIntegration') && method.includes('setTimeout(send, SHELL_READY_MS)'),
-			sentOnce: /if \(!sent\) \{\s*sent = true;/.test(method),
-		}, { createsOne: true, inTheWorkspace: true, shownAndRun: true, waitsForTheShell: true, sentOnce: true });
+			asItsProcess: method.includes('shellPath: handoff.executable') && method.includes('shellArgs: [...handoff.args]'),
+			noLineTyped: !method.includes('sendText'),
+			forgottenWhenClosed: method.includes('onDidCloseTerminal') && method.includes('this.cliSessions.delete(conversation)'),
+		}, { createsOne: true, inTheWorkspace: true, asItsProcess: true, noLineTyped: true, forgottenWhenClosed: true });
 	});
 
 	// Said before anyone asks: Agent wears the outward mark, in the menu and on the mode button,
