@@ -71,7 +71,7 @@ import { whyNoTools } from './pure/toolPolicy';
 import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure/tools';
 import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
 import { cliFollowUp, CliHandoff, cliHandoff, drivesAgentHere, isAgentItself, serviceOf, splitModel } from './pure/cloud';
-import { approvalReply, claudeStepLabel, ClaudeToolUse, fileChangedBy } from './pure/claudeAgent';
+import { approvalReply, claudeStepLabel, ClaudeToolUse, fileChangedBy, sessionGone } from './pure/claudeAgent';
 import { ApprovalServer } from './agent/approvalServer';
 import { runClaudeAgent } from './agent/claudeAgentRun';
 import { randomUUID } from 'crypto';
@@ -4210,10 +4210,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			this.recordCall(answerIndex, running);
 			return approvalReply(true, request.input);
 		};
-		const outcome = await runClaudeAgent(this.approvals, {
+		const attempt = (session: string, resume: boolean) => runClaudeAgent(this.approvals, {
 			model: splitModel(model)?.model ?? model,
-			session: earlier?.claudeSession ?? randomUUID(),
-			resume: earlier !== undefined,
+			session,
+			resume,
 			cwd: root,
 			prompt: attached.length ? `${question}\n\n(${vscode.l10n.t('Open in the editor: {0}', attached.join(', '))})` : question,
 			signal,
@@ -4261,6 +4261,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				},
 			},
 		});
+		let outcome = await attempt(earlier?.claudeSession ?? randomUUID(), earlier !== undefined);
+		if (earlier && sessionGone(outcome.failure) && !signal.aborted) {
+			outcome = await attempt(randomUUID(), false);
+		}
 		await Promise.all(settling);
 		const answer = this.turns[answerIndex];
 		if (answer?.role === 'assistant' && outcome.session) {

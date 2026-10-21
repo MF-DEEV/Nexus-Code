@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { approvalConfig, approvalReply, claudeAgentArgs, claudeAgentEnv, ClaudeAgentReader, claudeStepLabel, fileChangedBy } from '../claudeAgent';
+import { approvalConfig, approvalReply, claudeAgentArgs, claudeAgentEnv, ClaudeAgentReader, claudeStepLabel, fileChangedBy, sessionGone } from '../claudeAgent';
 import { agentInTerminal, drivesAgentHere } from '../cloud';
 
 /** Feeds lines of stream-json to a reader and writes down everything it passed on, in order. */
@@ -102,7 +102,15 @@ suite('Nexus AI - Agent mode on Claude Code, in the panel', () => {
 		assert.deepStrictEqual({
 			said: read([{ type: 'result', is_error: true, result: 'No conversation found with session ID: x' }]).failure,
 			silent: read([{ type: 'result', is_error: true }]).failure,
-		}, { said: 'No conversation found with session ID: x', silent: 'Claude Code stopped without saying why.' });
+			// A missing session is said outside the JSON, and the envelope says nothing: measured.
+			gone: read(['No conversation found with session ID: 9999', { type: 'result', subtype: 'error_during_execution', is_error: true }]).failure,
+			goneSeen: [sessionGone('No conversation found with session ID: 9999'), sessionGone('rate limited'), sessionGone(undefined)],
+		}, {
+			said: 'No conversation found with session ID: x',
+			silent: 'Claude Code stopped without saying why.',
+			gone: 'No conversation found with session ID: 9999',
+			goneSeen: [true, false, false],
+		});
 	});
 
 	// The trail says what each tool did in the words the panel's own agent uses, relative to the

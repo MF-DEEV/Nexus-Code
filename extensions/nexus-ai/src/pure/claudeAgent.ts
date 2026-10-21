@@ -137,12 +137,15 @@ export class ClaudeAgentReader {
 	stats: CompletionStats | undefined;
 	private wrote = false;
 	private parted = false;
+	/** The last line that was not JSON, which is where some failures are said (a missing session). */
+	private plain = '';
 
 	constructor(private readonly hooks: ClaudeAgentHooks) { }
 
 	line(text: string): void {
 		const trimmed = text.trim();
 		if (!trimmed.startsWith('{')) {
+			this.plain = trimmed || this.plain;
 			return;
 		}
 		let event: IAgentEvent;
@@ -188,10 +191,20 @@ export class ClaudeAgentReader {
 		if (event.type === 'result') {
 			this.stats = claudeCounts({ usage: event.usage, total_cost_usd: event.total_cost_usd, modelUsage: event.modelUsage }) ?? this.stats;
 			if (event.is_error) {
-				this.failure = typeof event.result === 'string' && event.result.trim() ? event.result : 'Claude Code stopped without saying why.';
+				this.failure = typeof event.result === 'string' && event.result.trim() ? event.result : this.plain || 'Claude Code stopped without saying why.';
 			}
 		}
 	}
+}
+
+/**
+ * Whether a run failed because the session it resumed is gone - a `~/.claude` cleared, a conversation
+ * carried to another machine. Measured: Claude Code prints this line outside the JSON and ends with
+ * an `is_error` envelope that has no `result`. Such a conversation starts a session of its own rather
+ * than failing the same way on every question after.
+ */
+export function sessionGone(failure: string | undefined): boolean {
+	return /No conversation found with session ID/i.test(failure ?? '');
 }
 
 /** The tools that change a file, and the argument that names it. */

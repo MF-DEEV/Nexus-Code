@@ -128,9 +128,11 @@ suite('Nexus AI - Agent mode handing the question to a CLI', () => {
 			deniedSaysNo: /if \(decision === 'deny'\) \{[\s\S]*?return approvalReply\(false, request\.input\);/.test(method),
 			keptBeforeAllowed: keep.includes('this.checkpoints.touch(turn, inside, await this.edits.textOfPath(inside))') && /await keep\(\);\s*const running/.test(method),
 			settledAfter: method.includes('this.checkpoints.settle(turn, inside, uri)'),
-			sessionKept: method.includes('answer.claudeSession = outcome.session') && method.includes('resume: earlier !== undefined'),
+			sessionKept: method.includes('answer.claudeSession = outcome.session') && method.includes('await attempt(earlier?.claudeSession ?? randomUUID(), earlier !== undefined)'),
+			// A session that is gone starts a new one once, rather than failing every question after.
+			goneStartsOver: /if \(earlier && sessionGone\(outcome\.failure\) && !signal\.aborted\) \{\s*outcome = await attempt\(randomUUID\(\), false\);/.test(method),
 			// Stop settles a card still waiting as a no, and the run as stopped.
 			stopSettles: /if \(signal\.aborted \|\| !live\(\)\) \{\s*this\.recordCall\(answerIndex, \{ \.\.\.card, state: 'cancelled' \}\);/.test(method),
-		}, { beforeTheTerminal: true, onTheCard: true, deniedSaysNo: true, keptBeforeAllowed: true, settledAfter: true, sessionKept: true, stopSettles: true });
+		}, { beforeTheTerminal: true, onTheCard: true, deniedSaysNo: true, keptBeforeAllowed: true, settledAfter: true, sessionKept: true, goneStartsOver: true, stopSettles: true });
 	});
 });
