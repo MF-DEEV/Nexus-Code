@@ -24,6 +24,7 @@
 
 import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
 import { CloudWire } from '../pure/cloud';
+import { ChatImage } from '../pure/images';
 import { addUsage } from '../pure/usage';
 
 /** One line of a running command, and which stream it came out of. */
@@ -127,16 +128,19 @@ export class CliProvider implements ModelProvider {
 	}
 
 	/**
-	 * A picture cannot be handed to one of these at all.
+	 * Claude Code reads a picture; Codex and Gemini CLI cannot be handed one.
 	 *
-	 * They are driven by writing a prompt to a subprocess's stdin. Every one of them can read an
-	 * image *from a path in the workspace*, which is a different thing entirely from the bytes on
-	 * somebody's clipboard - there is nowhere in the workspace those belong, and putting them there
-	 * to answer one question is a file this panel would then own the deletion of. Answered false, so
-	 * the panel refuses before it sends rather than after.
+	 * Claude Code takes its question as a Messages API user message on stdin
+	 * (`--input-format stream-json`), and that message holds image blocks with the bytes in them -
+	 * measured on claude 2.1.306, a PNG red on the left and blue on the right was answered "Red on
+	 * the left, blue on the right." The other two read an image only *from a path in the
+	 * workspace*, which is a different thing entirely from the bytes on somebody's clipboard - there
+	 * is nowhere in the workspace those belong, and putting them there to answer one question is a
+	 * file this panel would then own the deletion of. Answered false for those, so the panel refuses
+	 * before it sends rather than after.
 	 */
 	async supportsVision(): Promise<boolean> {
-		return false;
+		return this.wire === 'claudeCli';
 	}
 
 	async chat(model: string, messages: readonly ChatMessage[], onToken: (token: string) => void, signal: AbortSignal, options?: CompletionOptions): Promise<CompletionStats> {
@@ -145,7 +149,7 @@ export class CliProvider implements ModelProvider {
 			// asked to use tools it was never given, which reads as the model failing.
 			throw new Error(`${this.displayName} runs its own tools; it will not take Nexus's.`);
 		}
-		if (messages.some(message => message.images?.length)) {
+		if (this.wire !== 'claudeCli' && messages.some(message => message.images?.length)) {
 			// Refused rather than stripped, for the same reason as the tools above: a prompt written
 			// as though a screenshot were attached, sent to a model that never received one, comes
 			// back as a confident answer about nothing. The panel asks `supportsVision` first and
@@ -157,7 +161,8 @@ export class CliProvider implements ModelProvider {
 		const reader = readerFor(this.wire, onToken, options?.onThought);
 		const stderr: string[] = [];
 
-		const outcome = await this.run(this.command, argsFor(this.wire, model), asked.stdin, signal, line => {
+		const stdin = this.wire === 'claudeCli' ? claudeInput(asked.stdin, asked.images) : asked.stdin;
+		const outcome = await this.run(this.command, argsFor(this.wire, model), stdin, signal, line => {
 			if (line.stream === 'err') {
 				stderr.push(line.line);
 				return;
@@ -208,7 +213,7 @@ export class CliProvider implements ModelProvider {
  * kilobytes once the file it is about is attached, and every platform has a limit on a command line
  * that is smaller than that - on Windows, very much smaller.
  */
-export function promptFrom(messages: readonly ChatMessage[], options?: CompletionOptions): { readonly stdin: string } {
+export function promptFrom(messages: readonly ChatMessage[], options?: CompletionOptions): { readonly stdin: string; readonly images: readonly ChatImage[] } {
 	const system = messages.filter(one => one.role === 'system').map(one => one.content);
 	const said = messages.filter(one => one.role !== 'system');
 	const json = options?.json
@@ -227,7 +232,22 @@ export function promptFrom(messages: readonly ChatMessage[], options?: Completio
 			: '',
 		last?.content ?? '',
 	];
-	return { stdin: parts.filter(one => one.trim()).join('\n\n') };
+	// The pictures of every turn written out here, in the order they were attached: the text says
+	// which question each belonged to only by order, which is all a single prompt can say.
+	return { stdin: parts.filter(one => one.trim()).join('\n\n'), images: said.flatMap(one => one.images ?? []) };
+}
+
+/**
+ * The prompt as Claude Code reads it with `--input-format stream-json`: one user message as the
+ * Messages API spells it, the pictures before the words as Anthropic asks, and no text block where
+ * there are no words, since an empty one is a 400. One line, ended, because the input is JSON lines.
+ */
+export function claudeInput(prompt: string, images: readonly ChatImage[] = []): string {
+	const content = [
+		...images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } })),
+		...(prompt || images.length === 0 ? [{ type: 'text', text: prompt }] : []),
+	];
+	return `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`;
 }
 
 /**
@@ -243,6 +263,7 @@ export function argsFor(wire: CloudWire, model: string): string[] {
 		case 'claudeCli':
 			return [
 				'-p',
+				'--input-format', 'stream-json',
 				'--output-format', 'stream-json',
 				'--include-partial-messages',
 				'--verbose',

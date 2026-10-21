@@ -33,7 +33,8 @@ export interface ClaudeAgentLaunch {
 }
 
 /**
- * The arguments, the question going on stdin. `--permission-mode default` is said out loud rather
+ * The arguments, the question going on stdin as a stream-json user message (`claudeInput`), which
+ * is the one way to hand Claude Code the bytes of a picture. `--permission-mode default` is said out loud rather
  * than left to the reader's own settings, where `auto` or `bypassPermissions` would mean no action
  * ever reached the card - and so no checkpoint was ever taken before a file was changed. Their own
  * allow rules still hold; those are decisions the reader already made.
@@ -45,6 +46,7 @@ export interface ClaudeAgentLaunch {
 export function claudeAgentArgs(launch: ClaudeAgentLaunch): string[] {
 	return [
 		'-p',
+		'--input-format', 'stream-json',
 		'--output-format', 'stream-json',
 		'--include-partial-messages',
 		'--verbose',

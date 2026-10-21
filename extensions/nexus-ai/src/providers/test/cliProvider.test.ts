@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { argsFor, CliOutcome, CliProvider, promptFrom, RunCommand } from '../cliProvider';
+import { argsFor, claudeInput, CliOutcome, CliProvider, promptFrom, RunCommand } from '../cliProvider';
 import { CloudWire } from '../../pure/cloud';
 
 /** A command that prints the lines it was given and exits with the code it was given. */
@@ -194,13 +194,14 @@ suite('Nexus AI - answering through a vendor\'s own command', () => {
 			{ role: 'assistant', content: 'first answer' },
 			{ role: 'user', content: long },
 		], () => { }, new AbortController().signal);
+		const said: string = JSON.parse(seen.stdin).message.content[0].text;
 
 		assert.deepStrictEqual({
 			inArguments: seen.args.some(one => one.length > 200),
 			modelPassed: seen.args.includes('sonnet'),
-			stdinCarriesTheQuestion: seen.stdin.endsWith(long),
-			stdinCarriesWhatWasSaidBefore: seen.stdin.includes('Question: first question') && seen.stdin.includes('Answer: first answer'),
-			stdinCarriesTheSystemPrompt: seen.stdin.startsWith('Be brief.'),
+			stdinCarriesTheQuestion: said.endsWith(long),
+			stdinCarriesWhatWasSaidBefore: said.includes('Question: first question') && said.includes('Answer: first answer'),
+			stdinCarriesTheSystemPrompt: said.startsWith('Be brief.'),
 		}, {
 			inArguments: false,
 			modelPassed: true,
@@ -235,7 +236,7 @@ suite('Nexus AI - answering through a vendor\'s own command', () => {
 			claude: argsFor('claudeCli', 'sonnet').join(' '),
 			codex: argsFor('codexCli', 'gpt-5.1-codex').join(' '),
 		}, {
-			claude: '-p --output-format stream-json --include-partial-messages --verbose --permission-mode plan --model sonnet',
+			claude: '-p --input-format stream-json --output-format stream-json --include-partial-messages --verbose --permission-mode plan --model sonnet',
 			codex: 'exec --json --sandbox read-only --skip-git-repo-check --model gpt-5.1-codex -',
 		});
 	});
@@ -248,6 +249,27 @@ suite('Nexus AI - answering through a vendor\'s own command', () => {
 			carriesTheSchema: asked.includes('{"type":"object"}'),
 			endsWithTheQuestion: asked.endsWith('which files'),
 		}, { saysJsonOnly: true, carriesTheSchema: true, endsWithTheQuestion: true });
+	});
+
+	// Every turn's pictures go, in the order attached; a question that is only a screenshot has no
+	// text block, since an empty one is a 400 from the Messages API Claude Code passes it to.
+	test('Claude Code is asked one user message, the pictures ahead of the words', () => {
+		const red = { mediaType: 'image/png' as const, data: 'UkVE' };
+		const blue = { mediaType: 'image/jpeg' as const, data: 'QkxVRQ==' };
+		const asked = promptFrom([
+			{ role: 'user', content: 'first', images: [red] },
+			{ role: 'assistant', content: 'a red square' },
+			{ role: 'user', content: 'and this?', images: [blue] },
+		]);
+		assert.deepStrictEqual({
+			images: asked.images,
+			onlyAPicture: JSON.parse(claudeInput('', [red])).message.content,
+			oneLine: claudeInput('a\nb').split('\n').length,
+		}, {
+			images: [red, blue],
+			onlyAPicture: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'UkVE' } }],
+			oneLine: 2,
+		});
 	});
 
 	test('a tool that is not on PATH is reported as absent rather than as broken', async () => {
