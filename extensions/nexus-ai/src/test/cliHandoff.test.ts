@@ -7,13 +7,13 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 
-// The refusal that carries a way out, and the wire it is carried on.
+// Agent mode with a signed-in CLI, and the wire that says so before anything is sent.
 //
-// Agent mode says no to a signed-in CLI, and that is the right answer: the vendor's tool is an agent
-// of its own, so a run through this panel would change files the panel could not then put back - no
-// checkpoint, no card, no undo. What was wrong with it was only that `no` was the whole of it, while
-// the thing the reader wanted is that same agent, running here, on this folder, which they are
-// already paying for. So the refusal draws a button.
+// The vendor's tool is an agent of its own, so it cannot drive the panel's loop, and a run through
+// the panel would change files the panel could not then put back - no checkpoint, no card, no undo.
+// It used to say exactly that, in red, under every such question, with a button to open the agent.
+// What the reader wanted was that agent working on this folder, so now the question goes straight to
+// it in a terminal, and the mode menu marks Agent as leading out of the panel before anyone asks.
 //
 // Read out of the source: the panel is a webview and the provider imports `vscode`, so the join
 // between them is a fact in the text rather than something a plain-node test can execute.
@@ -24,11 +24,11 @@ function read(...parts: string[]): string {
 	return fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
 }
 
-suite('Nexus AI - a refusal that opens the agent it refused', () => {
+suite('Nexus AI - Agent mode handing the question to a CLI', () => {
 
-	// The generic one, and the reason this is a sweep rather than a check on `openCli`: a message the
-	// panel sends and the provider does not answer is a button that does nothing, and it compiles
-	// perfectly - the two sides are separate compilations and neither type-checks the other.
+	// The generic one: a message the panel sends and the provider does not answer is a button that
+	// does nothing, and it compiles perfectly - the two sides are separate compilations and neither
+	// type-checks the other.
 	test('every message the panel sends is one the provider answers', () => {
 		const panel = read('media', 'main.js');
 		const provider = read('src', 'chatViewProvider.ts');
@@ -38,33 +38,26 @@ suite('Nexus AI - a refusal that opens the agent it refused', () => {
 		assert.deepStrictEqual({
 			sentAndNeverAnswered: sent.filter(one => !answered.has(one)).sort(),
 			sentAndNeverDeclared: sent.filter(one => !declared.includes(`'${one}'`)).sort(),
-			// The one this change adds, named so the sweep cannot pass by being empty.
-			carriesTheHandoff: sent.includes('openCli'),
-		}, { sentAndNeverAnswered: [], sentAndNeverDeclared: [], carriesTheHandoff: true });
+			// Named so the sweep cannot pass by being empty.
+			sendsSomething: sent.includes('stop'),
+		}, { sentAndNeverAnswered: [], sentAndNeverDeclared: [], sendsSomething: true });
 	});
 
-	// The offer is drawn only where there is something to offer, and only under a refusal. A button
-	// saying "open Claude Code in a terminal" under an answer that came back fine is a button about
-	// nothing, and under a local model it is a button about a tool that is not installed.
-	test('the button is drawn only under a refusal that has somewhere to send you', () => {
+	// Not a refusal any more: the question goes to the agent, with what was actually asked (a project
+	// command already expanded) and spelled for the shell the terminal will run. Where that shell
+	// cannot carry it, the agent still opens and the question waits on the clipboard.
+	test('the question is handed to the agent instead of coming back refused', () => {
 		const provider = read('src', 'chatViewProvider.ts');
-		const panel = read('media', 'main.js');
-		const done = /this\.post\(\{\s*type: 'done'[^;]*;/.exec(provider)?.[0] ?? '';
-		const error = /function errorLine\([\s\S]*?\n\t\}/.exec(panel)?.[0] ?? '';
+		const branch = /\} else if \(working && isAgentItself\(model\)\) \{[\s\S]*?\} else if \(working\) \{/.exec(provider)?.[0] ?? '';
 		assert.deepStrictEqual({
-			// `cliHandoff` returns nothing for a key service and for a local model, so the offer is
-			// absent for those by construction rather than by a second condition here.
-			setFromTheModelThatWasRefused: provider.includes('this.handoff = cliHandoff(model);'),
-			// And gone when the turn did not fail.
-			onlyWithAFailure: done.includes('failure ? this.handoff?.title : undefined'),
-			drawnOnlyWhenOffered: /if \(handoff\) \{/.test(error),
-			asksToOpenIt: error.includes(`type: 'openCli'`),
-		}, {
-			setFromTheModelThatWasRefused: true,
-			onlyWithAFailure: true,
-			drawnOnlyWhenOffered: true,
-			asksToOpenIt: true,
-		});
+			handedTheQuestion: branch.includes('cliHandoff(model, expanded, vscode.env.shell)'),
+			opened: branch.includes('this.openCliTerminal(handoff);'),
+			clipboardWhereNotAsked: /if \(!handoff\.asked\) \{\s*await vscode\.env\.clipboard\.writeText\(expanded\);/.test(branch),
+			// Said as an answer, not as a failure: the red line was what this change is for.
+			answeredNotFailed: branch.includes('this.stream.raw = handoff.asked') && !/failure = [^;]*handoff/.test(branch),
+			// No button left to press, so no message for it either.
+			noButton: !provider.includes(`'openCli'`) && !read('media', 'main.js').includes(`'openCli'`),
+		}, { handedTheQuestion: true, opened: true, clipboardWhereNotAsked: true, answeredNotFailed: true, noButton: true });
 	});
 
 	// A real terminal, not the `Nexus Agent` pseudoterminal the tool runner mirrors spawned output
@@ -72,13 +65,30 @@ suite('Nexus AI - a refusal that opens the agent it refused', () => {
 	// folder, or the handoff is an agent pointed at somebody's home directory.
 	test('it opens a terminal the reader can type in, on this workspace', () => {
 		const provider = read('src', 'chatViewProvider.ts');
-		const method = /private openCliTerminal\(\): void \{[\s\S]*?\n\t\}/.exec(provider)?.[0] ?? '';
+		const method = /private openCliTerminal\(handoff: CliHandoff\): void \{[\s\S]*?\n\t\}/.exec(provider)?.[0] ?? '';
 		assert.deepStrictEqual({
 			createsOne: method.includes('vscode.window.createTerminal'),
 			inTheWorkspace: method.includes('cwd: vscode.workspace.workspaceFolders?.[0]?.uri'),
-			shownAndRun: method.includes('terminal.show()') && method.includes('terminal.sendText('),
-			// Nothing happens where nothing was offered, rather than a bare shell opening.
-			silentWithNothingToOpen: /if \(!handoff\) \{\n\t\t\treturn;/.test(method),
-		}, { createsOne: true, inTheWorkspace: true, shownAndRun: true, silentWithNothingToOpen: true });
+			shownAndRun: method.includes('terminal.show()') && method.includes('terminal.sendText(handoff.command)'),
+		}, { createsOne: true, inTheWorkspace: true, shownAndRun: true });
+	});
+
+	// Said before anyone asks: Agent wears the outward mark, in the menu and on the mode button,
+	// exactly while the chosen model is a CLI - and is redrawn when the model changes, or the mark
+	// stays on after switching to a model that drives Agent mode itself.
+	test('Agent is marked as leading out of the panel while a CLI is chosen', () => {
+		const panel = read('media', 'main.js');
+		const away = /function awayTo\(\) \{[\s\S]*?\n\t\}/.exec(panel)?.[0] ?? '';
+		const models = /case 'models':[\s\S]*?break;/.exec(panel)?.[0] ?? '';
+		const picked = /case 'picked':[\s\S]*?break;/.exec(panel)?.[0] ?? '';
+		assert.deepStrictEqual({
+			onlyForACli: away.includes(`face.kind === 'cli'`),
+			onTheButton: /const away = here\.tools \? awayTo\(\) : '';/.test(panel) && panel.includes(`glyph('away', 'mode-away')] : []`),
+			inTheMenu: /const away = one\.tools \? awayTo\(\) : '';\s*if \(away\) \{\s*title\.append\(glyph\('away', 'mode-away'\)\);/.test(panel),
+			// The mark has no words beside it, so a screen reader is told what it means.
+			said: panel.includes('opens ${away}'),
+			redrawnOnAList: models.includes('drawMode();'),
+			redrawnOnAPick: picked.includes('drawMode();'),
+		}, { onlyForACli: true, onTheButton: true, inTheMenu: true, said: true, redrawnOnAList: true, redrawnOnAPick: true });
 	});
 });

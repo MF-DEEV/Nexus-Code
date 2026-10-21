@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { baseUrlFor, checkCredential, cliHandoff, CLOUD_SERVICES, isAgentItself, isModelService, mergeModels, qualify, serviceOf, spawnable, splitModel, stopsAtMaxTokens } from '../cloud';
+import { baseUrlFor, checkCredential, cliHandoff, CLOUD_SERVICES, isAgentItself, isModelService, mergeModels, qualify, quoteFor, serviceOf, spawnable, splitModel, stopsAtMaxTokens } from '../cloud';
 import { faceOf, MAKERS } from '../models';
 
 function service(id: string) {
@@ -272,26 +272,73 @@ suite('Nexus AI - the services a question can be sent to', () => {
 	});
 });
 
-suite('Nexus AI - the way out of a refusal', () => {
+suite('Nexus AI - Agent mode handing a question to a CLI', () => {
 
-	// Agent mode says no to a signed-in CLI, and is right to: that tool has its own tools, its own
-	// permissions and its own idea of the workspace, so a run through the panel would change files
-	// the panel could not then put back. But `no` on its own sends somebody to look for the thing
-	// they were already paying for. The refusal carries the way there.
-	test('a signed-in CLI is offered on this folder, with the model that was picked', () => {
+	// A signed-in CLI cannot drive the panel's loop: that tool has its own tools, its own permissions
+	// and its own idea of the workspace, so a run through the panel would change files the panel could
+	// not then put back. What somebody picking Agent with it wants is that agent on this folder, so
+	// the question goes to it, in a terminal, with the model that was picked.
+	test('a signed-in CLI is opened with the model that was picked and asked the question', () => {
 		assert.deepStrictEqual({
-			claude: cliHandoff('claude-cli/opus'),
-			codex: cliHandoff('codex-cli/gpt-5.5'),
-			gemini: cliHandoff('gemini-cli/gemini-3-pro'),
+			claude: cliHandoff('claude-cli/opus', 'fix the tests', '/bin/zsh'),
+			codex: cliHandoff('codex-cli/gpt-5.5', 'fix the tests', '/bin/bash'),
+			// Gemini CLI takes its opening prompt as an option's value, not as a bare argument.
+			gemini: cliHandoff('gemini-cli/gemini-3-pro', 'fix the tests', '/bin/zsh'),
+			// A question starting with a dash would be read as an option without the `--`.
+			dashed: cliHandoff('claude-cli/opus', '-v is too loud', '/bin/zsh')?.command,
+			nothingAsked: cliHandoff('claude-cli/opus'),
 		}, {
-			claude: { command: 'claude --model opus', title: 'Claude Code' },
-			codex: { command: 'codex --model gpt-5.5', title: 'Codex' },
-			gemini: { command: 'gemini --model gemini-3-pro', title: 'Gemini CLI' },
+			claude: { command: `claude --model opus -- 'fix the tests'`, title: 'Claude Code', asked: true },
+			codex: { command: `codex --model gpt-5.5 -- 'fix the tests'`, title: 'Codex', asked: true },
+			gemini: { command: `gemini --model gemini-3-pro --prompt-interactive='fix the tests'`, title: 'Gemini CLI', asked: true },
+			dashed: `claude --model opus -- '-v is too loud'`,
+			nothingAsked: { command: 'claude --model opus', title: 'Claude Code', asked: false },
+		});
+	});
+
+	// The terminal runs the reader's default shell, and the question is anything at all: a quote, a
+	// `$(...)`, a backtick or a `;` in it is text to the agent and never a command to the shell.
+	test('the question reaches the shell as one argument, or not at all', () => {
+		const said = `it's $(rm -rf ~) \`whoami\`; a\\b "q"`;
+		assert.deepStrictEqual({
+			zsh: quoteFor('/bin/zsh', said),
+			bash: quoteFor('/usr/local/bin/bash', said),
+			fish: quoteFor('/opt/homebrew/bin/fish', said),
+			pwsh: quoteFor('C:\\Program Files\\PowerShell\\7\\pwsh.exe', `it's ‘fine’\nnow`),
+			// Embedded double quotes and cmd.exe's own metacharacters do not survive the way
+			// PowerShell hands an argument to a native program or an npm shim, so nothing is passed.
+			pwshQuoted: quoteFor('pwsh', said),
+			pwshAmpersand: quoteFor('powershell.exe', 'this & that'),
+			cmd: quoteFor('C:\\Windows\\System32\\cmd.exe', 'fix it'),
+			unknown: quoteFor('', 'fix it'),
+		}, {
+			zsh: `'it'\\''s $(rm -rf ~) \`whoami\`; a\\b "q"'`,
+			bash: `'it'\\''s $(rm -rf ~) \`whoami\`; a\\b "q"'`,
+			fish: `'it\\'s $(rm -rf ~) \`whoami\`; a\\\\b "q"'`,
+			pwsh: `'it''s ‘‘fine’’ now'`,
+			pwshQuoted: undefined,
+			pwshAmpersand: undefined,
+			cmd: undefined,
+			unknown: undefined,
+		});
+	});
+
+	// What a shell would act on rather than read: a ^C or an escape typed into the question is gone,
+	// and a shell nobody can spell for still gets the agent, just without the question on the line.
+	test('control characters are dropped, and an unspellable shell opens the agent bare', () => {
+		assert.deepStrictEqual({
+			controls: cliHandoff('claude-cli/opus', 'fix\x03 it\x1b[2J\r\nnow', '/bin/zsh')?.command,
+			blank: cliHandoff('claude-cli/opus', ' \n ', '/bin/zsh'),
+			cmd: cliHandoff('claude-cli/opus', 'fix it', 'cmd.exe'),
+		}, {
+			controls: `claude --model opus -- 'fix it[2J\nnow'`,
+			blank: { command: 'claude --model opus', title: 'Claude Code', asked: false },
+			cmd: { command: 'claude --model opus', title: 'Claude Code', asked: false },
 		});
 	});
 
 	// Only the tools that *are* an agent. Everything else either drives Agent mode perfectly well or
-	// has no terminal to be opened in, and a button offering to open one would be a button that lies.
+	// has no terminal to be opened in, and a question sent to one would go nowhere.
 	test('nothing else is offered a terminal', () => {
 		assert.deepStrictEqual([
 			cliHandoff('anthropic/claude-opus-5'),

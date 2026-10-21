@@ -232,7 +232,6 @@ type FromPanel =
 	| { type: 'background'; text: string; named?: readonly string[]; pinned?: readonly Pinned[] }
 	| { type: 'taskAction'; action: string }
 	| { type: 'openTasks' }
-	| { type: 'openCli' }
 	| { type: 'clear' }
 	/** The chip saying which function on the Blueprint the conversation is changing was taken away. */
 	| { type: 'dropBlueprintTarget' };
@@ -283,11 +282,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * else, which is exactly what a background task exists not to do.
 	 */
 	private mirror: { readonly task: string; blocks: readonly Block[]; readonly watching: vscode.Disposable } | undefined;
-	/**
-	 * The terminal line that would open the model's own agent on this folder, where the model that
-	 * was just refused Agent mode has one. Set with the refusal and read when its button is pressed.
-	 */
-	private handoff: CliHandoff | undefined;
 	private chatAbort: AbortController | undefined;
 	private history: ChatMessage[] = [];
 	private readonly disposables: vscode.Disposable[] = [];
@@ -1500,9 +1494,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'undoPreview':
 				this.post({ type: 'undoPreview', index: message.index, preview: await this.undoPreview(message.index) });
-				return;
-			case 'openCli':
-				this.openCliTerminal();
 				return;
 			case 'openSessionWindow':
 				await this.openSessionWindow();
@@ -3718,8 +3709,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		messages.splice(0, messages.length, ...withImageBudget(messages));
 		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
 
-		// `NO_USAGE`, not `{}`. Two branches below refuse the question before any request is made -
-		// a picture handed to a model that cannot see, and Agent mode handed a signed-in CLI - and an
+		// `NO_USAGE`, not `{}`. Two branches below answer without a request being made - a picture
+		// handed to a model that cannot see, and Agent mode handing a signed-in CLI to a terminal - and an
 		// empty object folds in as one request that reported nothing, which marks the conversation as
 		// a floor and says "1 of 2 requests reported no count" where nothing at all is missing.
 		let stats: CompletionStats = NO_USAGE;
@@ -3743,18 +3734,27 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// left off, is the one failure here that looks exactly like a success.
 				failure = blind;
 			} else if (working && isAgentItself(model)) {
-				// Said here rather than left to the model, because what comes back otherwise is the
-				// vendor's own agent politely explaining that it does not recognise this conversation -
-				// which reads as a bug in the panel.
-				//
-				// And it carries the way out rather than only the reason. What this reader wanted is
-				// an agent working on this folder, and they are already paying for one; it just
-				// cannot be driven from in here without the panel losing track of what it changed.
-				// The button opens it where it does work, in a terminal on this workspace.
-				this.handoff = cliHandoff(model);
-				failure = this.handoff
-					? vscode.l10n.t('{0} is a coding agent in its own right, with its own tools and its own permissions, so Agent mode cannot drive it — a run through here would change files the panel could not then put back. It answers Chat, Edit, Auto and Plan perfectly well, and for agent work it can be opened on this folder directly:', model)
-					: vscode.l10n.t('{0} answers through a coding agent of its own, which has its own tools and its own idea of what it is working on, so it cannot drive Agent mode. Use it in Chat, Edit, Auto or Plan, or pick a model that answers directly — anything local, or a service connected with an API key.', model);
+				// The vendor's own agent cannot drive this loop - asked through it, it reads the tool
+				// protocol as a persona somebody pasted at it - and a run through here would change files
+				// the panel could not then put back. What this reader wanted is an agent working on this
+				// folder, and they are already paying for one, so the question goes to it, in a terminal
+				// on this workspace, and the answer here says where it went rather than refusing.
+				const handoff = cliHandoff(model, expanded, vscode.env.shell);
+				if (handoff) {
+					this.openCliTerminal(handoff);
+					// A shell the question could not be spelled for still gets the agent, and the
+					// question is where a paste will find it.
+					if (!handoff.asked) {
+						await vscode.env.clipboard.writeText(expanded);
+					}
+					if (this.stream) {
+						this.stream.raw = handoff.asked
+							? vscode.l10n.t('Asked {0} in a terminal on this folder.', handoff.title)
+							: vscode.l10n.t('Opened {0} in a terminal on this folder. The question is on the clipboard, to paste there.', handoff.title);
+					}
+				} else {
+					failure = vscode.l10n.t('{0} answers through a coding agent of its own, which has its own tools and its own idea of what it is working on, so it cannot drive Agent mode. Use it in Chat, Edit, Auto or Plan, or pick a model that answers directly — anything local, or a service connected with an API key.', model);
+				}
 			} else if (working) {
 				// The loop writes the whole visible answer each time rather than appending a token,
 				// because what is visible is the prose with the tool calls taken out - and a call is
@@ -3898,7 +3898,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			tests: verdict ? describeTests(verdict) : undefined,
 			error: failure,
 			cancelled,
-			handoff: failure ? this.handoff?.title : undefined,
 		});
 		this.sendUsage();
 		await this.settleEdits(this.turns.length - 1);
@@ -4105,18 +4104,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 *
 	 * A real terminal and not the `Nexus Agent` pseudoterminal the runner mirrors into: that one
 	 * shows what a spawned command printed and takes no input, and this is a thing the reader is
-	 * about to talk to. It is shown and left at the prompt rather than run and forgotten - `sendText`
-	 * with the newline, because a command a person has to press Enter on is a command half of them
-	 * will think did not work.
+	 * about to talk to. The line is run rather than left at the prompt - `sendText` with the newline,
+	 * because a command a person has to press Enter on is a command half of them will think did not
+	 * work.
 	 *
 	 * Nothing here pretends the panel is watching: what happens in that terminal is between the
 	 * reader and that tool, which is the whole reason this is a terminal and not a mode.
 	 */
-	private openCliTerminal(): void {
-		const handoff = this.handoff;
-		if (!handoff) {
-			return;
-		}
+	private openCliTerminal(handoff: CliHandoff): void {
 		const terminal = vscode.window.createTerminal({
 			name: handoff.title,
 			cwd: vscode.workspace.workspaceFolders?.[0]?.uri,

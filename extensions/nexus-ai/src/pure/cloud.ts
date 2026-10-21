@@ -411,33 +411,71 @@ function answeredByCli(name: string): boolean {
 /** The command line that would put this model's own agent in a terminal, and what to call it. */
 export interface CliHandoff {
 	readonly command: string;
-	/** The service's name, for the button and the terminal's tab. */
+	/** The service's name, for the terminal's tab and the line the panel answers with. */
 	readonly title: string;
+	/** Whether the question is on that line. Where the shell could not be spelled for, it is not. */
+	readonly asked: boolean;
 }
 
 /**
- * What to offer somebody who asked a signed-in CLI to drive Agent mode.
+ * What Agent mode does with a signed-in CLI: opens it in a terminal on this folder, asked the question.
  *
- * `isAgentItself` says no to that, and it is right to: the vendor's tool has its own tools, its own
- * permissions and its own idea of the workspace, so a run through this panel would leave the panel
- * unable to say what changed - no checkpoint, no card, no undo. But *no* on its own sends somebody
- * to look for the thing they were already entitled to, which is that agent, running here, in this
- * folder. So the refusal carries the way there rather than only the reason.
+ * It cannot drive the panel's own loop, and `isAgentItself` says so: the vendor's tool has its own
+ * tools, its own permissions and its own idea of the workspace, so a run through this panel would
+ * leave the panel unable to say what changed - no checkpoint, no card, no undo. But what somebody
+ * picking Agent with it wants is an agent working on this folder, and that is exactly what the tool
+ * is, running where it does work. So the question goes there instead of coming back refused.
  *
  * The model is named on the command line where it can be, so the choice made in the picker is the
  * choice the terminal runs. `spawnable` decides that, and it is the same guard the provider already
  * spends on the same words for the same reason: this is a shell line, and a metacharacter in an
  * argument is not a bad argument, it is a second command. Anything it refuses runs bare, which is
- * the tool's own default and never the wrong tool.
+ * the tool's own default and never the wrong tool. The question, which is anything at all, is quoted
+ * for the shell the terminal will run (`quoteFor`), and left off where that cannot be done safely.
+ *
+ * After `--`, because a question starting with a dash is otherwise read as an option (measured on
+ * Claude Code: `claude -p -- '-v ...'` answers the question). Gemini CLI takes the opening prompt as
+ * the value of `--prompt-interactive`, joined with `=` for the same reason.
  */
-export function cliHandoff(name: string): CliHandoff | undefined {
+export function cliHandoff(name: string, question = '', shell = ''): CliHandoff | undefined {
 	const split = splitModel(name);
 	const service = split ? serviceOf(split.service) : undefined;
 	if (!service || service.kind !== 'cli' || !service.command) {
 		return undefined;
 	}
 	const model = split && spawnable(split.model) ? ` --model ${split.model}` : '';
-	return { command: `${service.command}${model}`, title: service.title };
+	const said = question.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim();
+	const quoted = said ? quoteFor(shell, said) : undefined;
+	const ask = quoted === undefined ? '' : service.id === 'gemini-cli' ? ` --prompt-interactive=${quoted}` : ` -- ${quoted}`;
+	return { command: `${service.command}${model}${ask}`, title: service.title, asked: quoted !== undefined };
+}
+
+const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'ash']);
+
+/**
+ * One argument, spelled so the named shell hands it over exactly as written, or nothing where that
+ * cannot be promised.
+ *
+ * Single quotes everywhere, since nothing inside them is expanded: POSIX shells close, escape and
+ * reopen around a quote; fish also reads `\\` and `\'` inside them, so both are escaped; PowerShell
+ * doubles a quote and counts the typographic ones as quotes too. PowerShell then hands the argument to
+ * a native program through rules that drop embedded double quotes (5.1) and, for the `.cmd` shim npm
+ * installs, through cmd.exe, which acts on `& | < > ^ %` - so a question holding any of those is left
+ * off rather than half-delivered, and a line break, which a native argument may carry but the prompt
+ * cannot be trusted to, becomes a space. cmd.exe and any shell not named here get nothing.
+ */
+export function quoteFor(shell: string, text: string): string | undefined {
+	const name = (shell.split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.exe$/, '');
+	if (POSIX_SHELLS.has(name)) {
+		return `'${text.replace(/'/g, `'\\''`)}'`;
+	}
+	if (name === 'fish') {
+		return `'${text.replace(/[\\']/g, one => `\\${one}`)}'`;
+	}
+	if (name === 'pwsh' || name === 'powershell') {
+		return /["&|<>^%]/.test(text) ? undefined : `'${text.replace(/\n/g, ' ').replace(/['\u2018\u2019\u201a\u201b]/g, one => one + one)}'`;
+	}
+	return undefined;
 }
 
 export function serviceOf(id: string): CloudService | undefined {
