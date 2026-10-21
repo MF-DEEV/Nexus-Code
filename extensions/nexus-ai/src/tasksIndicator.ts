@@ -54,7 +54,8 @@ export class TasksIndicator implements vscode.Disposable {
 	register(): vscode.Disposable[] {
 		return [
 			this,
-			vscode.commands.registerCommand('nexusAi.tasks.show', () => this.open()),
+			// With a task's id (a toast's Show Tasks), the window opens on that task.
+			vscode.commands.registerCommand('nexusAi.tasks.show', (id?: unknown) => this.open(typeof id === 'string' ? id : undefined)),
 			vscode.commands.registerCommand('nexusAi.tasks.showAttention', () => this.open()),
 			vscode.commands.registerCommand('nexusAi.tasks.showMenu', () => this.showMenu()),
 		];
@@ -80,8 +81,8 @@ export class TasksIndicator implements vscode.Disposable {
 	}
 
 	/** The window, or the menu where this build cannot draw one. */
-	async open(): Promise<void> {
-		if (!await this.window.show()) {
+	async open(task?: string): Promise<void> {
+		if (!await this.window.show(task)) {
 			await this.showMenu();
 		}
 	}

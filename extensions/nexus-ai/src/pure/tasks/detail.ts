@@ -211,8 +211,9 @@ export function detailOf(input: DetailInput): TaskDetail {
 		earlier: hidden > 0 ? `${hidden} earlier ${hidden === 1 ? 'turn' : 'turns'}` : '',
 		files: filesOf(input.names, input.counts),
 		filesTitle: filesTitle(input.names.length),
-		// One turn's line already says it; the whole is worth a line of its own from the second turn on.
-		usage: answered.length > 1 ? spendLine(record.model, total, input.overrides) : '',
+		// One turn's line already says it; the whole is worth a line of its own from the second turn on,
+		// and only where one model answered all of it - a sum priced as the last model is a wrong sum.
+		usage: answered.length > 1 && new Set(answered.map(one => one.answer!.model)).size === 1 ? spendLine(answered[0].answer!.model ?? record.model, total, input.overrides) : '',
 		asking: record.status === 'needsYou' && record.question ? questionWords(record.question) : '',
 		error: record.status === 'failed' ? record.error ?? '' : '',
 		worktree: input.worktree,

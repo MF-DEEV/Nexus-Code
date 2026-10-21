@@ -463,6 +463,16 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 		});
 	});
 
+	test('a pick of a task that is gone in the next push is not held against the pushes after it', async () => {
+		await window.show();
+		rowFor('t3').click();
+		// Forgotten just before the click reached the extension, which turned the pick down.
+		window.update(state({ selected: 't2', tasks: [row(), asking()] }));
+		window.update(state({ selected: 't1', tasks: [row(), asking()] }));
+
+		assert.strictEqual(rows().find(one => one.getAttribute('aria-selected') === 'true')?.getAttribute('data-nexus-task'), 't1');
+	});
+
 	test('the arrows walk the list and Enter goes into the task', async () => {
 		await window.show();
 		const list = container.querySelector<HTMLElement>('.nexus-tasks-list')!;

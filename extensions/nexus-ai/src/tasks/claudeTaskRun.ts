@@ -25,7 +25,7 @@ import { promptFrom } from '../providers/cliProvider';
 import { approvalReply, claudeStepLabel, ClaudeToolUse, sessionGone } from '../pure/claudeAgent';
 import { splitModel } from '../pure/cloud';
 import { answerStep, Step, stoppedStep } from '../pure/reasoning';
-import { judgeClaudeAction, linesTakenOut, pathOf, WriteFacts, writes } from '../pure/tasks/cliPolicy';
+import { insideRoot, judgeClaudeAction, linesTakenOut, pathOf, WriteFacts, writes } from '../pure/tasks/cliPolicy';
 import { claudeTaskNote, namedFilesNote } from '../pure/tasks/taskPrompt';
 import { QuestionKind } from '../pure/tasks/taskState';
 import { CompletionStats } from '../providers/modelProvider';
@@ -109,15 +109,7 @@ export class ClaudeTaskRun {
 		// Claude Code names files by the folder's real path, so a worktree reached through a symlink -
 		// `/tmp` on macOS - is compared by its real one too, or every write looks to be outside it.
 		const root = await fs.realpath(this.deps.worktreePath).catch(() => this.deps.worktreePath);
-		const inside = (file: string) => {
-			for (const base of new Set([root, this.deps.worktreePath])) {
-				const relative = path.relative(base, path.resolve(base, file));
-				if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {
-					return relative.split(path.sep).join('/');
-				}
-			}
-			return undefined;
-		};
+		const inside = (file: string) => insideRoot([root, this.deps.worktreePath], file);
 
 		const aborter = new AbortController();
 		this.aborter = aborter;
@@ -161,7 +153,7 @@ export class ClaudeTaskRun {
 					this.allowed.add(verdict.key);
 				}
 			}
-			if (changing && write.inside) {
+			if (changing && write.inside && write.inside !== '.') {
 				wrote.add(write.inside);
 			}
 			return approvalReply(true, request.input);
@@ -228,6 +220,7 @@ export class ClaudeTaskRun {
 				steps.push({ kind: 'tool', label: delegateLabel(helper.name, task, 'running'), state: 'running' });
 				dirty = true;
 				const started = Date.now();
+				const before = new Set(wrote);
 				let text = '';
 				const done = await runClaudeAgent(this.deps.server, {
 					model,
@@ -250,7 +243,8 @@ export class ClaudeTaskRun {
 					state: failure ? 'failed' : 'done',
 				};
 				dirty = true;
-				return { text: delegateBody(helper.name, text, [], failure), ...(failure ? { isError: true } : {}) };
+				const changed = [...wrote].filter(one => !before.has(one));
+				return { text: delegateBody(helper.name, text, changed, failure), ...(failure ? { isError: true } : {}) };
 			},
 		};
 		// A resumed session already holds the earlier turns; only the new one goes. A new one - the

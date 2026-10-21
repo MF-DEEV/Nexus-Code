@@ -59,6 +59,11 @@ export interface Routine {
 	/** The last time it was due, whether or not it ran, so a time is not run twice. */
 	readonly lastDueAt?: number;
 	readonly runs: readonly RoutineRun[];
+	/**
+	 * When it started a task in the last day. Apart from `runs`, which keeps the last few of anything
+	 * for the row: counted from those, an hourly routine could never be seen to pass a cap above ten.
+	 */
+	readonly starts?: readonly number[];
 }
 
 /** The routines' key in global state: every repository's, each tagged with its own. */
@@ -104,15 +109,15 @@ export function nextDue(trigger: RoutineTrigger, after: number, createdAt: numbe
 	if (!time) {
 		return undefined;
 	}
-	const day = new Date(after);
-	day.setHours(time.hours, time.minutes, 0, 0);
+	const from = new Date(after);
 	for (let tries = 0; tries < 8; tries++) {
-		const at = day.getTime();
+		// Built afresh for each day rather than moved along: a time that does not exist on the day the
+		// clocks go forward is pushed an hour on, and a date moved from there would keep that hour.
+		const day = new Date(from.getFullYear(), from.getMonth(), from.getDate() + tries, time.hours, time.minutes, 0, 0);
 		const weekday = day.getDay();
-		if (at > after && (!trigger.weekdays || (weekday !== 0 && weekday !== 6))) {
-			return at;
+		if (day.getTime() > after && (!trigger.weekdays || (weekday !== 0 && weekday !== 6))) {
+			return day.getTime();
 		}
-		day.setDate(day.getDate() + 1);
 	}
 	return undefined;
 }
@@ -172,17 +177,18 @@ export function mayRun(routine: Routine, now: number, check: FireCheck): { reado
 
 /** A run written down, newest first, as many as are kept. */
 export function withRun(routine: Routine, run: RoutineRun): Routine {
-	return { ...routine, runs: [run, ...routine.runs].slice(0, MOST_RUNS_KEPT) };
+	const starts = run.taskId ? [...(routine.starts ?? []).filter(at => run.at - at < DAY), run.at] : routine.starts;
+	return { ...routine, runs: [run, ...routine.runs].slice(0, MOST_RUNS_KEPT), ...(starts ? { starts } : {}) };
 }
 
 /** How many tasks routines started in the day before `now`. */
 export function startedInLastDay(routines: readonly Routine[], now: number): number {
-	return routines.reduce((sum, one) => sum + one.runs.filter(run => run.taskId && now - run.at < DAY).length, 0);
+	return routines.reduce((sum, one) => sum + (one.starts ?? []).filter(at => now - at < DAY).length, 0);
 }
 
 /** Whether a file saved at `relative` is one a save routine watches. `*` stays in one folder, `**` crosses them. */
 export function globMatches(glob: string, relative: string): boolean {
-	const pattern = glob.trim().replace(/\\/g, '/');
+	const pattern = glob.trim().replace(/\\/g, '/').replace(/^\.\//, '');
 	if (!pattern) {
 		return false;
 	}
@@ -200,7 +206,7 @@ export function globMatches(glob: string, relative: string): boolean {
 			source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
 		}
 	}
-	return new RegExp(`^${source}$`).test(relative.replace(/\\/g, '/'));
+	return new RegExp(`^${source}$`).test(relative.replace(/\\/g, '/').replace(/^\.\//, ''));
 }
 
 /**

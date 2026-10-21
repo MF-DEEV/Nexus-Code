@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { countLabel, filesLabel } from '../changes';
-import { drivesAgentHere, isAgentItself, splitModel } from '../cloud';
+import { agentInTerminal, splitModel } from '../cloud';
 import type { ModelFace } from '../models';
 import type { TaskAgent } from '../agents';
 import { titleOf } from '../history';
@@ -636,6 +636,9 @@ export function newTaskNote(model: string, fromPanel = true, agent?: { readonly 
 	if (!model) {
 		return 'Choose a model in the panel first.';
 	}
+	if (agentInTerminal(model)) {
+		return `${model} opens in a terminal of its own and cannot run a background task. Pick another model.`;
+	}
 	if (agent) {
 		const runs = `Runs as ${agent.name} with ${model} in a fresh worktree of this repository.`;
 		return agent.because ? `${runs} ${agent.name} asks for another model, but ${agent.because}.` : runs;
@@ -664,7 +667,7 @@ export interface TaskChoice {
 export function modelChoicesOf(faces: readonly ModelFace[]): TaskChoice[] {
 	return faces.filter(one => one.chats).map(one => {
 		const split = splitModel(one.name);
-		const away = isAgentItself(one.name) && !drivesAgentHere(one.name);
+		const away = agentInTerminal(one.name);
 		return {
 			id: one.name,
 			label: one.name,
@@ -994,7 +997,7 @@ export function whyNotBackground(check: BackgroundCheck): Refusal | undefined {
 		// The panel needs one too, so it is not offered.
 		return { because: 'Choose a model in the panel first.', offerPanel: false };
 	}
-	if (isAgentItself(check.model) && !drivesAgentHere(check.model)) {
+	if (agentInTerminal(check.model)) {
 		return { because: `${check.model} is a coding agent in its own right and opens in a terminal of its own, so it cannot run a background task. Pick Claude Code, a local model or a service connected with an API key.`, offerPanel: false };
 	}
 	if (!check.modelAnswers && splitModel(check.model) === undefined) {

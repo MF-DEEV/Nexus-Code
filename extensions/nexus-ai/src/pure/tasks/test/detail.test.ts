@@ -147,17 +147,21 @@ suite('Nexus AI - a task read in full beside the list', () => {
 		});
 
 		const once = detailOf({ ...NO_FILES, record: record('done'), turns: [question('q1', 'Fix it'), answer('q1', { stats: usage })] });
+		// Continued on another model: no single price fits the sum, so there is no whole line.
+		const mixed = detailOf({ ...NO_FILES, record: record('done', { model: 'qwen2.5-coder:7b' }), turns: [question('q1', 'Fix it'), answer('q1', { stats: usage, model: 'anthropic/claude-sonnet-4' }), question('q2', 'Again'), answer('q2', { stats: usage })] });
 
 		assert.deepStrictEqual({
 			turn: detail.turns[0].usage,
 			whole: detail.usage,
 			// With one turn its own line already says it.
 			once: once.usage,
+			mixed: mixed.usage,
 			nothing: spendLine('', usage),
 		}, {
 			turn: spendLine('qwen2.5-coder:7b', usage),
 			whole: spendLine('qwen2.5-coder:7b', { requests: 2, counted: 2, promptTokens: 2400, replyTokens: 600 }),
 			once: '',
+			mixed: '',
 			nothing: '',
 		});
 	});

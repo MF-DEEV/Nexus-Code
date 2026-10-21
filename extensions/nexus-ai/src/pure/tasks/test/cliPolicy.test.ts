@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { ClaudeVerdict, judgeClaudeAction, linesTakenOut, WriteFacts } from '../cliPolicy';
+import { ClaudeVerdict, insideRoot, judgeClaudeAction, linesTakenOut, WriteFacts } from '../cliPolicy';
 
 const ROOT = '/work/repo.worktrees/nexus-fix';
 
@@ -91,6 +91,20 @@ suite('Nexus AI - what a task lets Claude Code do without asking', () => {
 			readOnly('Read', { file_path: `${ROOT}/src/a.ts` }, { inside: undefined, creating: false, removed: 0 }),
 			readOnly('Bash', { command: 'npm test' }, { inside: undefined, creating: false, removed: 0 }),
 		], ['deny', 'deny', 'allow', 'allow']);
+	});
+
+	test('where a path falls, relative to the copy, with the copy itself inside it', () => {
+		const roots = ['/private/tmp/wt', '/tmp/wt'];
+		assert.deepStrictEqual([
+			insideRoot(roots, '/tmp/wt'),
+			insideRoot(roots, '.'),
+			insideRoot(roots, '/private/tmp/wt/src/a.ts'),
+			insideRoot(roots, 'src/a.ts'),
+			insideRoot(roots, '/tmp/wt/../other/a.ts'),
+			insideRoot(roots, '/etc/hosts'),
+			// A root-level search is a search of the copy, not a read outside it.
+			judgeClaudeAction({ tool_name: 'Grep', input: { path: '/tmp/wt' } }, { allowedCommands: [], inside: file => insideRoot(roots, file), write: () => ({ inside: undefined, creating: false, removed: 0 }) }).verdict,
+		], ['.', '.', 'src/a.ts', 'src/a.ts', undefined, undefined, 'allow']);
 	});
 
 	test('how many lines an edit takes out, where it says', () => {

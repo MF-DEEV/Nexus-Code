@@ -44,6 +44,15 @@ export function delegatesOf(agent: TaskAgent | undefined, catalog: readonly Task
 		.filter((one): one is TaskAgent => one !== undefined);
 }
 
+/**
+ * What a routine is pinned to: the agent's file and the files of every agent it may hand work to.
+ * A pull that replaces a helper (a project `reviewer.md` over the built-in one) changes what runs
+ * unattended as surely as one that rewrites the agent itself.
+ */
+export function agentPin(agent: TaskAgent, catalog: readonly TaskAgent[]): string {
+	return [agent.hash, ...delegatesOf(agent, catalog).map(one => `${one.id}:${one.hash}`)].join('+');
+}
+
 /** The tool, taught with the agents it can reach and what each is for. */
 export function delegateSpec(targets: readonly TaskAgent[]): ToolSpec {
 	const listed = targets.map(one => `${one.id} (${one.description || one.name}${one.readOnly ? '; changes no file' : ''})`).join('; ');

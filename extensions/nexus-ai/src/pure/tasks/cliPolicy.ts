@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as path from 'path';
 import { judgeCommand } from '../commandSafety';
 import { judgeAgentWrite } from '../safety';
 import { APPROVAL_SERVER } from '../claudeAgent';
@@ -59,6 +60,22 @@ const OWN = new Set(['TodoWrite', 'Task', 'Agent', 'ExitPlanMode', 'BashOutput',
 function text(input: Record<string, unknown>, key: string): string {
 	const value = input[key];
 	return typeof value === 'string' ? value : '';
+}
+
+/**
+ * Where `file` falls, relative to the copy, or undefined outside it. The copy is named by every path
+ * it is known by - its real one first, since Claude Code names files by that, and the one it was
+ * reached through - and the copy itself is inside it (`.`): a search of the whole worktree is a
+ * search of the copy, not a read outside it.
+ */
+export function insideRoot(roots: readonly string[], file: string): string | undefined {
+	for (const base of new Set(roots)) {
+		const relative = path.relative(base, path.resolve(base, file));
+		if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
+			return relative ? relative.split(path.sep).join('/') : '.';
+		}
+	}
+	return undefined;
 }
 
 /** The file a tool names, where it names one. */

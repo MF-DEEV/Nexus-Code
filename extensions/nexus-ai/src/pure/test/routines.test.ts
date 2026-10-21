@@ -114,8 +114,24 @@ suite('Nexus AI - routines', () => {
 		}, {
 			kept: MOST_RUNS_KEPT,
 			newest: `t${MOST_RUNS_KEPT + 2}`,
-			today: MOST_RUNS_KEPT,
+			// Every start counts, the ones the row no longer keeps too; the two-day-old one does not.
+			today: MOST_RUNS_KEPT + 3,
 		});
+	});
+
+	test('the daily cap sees every start of the day, not only the runs the row keeps', () => {
+		let hourly = routine({ trigger: { kind: 'every', hours: 1 } });
+		for (let i = 0; i < 20; i++) {
+			hourly = withRun(hourly, { at: WEDNESDAY_8 + i * HOUR, taskId: `t${i}` });
+		}
+		const now = WEDNESDAY_8 + 20 * HOUR;
+		assert.deepStrictEqual({
+			kept: hourly.runs.length,
+			today: startedInLastDay([hourly], now),
+			// A start a day old has dropped out of the count.
+			tomorrow: startedInLastDay([hourly], WEDNESDAY_8 + 25 * HOUR),
+			capped: mayRun(hourly, now, { ...FINE, startedToday: startedInLastDay([hourly], now) }).run,
+		}, { kept: MOST_RUNS_KEPT, today: 20, tomorrow: 18, capped: false });
 	});
 
 	test('which saved files a save routine watches', () => {
@@ -128,7 +144,9 @@ suite('Nexus AI - routines', () => {
 			globMatches('*.md', 'docs/a.md'),
 			globMatches('src/?.ts', 'src/a.ts'),
 			globMatches('', 'a.ts'),
-		], [true, true, false, true, true, false, true, false]);
+			globMatches('./src/**', 'src/a.ts'),
+			globMatches('src/**', './src/a.ts'),
+		], [true, true, false, true, true, false, true, false, true, true]);
 	});
 
 	test('a reflog line is a commit only where somebody committed', () => {

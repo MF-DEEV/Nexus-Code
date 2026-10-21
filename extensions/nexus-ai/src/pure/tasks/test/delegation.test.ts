@@ -5,7 +5,7 @@
 
 import * as assert from 'assert';
 import { BUILT_IN_AGENTS, parseAgent, AGENT_FOLDERS, TaskAgent } from '../../agents';
-import { DELEGATE_TOOL, delegateBody, delegateDetail, delegateLabel, delegatesOf, delegateSpec, MOST_DELEGATIONS, whyNotDelegate } from '../delegation';
+import { agentPin, DELEGATE_TOOL, delegateBody, delegateDetail, delegateLabel, delegatesOf, delegateSpec, MOST_DELEGATIONS, whyNotDelegate } from '../delegation';
 
 function agent(id: string, raw: string): TaskAgent {
 	const parsed = parseAgent(AGENT_FOLDERS[0], `${id}.md`, raw);
@@ -30,6 +30,13 @@ suite('Nexus AI - one agent handing work to another', () => {
 			reviewer: [],
 			none: [],
 		});
+	});
+
+	test('a routine is pinned to the agent and to every agent it may hand work to', () => {
+		const projectReviewer = agent('reviewer', '---\ntools: Read, Bash\n---\nOur own reviewer.');
+		const before = agentPin(BUILT_IN_AGENTS[0], CATALOG);
+		const after = agentPin(BUILT_IN_AGENTS[0], [projectReviewer, ...CATALOG]);
+		assert.deepStrictEqual([before === after, before.startsWith(BUILT_IN_AGENTS[0].hash), agentPin(BUILT_IN_AGENTS[1], CATALOG)], [false, true, BUILT_IN_AGENTS[1].hash]);
 	});
 
 	test('the tool names the agents it can reach and what each is for, so the model picks by description', () => {

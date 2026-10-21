@@ -255,7 +255,10 @@ export class NexusTasks extends NexusOverlay {
 
 	update(state: INexusTasksState): void {
 		this.state = state ?? EMPTY;
-		if (this.chosenHere === undefined || this.chosenHere === this.state.selected) {
+		// A pick of a task that is gone - forgotten in the moment before this push - is a pick the
+		// extension refused, and is not held against every push after it.
+		const stillThere = this.chosenHere !== undefined && this.state.tasks.some(one => one.id === this.chosenHere);
+		if (this.chosenHere === undefined || !stillThere || this.chosenHere === this.state.selected) {
 			this.chosenHere = undefined;
 			this.selected = this.state.selected;
 		}

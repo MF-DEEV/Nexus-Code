@@ -5,6 +5,7 @@
 
 import { claudeCounts, IClaudeEvent } from '../providers/cliProvider';
 import { CompletionStats } from '../providers/modelProvider';
+import { DELEGATE_TOOL } from './tasks/delegation';
 
 /**
  * Agent mode on a Claude Code subscription, answered in the panel.
@@ -254,7 +255,7 @@ export function claudeStepLabel(use: { readonly name: string; readonly input: Re
 		case 'TodoWrite': return done ? 'Updated its plan' : 'Updating its plan';
 		case 'Task': case 'Agent': return `${done ? 'Asked a helper' : 'Asking a helper'}: ${line(text('description'))}`;
 		// A background task's own delegation tool, served to it on the approval server.
-		case `mcp__${APPROVAL_SERVER}__delegate_task`: return `${done ? 'Handed work to' : 'Handing work to'} ${line(text('agent'))}`;
+		case `mcp__${APPROVAL_SERVER}__${DELEGATE_TOOL}`: return `${done ? 'Handed work to' : 'Handing work to'} ${line(text('agent'))}`;
 		default: return `${done ? 'Used' : 'Using'} ${use.name}`;
 	}
 }

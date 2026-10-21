@@ -637,6 +637,7 @@
         },
         "nexusAi.agent.allowedCommands": {
           "type": "array",
+          "restricted": true,
           "items": {
             "type": "string"
           },

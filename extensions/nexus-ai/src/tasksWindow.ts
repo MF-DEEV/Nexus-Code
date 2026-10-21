@@ -76,6 +76,8 @@ export class TasksWindow implements vscode.Disposable {
 	private faces: readonly ModelFace[] = [];
 	/** The agent picked for the next task, by id; none where undefined. */
 	private agentId: string | undefined;
+	/** The task a caller asked the window to open on, until it has opened. */
+	private preferred: string | undefined;
 	/** When the next start runs: now, or a routine's trigger, by the choice's id. */
 	private when = 'now';
 	/** The agents there are, read each time the window opens. */
@@ -106,7 +108,8 @@ export class TasksWindow implements vscode.Disposable {
 			vscode.commands.registerCommand('nexusAi.tasks.opened', () => {
 				this.showing = true;
 				// Chosen before the badge is cleared, since what is unseen is what it is chosen by.
-				this.select(this.wanted(), false);
+				this.select(this.preferred ?? this.wanted(), false);
+				this.preferred = undefined;
 				// Opening the window is looking at every task in it, which is what clears the badge.
 				for (const one of this.tasks.records()) {
 					this.tasks.markSeen(one.id);
@@ -240,7 +243,12 @@ export class TasksWindow implements vscode.Disposable {
 	}
 
 	/** Opens it. False where this build has no window to open, which is the caller's cue to fall back. */
-	async show(): Promise<boolean> {
+	async show(task?: string): Promise<boolean> {
+		// Asked for by name: the window opens on it, whatever else is waiting.
+		this.preferred = task && this.tasks.find(task) ? task : undefined;
+		if (task && this.showing) {
+			this.select(this.preferred, true);
+		}
 		const opened = await vscode.commands.executeCommand<boolean>(OPEN_IN_EDITOR).then(one => one === true, () => false);
 		this.showing = opened;
 		return opened;
@@ -322,6 +330,10 @@ export class TasksWindow implements vscode.Disposable {
 		if (!record) {
 			return undefined;
 		}
+		// Numbered before anything is awaited, so two pushes that overlap are ordered by when they
+		// read the record, not by whose git answered first; and from the clock, so a window still open
+		// across a restart of the extension does not take every new detail for an old one.
+		const rev = this.rev = Math.max(this.rev + 1, Date.now());
 		const key = `${record.id}:${record.turns}:${record.status}:${record.counts.files}:${record.counts.added}:${record.counts.removed}`;
 		if (this.files?.key !== key) {
 			const found = await this.tasks.changedFiles(record.id);
@@ -334,7 +346,7 @@ export class TasksWindow implements vscode.Disposable {
 			turns,
 			names: this.files.names,
 			counts: this.files.counts,
-			rev: ++this.rev,
+			rev,
 			overrides: vscode.workspace.getConfiguration('nexusAi').get<PriceOverrides>('usage.prices'),
 			worktree: home && record.worktreePath.startsWith(home) ? `~${record.worktreePath.slice(home.length)}` : record.worktreePath,
 		});

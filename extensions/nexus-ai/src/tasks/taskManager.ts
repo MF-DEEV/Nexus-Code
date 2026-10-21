@@ -139,6 +139,8 @@ interface Live {
 	pending?: (answer: Approval) => void;
 	/** The command a pending question is about, so an "always" writes the right prefix. */
 	asking?: string;
+	/** The last question asked, which the next one waits behind. */
+	asked?: Promise<Approval>;
 	written?: number;
 }
 
@@ -980,6 +982,18 @@ export class TaskManager implements vscode.Disposable {
 
 	/** What a task asks the reader, and how it waits. Never a modal: nobody is looking at the screen. */
 	private ask(id: string, what: string, because: string, offerAlways: boolean, given?: TaskQuestion['kind']): Promise<Approval> {
+		const one = this.live.get(id);
+		if (!one) {
+			return Promise.resolve('skip');
+		}
+		// One question on the row at a time. Claude Code may ask about two actions at once, and a second
+		// question put over the first would leave the first waiting for an answer that can never come.
+		const asked = (one.asked ?? Promise.resolve('skip' as Approval)).then(() => this.askNow(id, what, because, offerAlways, given));
+		one.asked = asked;
+		return asked;
+	}
+
+	private askNow(id: string, what: string, because: string, offerAlways: boolean, given?: TaskQuestion['kind']): Promise<Approval> {
 		const one = this.live.get(id);
 		if (!one) {
 			return Promise.resolve('skip');

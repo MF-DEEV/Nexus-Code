@@ -8,6 +8,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { Agents } from './agents';
 import { TaskAgent } from './pure/agents';
+import { agentPin } from './pure/tasks/delegation';
 import { titleOf } from './pure/history';
 import {
 	globMatches, isDue, mayRun, reflogSaysCommit, Routine, ROUTINES_KEY, RoutineTrigger, SAVE_SETTLE_MS, startedInLastDay, withRun,
@@ -40,6 +41,8 @@ export class Routines implements vscode.Disposable {
 	private repoRoot: string | undefined;
 	private saveSettle: ReturnType<typeof setTimeout> | undefined;
 	private readonly savedSince = new Set<string>();
+	/** Routines between deciding to run and their task being written down. */
+	private readonly firing = new Set<string>();
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -80,6 +83,13 @@ export class Routines implements vscode.Disposable {
 	}
 
 	/** A routine made from what the window would have started now. */
+	/** What a routine running as `id` is pinned to now, or undefined where that agent is gone. */
+	private async pinOf(id: string): Promise<{ readonly agent: TaskAgent; readonly pin: string } | undefined> {
+		const { agents } = await this.agents.catalog();
+		const agent = agents.find(one => one.id === id);
+		return agent ? { agent, pin: agentPin(agent, agents) } : undefined;
+	}
+
 	async add(request: { readonly prompt: string; readonly model: string; readonly agent?: TaskAgent; readonly trigger: RoutineTrigger }): Promise<string> {
 		this.repoRoot ??= await this.tasks.repositoryHere();
 		if (!this.repoRoot) {
@@ -93,7 +103,7 @@ export class Routines implements vscode.Disposable {
 			repoRoot: this.repoRoot,
 			prompt: request.prompt.trim(),
 			agent: request.agent?.id ?? '',
-			agentHash: request.agent?.hash ?? '',
+			agentHash: request.agent ? (await this.pinOf(request.agent.id))?.pin ?? request.agent.hash : '',
 			agentName: request.agent?.name ?? '',
 			model: request.model,
 			trigger: request.trigger,
@@ -115,9 +125,9 @@ export class Routines implements vscode.Disposable {
 			await this.update(id, { enabled: false });
 			return;
 		}
-		const agent = routine.agent ? await this.agents.find(routine.agent) : undefined;
+		const pinned = routine.agent ? await this.pinOf(routine.agent) : undefined;
 		// From now: a routine turned on at ten does not run the nine o'clock it was off for.
-		await this.update(id, { enabled: true, paused: undefined, lastDueAt: Date.now(), ...(agent ? { agentHash: agent.hash, agentName: agent.name } : {}) });
+		await this.update(id, { enabled: true, paused: undefined, lastDueAt: Date.now(), ...(pinned ? { agentHash: pinned.pin, agentName: pinned.agent.name } : {}) });
 	}
 
 	async remove(id: string): Promise<void> {
@@ -146,10 +156,6 @@ export class Routines implements vscode.Disposable {
 
 	/** Every routine waiting for `kind`, or, for saves, for one of `files`. */
 	private async wake(kind: RoutineTrigger['kind'], files: readonly string[] = []): Promise<void> {
-		// What the editor itself writes when a task is applied is not somebody saving or committing.
-		if (this.tasks.isApplying) {
-			return;
-		}
 		for (const routine of this.list()) {
 			const trigger = routine.trigger;
 			if (!routine.enabled || routine.paused || trigger.kind !== kind) {
@@ -168,7 +174,9 @@ export class Routines implements vscode.Disposable {
 			return;
 		}
 		const relative = path.relative(root, document.uri.fsPath);
-		if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+		// What the editor itself writes when a task is applied is not somebody saving - asked at the
+		// moment of the save, not when the burst settles five seconds later.
+		if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || this.tasks.isApplying) {
 			return;
 		}
 		// A burst of saves - a format on save, a save all - is one event, settled first.
@@ -208,15 +216,32 @@ export class Routines implements vscode.Disposable {
 	// --- running one -----------------------------------------------------------------------------
 
 	private async fire(routine: Routine, byHand: boolean): Promise<void> {
+		// One at a time from the moment it is decided, not from the moment its task is written down:
+		// starting a task awaits git half a dozen times, and a second trigger in that gap - a second
+		// click on Run Now, a commit and its amend - would otherwise see nothing running and start
+		// another.
+		if (this.firing.has(routine.id)) {
+			return;
+		}
+		this.firing.add(routine.id);
+		try {
+			await this.fireNow(routine, byHand);
+		} finally {
+			this.firing.delete(routine.id);
+		}
+	}
+
+	private async fireNow(routine: Routine, byHand: boolean): Promise<void> {
 		const now = Date.now();
-		const agent = routine.agent ? await this.agents.find(routine.agent) : undefined;
+		const pinned = routine.agent ? await this.pinOf(routine.agent) : undefined;
+		const agent = pinned?.agent;
 		const verdict = mayRun(routine, now, {
 			enabled: routine.enabled || byHand,
 			trusted: vscode.workspace.isTrusted,
 			running: this.tasks.records().some(one => one.routine?.id === routine.id && isLive(one.status)),
 			startedToday: startedInLastDay(this.all(), now),
 			runsPerDay: vscode.workspace.getConfiguration('nexusAi').get<number>('tasks.routineRunsPerDay', 12),
-			agentHash: agent?.hash,
+			agentHash: pinned?.pin,
 			agentGone: !!routine.agent && !agent,
 		});
 		if (!verdict.run) {

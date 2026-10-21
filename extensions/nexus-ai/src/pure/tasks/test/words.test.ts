@@ -420,12 +420,15 @@ suite('Nexus AI - the head and foot of the tasks window', () => {
 			newTaskNote(''),
 			newTaskNote('qwen2.5-coder:7b', true, { name: 'Reviewer' }),
 			newTaskNote('qwen2.5-coder:7b', true, { name: 'Reviewer', because: 'sonnet is not installed' }),
+			newTaskNote('codex-cli/gpt-5.5'),
 		], [
 			'Runs with qwen2.5-coder:7b, the model chosen in the panel, in a fresh worktree of this repository.',
 			'Runs with llama3.2:1b in a fresh worktree of this repository.',
 			'Choose a model in the panel first.',
 			'Runs as Reviewer with qwen2.5-coder:7b in a fresh worktree of this repository.',
 			'Runs as Reviewer with qwen2.5-coder:7b in a fresh worktree of this repository. Reviewer asks for another model, but sonnet is not installed.',
+			// The note does not promise what Start would refuse.
+			'codex-cli/gpt-5.5 opens in a terminal of its own and cannot run a background task. Pick another model.',
 		]);
 	});
 
