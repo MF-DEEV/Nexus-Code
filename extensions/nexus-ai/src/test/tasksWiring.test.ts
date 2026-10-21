@@ -39,10 +39,30 @@ suite('Nexus AI - what a background task is wired to', () => {
 	// The loop, the tools and the gate all run in the node test lane and in the eval, where there is
 	// no `vscode` module at all. An import added for one convenience takes all three with it.
 	test('nothing on a task\'s own path reaches for the workbench', () => {
-		const files = ['taskRun.ts', 'worktreeTools.ts', 'worktreeGit.ts', 'gatedProvider.ts'];
+		const files = ['taskRun.ts', 'claudeTaskRun.ts', 'turnCommit.ts', 'worktreeTools.ts', 'worktreeGit.ts', 'gatedProvider.ts'];
 		assert.deepStrictEqual(
 			files.map(one => `${one}: ${/from 'vscode'/.test(read('src', 'tasks', one)) ? 'imports vscode' : 'clean'}`),
 			files.map(one => `${one}: clean`));
+	});
+
+	// A task on Claude Code asks through the approval server for everything its rules do not allow,
+	// and Claude Code's own switches that pre-approve or skip asking would take that away unseen.
+	test('a task on Claude Code never starts it with leave to act unasked', () => {
+		const run = read('src', 'tasks', 'claudeTaskRun.ts');
+		const source = read('src', 'pure', 'claudeAgent.ts');
+		const start = source.indexOf('export function claudeAgentArgs');
+		const args = source.slice(start, source.indexOf('\n}\n', start));
+		assert.deepStrictEqual({
+			throughTheSharedRun: run.includes('runClaudeAgent(this.deps.server'),
+			preApproves: /--allowedTools|--dangerously|bypassPermissions|acceptEdits/.test(run + args),
+			askedByDefault: args.includes(`'--permission-mode', 'default'`),
+			rowsNotModals: !/showWarningMessage|showInformationMessage|modal: true/.test(run),
+		}, {
+			throughTheSharedRun: true,
+			preApproves: false,
+			askedByDefault: true,
+			rowsNotModals: true,
+		});
 	});
 
 	// Writing through the editor is what the panel does so that one Ctrl+Z takes a change back. A

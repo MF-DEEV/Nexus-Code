@@ -162,6 +162,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		index,
 		panelModel: () => chatView.chosenModel,
 		ollamaAddress: () => vscode.workspace.getConfiguration('nexusAi').get<string>('ollama.baseUrl', 'http://localhost:11434'),
+		approvals: chatView.approvalServer,
 	});
 	const tasksWindow = new TasksWindow(tasks, {
 		shownConversation: () => chatView.shownConversation(),

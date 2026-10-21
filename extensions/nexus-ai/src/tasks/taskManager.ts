@@ -38,7 +38,7 @@ import { CheckpointStore } from '../checkpointStore';
 import { ConversationStore } from '../conversationStore';
 import { ProjectRules, Read } from '../projectRules';
 import { ModelProvider } from '../providers/modelProvider';
-import { splitModel } from '../pure/cloud';
+import { drivesAgentHere, splitModel } from '../pure/cloud';
 import { titleOf } from '../pure/history';
 import { countsOf, NameStatusRow, NumstatRow, planApply, TouchedFile } from '../pure/tasks/gitPlan';
 import { ModelGate, planNext } from '../pure/tasks/scheduler';
@@ -61,7 +61,9 @@ import { Step } from '../pure/reasoning';
 import { newId, Turn } from '../turn';
 import { GatedProvider } from './gatedProvider';
 import { refusedSentence, setUpWorktree, tearDownLinks } from './taskSetup';
-import { TaskRun } from './taskRun';
+import { ApprovalServer } from '../agent/approvalServer';
+import { ClaudeTaskRun } from './claudeTaskRun';
+import { TaskRun, TaskRunHooks } from './taskRun';
 import { TaskReview } from './taskReview';
 import { WorktreeGit } from './worktreeGit';
 import { WorktreeTools } from './worktreeTools';
@@ -114,11 +116,14 @@ export interface TaskManagerDeps {
 	readonly panelModel: () => string;
 	/** Where the local backend is, for the sentence a start writes when nothing answers there. */
 	readonly ollamaAddress: () => string;
+	/** The panel's approval server, which a task on Claude Code asks through too: one token per run. */
+	readonly approvals: ApprovalServer;
 }
 
 /** One task while it is running: everything that dies with the window. */
 interface Live {
-	readonly run: TaskRun;
+	/** The panel's own loop in the worktree, or Claude Code there, which answer a turn the same way. */
+	readonly run: TaskRun | ClaudeTaskRun;
 	readonly commands: CommandRunner;
 	readonly aborter: AbortController;
 	/** The reader's answer to what the task is asking, where it is asking. */
@@ -634,43 +639,33 @@ export class TaskManager implements vscode.Disposable {
 		}
 
 		const settled = this.find(id)!;
-		const tools = this.toolsFor(settled, commands, id);
-		const provider = new GatedProvider(this.deps.provider, this.deps.gate, { id, title: `"${settled.title}"` }, {
-			waiting: (model, heldBy) => this.patch(id, { status: 'waiting', waitingOn: { model, heldBy: heldBy?.title ?? 'the panel' } }),
-			acquired: () => this.patch(id, { status: 'running', waitingOn: undefined, busy: undefined }),
-			busy: (attempt, nextInMs) => this.patch(id, { busy: { attempt, nextInMs } }),
-		});
-		const run = new TaskRun({
-			worktreePath: settled.worktreePath,
+		const checkout = () => `${checkoutParagraph({
 			repoName: path.basename(settled.repoRoot),
-			branch: settled.branch,
-			title: settled.title,
-			model: settled.model,
-			baseCommit: settled.baseCommit,
-			git: this.deps.git,
-			provider,
-			tools,
-			limits: () => {
-				const settings = readAgentSettings();
-				return { maxSteps: settings.maxSteps, contextWindow: settings.contextWindow };
-			},
-			taught: async () => backgroundTools(this.deps.index?.searchable() === true, []),
-			rules: () => this.deps.rules.read(undefined, 8000, vscode.workspace.isTrusted),
-			// Handed the rules this turn already read: `read` walks 26 candidate paths, which is a
-			// round trip each over a remote file system, and reading them twice a turn buys nothing.
-			tests: read => this.testsFor(settled.worktreePath, read),
-			checkout: () => `${checkoutParagraph({
-				repoName: path.basename(settled.repoRoot),
-				worktreePath: settled.worktreePath,
-				...(install ? { install } : {}),
-				...(linked.length ? { linked } : {}),
-			})}${setupExit !== undefined && setupExit !== 0 ? `\n${setupNote(setupExit ?? null, this.setting<string>('setupCommand', ''))}` : ''}`,
-			...(this.deps.provider.contextLimit ? { contextLimit: (model: string) => this.deps.provider.contextLimit!(model) } : {}),
-			setupSteps,
-		}, {
-			patch: fields => this.patch(id, fields),
+			worktreePath: settled.worktreePath,
+			...(install ? { install } : {}),
+			...(linked.length ? { linked } : {}),
+		})}${setupExit !== undefined && setupExit !== 0 ? `\n${setupNote(setupExit ?? null, this.setting<string>('setupCommand', ''))}` : ''}`;
+		const hooks = {
+			patch: (fields: Partial<TaskRecord>) => this.patch(id, fields),
 			turns: () => this.tellWatchers(id),
-		});
+		};
+		// Claude Code does the work itself, so a task on it is Claude Code in the worktree; any other
+		// model is driven by the panel's own loop there.
+		const run = drivesAgentHere(settled.model)
+			? new ClaudeTaskRun({
+				worktreePath: settled.worktreePath,
+				branch: settled.branch,
+				title: settled.title,
+				model: settled.model,
+				baseCommit: settled.baseCommit,
+				git: this.deps.git,
+				server: this.deps.approvals,
+				checkout,
+				allowedCommands: () => readAgentSettings().allowedCommands,
+				ask: (kind, what, because, offerAlways) => this.ask(id, what, because, offerAlways, kind),
+				setupSteps,
+			}, hooks)
+			: this.loopRun(id, settled, commands, checkout, setupSteps, hooks);
 		run.turnCount = settled.turns;
 
 		const one: Live = { run, commands, aborter };
@@ -712,6 +707,39 @@ export class TaskManager implements vscode.Disposable {
 		});
 		await this.writeConversation(this.find(id)!, run.turns);
 		await this.finish(id, outcome.status === 'done' ? 'finished' : outcome.status === 'failed' ? 'failed' : 'stopped');
+	}
+
+	/** The panel's own loop in the worktree, behind the gate that takes turns with the panel. */
+	private loopRun(id: string, settled: TaskRecord, commands: CommandRunner, checkout: () => string, setupSteps: Step[], hooks: TaskRunHooks): TaskRun {
+		const tools = this.toolsFor(settled, commands, id);
+		const provider = new GatedProvider(this.deps.provider, this.deps.gate, { id, title: `"${settled.title}"` }, {
+			waiting: (model, heldBy) => this.patch(id, { status: 'waiting', waitingOn: { model, heldBy: heldBy?.title ?? 'the panel' } }),
+			acquired: () => this.patch(id, { status: 'running', waitingOn: undefined, busy: undefined }),
+			busy: (attempt, nextInMs) => this.patch(id, { busy: { attempt, nextInMs } }),
+		});
+		return new TaskRun({
+			worktreePath: settled.worktreePath,
+			repoName: path.basename(settled.repoRoot),
+			branch: settled.branch,
+			title: settled.title,
+			model: settled.model,
+			baseCommit: settled.baseCommit,
+			git: this.deps.git,
+			provider,
+			tools,
+			limits: () => {
+				const settings = readAgentSettings();
+				return { maxSteps: settings.maxSteps, contextWindow: settings.contextWindow };
+			},
+			taught: async () => backgroundTools(this.deps.index?.searchable() === true, []),
+			rules: () => this.deps.rules.read(undefined, 8000, vscode.workspace.isTrusted),
+			// Handed the rules this turn already read: `read` walks 26 candidate paths, which is a
+			// round trip each over a remote file system, and reading them twice a turn buys nothing.
+			tests: read => this.testsFor(settled.worktreePath, read),
+			checkout,
+			...(this.deps.provider.contextLimit ? { contextLimit: (model: string) => this.deps.provider.contextLimit!(model) } : {}),
+			setupSteps,
+		}, hooks);
 	}
 
 	private async finish(id: string, kind: TaskEvent['kind']): Promise<void> {
@@ -868,15 +896,17 @@ export class TaskManager implements vscode.Disposable {
 	}
 
 	/** What a task asks the reader, and how it waits. Never a modal: nobody is looking at the screen. */
-	private ask(id: string, what: string, because: string, offerAlways: boolean): Promise<Approval> {
+	private ask(id: string, what: string, because: string, offerAlways: boolean, given?: TaskQuestion['kind']): Promise<Approval> {
 		const one = this.live.get(id);
 		if (!one) {
 			return Promise.resolve('skip');
 		}
-		const kind: TaskQuestion['kind'] = what.startsWith('change ') ? 'change'
+		// The loop's executor says what it wants as the modal would ("change src/a.ts"); Claude Code's
+		// rules name the kind outright, with the thing alone.
+		const kind: TaskQuestion['kind'] = given ?? (what.startsWith('change ') ? 'change'
 			: what.startsWith('create ') ? 'create'
-				: what.startsWith('replace ') ? 'replace' : 'command';
-		const question: TaskQuestion = { kind, what: kind === 'command' ? what : what.slice(what.indexOf(' ') + 1), because, offerAlways, askedAt: Date.now() };
+				: what.startsWith('replace ') ? 'replace' : 'command');
+		const question: TaskQuestion = { kind, what: given || kind === 'command' ? what : what.slice(what.indexOf(' ') + 1), because, offerAlways, askedAt: Date.now() };
 		one.asking = kind === 'command' ? what : undefined;
 		this.patch(id, { status: 'needsYou', question });
 		void this.write();

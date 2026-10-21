@@ -34,8 +34,12 @@ export type TaskStatus =
 	| 'kept'         // worktree removed, branch kept
 	| 'lost';        // worktree gone from disk
 
-/** What an approval is about, in the words the foreground already uses for the same question. */
-export type QuestionKind = 'command' | 'change' | 'create' | 'replace' | 'mcp' | 'browserless';
+/**
+ * What an approval is about, in the words the foreground already uses for the same question. The
+ * last three are Claude Code's when it runs a task: a file outside the copy, the network, and a tool
+ * the task has no rule for.
+ */
+export type QuestionKind = 'command' | 'change' | 'create' | 'replace' | 'mcp' | 'browserless' | 'read' | 'fetch' | 'use';
 
 export interface TaskQuestion {
 	readonly kind: QuestionKind;

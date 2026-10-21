@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { countLabel, filesLabel } from '../changes';
-import { isAgentItself, splitModel } from '../cloud';
+import { drivesAgentHere, isAgentItself, splitModel } from '../cloud';
 import type { ModelFace } from '../models';
 import { isLive, TASK_STATUSES, TaskCounts, TaskQuestion, TaskRecord, TaskStatus, TaskVerb, verbsFor } from './taskState';
 
@@ -559,13 +559,13 @@ export interface TaskChoice {
 export function modelChoicesOf(faces: readonly ModelFace[]): TaskChoice[] {
 	return faces.filter(one => one.chats).map(one => {
 		const split = splitModel(one.name);
-		const agent = isAgentItself(one.name);
+		const away = isAgentItself(one.name) && !drivesAgentHere(one.name);
 		return {
 			id: one.name,
 			label: one.name,
 			detail: split ? split.service : [one.parameters, one.size].filter(Boolean).join(' · '),
-			disabled: agent,
-			because: agent ? `${one.name} is a coding agent in its own right and cannot drive a background task yet.` : '',
+			disabled: away,
+			because: away ? `${one.name} opens in a terminal of its own, so it cannot run a background task.` : '',
 		};
 	});
 }
@@ -889,8 +889,8 @@ export function whyNotBackground(check: BackgroundCheck): Refusal | undefined {
 		// The panel needs one too, so it is not offered.
 		return { because: 'Choose a model in the panel first.', offerPanel: false };
 	}
-	if (isAgentItself(check.model)) {
-		return { because: `${check.model} is a coding agent in its own right and cannot drive a background task. Pick a local model or a service connected with an API key.`, offerPanel: false };
+	if (isAgentItself(check.model) && !drivesAgentHere(check.model)) {
+		return { because: `${check.model} is a coding agent in its own right and opens in a terminal of its own, so it cannot run a background task. Pick Claude Code, a local model or a service connected with an API key.`, offerPanel: false };
 	}
 	if (!check.modelAnswers && splitModel(check.model) === undefined) {
 		return { because: `Ollama is not answering at ${check.ollamaAddress}, so the task cannot start. Start Ollama and try again.`, offerPanel: true };

@@ -412,10 +412,13 @@ suite('Nexus AI - the head and foot of the tasks window', () => {
 			{ name: 'qwen2.5-coder:7b', sizeBytes: 4_700_000_000 },
 			{ name: 'embeddinggemma:latest' },
 			{ name: 'claude-cli/haiku', remote: true },
+			{ name: 'gemini-cli/gemini-2.5-pro', remote: true },
 		]);
 		assert.deepStrictEqual(modelChoicesOf(faces).map(one => [one.id, one.disabled, one.because !== '']), [
 			['qwen2.5-coder:7b', false, false],
-			['claude-cli/haiku', true, true],
+			// Gemini CLI opens in a terminal and cannot; Claude Code runs the task itself.
+			['gemini-cli/gemini-2.5-pro', true, true],
+			['claude-cli/haiku', false, false],
 		]);
 	});
 });
@@ -675,7 +678,7 @@ suite('Nexus AI - why a task cannot start', () => {
 			whyNotBackground({ ...FINE, submodules: true }),
 			whyNotBackground({ ...FINE, trusted: false }),
 			whyNotBackground({ ...FINE, model: '' }),
-			whyNotBackground({ ...FINE, model: 'claude-cli/opus' }),
+			whyNotBackground({ ...FINE, model: 'codex-cli/gpt-5-codex' }),
 			whyNotBackground({ ...FINE, modelAnswers: false }),
 			whyNotBackground({ ...FINE, worktrees: 10 }),
 			whyNotBackground({ ...FINE, worktrees: 12 }),
@@ -688,7 +691,7 @@ suite('Nexus AI - why a task cannot start', () => {
 			{ because: 'This repository has submodules, and git calls a second checkout of such a repository experimental. Run this task in the panel instead.', offerPanel: true },
 			{ because: 'This workspace is not trusted, and a background task would run its setup and commands unattended. Trust the workspace, or run it in the panel instead.', offerPanel: true },
 			{ because: 'Choose a model in the panel first.', offerPanel: false },
-			{ because: 'claude-cli/opus is a coding agent in its own right and cannot drive a background task. Pick a local model or a service connected with an API key.', offerPanel: false },
+			{ because: 'codex-cli/gpt-5-codex is a coding agent in its own right and opens in a terminal of its own, so it cannot run a background task. Pick Claude Code, a local model or a service connected with an API key.', offerPanel: false },
 			{ because: 'Ollama is not answering at http://localhost:11434, so the task cannot start. Start Ollama and try again.', offerPanel: true },
 			{ because: 'There are already 10 task worktrees, which is the most nexusAi.tasks.maxWorktrees allows. Keep or discard a finished task first.', offerPanel: true },
 			{ because: 'There are already 12 task worktrees, more than the 10 nexusAi.tasks.maxWorktrees allows. Keep or discard a finished task first.', offerPanel: true },
@@ -699,12 +702,16 @@ suite('Nexus AI - why a task cannot start', () => {
 		assert.deepStrictEqual([
 			whyNotBackground({ ...FINE, folderOpen: false, gitFound: false, isRepo: false })!.because,
 			whyNotBackground({ ...FINE, hasCommit: false, worktrees: 10 })!.because,
-			whyNotBackground({ ...FINE, model: 'claude-cli/opus', modelAnswers: false })!.because,
+			whyNotBackground({ ...FINE, model: 'codex-cli/gpt-5-codex', modelAnswers: false })!.because,
 		], [
 			'There is no folder open, so there is nowhere to make a worktree.',
 			'This repository has no commits yet, so there is nothing to make a worktree from. Make a first commit, or run it in the panel instead.',
-			'claude-cli/opus is a coding agent in its own right and cannot drive a background task. Pick a local model or a service connected with an API key.',
+			'codex-cli/gpt-5-codex is a coding agent in its own right and opens in a terminal of its own, so it cannot run a background task. Pick Claude Code, a local model or a service connected with an API key.',
 		]);
+	});
+
+	test('Claude Code runs a task itself, in the task\'s worktree, and is not refused', () => {
+		assert.strictEqual(whyNotBackground({ ...FINE, model: 'claude-cli/haiku', modelAnswers: false }), undefined);
 	});
 
 	test('a service off this machine is not asked whether Ollama answers', () => {

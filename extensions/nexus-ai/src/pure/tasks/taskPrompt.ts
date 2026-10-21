@@ -51,6 +51,14 @@ export function checkoutParagraph(input: CheckoutInput): string {
 }
 
 /**
+ * What Claude Code is told on top of the checkout paragraph when it runs a task: the commit at the end
+ * of every turn is the task's, so it must not make one of its own or move the branch out from under it.
+ */
+export function claudeTaskNote(): string {
+	return 'Do not commit, push or switch branches: everything you change is committed for you when you finish. When you are done, say in a few sentences what you changed and why.';
+}
+
+/**
  * The files the reader named when they started the task, as a note on the end of the question.
  *
  * A task's first message carries no gathered context - the worktree is the truth and the listing

@@ -26,11 +26,8 @@
 
 import { AgentSession, AgentStep } from '../agent/agentSession';
 import { ChatMessage, ModelProvider } from '../providers/modelProvider';
-import { countsOf } from '../pure/tasks/gitPlan';
-import { turnMessageFor } from '../pure/tasks/naming';
 import { namedFilesNote } from '../pure/tasks/taskPrompt';
 import { TaskCounts, TaskRecord } from '../pure/tasks/taskState';
-import { commitFailedLabel, committedLabel, hooksSkippedLabel } from '../pure/tasks/words';
 import { promptFor } from '../pure/modes';
 import { answerStep, splitReasoning, Step, stoppedStep } from '../pure/reasoning';
 import { describeTests, TestsHook, testsPrompt } from '../pure/testLoop';
@@ -38,6 +35,7 @@ import { toolProtocol, ToolSpec } from '../pure/tools';
 import { Read } from '../projectRules';
 import { Turn } from '../turn';
 import { WorktreeGit } from './worktreeGit';
+import { TurnCommitter } from './turnCommit';
 import { WorktreeTools } from './worktreeTools';
 
 /** How often what the model is writing reaches whoever is drawing it. The panel's own rate. */
@@ -149,16 +147,14 @@ export class TaskRun {
 	private readonly agent: AgentSession;
 	private aborter: AbortController | undefined;
 	private timer: ReturnType<typeof setInterval> | undefined;
-	/** How many turns have been committed, which is also what the next commit is numbered. */
-	private committed = 0;
-	/** Said once per task: every git call runs with the repository's hooks switched off. */
-	private saidAboutHooks = false;
+	private readonly committer: TurnCommitter;
 
 	constructor(
 		private readonly deps: TaskRunDeps,
 		private readonly hooks: TaskRunHooks,
 	) {
 		this.agent = new AgentSession(deps.provider, deps.tools);
+		this.committer = new TurnCommitter(deps);
 	}
 
 	/** True while a turn is being answered, which is the only time `stop` means anything. */
@@ -168,12 +164,12 @@ export class TaskRun {
 
 	/** How many turns this task has run, for the commit messages and the row. */
 	get turnCount(): number {
-		return this.committed;
+		return this.committer.count;
 	}
 
 	/** Set when a conversation is put back after a reload, so the numbering carries on. */
 	set turnCount(value: number) {
-		this.committed = value;
+		this.committer.count = value;
 	}
 
 	stop(): void {
@@ -192,7 +188,7 @@ export class TaskRun {
 		const history = historyOf(this.turns);
 		const answer: Turn = { role: 'assistant', text: '', model: this.deps.model, of: question.id };
 		this.turns.push(question, answer);
-		const first = this.committed === 0;
+		const first = this.committer.count === 0;
 		const setupSteps = first ? [...this.deps.setupSteps] : [];
 		answer.steps = setupSteps;
 		this.hooks.patch({ stepsTaken: 0 });
@@ -274,7 +270,7 @@ export class TaskRun {
 			: outcome.stopped ? stoppedStep(0) : answerStep('done');
 		const rows: Step[] = [...setupSteps, ...outcome.steps.map(one => ({ kind: 'tool' as const, ...one })), ended];
 
-		const counts = await this.commit(rows, ending);
+		const counts = await this.committer.commit(rows, ending);
 		answer.steps = rows;
 		this.hooks.turns();
 		return {
@@ -285,44 +281,5 @@ export class TaskRun {
 			counts,
 			wrote: outcome.wrote,
 		};
-	}
-
-	/**
-	 * The turn's own commit, and what the task has changed altogether.
-	 *
-	 * Counted from `baseCommit` rather than from the last commit: the row and the review are about
-	 * the task, not about its most recent minute.
-	 */
-	private async commit(rows: Step[], ending?: 'stopped' | 'interrupted'): Promise<TaskCounts> {
-		const number = this.committed + 1;
-		try {
-			const done = await this.deps.git.commitAll(this.deps.worktreePath, turnMessageFor(number, this.deps.title, ending));
-			this.committed = number;
-			const counts = countsOf(await this.deps.git.numstat(this.deps.worktreePath, this.deps.baseCommit));
-			if (done.committed) {
-				rows.push({ kind: 'tool', label: committedLabel(number, this.deps.branch, counts), state: 'done' });
-				if (!this.saidAboutHooks) {
-					this.saidAboutHooks = true;
-					rows.push({ kind: 'tool', label: hooksSkippedLabel(), state: 'done' });
-				}
-			}
-			return counts;
-		} catch (error) {
-			const because = error instanceof Error ? error.message : String(error);
-			rows.push({ kind: 'tool', label: commitFailedLabel(number), detail: because, state: 'failed' });
-			// The work is still in the worktree either way, so the counts are still worth asking for -
-			// they are simply of the last commit rather than of this turn. An index left locked by a
-			// killed editor is the ordinary reason to be here.
-			return await this.counted();
-		}
-	}
-
-	/** What the task has changed altogether, or nothing where even that cannot be asked. */
-	private async counted(): Promise<TaskCounts> {
-		try {
-			return countsOf(await this.deps.git.numstat(this.deps.worktreePath, this.deps.baseCommit));
-		} catch {
-			return { files: 0, added: 0, removed: 0 };
-		}
 	}
 }

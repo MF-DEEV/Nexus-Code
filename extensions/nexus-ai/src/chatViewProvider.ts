@@ -2724,6 +2724,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		return this.model;
 	}
 
+	/** The approval server Claude Code asks through, which a background task on it shares. */
+	get approvalServer(): ApprovalServer {
+		return this.approvals;
+	}
+
 	/**
 	 * Every model the provider lists, in the picker's order, for the tasks window's own picker. Asked
 	 * for here where the panel has not been opened yet, since the list otherwise arrives with it.
