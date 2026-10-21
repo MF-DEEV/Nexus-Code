@@ -10,7 +10,9 @@ import { PriceOverrides } from './pure/prices';
 import { detailOf, TaskDetail } from './pure/tasks/detail';
 import { NameStatusRow, NumstatRow } from './pure/tasks/gitPlan';
 import { TaskRecord } from './pure/tasks/taskState';
-import { emptySentence, modelChoicesOf, newTaskNote, rowOf, summaryOf, TasksState } from './pure/tasks/words';
+import { agentCardsOf, agentsBlockedSentence, emptySentence, modelChoicesOf, newTaskNote, rowOf, summaryOf, TasksState } from './pure/tasks/words';
+import { AgentCatalog, Agents } from './agents';
+import { agentModel, BUILT_IN_AGENTS, TaskAgent } from './pure/agents';
 import type { ModelFace } from './pure/models';
 import { TaskManager } from './tasks/taskManager';
 import { Turn } from './turn';
@@ -69,12 +71,17 @@ export class TasksWindow implements vscode.Disposable {
 	private taskModel: string | undefined;
 	/** The models the picker offers, asked for each time the window opens. */
 	private faces: readonly ModelFace[] = [];
+	/** The agent picked for the next task, by id; none where undefined. */
+	private agentId: string | undefined;
+	/** The agents there are, read each time the window opens. */
+	private catalog: AgentCatalog = { agents: BUILT_IN_AGENTS, blocked: false };
 	/** The files of the selected task, asked of git again only when something it counts has moved. */
 	private files: { readonly key: string; readonly names: readonly NameStatusRow[]; readonly counts: readonly NumstatRow[] } | undefined;
 
 	constructor(
 		private readonly tasks: TaskManager,
 		private readonly host: TasksHost,
+		private readonly agents: Agents = new Agents(),
 	) {
 		this.disposables.push(tasks.onDidChange(() => this.push()));
 	}
@@ -102,6 +109,10 @@ export class TasksWindow implements vscode.Disposable {
 					this.faces = faces;
 					void this.push();
 				}, () => undefined);
+				void this.agents.catalog().then(catalog => {
+					this.catalog = catalog;
+					void this.push();
+				}, () => undefined);
 				void this.push();
 				return this.state();
 			}),
@@ -109,7 +120,10 @@ export class TasksWindow implements vscode.Disposable {
 				this.showing = false;
 			}),
 			vscode.commands.registerCommand('nexusAi.tasks.start', async (text: string) => {
-				const outcome = await this.tasks.start({ text, ...(this.taskModel ? { model: this.taskModel } : {}) });
+				// Read again at the start, so an agent file edited since the window opened runs as it is now.
+				const agent = this.agentId ? await this.agents.find(this.agentId) : undefined;
+				const model = this.nextModel(agent).model;
+				const outcome = await this.tasks.start({ text, ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
 				if (outcome.started) {
 					// The task just asked for is the one the reader wants to watch start.
 					this.select(outcome.started.id, true);
@@ -121,6 +135,11 @@ export class TasksWindow implements vscode.Disposable {
 				this.taskModel = id && id !== this.host.chosenModel() ? id : undefined;
 				void this.push();
 			}),
+			vscode.commands.registerCommand('nexusAi.tasks.chooseAgent', (id: string) => {
+				this.agentId = id && this.catalog.agents.some(one => one.id === id) ? id : undefined;
+				void this.push();
+			}),
+			vscode.commands.registerCommand('nexusAi.tasks.newAgent', () => this.agents.create()),
 			vscode.commands.registerCommand('nexusAi.tasks.select', (id: string | undefined) => {
 				this.select(id && this.tasks.find(id) ? id : undefined, true);
 			}),
@@ -215,6 +234,22 @@ export class TasksWindow implements vscode.Disposable {
 	}
 
 	/**
+	 * The model the next task runs on: one picked in the window first, then the agent's own where it
+	 * names one the rules allow, then the panel's.
+	 */
+	private nextModel(agent: TaskAgent | undefined): { readonly model: string; readonly because?: string; readonly fromAgent: boolean } {
+		if (this.taskModel) {
+			return { model: this.taskModel, fromAgent: false };
+		}
+		const panel = this.host.chosenModel();
+		if (!agent?.model) {
+			return { model: panel, fromAgent: false };
+		}
+		const chosen = agentModel(agent, panel, this.faces);
+		return { model: chosen.model, ...(chosen.because ? { because: chosen.because } : {}), fromAgent: chosen.model !== panel };
+	}
+
+	/**
 	 * The task the window opens on: one asking a question first, since it is waiting on the reader;
 	 * then one that finished since the reader last looked; then the one that stays selected; then the
 	 * newest.
@@ -287,7 +322,12 @@ export class TasksWindow implements vscode.Disposable {
 		if (this.taskModel && !faces.some(one => one.name === this.taskModel)) {
 			this.taskModel = undefined;
 		}
-		const model = this.taskModel ?? this.host.chosenModel();
+		if (this.agentId && !this.catalog.agents.some(one => one.id === this.agentId)) {
+			this.agentId = undefined;
+		}
+		const agent = this.agentId ? this.catalog.agents.find(one => one.id === this.agentId) : undefined;
+		const next = this.nextModel(agent);
+		const model = next.model;
 		const maxSteps = readAgentSettings().maxSteps;
 		if (this.selected && !records.some(one => one.id === this.selected)) {
 			this.select(records[0]?.id, false);
@@ -300,7 +340,10 @@ export class TasksWindow implements vscode.Disposable {
 			empty: emptySentence(process.platform === 'darwin'),
 			model,
 			models: modelChoicesOf(faces),
-			newTaskNote: newTaskNote(model, this.taskModel === undefined),
+			agent: agent?.id ?? '',
+			agents: agentCardsOf(this.catalog.agents),
+			agentsNote: this.catalog.blocked ? agentsBlockedSentence() : '',
+			newTaskNote: newTaskNote(model, this.taskModel === undefined && !next.fromAgent, agent ? { name: agent.name, ...(next.because ? { because: next.because } : {}) } : undefined),
 		};
 	}
 

@@ -51,6 +51,17 @@ export interface TaskQuestion {
 	readonly askedAt: number;
 }
 
+/** What a task keeps of the agent it was started as: enough to draw it and to hold it to its tools. */
+export interface TaskAgentRef {
+	readonly id: string;
+	readonly name: string;
+	readonly icon: string;
+	readonly readOnly: boolean;
+	/** Where its file was read from; empty for a built-in. */
+	readonly from: string;
+	readonly hash: string;
+}
+
 /** `base..HEAD` in the worktree, as `git diff --numstat` counts it. */
 export interface TaskCounts {
 	readonly files: number;
@@ -91,6 +102,8 @@ export interface TaskRecord {
 	readonly lastLabel: string;
 	/** Steps the current turn has taken out of its budget, for the bar on the card. */
 	readonly stepsTaken?: number;
+	/** The named agent it runs as, where it was started as one (`pure/agents.ts`). */
+	readonly agent?: TaskAgentRef;
 	/** While `needsYou`. */
 	readonly question?: TaskQuestion;
 	readonly error?: string;

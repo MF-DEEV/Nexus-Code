@@ -80,6 +80,16 @@ suite('Nexus AI - what a task lets Claude Code do without asking', () => {
 		]);
 	});
 
+	test('a read-only agent changes no file, inside the copy or out, and still reads and runs', () => {
+		const readOnly = (tool_name: string, input: Record<string, unknown>, write: WriteFacts) => judgeClaudeAction({ tool_name, input }, { allowedCommands: ['npm test'], inside, write: () => write, readOnly: true }).verdict;
+		assert.deepStrictEqual([
+			readOnly('Write', { file_path: `${ROOT}/src/new.ts` }, { inside: 'src/new.ts', creating: true, removed: 0 }),
+			readOnly('Edit', { file_path: `${ROOT}/src/a.ts` }, { inside: 'src/a.ts', creating: false, removed: 1 }),
+			readOnly('Read', { file_path: `${ROOT}/src/a.ts` }, { inside: undefined, creating: false, removed: 0 }),
+			readOnly('Bash', { command: 'npm test' }, { inside: undefined, creating: false, removed: 0 }),
+		], ['deny', 'deny', 'allow', 'allow']);
+	});
+
 	test('how many lines an edit takes out, where it says', () => {
 		assert.deepStrictEqual([
 			linesTakenOut('Edit', { old_string: 'a\nb\nc' }),

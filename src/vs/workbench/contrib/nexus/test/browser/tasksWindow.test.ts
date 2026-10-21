@@ -50,6 +50,8 @@ function row(over: Partial<INexusTaskRow> = {}): INexusTaskRow {
 		canAllowAlways: false,
 		progress: 0.28,
 		step: 'Step 7 of 25',
+		agent: '',
+		agentIcon: '',
 		...over,
 	};
 }
@@ -109,6 +111,12 @@ function state(over: Partial<INexusTasksState> = {}): INexusTasksState {
 			{ id: 'llama3.2:1b', label: 'llama3.2:1b', detail: '1B', disabled: false, because: '' },
 			{ id: 'claude-cli/haiku', label: 'claude-cli/haiku', detail: 'claude-cli', disabled: true, because: 'claude-cli/haiku is a coding agent in its own right and cannot drive a background task yet.' },
 		],
+		agent: '',
+		agents: [
+			{ id: 'test-fixer', name: 'Test fixer', description: 'Runs the tests and fixes the code until they pass.', icon: 'beaker', starter: 'Fix the failing tests', readOnly: false, source: 'built-in' },
+			{ id: 'reviewer', name: 'Reviewer', description: 'Reads the code and reports problems. Changes nothing.', icon: 'eye', starter: 'Review the code for bugs', readOnly: true, source: 'built-in' },
+		],
+		agentsNote: '',
 		newTaskNote: 'Runs with qwen2.5-coder:7b, the model chosen in the panel, in a fresh worktree of this repository.',
 		...over,
 	};
@@ -585,7 +593,7 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 
 	test('the model of the next task is a menu of the models that can run one, the chosen one checked', async () => {
 		await window.show();
-		const picker = container.querySelector<HTMLButtonElement>('.nexus-tasks-picker')!;
+		const picker = container.querySelector<HTMLButtonElement>('.nexus-tasks-model-picker')!;
 		const shown = {
 			label: picker.querySelector('.nexus-tasks-picker-label')?.textContent,
 			aria: picker.getAttribute('aria-label'),
@@ -851,28 +859,58 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 		before.remove();
 	});
 
-	test('with nothing started it welcomes, and a starting point fills the field', async () => {
-		commands.answer = state({ selected: '', tasks: [], summary: '', footer: 'Nothing is running.' });
+	test('with nothing started it welcomes with the agents, and an agent\'s card starts with it', async () => {
+		commands.answer = state({ selected: '', tasks: [], summary: '', footer: 'Nothing is running.', agentsNote: 'This project has agents of its own, which are not read until you trust the workspace.' });
 		await window.show();
 		const welcome = {
 			rows: rows().length,
 			empty: container.querySelector('.nexus-tasks')?.classList.contains('is-empty'),
 			shown: !container.querySelector<HTMLElement>('.nexus-tasks-hero')?.hidden,
 			said: container.querySelector('.nexus-tasks-hero-text')?.textContent,
-			starters: container.querySelectorAll('.nexus-tasks-starter').length,
+			cards: [...container.querySelectorAll('.nexus-tasks-starter')].map(one => one.querySelector('.nexus-tasks-starter-title')?.textContent),
+			note: container.querySelector('.nexus-tasks-hero-note')?.textContent,
 			focused: mainWindow.document.activeElement === input(),
 		};
-		const starter = container.querySelector<HTMLElement>('.nexus-tasks-starter');
-		starter?.click();
+		container.querySelectorAll<HTMLElement>('.nexus-tasks-starter')[1].click();
 
 		assert.deepStrictEqual({
 			welcome,
-			filled: input().value === starter?.getAttribute('data-nexus-starter'),
+			chosen: commands.argsFor('nexusAi.tasks.chooseAgent'),
+			filled: input().value,
 			focused: mainWindow.document.activeElement === input(),
 		}, {
-			welcome: { rows: 0, empty: true, shown: true, said: 'No background task yet.', starters: 4, focused: true },
-			filled: true,
+			welcome: {
+				rows: 0, empty: true, shown: true, said: 'No background task yet.',
+				cards: ['Test fixerbuilt-in', 'Reviewerread-only'],
+				note: 'This project has agents of its own, which are not read until you trust the workspace.',
+				focused: true,
+			},
+			chosen: [['reviewer']],
+			filled: 'Review the code for bugs',
 			focused: true,
+		});
+	});
+
+	test('the agent of the next task is a menu of the agents and none, and a task shows the agent it runs as', async () => {
+		commands.answer = state({ agent: 'reviewer', tasks: [finished(), row({ agent: 'Reviewer (read-only)', agentIcon: 'eye' }), asking()] });
+		await window.show();
+		const picker = container.querySelector<HTMLButtonElement>('.nexus-tasks-agent-picker')!;
+		const shown = picker.querySelector('.nexus-tasks-picker-label')?.textContent;
+		picker.click();
+		const actions = await menus[0]?.getActions();
+		const offered = actions?.map(one => one.id === 'vs.actions.separator' ? '-' : `${one.id}${one.checked ? '*' : ''}`);
+		await actions?.find(one => one.id === '')?.run();
+
+		assert.deepStrictEqual({
+			shown,
+			offered,
+			chosen: commands.argsFor('nexusAi.tasks.chooseAgent'),
+			badges: rows().map(one => one.querySelector<HTMLElement>('.nexus-tasks-agent')?.hidden ? '' : one.querySelector('.nexus-tasks-agent')?.textContent),
+		}, {
+			shown: 'Reviewer',
+			offered: ['', '-', 'test-fixer', 'reviewer*', '-', 'new'],
+			chosen: [['']],
+			badges: ['', 'Reviewer (read-only)', ''],
 		});
 	});
 

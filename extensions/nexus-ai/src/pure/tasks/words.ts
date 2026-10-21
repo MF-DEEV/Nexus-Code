@@ -6,6 +6,7 @@
 import { countLabel, filesLabel } from '../changes';
 import { drivesAgentHere, isAgentItself, splitModel } from '../cloud';
 import type { ModelFace } from '../models';
+import type { TaskAgent } from '../agents';
 import { isLive, TASK_STATUSES, TaskCounts, TaskQuestion, TaskRecord, TaskStatus, TaskVerb, verbsFor } from './taskState';
 
 // Every word a person reads or hears about a background task.
@@ -330,6 +331,9 @@ export interface TaskRow {
 	readonly progress: number;
 	/** `Step 7 of 25`, beside the bar; empty with it. */
 	readonly step: string;
+	/** The named agent it runs as, and the codicon it wears; both empty where it runs as none. */
+	readonly agent: string;
+	readonly agentIcon: string;
 }
 
 /** The whole window as it crosses to core: the rows, and the sentences around them. */
@@ -344,7 +348,45 @@ export interface TasksState {
 	readonly model: string;
 	/** What the picker offers instead. */
 	readonly models: readonly TaskChoice[];
+	/** The agent the next task runs as, by id; empty for none. */
+	readonly agent: string;
+	/** The agents it may run as, which the welcome draws as cards too. */
+	readonly agents: readonly TaskAgentCard[];
+	/** Why the project's own agents are missing, where they are; empty otherwise. */
+	readonly agentsNote: string;
 	readonly newTaskNote: string;
+}
+
+/** One agent as the window draws it: in the picker, and as a card on the welcome. */
+export interface TaskAgentCard {
+	readonly id: string;
+	readonly name: string;
+	readonly description: string;
+	readonly icon: string;
+	/** The sentence its card fills the field with. */
+	readonly starter: string;
+	readonly readOnly: boolean;
+	/** `project`, `Claude`, `personal` or `built-in`. */
+	readonly source: string;
+}
+
+/** The agents, as the window draws them. */
+export function agentCardsOf(agents: readonly TaskAgent[]): TaskAgentCard[] {
+	const sources: Record<TaskAgent['source'], string> = { nexus: 'project', claude: 'Claude', personal: 'personal', builtIn: 'built-in' };
+	return agents.map(one => ({
+		id: one.id,
+		name: one.name,
+		description: one.description,
+		icon: one.icon,
+		starter: one.starter,
+		readOnly: one.readOnly,
+		source: sources[one.source],
+	}));
+}
+
+/** Said under the agents where the project keeps some and they were not read. */
+export function agentsBlockedSentence(): string {
+	return 'This project has agents of its own, which are not read until you trust the workspace.';
 }
 
 /**
@@ -386,6 +428,8 @@ export function rowOf(record: TaskRecord, now: number, current: boolean, maxStep
 		canAllowAlways: verbs.has('allow') && record.question?.offerAlways === true,
 		progress: progress?.value ?? -1,
 		step: progress?.label ?? '',
+		agent: record.agent ? `${record.agent.name}${record.agent.readOnly ? ' (read-only)' : ''}` : '',
+		agentIcon: record.agent?.icon ?? '',
 	};
 }
 
@@ -531,9 +575,13 @@ export function emptySentence(isMac: boolean): string {
 }
 
 /** Under the window's input: which model a new task would run with, or that none is chosen. */
-export function newTaskNote(model: string, fromPanel = true): string {
+export function newTaskNote(model: string, fromPanel = true, agent?: { readonly name: string; readonly because?: string }): string {
 	if (!model) {
 		return 'Choose a model in the panel first.';
+	}
+	if (agent) {
+		const runs = `Runs as ${agent.name} with ${model} in a fresh worktree of this repository.`;
+		return agent.because ? `${runs} ${agent.name} asks for another model, but ${agent.because}.` : runs;
 	}
 	return fromPanel
 		? `Runs with ${model}, the model chosen in the panel, in a fresh worktree of this repository.`

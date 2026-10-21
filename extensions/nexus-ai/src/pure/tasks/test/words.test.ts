@@ -259,6 +259,8 @@ suite('Nexus AI - the row of a task', () => {
 			canAllowAlways: true,
 			progress: -1,
 			step: '',
+			agent: '',
+			agentIcon: '',
 		});
 	});
 
@@ -276,6 +278,17 @@ suite('Nexus AI - the row of a task', () => {
 			[-1, ''],
 			[-1, ''],
 			[-1, ''],
+		]);
+	});
+
+	test('the agent a task runs as, on its row', () => {
+		const ref = { id: 'reviewer', name: 'Reviewer', icon: 'eye', readOnly: true, from: '', hash: 'abc' };
+		assert.deepStrictEqual([
+			[rowOf(record('running', { agent: ref }), NOW, false).agent, rowOf(record('running', { agent: ref }), NOW, false).agentIcon],
+			[rowOf(record('running', { agent: { ...ref, name: 'Test fixer', icon: 'beaker', readOnly: false } }), NOW, false).agent, rowOf(record('running'), NOW, false).agentIcon],
+		], [
+			['Reviewer (read-only)', 'eye'],
+			['Test fixer', ''],
 		]);
 	});
 
@@ -400,10 +413,18 @@ suite('Nexus AI - the head and foot of the tasks window', () => {
 	});
 
 	test('the note under the input names the model, or asks for one', () => {
-		assert.deepStrictEqual([newTaskNote('qwen2.5-coder:7b'), newTaskNote('llama3.2:1b', false), newTaskNote('')], [
+		assert.deepStrictEqual([
+			newTaskNote('qwen2.5-coder:7b'),
+			newTaskNote('llama3.2:1b', false),
+			newTaskNote(''),
+			newTaskNote('qwen2.5-coder:7b', true, { name: 'Reviewer' }),
+			newTaskNote('qwen2.5-coder:7b', true, { name: 'Reviewer', because: 'sonnet is not installed' }),
+		], [
 			'Runs with qwen2.5-coder:7b, the model chosen in the panel, in a fresh worktree of this repository.',
 			'Runs with llama3.2:1b in a fresh worktree of this repository.',
 			'Choose a model in the panel first.',
+			'Runs as Reviewer with qwen2.5-coder:7b in a fresh worktree of this repository.',
+			'Runs as Reviewer with qwen2.5-coder:7b in a fresh worktree of this repository. Reviewer asks for another model, but sonnet is not installed.',
 		]);
 	});
 

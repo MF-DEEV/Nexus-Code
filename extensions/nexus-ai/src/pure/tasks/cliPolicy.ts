@@ -94,6 +94,8 @@ export function judgeClaudeAction(
 		readonly allowedCommands: readonly string[];
 		readonly inside: (path: string) => string | undefined;
 		readonly write: () => WriteFacts;
+		/** Started as an agent whose tools that write were taken away. */
+		readonly readOnly?: boolean;
 	},
 ): ClaudeVerdict {
 	const name = request.tool_name;
@@ -112,6 +114,9 @@ export function judgeClaudeAction(
 	}
 
 	if (writes(name)) {
+		if (facts.readOnly) {
+			return { verdict: 'deny', because: 'This agent is read-only: it may read and run commands, and it changes no file.' };
+		}
 		const write = facts.write();
 		if (write.inside === undefined) {
 			return { verdict: 'deny', because: 'A background task changes files only inside its own copy of the repository.' };

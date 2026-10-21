@@ -49,6 +49,8 @@ export interface ClaudeTaskRunDeps {
 	readonly checkout: () => string;
 	/** Read at the moment of asking, so a list changed in the settings holds from the next action. */
 	readonly allowedCommands: () => readonly string[];
+	/** Started as an agent whose tools that write were taken away. */
+	readonly readOnly: boolean;
 	/** Puts a question on the task's row and waits for the reader. */
 	readonly ask: (kind: QuestionKind, what: string, because: string, offerAlways: boolean) => Promise<Approval>;
 	/** The rows setup wrote, drawn above the first turn's own. */
@@ -139,7 +141,7 @@ export class ClaudeTaskRun {
 			};
 			const changing = writes(request.tool_name);
 			const write: WriteFacts = changing ? await writeFacts() : { inside: undefined, creating: false, removed: 0 };
-			const verdict = judgeClaudeAction(request, { allowedCommands: this.deps.allowedCommands(), inside, write: () => write });
+			const verdict = judgeClaudeAction(request, { allowedCommands: this.deps.allowedCommands(), inside, write: () => write, readOnly: this.deps.readOnly });
 			if (verdict.verdict === 'deny') {
 				return approvalReply(false, request.input);
 			}

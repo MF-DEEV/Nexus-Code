@@ -264,6 +264,11 @@
         "category": "Nexus AI"
       },
       {
+        "command": "nexusAi.tasks.newAgent",
+        "title": "New Agent…",
+        "category": "Nexus AI"
+      },
+      {
         "command": "nexusAi.generateCommitMessage",
         "title": "Generate Commit Message",
         "category": "Nexus AI",

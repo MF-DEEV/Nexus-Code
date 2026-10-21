@@ -8,7 +8,7 @@
 import { $, addDisposableListener, addStandardDisposableListener, disposableWindowInterval, EventType, isHTMLElement, isSVGElement } from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { SlidingIndicator } from '../../../../base/browser/ui/nexusMotion/slidingIndicator.js';
-import { IAction, toAction } from '../../../../base/common/actions.js';
+import { IAction, Separator, toAction } from '../../../../base/common/actions.js';
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
@@ -81,6 +81,19 @@ export interface INexusTaskRow {
 	/** 0 to 1 into the turn's step budget; -1 where there is no bar. */
 	readonly progress: number;
 	readonly step: string;
+	readonly agent: string;
+	readonly agentIcon: string;
+}
+
+/** One named agent, for the picker and the welcome's cards. */
+export interface INexusTaskAgentCard {
+	readonly id: string;
+	readonly name: string;
+	readonly description: string;
+	readonly icon: string;
+	readonly starter: string;
+	readonly readOnly: boolean;
+	readonly source: string;
 }
 
 /** One model the picker offers for the next task. */
@@ -100,6 +113,9 @@ export interface INexusTasksState {
 	readonly empty: string;
 	readonly model: string;
 	readonly models: readonly INexusTaskChoice[];
+	readonly agent: string;
+	readonly agents: readonly INexusTaskAgentCard[];
+	readonly agentsNote: string;
 	readonly newTaskNote: string;
 }
 
@@ -122,7 +138,7 @@ export const NEXUS_TASK_STATES: readonly string[] = [
 /** The states before a task runs. Together they are one event, said once when it does. */
 const PRELUDE = new Set(['queued', 'waiting', 'setting-up']);
 
-const EMPTY: INexusTasksState = { selected: '', tasks: [], summary: '', footer: '', empty: '', model: '', models: [], newTaskNote: '' };
+const EMPTY: INexusTasksState = { selected: '', tasks: [], summary: '', footer: '', empty: '', model: '', models: [], agent: '', agents: [], agentsNote: '', newTaskNote: '' };
 
 /** One card's elements, kept so a push rewrites what changed rather than rebuilding the card. */
 interface IRowElements {
@@ -137,6 +153,9 @@ interface IRowElements {
 	readonly progress: HTMLElement;
 	readonly progressFill: HTMLElement;
 	readonly step: HTMLElement;
+	readonly agent: HTMLElement;
+	readonly agentIcon: HTMLElement;
+	readonly agentName: HTMLElement;
 	readonly model: HTMLElement;
 	readonly files: HTMLElement;
 	readonly added: HTMLElement;
@@ -166,6 +185,9 @@ export class NexusTasks extends NexusOverlay {
 	private startButton: HTMLButtonElement | undefined;
 	private modelButton: HTMLButtonElement | undefined;
 	private modelLabel: HTMLElement | undefined;
+	private agentButton: HTMLButtonElement | undefined;
+	private agentIcon: HTMLElement | undefined;
+	private agentLabel: HTMLElement | undefined;
 	private newNote: HTMLElement | undefined;
 	private footerText: HTMLElement | undefined;
 	private refusal: HTMLElement | undefined;
@@ -248,14 +270,22 @@ export class NexusTasks extends NexusOverlay {
 		list.setAttribute('role', 'listbox');
 		list.setAttribute('aria-label', localize('nexus.tasks.list', "Background tasks"));
 		this.selection = this.whileOpen.add(new SlidingIndicator(list, 'nexus-tasks-selection', { spring: nexusSprings.highlight }));
-		this.detail = new NexusTaskDetail(body.appendChild($('.nexus-tasks-detail')), this.whileOpen, text => this.fillInput(text));
+		this.detail = new NexusTaskDetail(body.appendChild($('.nexus-tasks-detail')), this.whileOpen, id => this.startWith(id));
 
 		const foot = this.foot;
 		if (foot) {
 			const row = foot.appendChild($('.nexus-tasks-new'));
+			// Who the next task runs as: a named agent with a standing brief, or none.
+			const agent = this.agentButton = row.appendChild($<HTMLButtonElement>('button.nexus-tasks-picker.nexus-tasks-agent-picker'));
+			agent.setAttribute('aria-haspopup', 'menu');
+			this.agentIcon = agent.appendChild($('span.codicon.codicon-person'));
+			this.agentIcon.setAttribute('aria-hidden', 'true');
+			this.agentLabel = agent.appendChild($('span.nexus-tasks-picker-label'));
+			agent.appendChild($('span.codicon.codicon-chevron-down')).setAttribute('aria-hidden', 'true');
+			this.whileOpen.add(addDisposableListener(agent, EventType.CLICK, () => this.pickAgent()));
 			// The model the next task runs on, which need not be the panel's: a task is often the
 			// thing to hand a slower, better model while the panel stays on a quick one.
-			const picker = this.modelButton = row.appendChild($<HTMLButtonElement>('button.nexus-tasks-picker'));
+			const picker = this.modelButton = row.appendChild($<HTMLButtonElement>('button.nexus-tasks-picker.nexus-tasks-model-picker'));
 			picker.setAttribute('aria-haspopup', 'menu');
 			picker.appendChild($('span.codicon.codicon-hubot')).setAttribute('aria-hidden', 'true');
 			this.modelLabel = picker.appendChild($('span.nexus-tasks-picker-label'));
@@ -309,6 +339,48 @@ export class NexusTasks extends NexusOverlay {
 		this.reconcile();
 	}
 
+	/** The agents a task can run as, and none, as a menu under the button. */
+	private pickAgent(): void {
+		const anchor = this.agentButton;
+		if (!anchor) {
+			return;
+		}
+		const none = toAction({
+			id: '',
+			label: localize('nexus.tasks.noAgentItem', "No Agent"),
+			checked: this.state.agent === '',
+			run: () => this.commandService.executeCommand('nexusAi.tasks.chooseAgent', ''),
+		});
+		const agents: IAction[] = this.state.agents.map(one => toAction({
+			id: one.id,
+			label: `${one.name}${one.readOnly ? ` (${localize('nexus.tasks.readOnly', "read-only")})` : ''}  ·  ${one.source}`,
+			tooltip: one.description,
+			checked: one.id === this.state.agent,
+			run: () => this.commandService.executeCommand('nexusAi.tasks.chooseAgent', one.id),
+		}));
+		const create = toAction({
+			id: 'new',
+			label: localize('nexus.tasks.newAgent', "New Agent…"),
+			run: () => this.commandService.executeCommand('nexusAi.tasks.newAgent'),
+		});
+		this.contextMenuService.showContextMenu({
+			getAnchor: () => anchor,
+			getActions: () => [none, new Separator(), ...agents, new Separator(), create],
+			layer: 1,
+			onHide: () => anchor.focus(),
+		});
+	}
+
+	/** An agent's card on the welcome: that agent for the next task, and the field filled with what to ask it. */
+	private startWith(id: string): void {
+		const agent = this.state.agents.find(one => one.id === id);
+		if (!agent) {
+			return;
+		}
+		void this.commandService.executeCommand('nexusAi.tasks.chooseAgent', id);
+		this.fillInput(agent.starter || agent.description);
+	}
+
 	/** The models a task can run on, as a menu under the button, the chosen one checked. */
 	private pickModel(): void {
 		const anchor = this.modelButton;
@@ -343,6 +415,9 @@ export class NexusTasks extends NexusOverlay {
 			order.push(stop.root);
 		}
 		order.push(...(this.detail?.focusables() ?? []));
+		if (this.agentButton) {
+			order.push(this.agentButton);
+		}
 		if (this.modelButton && !this.modelButton.disabled) {
 			order.push(this.modelButton);
 		}
@@ -377,6 +452,9 @@ export class NexusTasks extends NexusOverlay {
 		this.startButton = undefined;
 		this.modelButton = undefined;
 		this.modelLabel = undefined;
+		this.agentButton = undefined;
+		this.agentIcon = undefined;
+		this.agentLabel = undefined;
 		this.newNote = undefined;
 		this.footerText = undefined;
 		this.refusal = undefined;
@@ -410,6 +488,16 @@ export class NexusTasks extends NexusOverlay {
 		if (this.newNote) {
 			setText(this.newNote, this.state.newTaskNote);
 		}
+		if (this.agentButton && this.agentLabel && this.agentIcon) {
+			const chosen = this.state.agents.find(one => one.id === this.state.agent);
+			setText(this.agentLabel, chosen?.name ?? localize('nexus.tasks.noAgent', "No Agent"));
+			this.agentIcon.className = `codicon codicon-${chosen?.icon ?? 'person'}`;
+			const label = localize('nexus.tasks.agentLabel', "Agent for the next task: {0}", chosen?.name ?? localize('nexus.tasks.noAgent', "No Agent"));
+			setAttribute(this.agentButton, 'aria-label', label);
+			setAttribute(this.agentButton, 'title', chosen ? `${label}\n${chosen.description}` : label);
+			this.agentButton.classList.toggle('is-chosen', !!chosen);
+		}
+		this.detail?.setAgents(this.state.agents, this.state.agentsNote);
 		if (this.modelButton && this.modelLabel) {
 			setText(this.modelLabel, this.state.model || localize('nexus.tasks.noModel', "No Model"));
 			const label = localize('nexus.tasks.modelLabel', "Model for the next task: {0}", this.state.model || localize('nexus.tasks.noModel', "No Model"));
@@ -492,13 +580,17 @@ export class NexusTasks extends NexusOverlay {
 		const step = progress.appendChild($('span.nexus-tasks-row-step'));
 
 		const bottom = root.appendChild($('.nexus-tasks-row-bottom'));
+		const agent = bottom.appendChild($('span.nexus-tasks-agent'));
+		const agentIcon = agent.appendChild($('span.codicon'));
+		agentIcon.setAttribute('aria-hidden', 'true');
+		const agentName = agent.appendChild($('span'));
 		const model = bottom.appendChild($('span.nexus-tasks-chip.nexus-tasks-model'));
 		const counts = bottom.appendChild($('span.nexus-tasks-counts'));
 		const files = counts.appendChild($('span.nexus-tasks-files'));
 		const added = counts.appendChild($('span.nexus-tasks-added'));
 		const removed = counts.appendChild($('span.nexus-tasks-removed'));
 
-		return { id, root, mark, title, elapsed, word, label, because, progress, progressFill, step, model, files, added, removed, drawn: undefined };
+		return { id, root, mark, title, elapsed, word, label, because, progress, progressFill, step, agent, agentIcon, agentName, model, files, added, removed, drawn: undefined };
 	}
 
 	/** Draws what differs. Returns what to say about it, where the state changed. */
@@ -538,6 +630,9 @@ export class NexusTasks extends NexusOverlay {
 			row.progressFill.style.transform = `scaleX(${task.progress})`;
 		}
 		setText(row.step, bar ? task.step : '');
+		setText(row.agentName, task.agent);
+		row.agent.hidden = !task.agent;
+		setAttribute(row.agentIcon, 'class', `codicon codicon-${task.agentIcon || 'hubot'}`);
 		setText(row.model, task.model);
 		setText(row.files, task.files);
 		setText(row.added, task.added);

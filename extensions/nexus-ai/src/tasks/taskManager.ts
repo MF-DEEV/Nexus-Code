@@ -49,7 +49,7 @@ import {
 import { checkoutParagraph, setupNote } from '../pure/tasks/taskPrompt';
 import { backgroundTools } from '../pure/tasks/taskTools';
 import {
-	hasWorktree, isLive, reconcile as reconcileRecords, TaskEvent, TaskQuestion,
+	hasWorktree, isLive, reconcile as reconcileRecords, TaskAgentRef, TaskEvent, TaskQuestion,
 	TaskRecord, TASKS_KEY, transition, verbsFor,
 } from '../pure/tasks/taskState';
 import {
@@ -64,6 +64,7 @@ import { refusedSentence, setUpWorktree, tearDownLinks } from './taskSetup';
 import { ApprovalServer } from '../agent/approvalServer';
 import { ClaudeTaskRun } from './claudeTaskRun';
 import { TaskRun, TaskRunHooks } from './taskRun';
+import { agentMessage, TaskAgent } from '../pure/agents';
 import { TaskReview } from './taskReview';
 import { WorktreeGit } from './worktreeGit';
 import { WorktreeTools } from './worktreeTools';
@@ -119,6 +120,9 @@ export interface TaskManagerDeps {
 	/** The panel's approval server, which a task on Claude Code asks through too: one token per run. */
 	readonly approvals: ApprovalServer;
 }
+
+/** The tools a read-only agent is not taught. */
+const WRITING_TOOLS = new Set(['edit_file', 'write_file']);
 
 /** One task while it is running: everything that dies with the window. */
 interface Live {
@@ -217,7 +221,7 @@ export class TaskManager implements vscode.Disposable {
 
 	// --- starting --------------------------------------------------------------------------------
 
-	async start(request: { readonly model?: string; readonly text: string; readonly said?: string; readonly command?: Turn['command']; readonly named?: readonly string[] }): Promise<StartOutcome> {
+	async start(request: { readonly model?: string; readonly text: string; readonly said?: string; readonly command?: Turn['command']; readonly named?: readonly string[]; readonly agent?: TaskAgent }): Promise<StartOutcome> {
 		const model = request.model || this.deps.panelModel();
 		const folder = vscode.workspace.workspaceFolders?.[0];
 		const repoRoot = folder ? await this.deps.git.topLevel(folder.uri.fsPath) : undefined;
@@ -260,13 +264,17 @@ export class TaskManager implements vscode.Disposable {
 			turns: 0,
 			counts: { files: 0, added: 0, removed: 0 },
 			lastLabel: '',
+			...(request.agent ? { agent: agentRefOf(request.agent) } : {}),
 		};
 		this.ledger = [...this.ledger, record];
+		// As an agent, the task's model is sent the agent's brief with what was typed; the title and the
+		// transcript keep what was typed, as they do for a project command.
+		const said = request.agent ? agentMessage(request.agent, request.said ?? request.text) : request.said;
 		await this.write();
 		await this.writeConversation(record, [
 			// The title and the transcript keep what was typed; `said` is what the task's model is sent,
 			// where the reader ran one of the project's commands.
-			{ role: 'user', text: request.text, id: newId(), ...commandOf(request), ...(request.named?.length ? { named: request.named } : {}) },
+			{ role: 'user', text: request.text, id: newId(), ...commandOf({ said, command: request.command }), ...(request.named?.length ? { named: request.named } : {}) },
 			{ role: 'assistant', text: '', model },
 		]);
 		this.fire('started', record);
@@ -662,6 +670,7 @@ export class TaskManager implements vscode.Disposable {
 				server: this.deps.approvals,
 				checkout,
 				allowedCommands: () => readAgentSettings().allowedCommands,
+				readOnly: settled.agent?.readOnly === true,
 				ask: (kind, what, because, offerAlways) => this.ask(id, what, because, offerAlways, kind),
 				setupSteps,
 			}, hooks)
@@ -731,7 +740,9 @@ export class TaskManager implements vscode.Disposable {
 				const settings = readAgentSettings();
 				return { maxSteps: settings.maxSteps, contextWindow: settings.contextWindow };
 			},
-			taught: async () => backgroundTools(this.deps.index?.searchable() === true, []),
+			// A read-only agent is not taught the tools that write: a call to one is then a tool it was
+			// never given, which the loop already refuses.
+			taught: async () => backgroundTools(this.deps.index?.searchable() === true, []).filter(one => settled.agent?.readOnly !== true || !WRITING_TOOLS.has(one.name)),
 			rules: () => this.deps.rules.read(undefined, 8000, vscode.workspace.isTrusted),
 			// Handed the rules this turn already read: `read` walks 26 candidate paths, which is a
 			// round trip each over a remote file system, and reading them twice a turn buys nothing.
@@ -1175,6 +1186,10 @@ export class TaskManager implements vscode.Disposable {
  * the task's model is sent, and `command` is what draws the pill in the task's own transcript. The
  * title and `text` stay what the reader typed.
  */
+function agentRefOf(agent: TaskAgent): TaskAgentRef {
+	return { id: agent.id, name: agent.name, icon: agent.icon, readOnly: agent.readOnly, from: agent.from, hash: agent.hash };
+}
+
 function commandOf(request: { readonly said?: string; readonly command?: Turn['command'] }): Partial<Turn> {
 	return {
 		...(request.said ? { said: request.said } : {}),

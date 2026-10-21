@@ -268,6 +268,38 @@
 	min-width: 0;
 }
 
+/* The agent a task runs as: its own glyph and name, quieter than the title and louder than the model. */
+.nexus-tasks-agent {
+	flex: 0 1 auto;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	font-size: 11px;
+	font-weight: 500;
+	color: var(--vscode-textLink-foreground, var(--vscode-foreground));
+}
+
+.nexus-tasks-agent > span:last-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nexus-tasks-agent[hidden] {
+	display: none;
+}
+
+.nexus-tasks-agent > .codicon {
+	font-size: 12px;
+}
+
+/* A chosen agent is said in the accent, so the field below reads as asking that agent. */
+.nexus-tasks-agent-picker.is-chosen > .codicon:first-child,
+.nexus-tasks-agent-picker.is-chosen .nexus-tasks-picker-label {
+	color: var(--vscode-textLink-foreground, var(--vscode-foreground));
+}
+
 /* A small rounded label for a model, shared with the detail's header. */
 .nexus-tasks-chip {
 	flex: 0 1 auto;

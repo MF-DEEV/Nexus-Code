@@ -10,7 +10,7 @@ import { accordionEnter, springAnimate } from '../../../../base/browser/ui/nexus
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { nexusMotion, nexusSprings } from '../../../../base/common/nexusMotion.js';
 import { localize } from '../../../../nls.js';
-import type { INexusTaskRow } from './tasksWindow.js';
+import type { INexusTaskAgentCard, INexusTaskRow } from './tasksWindow.js';
 
 // One background task, read in full beside the list.
 //
@@ -86,32 +86,6 @@ const ANSWERS = new Set(['allow', 'allowAlways', 'deny']);
 /** How close to the end of the transcript still counts as being at the end. */
 const AT_END_PX = 24;
 
-/** A starting point offered on an empty window, each a sentence the field is filled with. */
-function starters(): { readonly icon: string; readonly title: string; readonly text: string }[] {
-	return [
-		{
-			icon: 'beaker',
-			title: localize('nexus.tasks.starter.tests', "Fix the failing tests"),
-			text: localize('nexus.tasks.starter.testsText', "Run the tests, find out why they fail and fix the code until they pass"),
-		},
-		{
-			icon: 'shield',
-			title: localize('nexus.tasks.starter.cover', "Cover a module with tests"),
-			text: localize('nexus.tasks.starter.coverText', "Write unit tests for the module with the least coverage, matching the existing test style"),
-		},
-		{
-			icon: 'book',
-			title: localize('nexus.tasks.starter.docs', "Document the public API"),
-			text: localize('nexus.tasks.starter.docsText', "Add doc comments to every exported function that has none, in the style the project already uses"),
-		},
-		{
-			icon: 'trash',
-			title: localize('nexus.tasks.starter.dead', "Remove dead code"),
-			text: localize('nexus.tasks.starter.deadText', "Find exports nothing imports and code that never runs, and remove them"),
-		},
-	];
-}
-
 interface IStepElements {
 	readonly root: HTMLElement;
 	readonly dot: HTMLElement;
@@ -136,11 +110,15 @@ export class NexusTaskDetail {
 
 	private readonly empty: HTMLElement;
 	private readonly emptyText: HTMLElement;
+	private readonly starters: HTMLElement;
+	private readonly startersNote: HTMLElement;
+	private startersKey = '';
 	private readonly page: HTMLElement;
 	private readonly mark: HTMLElement;
 	private readonly title: HTMLElement;
 	private readonly statePill: HTMLElement;
 	private readonly model: HTMLElement;
+	private readonly agent: HTMLElement;
 	private readonly branch: HTMLElement;
 	private readonly elapsed: HTMLElement;
 	private readonly where: HTMLElement;
@@ -171,13 +149,13 @@ export class NexusTaskDetail {
 	private askKey = '';
 	/** Every button the detail draws, in order, for the window's Tab ring. */
 	private buttons: HTMLButtonElement[] = [];
-	private readonly starterButtons: HTMLButtonElement[] = [];
+	private starterButtons: HTMLButtonElement[] = [];
 	private fileButtons: HTMLButtonElement[] = [];
 
 	constructor(
 		readonly root: HTMLElement,
 		private readonly whileOpen: DisposableStore,
-		private readonly onStarter: (text: string) => void,
+		private readonly onStarter: (agentId: string) => void,
 	) {
 		root.classList.add('nexus-tasks-detail');
 
@@ -193,17 +171,10 @@ export class NexusTaskDetail {
 		this.emptyText = empty.appendChild($('p.nexus-tasks-hero-text'));
 		const promise = empty.appendChild($('p.nexus-tasks-hero-promise'));
 		promise.textContent = localize('nexus.tasks.hero.promise', "Each task works in its own copy of the repository. Your files stay as they are until you apply the changes.");
-		const grid = empty.appendChild($('.nexus-tasks-starters'));
+		const grid = this.starters = empty.appendChild($('.nexus-tasks-starters'));
 		grid.setAttribute('role', 'group');
-		grid.setAttribute('aria-label', localize('nexus.tasks.starters', "Ideas to start from"));
-		for (const one of starters()) {
-			const card = grid.appendChild($<HTMLButtonElement>('button.nexus-tasks-starter'));
-			this.starterButtons.push(card);
-			card.setAttribute('data-nexus-starter', one.text);
-			card.appendChild($(`span.nexus-tasks-starter-icon.codicon.codicon-${one.icon}`)).setAttribute('aria-hidden', 'true');
-			card.appendChild($('span.nexus-tasks-starter-title')).textContent = one.title;
-			card.appendChild($('span.nexus-tasks-starter-text')).textContent = one.text;
-		}
+		grid.setAttribute('aria-label', localize('nexus.tasks.starters', "Agents to start with"));
+		this.startersNote = empty.appendChild($('p.nexus-tasks-hero-note'));
 
 		// --- one task ---
 		const page = this.page = root.appendChild($('.nexus-tasks-page'));
@@ -219,6 +190,7 @@ export class NexusTaskDetail {
 		this.title = titleLine.appendChild($('h3.nexus-tasks-detail-title'));
 		this.statePill = titleLine.appendChild($('span.nexus-tasks-pill'));
 		const meta = titles.appendChild($('.nexus-tasks-detail-meta'));
+		this.agent = metaItem(meta, 'hubot', 'nexus-tasks-detail-agent');
 		this.model = meta.appendChild($('span.nexus-tasks-chip'));
 		this.branch = metaItem(meta, 'git-branch', 'nexus-tasks-detail-branch');
 		this.elapsed = metaItem(meta, 'clock', 'nexus-tasks-detail-elapsed');
@@ -273,6 +245,31 @@ export class NexusTaskDetail {
 	/** The empty window's sentence, from the extension. */
 	setEmptyText(text: string): void {
 		setText(this.emptyText, text);
+	}
+
+	/**
+	 * The agents, as the welcome's cards: each one a way to start, its brief chosen and the field
+	 * filled with what to ask it. Rebuilt only when the list changed.
+	 */
+	setAgents(agents: readonly INexusTaskAgentCard[], note: string): void {
+		setText(this.startersNote, note);
+		const key = agents.map(one => `${one.id}|${one.name}|${one.icon}|${one.description}|${one.readOnly}`).join('\n');
+		if (key === this.startersKey) {
+			return;
+		}
+		this.startersKey = key;
+		clearNode(this.starters);
+		this.starterButtons = agents.map(one => {
+			const card = this.starters.appendChild($<HTMLButtonElement>('button.nexus-tasks-starter'));
+			card.setAttribute('data-nexus-starter', one.id);
+			card.appendChild($(`span.nexus-tasks-starter-icon.codicon.codicon-${one.icon}`)).setAttribute('aria-hidden', 'true');
+			const title = card.appendChild($('span.nexus-tasks-starter-title'));
+			title.appendChild($('span')).textContent = one.name;
+			const tag = title.appendChild($('span.nexus-tasks-starter-tag'));
+			tag.textContent = one.readOnly ? localize('nexus.tasks.readOnlyTag', "read-only") : one.source;
+			card.appendChild($('span.nexus-tasks-starter-text')).textContent = one.description;
+			return card;
+		});
 	}
 
 	/**
@@ -372,6 +369,8 @@ export class NexusTaskDetail {
 		setAttribute(this.title, 'title', row.title);
 		setText(this.statePill, row.word);
 		setAttribute(this.statePill, 'data-nexus-state', row.state);
+		setText(this.agent.lastElementChild as HTMLElement, row.agent);
+		setAttribute(this.agent.firstElementChild as HTMLElement, 'class', `codicon codicon-${row.agentIcon || 'hubot'}`);
 		setText(this.model, row.model);
 		setText(this.branch.lastElementChild as HTMLElement, row.branch);
 		this.branch.hidden = !row.branch;
