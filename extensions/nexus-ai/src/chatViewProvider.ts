@@ -112,6 +112,9 @@ const MOST_MODELS_ASKED = 20;
  * into one repaint a frame, short enough that nobody sees it arrive in steps. */
 const STREAM_INTERVAL_MS = 60;
 
+/** How long a CLI's terminal waits for its shell integration before it is sent the line anyway. */
+const SHELL_READY_MS = 4000;
+
 /**
  * The share of a message a terminal transcript may take.
  *
@@ -4097,6 +4100,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * because a command a person has to press Enter on is a command half of them will think did not
 	 * work.
 	 *
+	 * Sent once the shell is ready rather than at once. Written as the terminal is created, the line
+	 * reaches the pty before the shell's line editor is running, where macOS holds at most 1024 bytes
+	 * of it: a question longer than that left half a line in an open quote and ran nothing. Ready is
+	 * the shell integration reporting in; a shell that never does is sent the line after a few
+	 * seconds, by which time it is at its prompt.
+	 *
 	 * Nothing here pretends the panel is watching: what happens in that terminal is between the
 	 * reader and that tool, which is the whole reason this is a terminal and not a mode.
 	 */
@@ -4107,7 +4116,24 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			iconPath: new vscode.ThemeIcon('terminal'),
 		});
 		terminal.show();
-		terminal.sendText(handoff.command);
+		let sent = false;
+		const send = () => {
+			if (!sent) {
+				sent = true;
+				ready.dispose();
+				clearTimeout(timer);
+				terminal.sendText(handoff.command);
+			}
+		};
+		const ready = vscode.window.onDidChangeTerminalShellIntegration(event => {
+			if (event.terminal === terminal) {
+				send();
+			}
+		});
+		const timer = setTimeout(send, SHELL_READY_MS);
+		if (terminal.shellIntegration) {
+			send();
+		}
 	}
 
 	/**

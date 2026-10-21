@@ -70,7 +70,11 @@ suite('Nexus AI - Agent mode handing the question to a CLI', () => {
 			createsOne: method.includes('vscode.window.createTerminal'),
 			inTheWorkspace: method.includes('cwd: vscode.workspace.workspaceFolders?.[0]?.uri'),
 			shownAndRun: method.includes('terminal.show()') && method.includes('terminal.sendText(handoff.command)'),
-		}, { createsOne: true, inTheWorkspace: true, shownAndRun: true });
+			// Not at once: a line written before the shell's editor runs is cut at 1024 bytes on macOS.
+			// Once the shell integration reports in, or after a few seconds where it never does.
+			waitsForTheShell: method.includes('onDidChangeTerminalShellIntegration') && method.includes('setTimeout(send, SHELL_READY_MS)'),
+			sentOnce: /if \(!sent\) \{\s*sent = true;/.test(method),
+		}, { createsOne: true, inTheWorkspace: true, shownAndRun: true, waitsForTheShell: true, sentOnce: true });
 	});
 
 	// Said before anyone asks: Agent wears the outward mark, in the menu and on the mode button,

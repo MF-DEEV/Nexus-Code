@@ -359,14 +359,18 @@ suite('Nexus AI - Agent mode handing a question to a CLI', () => {
 	test('a model id that cannot be spelled in a shell line is left off it, not escaped', () => {
 		assert.deepStrictEqual({
 			// The bracket form Claude Code really uses is on the list and survives.
-			bracketed: cliHandoff('claude-cli/opus[1m]')?.command,
+			// The bracket form Claude Code really uses survives, quoted: unquoted it is a glob, which
+			// zsh refuses outright. Where the shell cannot be quoted for, the model is left off.
+			bracketed: cliHandoff('claude-cli/opus[1m]', '', '/bin/zsh')?.command,
+			bracketedNoShell: cliHandoff('claude-cli/opus[1m]')?.command,
 			semicolon: cliHandoff('claude-cli/opus; rm -rf /')?.command,
 			backtick: cliHandoff('claude-cli/o`whoami`')?.command,
 			dollar: cliHandoff('claude-cli/o$(id)')?.command,
 			// Still the tool, still openable - only the model is given up.
 			stillOffered: cliHandoff('claude-cli/opus; rm -rf /')?.title,
 		}, {
-			bracketed: 'claude --model opus[1m]',
+			bracketed: `claude --model 'opus[1m]'`,
+			bracketedNoShell: 'claude',
 			semicolon: 'claude',
 			backtick: 'claude',
 			dollar: 'claude',

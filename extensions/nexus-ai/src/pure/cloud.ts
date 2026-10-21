@@ -443,7 +443,11 @@ export function cliHandoff(name: string, question = '', shell = ''): CliHandoff 
 	if (!service || service.kind !== 'cli' || !service.command) {
 		return undefined;
 	}
-	const model = split && spawnable(split.model) ? ` --model ${split.model}` : '';
+	// `opus[1m]` is a glob to a POSIX shell: zsh refuses the line ("no matches found") and bash
+	// swaps in a file called `opusm` if there is one. So a model id with anything but plain word
+	// characters is quoted like the question, and left off where the shell cannot be quoted for.
+	const spelled = split && spawnable(split.model) ? (/^[\w.:@,+=/-]+$/.test(split.model) ? split.model : quoteFor(shell, split.model)) : undefined;
+	const model = spelled ? ` --model ${spelled}` : '';
 	// The line is typed into an interactive shell, whose line editor acts on keys even inside quotes:
 	// a tab is completion, which in bash and zsh finished `'fix` as a file name, closed the quote and
 	// ran the `$(...)` after it (measured in a pty). So a tab becomes spaces, and every other control
