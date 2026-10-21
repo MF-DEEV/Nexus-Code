@@ -44,11 +44,11 @@ suite('Nexus AI - Agent mode on Claude Code, in the panel', () => {
 	test('it is run headless, asking the panel, on the session of its conversation', () => {
 		assert.deepStrictEqual({
 			first: claudeAgentArgs({ model: 'haiku', session: 's-1', resume: false, mcpConfig: '/tmp/c.json' }),
-			next: claudeAgentArgs({ model: 'opus[1m]', session: 's-1', resume: true, mcpConfig: '/tmp/c.json' }).slice(-4),
+			next: claudeAgentArgs({ model: 'opus[1m]', session: 's-1', resume: true, mcpConfig: '/tmp/c.json' }).slice(-5),
 			config: JSON.parse(approvalConfig(4123, 'tok')),
 		}, {
 			first: ['-p', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--permission-mode', 'default', '--mcp-config', '/tmp/c.json', '--permission-prompt-tool', 'mcp__nexus__approve', '--model', 'haiku', '--session-id', 's-1'],
-			next: ['--model', 'opus[1m]', '--resume', 's-1'],
+			next: ['--model', 'opus[1m]', '--resume', 's-1', '--fork-session'],
 			config: { mcpServers: { nexus: { type: 'http', url: 'http://127.0.0.1:4123/mcp', headers: { Authorization: 'Bearer tok' } } } },
 		});
 	});
@@ -103,12 +103,14 @@ suite('Nexus AI - Agent mode on Claude Code, in the panel', () => {
 			said: read([{ type: 'result', is_error: true, result: 'No conversation found with session ID: x' }]).failure,
 			silent: read([{ type: 'result', is_error: true }]).failure,
 			// A missing session is said outside the JSON, and the envelope says nothing: measured.
-			gone: read(['No conversation found with session ID: 9999', { type: 'result', subtype: 'error_during_execution', is_error: true }]).failure,
+			gone: read([{ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: '9999', errors: ['No conversation found with session ID: 9999'] }]).failure,
+			plain: read(['Something went wrong', { type: 'result', is_error: true }]).failure,
 			goneSeen: [sessionGone('No conversation found with session ID: 9999'), sessionGone('rate limited'), sessionGone(undefined)],
 		}, {
 			said: 'No conversation found with session ID: x',
 			silent: 'Claude Code stopped without saying why.',
 			gone: 'No conversation found with session ID: 9999',
+			plain: 'Something went wrong',
 			goneSeen: [true, false, false],
 		});
 	});
@@ -123,6 +125,7 @@ suite('Nexus AI - Agent mode on Claude Code, in the panel', () => {
 			outside: claudeStepLabel({ name: 'Write', input: { file_path: '/etc/hosts' } }, root, true),
 			ran: claudeStepLabel({ name: 'Bash', input: { command: 'npm test\nmore' } }, root, true),
 			other: claudeStepLabel({ name: 'mcp__x__y', input: {} }, root, false),
+			windows: claudeStepLabel({ name: 'Read', input: { file_path: 'C:\\Proj\\src\\a.ts' } }, 'c:\\proj', true),
 			writes: [fileChangedBy({ name: 'Edit', input: { file_path: '/w/a' } }), fileChangedBy({ name: 'NotebookEdit', input: { notebook_path: '/w/n.ipynb' } }), fileChangedBy({ name: 'Read', input: { file_path: '/w/a' } })],
 		}, {
 			read: 'Read src/a.ts',
@@ -130,6 +133,7 @@ suite('Nexus AI - Agent mode on Claude Code, in the panel', () => {
 			outside: 'Changed /etc/hosts',
 			ran: 'Ran `npm test`',
 			other: 'Using mcp__x__y',
+			windows: 'Read src/a.ts',
 			writes: ['/w/a', '/w/n.ipynb', undefined],
 		});
 	});

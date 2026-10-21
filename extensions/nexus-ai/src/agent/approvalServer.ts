@@ -96,6 +96,10 @@ export class ApprovalServer {
 				response.writeHead(400).end();
 				return;
 			}
+			if (typeof message !== 'object' || message === null) {
+				response.writeHead(400).end();
+				return;
+			}
 			// A notification is acknowledged and nothing more.
 			if (message.id === undefined) {
 				response.writeHead(202).end();

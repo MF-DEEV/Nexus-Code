@@ -56,7 +56,21 @@ export async function runClaudeAgent(server: ApprovalServer, run: ClaudeAgentRun
 		}
 		const stderr: string[] = [];
 		const code = await new Promise<number | null | Error>(resolve => {
-			const child = spawn('claude', words as string[], { cwd: run.cwd, env: claudeAgentEnv(process.env), shell: windows, windowsHide: true, signal: run.signal });
+			const child = spawn('claude', words as string[], { cwd: run.cwd, env: claudeAgentEnv(process.env), shell: windows, windowsHide: true });
+			// Stop takes the whole tree. On Windows the child is cmd.exe running npm's shim, and killing
+			// the shell alone leaves Claude Code working - and asking for leave - until it is done.
+			const stop = () => {
+				if (windows && child.pid) {
+					spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+				} else {
+					child.kill();
+				}
+			};
+			if (run.signal.aborted) {
+				stop();
+			}
+			run.signal.addEventListener('abort', stop, { once: true });
+			child.on('close', () => run.signal.removeEventListener('abort', stop));
 			let partial = '';
 			child.stdout.on('data', (chunk: Buffer) => {
 				partial += chunk.toString('utf8');

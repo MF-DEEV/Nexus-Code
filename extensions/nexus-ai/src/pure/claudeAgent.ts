@@ -37,6 +37,10 @@ export interface ClaudeAgentLaunch {
  * than left to the reader's own settings, where `auto` or `bypassPermissions` would mean no action
  * ever reached the card - and so no checkpoint was ever taken before a file was changed. Their own
  * allow rules still hold; those are decisions the reader already made.
+ *
+ * A resumed session is forked, so each answer has a session of its own and the one it grew from is
+ * left as it was. Without it, asking again resumed a session that still held the answer the reader
+ * had just rejected (measured: a fork told "apple" left its parent knowing only "banana").
  */
 export function claudeAgentArgs(launch: ClaudeAgentLaunch): string[] {
 	return [
@@ -48,7 +52,7 @@ export function claudeAgentArgs(launch: ClaudeAgentLaunch): string[] {
 		'--mcp-config', launch.mcpConfig,
 		'--permission-prompt-tool', `mcp__${APPROVAL_SERVER}__${APPROVAL_TOOL}`,
 		'--model', launch.model,
-		...(launch.resume ? ['--resume', launch.session] : ['--session-id', launch.session]),
+		...(launch.resume ? ['--resume', launch.session, '--fork-session'] : ['--session-id', launch.session]),
 	];
 }
 
@@ -106,6 +110,8 @@ export interface ClaudeAgentHooks {
 
 interface IAgentEvent extends Omit<IClaudeEvent, 'message'> {
 	readonly session_id?: string;
+	/** On a `result` that failed before the model was asked, such as a session that is gone. */
+	readonly errors?: readonly unknown[];
 	readonly message?: {
 		readonly content?: ReadonlyArray<{
 			readonly type?: string;
@@ -191,7 +197,8 @@ export class ClaudeAgentReader {
 		if (event.type === 'result') {
 			this.stats = claudeCounts({ usage: event.usage, total_cost_usd: event.total_cost_usd, modelUsage: event.modelUsage }) ?? this.stats;
 			if (event.is_error) {
-				this.failure = typeof event.result === 'string' && event.result.trim() ? event.result : this.plain || 'Claude Code stopped without saying why.';
+				const listed = (event.errors ?? []).filter((one): one is string => typeof one === 'string' && one.trim().length > 0).join(' ');
+				this.failure = typeof event.result === 'string' && event.result.trim() ? event.result : listed || this.plain || 'Claude Code stopped without saying why.';
 			}
 		}
 	}
@@ -199,8 +206,8 @@ export class ClaudeAgentReader {
 
 /**
  * Whether a run failed because the session it resumed is gone - a `~/.claude` cleared, a conversation
- * carried to another machine. Measured: Claude Code prints this line outside the JSON and ends with
- * an `is_error` envelope that has no `result`. Such a conversation starts a session of its own rather
+ * carried to another machine. Measured: Claude Code says so on stderr and in the `errors` of an
+ * `is_error` envelope that has no `result`, and that is where the reader takes it from. Such a conversation starts a session of its own rather
  * than failing the same way on every question after.
  */
 export function sessionGone(failure: string | undefined): boolean {
@@ -226,7 +233,12 @@ export function claudeStepLabel(use: { readonly name: string; readonly input: Re
 		const value = use.input[key];
 		return typeof value === 'string' ? value : '';
 	};
-	const shown = (path: string) => root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+	// Compared with forward slashes, so a Windows path is shown relative to its folder as well.
+	const base = root.replace(/\\/g, '/');
+	const shown = (path: string) => {
+		const forward = path.replace(/\\/g, '/');
+		return base && forward.toLowerCase().startsWith(`${base.toLowerCase()}/`) ? forward.slice(base.length + 1) : path;
+	};
 	const line = (value: string) => value.split('\n')[0].slice(0, 80);
 	switch (use.name) {
 		case 'Read': return `${done ? 'Read' : 'Reading'} ${shown(text('file_path'))}`;

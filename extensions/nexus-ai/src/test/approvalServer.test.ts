@@ -36,6 +36,7 @@ suite('Nexus AI - the approval server Claude Code asks for leave through', () =>
 			const list = await post(port, one.token, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
 			const call = await post(port, one.token, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'ls' }, tool_use_id: 't1' } } });
 			const other = await post(port, two.token, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'approve', arguments: { tool_name: 'Write', input: {} } } });
+			const nothing = await post(port, one.token, null);
 			const stranger = await post(port, 'nope', { jsonrpc: '2.0', id: 5, method: 'tools/list' });
 			const bare = await post(port, undefined, { jsonrpc: '2.0', id: 6, method: 'tools/list' });
 			one.dispose();
@@ -48,6 +49,7 @@ suite('Nexus AI - the approval server Claude Code asks for leave through', () =>
 				other: (other.body as { result: unknown }).result,
 				asked,
 				refused: [stranger.status, bare.status, gone.status],
+				nothing: nothing.status,
 			}, {
 				init: [200, '2025-06-18'],
 				note: 202,
@@ -56,6 +58,7 @@ suite('Nexus AI - the approval server Claude Code asks for leave through', () =>
 				other: { content: [{ type: 'text', text: 'yes from two' }] },
 				asked: ['one Bash {"command":"ls"}', 'two Write'],
 				refused: [401, 401, 401],
+				nothing: 400,
 			});
 		} finally {
 			server.dispose();

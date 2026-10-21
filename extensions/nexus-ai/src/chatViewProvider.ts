@@ -50,6 +50,7 @@ import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './
 import { defaultModel, facesOf } from './pure/models';
 import { PickerTab, pickerViews } from './pure/picker';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider, ToolCall } from './providers/modelProvider';
+import { promptFrom } from './providers/cliProvider';
 import { addUsage, ModelSpend, NO_USAGE, Purse, report as usageReport, Thresholds, TurnLine, turnLine, UsageCounts, warningFor } from './pure/usage';
 import { PriceOverrides, priceFor } from './pure/prices';
 import { AttachedImage, ChatImage, IMAGE_TYPES, MOST_IMAGES, MOST_IMAGE_BYTES, MOST_IMAGE_EDGE, NOT_AN_IMAGE, cannotSee, describeImages, dataUrl, base64From, extensionOf, imageNote, mediaTypeOf, megabytes, refuseImage, withImageBudget, withoutImages } from './pure/images';
@@ -75,6 +76,7 @@ import { approvalReply, claudeStepLabel, ClaudeToolUse, fileChangedBy, sessionGo
 import { ApprovalServer } from './agent/approvalServer';
 import { runClaudeAgent } from './agent/claudeAgentRun';
 import { randomUUID } from 'crypto';
+import * as fs from 'fs';
 import * as path from 'path';
 import { describeTerminal, lastFailure, lastFinished, questionAbout, RanCommand } from './pure/terminal';
 import { explainQuestion, Pinned, pinnedLabel, samePinned } from './pure/picked';
@@ -3737,7 +3739,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
 
 		// `NO_USAGE`, not `{}`. Two branches below answer without a request being made - a picture
-		// handed to a model that cannot see, and Agent mode handing a signed-in CLI to a terminal - and an
+		// handed to a model that cannot see, and Agent mode handing Codex or Gemini CLI to a terminal - and an
 		// empty object folds in as one request that reported nothing, which marks the conversation as
 		// a floor and says "1 of 2 requests reported no count" where nothing at all is missing.
 		let stats: CompletionStats = NO_USAGE;
@@ -3763,7 +3765,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			} else if (working && drivesAgentHere(model)) {
 				// Claude Code is answered here, in the panel, as the panel's own agent is: its own
 				// agent does the work and asks for leave on the same card any other tool does.
-				const outcome = await this.askClaudeAgent(run, answerIndex, question.id!, model, expanded, question.attached ?? []);
+				const outcome = await this.askClaudeAgent(run, answerIndex, question.id!, model, messages);
 				if (run !== this.run) {
 					return;
 				}
@@ -4147,17 +4149,28 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * writes it, so the change can be gone back on like any other; one allowed by the reader's own
 	 * Claude Code settings never reaches the card and so is not kept. The session is kept on the
 	 * answer, so the next question of the conversation - after a reload too - resumes it.
+	 *
+	 * What it is asked is what any other model would be, less the panel's own system prompt, which
+	 * teaches a tool protocol Claude Code does not use: the question with what was gathered for it
+	 * (a selection, `@terminal`, `@problems`), and where no session holds the conversation yet - its
+	 * earlier turns were asked in Chat, say - those turns written out above it, as the CLI provider
+	 * writes them.
 	 */
-	private async askClaudeAgent(run: number, answerIndex: number, turn: string, model: string, question: string, attached: readonly string[]): Promise<{ stats?: CompletionStats; failure?: string; cancelled: boolean; wrote: string[] }> {
-		const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+	private async askClaudeAgent(run: number, answerIndex: number, turn: string, model: string, messages: readonly ChatMessage[]): Promise<{ stats?: CompletionStats; failure?: string; cancelled: boolean; wrote: string[] }> {
+		const opened = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 		const signal = this.chatAbort?.signal;
-		if (!root || !signal) {
+		if (!opened || !signal) {
 			return { failure: vscode.l10n.t('Claude Code works on a folder. Open one, then ask again.'), cancelled: false, wrote: [] };
 		}
+		// Claude Code names files by the folder's real path, so a folder opened through a symlink -
+		// `/tmp` on macOS, a linked project - is compared by its real one too, or every write it makes
+		// looks to be outside the workspace and none is kept.
+		const root = await fs.promises.realpath(opened).catch(() => opened);
 		const conversation = this.conversation;
 		const allowed = this.claudeAllowed.get(conversation) ?? new Set<string>();
 		this.claudeAllowed.set(conversation, allowed);
 		const earlier = [...this.turns].reverse().find(one => one.role === 'assistant' && one.claudeSession);
+		const said = messages.filter(one => one.role !== 'system');
 		const steps: AgentStep[] = [];
 		const uses = new Map<string, { readonly use: ClaudeToolUse; readonly step: number; readonly at: number }>();
 		const cards = new Map<string, ToolTurn>();
@@ -4171,8 +4184,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			}
 		};
 		const relative = (file: string) => {
-			const inside = path.relative(root, path.resolve(root, file));
-			return inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? inside.split(path.sep).join('/') : undefined;
+			for (const base of new Set([root, opened])) {
+				const inside = path.relative(base, path.resolve(base, file));
+				if (inside && !inside.startsWith('..') && !path.isAbsolute(inside)) {
+					return inside.split(path.sep).join('/');
+				}
+			}
+			return undefined;
 		};
 		const ask = async (request: { readonly tool_name: string; readonly input: Record<string, unknown>; readonly tool_use_id?: string }) => {
 			const key = request.tool_name === 'Bash' ? `Bash:${String(request.input['command'] ?? '')}` : request.tool_name;
@@ -4194,7 +4212,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			};
 			const decision = await this.askTool(answerIndex, card);
 			if (signal.aborted || !live()) {
-				this.recordCall(answerIndex, { ...card, state: 'cancelled' });
+				// Only into the conversation that asked: after another was opened, the turn at this
+				// index is somebody else's question.
+				if (run === this.run) {
+					this.recordCall(answerIndex, { ...card, state: 'cancelled' });
+				}
 				return approvalReply(false, request.input);
 			}
 			if (decision === 'deny') {
@@ -4215,7 +4237,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			session,
 			resume,
 			cwd: root,
-			prompt: attached.length ? `${question}\n\n(${vscode.l10n.t('Open in the editor: {0}', attached.join(', '))})` : question,
+			prompt: promptFrom(earlier ? said.slice(-1) : said).stdin,
 			signal,
 			ask,
 			hooks: {
@@ -4253,7 +4275,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 						}
 					}
 					const card = cards.get(id);
-					if (card) {
+					if (card && live()) {
 						cards.delete(id);
 						this.recordCall(answerIndex, { ...card, state: ok ? 'done' : 'failed', output: output.slice(0, 4000), isError: !ok });
 					}
@@ -4266,8 +4288,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			outcome = await attempt(randomUUID(), false);
 		}
 		await Promise.all(settling);
-		const answer = this.turns[answerIndex];
-		if (answer?.role === 'assistant' && outcome.session) {
+		const answer = run === this.run ? this.turns[answerIndex] : undefined;
+		if (answer?.role === 'assistant' && outcome.session && !sessionGone(outcome.failure)) {
 			answer.claudeSession = outcome.session;
 		}
 		// A run that ended - stopped, failed - with steps still going leaves none of them spinning.

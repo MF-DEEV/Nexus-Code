@@ -385,7 +385,8 @@ export function spawnable(word: string): boolean {
  * the tool protocol as a persona somebody had pasted at it, said so, and asked what was actually
  * wanted - which is the right answer to the question it was really being asked, and no use at all
  * to somebody who wanted their tests fixed. A subscription answers Chat, Edit, Auto and Plan
- * perfectly well; Agent is the one mode it cannot be the model for.
+ * perfectly well. Agent is the one mode it cannot be the model *of*: Claude Code is run as its own
+ * agent in the panel instead (`drivesAgentHere`), and Codex and Gemini CLI in a terminal.
  */
 export function isAgentItself(name: string): boolean {
 	return answeredByCli(name);
@@ -433,7 +434,9 @@ export interface CliHandoff {
 }
 
 /**
- * What Agent mode does with a signed-in CLI: runs it in a terminal on this folder, asked the question.
+ * What Agent mode does with Codex or Gemini CLI: runs it in a terminal on this folder, asked the
+ * question. Claude Code is answered in the panel instead (`drivesAgentHere`, `pure/claudeAgent.ts`).
+ * The examples in its tests use `claude-cli` because the rules are the same for every one of them.
  *
  * It cannot drive the panel's own loop, and `isAgentItself` says so: the vendor's tool has its own
  * tools, its own permissions and its own idea of the workspace, so a run through this panel would

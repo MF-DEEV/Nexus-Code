@@ -12,8 +12,9 @@ import * as path from 'path';
 // The vendor's tool is an agent of its own, so it cannot drive the panel's loop, and a run through
 // the panel would change files the panel could not then put back - no checkpoint, no card, no undo.
 // It used to say exactly that, in red, under every such question, with a button to open the agent.
-// What the reader wanted was that agent working on this folder, so now the question goes straight to
-// it in a terminal, and the mode menu marks Agent as leading out of the panel before anyone asks.
+// What the reader wanted was that agent working on this folder: Claude Code now runs as its own agent
+// in the panel, asking on its cards, and Codex and Gemini CLI in a terminal, which the mode menu marks
+// on Agent before anyone asks.
 //
 // Read out of the source: the panel is a webview and the provider imports `vscode`, so the join
 // between them is a fact in the text rather than something a plain-node test can execute.
@@ -130,9 +131,15 @@ suite('Nexus AI - Agent mode handing the question to a CLI', () => {
 			settledAfter: method.includes('this.checkpoints.settle(turn, inside, uri)'),
 			sessionKept: method.includes('answer.claudeSession = outcome.session') && method.includes('await attempt(earlier?.claudeSession ?? randomUUID(), earlier !== undefined)'),
 			// A session that is gone starts a new one once, rather than failing every question after.
+			// The gathered context goes with the question; a conversation no session holds yet is written out above it.
+			askedWithContext: method.includes('prompt: promptFrom(earlier ? said.slice(-1) : said).stdin') && provider.includes('this.askClaudeAgent(run, answerIndex, question.id!, model, messages)'),
 			goneStartsOver: /if \(earlier && sessionGone\(outcome\.failure\) && !signal\.aborted\) \{\s*outcome = await attempt\(randomUUID\(\), false\);/.test(method),
 			// Stop settles a card still waiting as a no, and the run as stopped.
-			stopSettles: /if \(signal\.aborted \|\| !live\(\)\) \{\s*this\.recordCall\(answerIndex, \{ \.\.\.card, state: 'cancelled' \}\);/.test(method),
-		}, { beforeTheTerminal: true, onTheCard: true, deniedSaysNo: true, keptBeforeAllowed: true, settledAfter: true, sessionKept: true, goneStartsOver: true, stopSettles: true });
+			stopSettles: /if \(signal\.aborted \|\| !live\(\)\) \{[\s\S]*?if \(run === this\.run\) \{\s*this\.recordCall\(answerIndex, \{ \.\.\.card, state: 'cancelled' \}\);/.test(method),
+			// Nothing is written into a conversation opened while this one ran.
+			onlyItsOwn: method.includes('const answer = run === this.run ? this.turns[answerIndex] : undefined;') && method.includes('if (card && live()) {'),
+			// A folder opened through a symlink is compared by its real path too.
+			realPath: method.includes('await fs.promises.realpath(opened)'),
+		}, { beforeTheTerminal: true, onTheCard: true, deniedSaysNo: true, keptBeforeAllowed: true, settledAfter: true, sessionKept: true, askedWithContext: true, goneStartsOver: true, stopSettles: true, onlyItsOwn: true, realPath: true });
 	});
 });
