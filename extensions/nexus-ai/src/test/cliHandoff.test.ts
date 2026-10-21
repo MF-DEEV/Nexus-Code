@@ -75,20 +75,25 @@ suite('Nexus AI - Agent mode handing the question to a CLI', () => {
 
 	// Said before anyone asks: Agent wears the outward mark, in the menu and on the mode button,
 	// exactly while the chosen model is a CLI - and is redrawn when the model changes, or the mark
-	// stays on after switching to a model that drives Agent mode itself.
+	// stays on after switching to a model that drives Agent mode itself. Every way of choosing one
+	// (the picker's rows, a suggestion, the list arriving, a pick made elsewhere) redraws the model
+	// button, so that is where the mode button is redrawn too.
 	test('Agent is marked as leading out of the panel while a CLI is chosen', () => {
 		const panel = read('media', 'main.js');
 		const away = /function awayTo\(\) \{[\s\S]*?\n\t\}/.exec(panel)?.[0] ?? '';
-		const models = /case 'models':[\s\S]*?break;/.exec(panel)?.[0] ?? '';
-		const picked = /case 'picked':[\s\S]*?break;/.exec(panel)?.[0] ?? '';
+		const chooser = /function drawChooser\(\) \{[\s\S]*?\n\t\}/.exec(panel)?.[0] ?? '';
+		const background = /function runInBackground\(\) \{[\s\S]*?\n\t\}/.exec(panel)?.[0] ?? '';
 		assert.deepStrictEqual({
 			onlyForACli: away.includes(`face.kind === 'cli'`),
 			onTheButton: /const away = here\.tools \? awayTo\(\) : '';/.test(panel) && panel.includes(`glyph('away', 'mode-away')] : []`),
 			inTheMenu: /const away = one\.tools \? awayTo\(\) : '';\s*if \(away\) \{\s*title\.append\(glyph\('away', 'mode-away'\)\);/.test(panel),
 			// The mark has no words beside it, so a screen reader is told what it means.
 			said: panel.includes('opens ${away}'),
-			redrawnOnAList: models.includes('drawMode();'),
-			redrawnOnAPick: picked.includes('drawMode();'),
-		}, { onlyForACli: true, onTheButton: true, inTheMenu: true, said: true, redrawnOnAList: true, redrawnOnAPick: true });
+			redrawnWithTheModel: chooser.includes('drawMode();'),
+			// A background task is the panel's own loop, which a CLI cannot drive: the caret is not
+			// offered, and its shortcut sends as Send does rather than coming back refused.
+			noBackgroundCaret: panel.includes('backgroundButton.hidden = !here.tools || !!away;'),
+			shortcutSends: /if \(awayTo\(\)\) \{\s*ask\(promptText\(\)\);\s*return;/.test(background),
+		}, { onlyForACli: true, onTheButton: true, inTheMenu: true, said: true, redrawnWithTheModel: true, noBackgroundCaret: true, shortcutSends: true });
 	});
 });

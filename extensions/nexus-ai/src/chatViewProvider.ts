@@ -3747,7 +3747,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 					if (!handoff.asked) {
 						await vscode.env.clipboard.writeText(expanded);
 					}
-					if (this.stream) {
+					if (run === this.run && this.stream) {
 						this.stream.raw = handoff.asked
 							? vscode.l10n.t('Asked {0} in a terminal on this folder.', handoff.title)
 							: vscode.l10n.t('Opened {0} in a terminal on this folder. The question is on the clipboard, to paste there.', handoff.title);
@@ -3873,8 +3873,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			answer.stopped = cancelled;
 			answer.tests = verdict;
 		}
-		// Only ever alongside the refusal that set it, and cleared with it: a button offering to open
-		// Claude Code under an answer that came back fine is a button about nothing.
 		// Worked out once the numbers are on the turn, so the line under the answer and the strip
 		// above the composer are the same arithmetic rather than two attempts at it.
 		const spent = answer?.role === 'assistant' && answer.model ? this.spendFor(answer.model, stats) : undefined;
@@ -4091,15 +4089,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
-	 * The tools this agent run may call: the built-in ones this window can honour, and the
-	 * connected servers' too.
-	 *
-	 * Capped at `MOST_AGENT_TOOLS` and never silently - the tools that did not fit are named in the
-	 * prompt, which is the rule `toolBudget.ts` is built on. There is no `find_tools` here on
-	 * purpose: the agent already searches and reads by itself, and a second way to look things up
-	 * is a second thing for a 7b model to get wrong.
-	 */
-	/**
 	 * Opens the vendor's own agent in a terminal on this workspace.
 	 *
 	 * A real terminal and not the `Nexus Agent` pseudoterminal the runner mirrors into: that one
@@ -4121,6 +4110,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		terminal.sendText(handoff.command);
 	}
 
+	/**
+	 * The tools this agent run may call: the built-in ones this window can honour, and the
+	 * connected servers' too.
+	 *
+	 * Capped at `MOST_AGENT_TOOLS` and never silently - the tools that did not fit are named in the
+	 * prompt, which is the rule `toolBudget.ts` is built on. There is no `find_tools` here on
+	 * purpose: the agent already searches and reads by itself, and a second way to look things up
+	 * is a second thing for a 7b model to get wrong.
+	 */
 	private agentTools(offered: Offered, browser: readonly ToolSpec[] = []): readonly ToolSpec[] {
 		const connected = offered.offer?.all ?? [];
 		// The browser's tools stand with the built-ins: taught in the same voice, and reserved

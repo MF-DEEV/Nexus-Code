@@ -2366,6 +2366,8 @@
 			}
 		}
 		modelButton.append(glyph('chevron'));
+		// Whether Agent leads out of the panel follows the model, wherever it was picked.
+		drawMode();
 	}
 
 	function text(className, value) {
@@ -2921,8 +2923,10 @@
 		// write to your files should be visible without opening anything.
 		document.body.classList.toggle('is-writing', !!here.edits);
 		document.body.classList.toggle('is-agent', !!here.tools);
-		backgroundButton.hidden = !here.tools;
-		if (!here.tools) {
+		// A CLI is handed the question in a terminal, which is no background task: there is nothing
+		// for the panel to run or bring home, so the offer goes rather than being refused.
+		backgroundButton.hidden = !here.tools || !!away;
+		if (backgroundButton.hidden) {
 			closeSendMenu();
 		}
 	}
@@ -3678,6 +3682,11 @@
 		}
 		if (!current) {
 			say(models.length ? 'Choose a model first' : 'Install a model first', true);
+			return;
+		}
+		// The shortcut still reaches here with the caret hidden: it goes where Send goes.
+		if (awayTo()) {
+			ask(promptText());
 			return;
 		}
 		if (!trimmed) {
@@ -4482,7 +4491,6 @@
 				listed = true;
 				document.body.classList.toggle('has-no-models', models.length === 0);
 				drawChooser();
-				drawMode();
 				drawStarters();
 				drawSuggestions();
 				if (!picker.hidden) {
@@ -4503,7 +4511,6 @@
 				current = message.model || '';
 				save();
 				drawChooser();
-				drawMode();
 				if (!picker.hidden) {
 					drawPicker();
 				}

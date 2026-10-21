@@ -328,10 +328,14 @@ suite('Nexus AI - Agent mode handing a question to a CLI', () => {
 	test('control characters are dropped, and an unspellable shell opens the agent bare', () => {
 		assert.deepStrictEqual({
 			controls: cliHandoff('claude-cli/opus', 'fix\x03 it\x1b[2J\r\nnow', '/bin/zsh')?.command,
+			// A tab is completion to the line editor, even inside quotes: typed, it finished the quoted
+			// word as a file name, closed the quote and ran what followed. Spaces instead.
+			tab: cliHandoff('claude-cli/opus', 'fix\t$(touch PWNED)', '/bin/zsh')?.command,
 			blank: cliHandoff('claude-cli/opus', ' \n ', '/bin/zsh'),
 			cmd: cliHandoff('claude-cli/opus', 'fix it', 'cmd.exe'),
 		}, {
 			controls: `claude --model opus -- 'fix it[2J\nnow'`,
+			tab: `claude --model opus -- 'fix    $(touch PWNED)'`,
 			blank: { command: 'claude --model opus', title: 'Claude Code', asked: false },
 			cmd: { command: 'claude --model opus', title: 'Claude Code', asked: false },
 		});

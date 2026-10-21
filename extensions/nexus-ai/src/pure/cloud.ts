@@ -444,7 +444,11 @@ export function cliHandoff(name: string, question = '', shell = ''): CliHandoff 
 		return undefined;
 	}
 	const model = split && spawnable(split.model) ? ` --model ${split.model}` : '';
-	const said = question.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim();
+	// The line is typed into an interactive shell, whose line editor acts on keys even inside quotes:
+	// a tab is completion, which in bash and zsh finished `'fix` as a file name, closed the quote and
+	// ran the `$(...)` after it (measured in a pty). So a tab becomes spaces, and every other control
+	// character but the line break goes.
+	const said = question.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim();
 	const quoted = said ? quoteFor(shell, said) : undefined;
 	const ask = quoted === undefined ? '' : service.id === 'gemini-cli' ? ` --prompt-interactive=${quoted}` : ` -- ${quoted}`;
 	return { command: `${service.command}${model}${ask}`, title: service.title, asked: quoted !== undefined };
