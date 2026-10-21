@@ -52,6 +52,7 @@ function row(over: Partial<INexusTaskRow> = {}): INexusTaskRow {
 		step: 'Step 7 of 25',
 		agent: '',
 		agentIcon: '',
+		routine: '',
 		...over,
 	};
 }
@@ -117,6 +118,13 @@ function state(over: Partial<INexusTasksState> = {}): INexusTasksState {
 			{ id: 'reviewer', name: 'Reviewer', description: 'Reads the code and reports problems. Changes nothing.', icon: 'eye', starter: 'Review the code for bugs', readOnly: true, source: 'built-in' },
 		],
 		agentsNote: '',
+		when: 'now',
+		whens: [
+			{ id: 'now', label: 'Now, once', detail: '', disabled: false, because: '' },
+			{ id: 'weekdays-9', label: 'Every weekday at 09:00', detail: 'routine', disabled: false, because: '' },
+			{ id: 'commit', label: 'After every commit', detail: 'routine', disabled: false, because: '' },
+		],
+		routines: [],
 		newTaskNote: 'Runs with qwen2.5-coder:7b, the model chosen in the panel, in a fresh worktree of this repository.',
 		...over,
 	};
@@ -609,6 +617,74 @@ suite('Nexus - the window that lists the tasks running on their own', () => {
 			offered: [['qwen2.5-coder:7b', true, true], ['llama3.2:1b', false, true], ['claude-cli/haiku', false, false]],
 			chosen: [['llama3.2:1b']],
 		});
+	});
+
+	test('the routines are listed above the tasks, each with a switch, Run Now and Delete', async () => {
+		const routine = { id: 'r1', title: 'Review the day\'s changes', trigger: 'Every weekday at 09:00', icon: 'clock', next: 'Next tomorrow at 09:00', last: 'Has not run yet', enabled: true, paused: false, agent: 'Reviewer', agentIcon: 'eye', model: 'qwen2.5-coder:7b' };
+		commands.answer = state({ routines: [routine, { ...routine, id: 'r2', title: 'Fix what broke', trigger: 'After every commit', icon: 'git-commit', next: 'Paused: the agent changed', enabled: false, paused: true, agent: '' }] });
+		await window.show();
+		const rowsOf = () => [...container.querySelectorAll<HTMLElement>('.nexus-tasks-routine')];
+		const drawn = rowsOf().map(one => ({
+			title: one.querySelector('.nexus-tasks-routine-title')?.textContent,
+			trigger: one.querySelector('.nexus-tasks-routine-trigger')?.textContent,
+			next: one.querySelector('.nexus-tasks-routine-next')?.textContent,
+			on: one.querySelector('.nexus-tasks-switch')?.getAttribute('aria-checked'),
+			agent: one.querySelector<HTMLElement>('.nexus-tasks-agent')?.hidden ? '' : one.querySelector('.nexus-tasks-agent')?.textContent,
+			classes: [one.classList.contains('is-off'), one.classList.contains('is-paused')],
+		}));
+		const toggle = rowsOf()[0].querySelector<HTMLElement>('.nexus-tasks-switch')!;
+		toggle.click();
+		rowsOf()[1].querySelector<HTMLElement>('[data-nexus-routine-action="run"]')?.click();
+		rowsOf()[1].querySelector<HTMLElement>('[data-nexus-routine-action="delete"]')?.click();
+		// The same element after a push, so the switch keeps the focus it had.
+		toggle.focus();
+		window.update(state({ routines: [{ ...routine, enabled: false }] }));
+
+		assert.deepStrictEqual({
+			drawn,
+			asked: [commands.argsFor('nexusAi.tasks.routineToggle'), commands.argsFor('nexusAi.tasks.routineRun'), commands.argsFor('nexusAi.tasks.routineDelete')],
+			kept: rowsOf()[0].querySelector('.nexus-tasks-switch') === toggle && mainWindow.document.activeElement === toggle,
+			off: toggle.getAttribute('aria-checked'),
+			left: rowsOf().length,
+		}, {
+			drawn: [
+				{ title: 'Review the day\'s changes', trigger: 'Every weekday at 09:00', next: 'Next tomorrow at 09:00', on: 'true', agent: 'Reviewer', classes: [false, false] },
+				{ title: 'Fix what broke', trigger: 'After every commit', next: 'Paused: the agent changed', on: 'false', agent: '', classes: [true, true] },
+			],
+			asked: [[['r1']], [['r2']], [['r2']]],
+			kept: true,
+			off: 'false',
+			left: 1,
+		});
+	});
+
+	test('a routine is saved from the field when "when" is not now, and the button says so', async () => {
+		await window.show();
+		const when = container.querySelector<HTMLButtonElement>('.nexus-tasks-when-picker')!;
+		const before = [when.querySelector('.nexus-tasks-picker-label')?.textContent, container.querySelector('.nexus-tasks-new-go')?.textContent];
+		when.click();
+		const actions = await menus[0]?.getActions();
+		await actions?.find(one => one.id === 'commit')?.run();
+		window.update(state({ when: 'commit' }));
+
+		assert.deepStrictEqual({
+			before,
+			offered: actions?.map(one => one.id === 'vs.actions.separator' ? '-' : `${one.id}${one.checked ? '*' : ''}`),
+			chosen: commands.argsFor('nexusAi.tasks.chooseWhen'),
+			after: [when.querySelector('.nexus-tasks-picker-label')?.textContent, container.querySelector('.nexus-tasks-new-go')?.textContent],
+		}, {
+			before: ['Now', 'Start'],
+			offered: ['now*', '-', 'weekdays-9', 'commit'],
+			chosen: [['commit']],
+			after: ['After every commit', 'Save Routine'],
+		});
+	});
+
+	test('a task a routine started says so on its card', async () => {
+		commands.answer = state({ tasks: [finished({ routine: 'Review the day\'s changes' }), row()] });
+		await window.show();
+
+		assert.deepStrictEqual(rows().map(one => one.querySelector<HTMLElement>('.nexus-tasks-routine-badge')?.hidden), [true, false]);
 	});
 
 	test('a sentence in the field and Enter starts a task, and the field is cleared for the next', async () => {

@@ -83,6 +83,22 @@ export interface INexusTaskRow {
 	readonly step: string;
 	readonly agent: string;
 	readonly agentIcon: string;
+	readonly routine: string;
+}
+
+/** One routine, listed above the tasks. */
+export interface INexusRoutineRow {
+	readonly id: string;
+	readonly title: string;
+	readonly trigger: string;
+	readonly icon: string;
+	readonly next: string;
+	readonly last: string;
+	readonly enabled: boolean;
+	readonly paused: boolean;
+	readonly agent: string;
+	readonly agentIcon: string;
+	readonly model: string;
 }
 
 /** One named agent, for the picker and the welcome's cards. */
@@ -116,6 +132,9 @@ export interface INexusTasksState {
 	readonly agent: string;
 	readonly agents: readonly INexusTaskAgentCard[];
 	readonly agentsNote: string;
+	readonly when: string;
+	readonly whens: readonly INexusTaskChoice[];
+	readonly routines: readonly INexusRoutineRow[];
 	readonly newTaskNote: string;
 }
 
@@ -138,7 +157,7 @@ export const NEXUS_TASK_STATES: readonly string[] = [
 /** The states before a task runs. Together they are one event, said once when it does. */
 const PRELUDE = new Set(['queued', 'waiting', 'setting-up']);
 
-const EMPTY: INexusTasksState = { selected: '', tasks: [], summary: '', footer: '', empty: '', model: '', models: [], agent: '', agents: [], agentsNote: '', newTaskNote: '' };
+const EMPTY: INexusTasksState = { selected: '', tasks: [], summary: '', footer: '', empty: '', model: '', models: [], agent: '', agents: [], agentsNote: '', when: 'now', whens: [], routines: [], newTaskNote: '' };
 
 /** One card's elements, kept so a push rewrites what changed rather than rebuilding the card. */
 interface IRowElements {
@@ -156,6 +175,7 @@ interface IRowElements {
 	readonly agent: HTMLElement;
 	readonly agentIcon: HTMLElement;
 	readonly agentName: HTMLElement;
+	readonly routine: HTMLElement;
 	readonly model: HTMLElement;
 	readonly files: HTMLElement;
 	readonly added: HTMLElement;
@@ -185,6 +205,14 @@ export class NexusTasks extends NexusOverlay {
 	private startButton: HTMLButtonElement | undefined;
 	private modelButton: HTMLButtonElement | undefined;
 	private modelLabel: HTMLElement | undefined;
+	private whenButton: HTMLButtonElement | undefined;
+	private whenLabel: HTMLElement | undefined;
+	private startLabel: HTMLElement | undefined;
+	private startIcon: HTMLElement | undefined;
+	private routinesSection: HTMLElement | undefined;
+	private routinesCount: HTMLElement | undefined;
+	private routineList: HTMLElement | undefined;
+	private readonly routineRows = new Map<string, IRoutineElements>();
 	private agentButton: HTMLButtonElement | undefined;
 	private agentIcon: HTMLElement | undefined;
 	private agentLabel: HTMLElement | undefined;
@@ -266,7 +294,15 @@ export class NexusTasks extends NexusOverlay {
 		}
 
 		body.classList.add('nexus-tasks-body');
-		const list = this.list = body.appendChild($('.nexus-tasks-list'));
+		const side = body.appendChild($('.nexus-tasks-side'));
+		const routines = this.routinesSection = side.appendChild($('section.nexus-tasks-routines'));
+		routines.setAttribute('aria-label', localize('nexus.tasks.routines', "Routines"));
+		const routinesHead = routines.appendChild($('.nexus-tasks-routines-head'));
+		routinesHead.appendChild($('span.codicon.codicon-history')).setAttribute('aria-hidden', 'true');
+		routinesHead.appendChild($('span.nexus-tasks-routines-title')).textContent = localize('nexus.tasks.routines', "Routines");
+		this.routinesCount = routinesHead.appendChild($('span.nexus-tasks-routines-count'));
+		this.routineList = routines.appendChild($('ul.nexus-tasks-routine-list'));
+		const list = this.list = side.appendChild($('.nexus-tasks-list'));
 		list.setAttribute('role', 'listbox');
 		list.setAttribute('aria-label', localize('nexus.tasks.list', "Background tasks"));
 		this.selection = this.whileOpen.add(new SlidingIndicator(list, 'nexus-tasks-selection', { spring: nexusSprings.highlight }));
@@ -283,6 +319,13 @@ export class NexusTasks extends NexusOverlay {
 			this.agentLabel = agent.appendChild($('span.nexus-tasks-picker-label'));
 			agent.appendChild($('span.codicon.codicon-chevron-down')).setAttribute('aria-hidden', 'true');
 			this.whileOpen.add(addDisposableListener(agent, EventType.CLICK, () => this.pickAgent()));
+			// When it runs: now, once, or as a routine - on the clock, or when something happens here.
+			const when = this.whenButton = row.appendChild($<HTMLButtonElement>('button.nexus-tasks-picker.nexus-tasks-when-picker'));
+			when.setAttribute('aria-haspopup', 'menu');
+			when.appendChild($('span.codicon.codicon-calendar')).setAttribute('aria-hidden', 'true');
+			this.whenLabel = when.appendChild($('span.nexus-tasks-picker-label'));
+			when.appendChild($('span.codicon.codicon-chevron-down')).setAttribute('aria-hidden', 'true');
+			this.whileOpen.add(addDisposableListener(when, EventType.CLICK, () => this.pickWhen()));
 			// The model the next task runs on, which need not be the panel's: a task is often the
 			// thing to hand a slower, better model while the panel stays on a quick one.
 			const picker = this.modelButton = row.appendChild($<HTMLButtonElement>('button.nexus-tasks-picker.nexus-tasks-model-picker'));
@@ -299,8 +342,10 @@ export class NexusTasks extends NexusOverlay {
 			input.setAttribute('aria-label', localize('nexus.tasks.newTask', "New background task"));
 			input.spellcheck = false;
 			const go = this.startButton = row.appendChild($<HTMLButtonElement>('button.nexus-tasks-new-go'));
-			go.appendChild($('span.codicon.codicon-play')).setAttribute('aria-hidden', 'true');
-			go.appendChild($('span')).textContent = localize('nexus.tasks.startTask', "Start");
+			this.startIcon = go.appendChild($('span.codicon.codicon-play'));
+			this.startIcon.setAttribute('aria-hidden', 'true');
+			this.startLabel = go.appendChild($('span'));
+			this.startLabel.textContent = localize('nexus.tasks.startTask', "Start");
 
 			const line = foot.appendChild($('.nexus-tasks-foot-line'));
 			this.newNote = line.appendChild($('span.nexus-tasks-new-note'));
@@ -371,6 +416,62 @@ export class NexusTasks extends NexusOverlay {
 		});
 	}
 
+	/** When the next start runs, as a menu: now, or one of the routines' triggers. */
+	private pickWhen(): void {
+		const anchor = this.whenButton;
+		if (!anchor || this.state.whens.length === 0) {
+			return;
+		}
+		const [now, ...triggers] = this.state.whens.map(one => toAction({
+			id: one.id,
+			label: one.label,
+			checked: one.id === this.state.when,
+			run: () => this.commandService.executeCommand('nexusAi.tasks.chooseWhen', one.id),
+		}));
+		this.contextMenuService.showContextMenu({
+			getAnchor: () => anchor,
+			getActions: () => [now, new Separator(), ...triggers],
+			layer: 1,
+			onHide: () => anchor.focus(),
+		});
+	}
+
+	/** The routines above the tasks, reconciled by id so a switch keeps its focus across a push. */
+	private drawRoutines(): void {
+		const section = this.routinesSection;
+		const list = this.routineList;
+		if (!section || !list) {
+			return;
+		}
+		const routines = this.state.routines;
+		section.hidden = routines.length === 0;
+		if (this.routinesCount) {
+			setText(this.routinesCount, String(routines.length));
+		}
+		const seen = new Set<string>();
+		let anchor: Element | null = null;
+		for (const routine of routines) {
+			seen.add(routine.id);
+			let row = this.routineRows.get(routine.id);
+			if (!row) {
+				row = createRoutineRow(routine.id);
+				this.routineRows.set(routine.id, row);
+			}
+			drawRoutineRow(row, routine);
+			const next: Element | null = anchor ? anchor.nextElementSibling : list.firstElementChild;
+			if (row.root !== next) {
+				list.insertBefore(row.root, next);
+			}
+			anchor = row.root;
+		}
+		for (const [id, row] of this.routineRows) {
+			if (!seen.has(id)) {
+				row.root.remove();
+				this.routineRows.delete(id);
+			}
+		}
+	}
+
 	/** An agent's card on the welcome: that agent for the next task, and the field filled with what to ask it. */
 	private startWith(id: string): void {
 		const agent = this.state.agents.find(one => one.id === id);
@@ -411,10 +512,16 @@ export class NexusTasks extends NexusOverlay {
 		const order: HTMLElement[] = [];
 		const rows = this.rowsInOrder();
 		const stop = this.rows.get(this.selected) ?? rows[0];
+		for (const row of this.routineRows.values()) {
+			order.push(row.toggle, row.run, row.remove);
+		}
 		if (stop) {
 			order.push(stop.root);
 		}
 		order.push(...(this.detail?.focusables() ?? []));
+		if (this.whenButton) {
+			order.push(this.whenButton);
+		}
 		if (this.agentButton) {
 			order.push(this.agentButton);
 		}
@@ -455,6 +562,14 @@ export class NexusTasks extends NexusOverlay {
 		this.agentButton = undefined;
 		this.agentIcon = undefined;
 		this.agentLabel = undefined;
+		this.whenButton = undefined;
+		this.whenLabel = undefined;
+		this.startLabel = undefined;
+		this.startIcon = undefined;
+		this.routinesSection = undefined;
+		this.routinesCount = undefined;
+		this.routineList = undefined;
+		this.routineRows.clear();
 		this.newNote = undefined;
 		this.footerText = undefined;
 		this.refusal = undefined;
@@ -498,6 +613,20 @@ export class NexusTasks extends NexusOverlay {
 			this.agentButton.classList.toggle('is-chosen', !!chosen);
 		}
 		this.detail?.setAgents(this.state.agents, this.state.agentsNote);
+		const routine = this.state.when !== 'now';
+		if (this.whenButton && this.whenLabel) {
+			const chosen = this.state.whens.find(one => one.id === this.state.when);
+			setText(this.whenLabel, routine ? chosen?.label ?? '' : localize('nexus.tasks.now', "Now"));
+			const label = localize('nexus.tasks.whenLabel', "When the next task runs: {0}", chosen?.label ?? localize('nexus.tasks.now', "Now"));
+			setAttribute(this.whenButton, 'aria-label', label);
+			setAttribute(this.whenButton, 'title', label);
+			this.whenButton.classList.toggle('is-chosen', routine);
+		}
+		if (this.startLabel && this.startIcon) {
+			setText(this.startLabel, routine ? localize('nexus.tasks.saveRoutine', "Save Routine") : localize('nexus.tasks.startTask', "Start"));
+			this.startIcon.className = `codicon codicon-${routine ? 'history' : 'play'}`;
+		}
+		this.drawRoutines();
 		if (this.modelButton && this.modelLabel) {
 			setText(this.modelLabel, this.state.model || localize('nexus.tasks.noModel', "No Model"));
 			const label = localize('nexus.tasks.modelLabel', "Model for the next task: {0}", this.state.model || localize('nexus.tasks.noModel', "No Model"));
@@ -542,7 +671,8 @@ export class NexusTasks extends NexusOverlay {
 				this.leave(id, row.root);
 			}
 		}
-		this.box?.classList.toggle('is-empty', tasks.length === 0);
+		this.box?.classList.toggle('is-empty', tasks.length === 0 && this.state.routines.length === 0);
+		this.box?.classList.toggle('has-no-tasks', tasks.length === 0);
 		this.detail?.setEmptyText(this.state.empty);
 		this.drawSelection();
 		if (said.length > 0) {
@@ -584,13 +714,16 @@ export class NexusTasks extends NexusOverlay {
 		const agentIcon = agent.appendChild($('span.codicon'));
 		agentIcon.setAttribute('aria-hidden', 'true');
 		const agentName = agent.appendChild($('span'));
+		const routine = bottom.appendChild($('span.nexus-tasks-routine-badge'));
+		routine.appendChild($('span.codicon.codicon-history')).setAttribute('aria-hidden', 'true');
+		routine.appendChild($('span')).textContent = localize('nexus.tasks.routineBadge', "Routine");
 		const model = bottom.appendChild($('span.nexus-tasks-chip.nexus-tasks-model'));
 		const counts = bottom.appendChild($('span.nexus-tasks-counts'));
 		const files = counts.appendChild($('span.nexus-tasks-files'));
 		const added = counts.appendChild($('span.nexus-tasks-added'));
 		const removed = counts.appendChild($('span.nexus-tasks-removed'));
 
-		return { id, root, mark, title, elapsed, word, label, because, progress, progressFill, step, agent, agentIcon, agentName, model, files, added, removed, drawn: undefined };
+		return { id, root, mark, title, elapsed, word, label, because, progress, progressFill, step, agent, agentIcon, agentName, routine, model, files, added, removed, drawn: undefined };
 	}
 
 	/** Draws what differs. Returns what to say about it, where the state changed. */
@@ -633,6 +766,8 @@ export class NexusTasks extends NexusOverlay {
 		setText(row.agentName, task.agent);
 		row.agent.hidden = !task.agent;
 		setAttribute(row.agentIcon, 'class', `codicon codicon-${task.agentIcon || 'hubot'}`);
+		row.routine.hidden = !task.routine;
+		setAttribute(row.routine, 'title', task.routine ? localize('nexus.tasks.startedByRoutine', "Started by the routine \"{0}\"", task.routine) : '');
 		setText(row.model, task.model);
 		setText(row.files, task.files);
 		setText(row.added, task.added);
@@ -911,6 +1046,23 @@ export class NexusTasks extends NexusOverlay {
 		// the glyph as its target, and a handler that narrows to HTMLElement first throws away
 		// every click a mouse makes on one.
 		const source = isHTMLElement(target) || isSVGElement(target) ? target : undefined;
+		const routine = source?.closest<HTMLElement>('[data-nexus-routine-action]');
+		if (routine) {
+			const id = routine.getAttribute('data-nexus-routine') ?? '';
+			switch (routine.getAttribute('data-nexus-routine-action')) {
+				case 'toggle':
+					void this.commandService.executeCommand('nexusAi.tasks.routineToggle', id);
+					return;
+				case 'run':
+					void this.commandService.executeCommand('nexusAi.tasks.routineRun', id);
+					return;
+				case 'delete':
+					void this.commandService.executeCommand('nexusAi.tasks.routineDelete', id);
+					return;
+				default:
+					return;
+			}
+		}
 		if (source?.closest('[data-nexus-back]')) {
 			this.body?.classList.remove('is-reading');
 			this.rows.get(this.selected)?.root.focus();
@@ -1049,6 +1201,72 @@ function keptAfter(anchor: Element | null, list: HTMLElement): Element | null {
 		next = next.nextElementSibling;
 	}
 	return next;
+}
+
+/** One routine's elements, kept so a push rewrites what changed. */
+interface IRoutineElements {
+	readonly root: HTMLElement;
+	readonly icon: HTMLElement;
+	readonly title: HTMLElement;
+	readonly trigger: HTMLElement;
+	readonly next: HTMLElement;
+	readonly agent: HTMLElement;
+	readonly toggle: HTMLButtonElement;
+	readonly run: HTMLButtonElement;
+	readonly remove: HTMLButtonElement;
+}
+
+function routineButton(parent: HTMLElement, id: string, action: string, icon: string, label: string): HTMLButtonElement {
+	const button = parent.appendChild($<HTMLButtonElement>(`button.nexus-tasks-routine-button.codicon.codicon-${icon}`));
+	button.setAttribute('data-nexus-routine', id);
+	button.setAttribute('data-nexus-routine-action', action);
+	button.setAttribute('aria-label', label);
+	button.title = label;
+	return button;
+}
+
+function createRoutineRow(id: string): IRoutineElements {
+	const root = $('li.nexus-tasks-routine');
+	root.setAttribute('data-nexus-routine-row', id);
+	const icon = root.appendChild($('span.nexus-tasks-routine-icon.codicon'));
+	icon.setAttribute('aria-hidden', 'true');
+	const text = root.appendChild($('.nexus-tasks-routine-text'));
+	const title = text.appendChild($('span.nexus-tasks-routine-title'));
+	const trigger = text.appendChild($('span.nexus-tasks-routine-trigger'));
+	const next = text.appendChild($('span.nexus-tasks-routine-next'));
+	const agent = text.appendChild($('span.nexus-tasks-agent'));
+	agent.appendChild($('span.codicon')).setAttribute('aria-hidden', 'true');
+	agent.appendChild($('span'));
+	const tools = root.appendChild($('.nexus-tasks-routine-tools'));
+	const run = routineButton(tools, id, 'run', 'play', localize('nexus.tasks.routineRun', "Run Now"));
+	const remove = routineButton(tools, id, 'delete', 'trash', localize('nexus.tasks.routineDelete', "Delete Routine"));
+	// A switch, as a setting is: on is the thumb to the right, in the accent, and it slides there.
+	const toggle = tools.appendChild($<HTMLButtonElement>('button.nexus-tasks-switch'));
+	toggle.setAttribute('role', 'switch');
+	toggle.setAttribute('data-nexus-routine', id);
+	toggle.setAttribute('data-nexus-routine-action', 'toggle');
+	toggle.appendChild($('span.nexus-tasks-switch-thumb')).setAttribute('aria-hidden', 'true');
+	return { root, icon, title, trigger, next, agent, toggle, run, remove };
+}
+
+function drawRoutineRow(row: IRoutineElements, routine: INexusRoutineRow): void {
+	setAttribute(row.icon, 'class', `nexus-tasks-routine-icon codicon codicon-${routine.icon}`);
+	setText(row.title, routine.title);
+	setText(row.trigger, routine.trigger);
+	setText(row.next, routine.next);
+	setAttribute(row.next, 'title', routine.last);
+	row.root.classList.toggle('is-off', !routine.enabled);
+	row.root.classList.toggle('is-paused', routine.paused);
+	row.agent.hidden = !routine.agent;
+	setAttribute(row.agent.firstElementChild as HTMLElement, 'class', `codicon codicon-${routine.agentIcon || 'hubot'}`);
+	setText(row.agent.lastElementChild as HTMLElement, routine.agent);
+	setAttribute(row.toggle, 'aria-checked', String(routine.enabled));
+	const label = routine.enabled
+		? localize('nexus.tasks.routineOn', "Routine \"{0}\" is on", routine.title)
+		: localize('nexus.tasks.routineOff', "Routine \"{0}\" is off", routine.title);
+	setAttribute(row.toggle, 'aria-label', label);
+	setAttribute(row.toggle, 'title', label);
+	setAttribute(row.root, 'title', `${routine.trigger} · ${routine.model}\n${routine.last}`);
 }
 
 function action(name: string, label: string, primary = false): INexusTaskAction {

@@ -104,6 +104,8 @@ export interface TaskRecord {
 	readonly stepsTaken?: number;
 	/** The named agent it runs as, where it was started as one (`pure/agents.ts`). */
 	readonly agent?: TaskAgentRef;
+	/** The routine that started it, where one did; such a task runs with nobody asked first. */
+	readonly routine?: { readonly id: string; readonly name: string };
 	/** While `needsYou`. */
 	readonly question?: TaskQuestion;
 	readonly error?: string;

@@ -10,7 +10,10 @@ import { PriceOverrides } from './pure/prices';
 import { detailOf, TaskDetail } from './pure/tasks/detail';
 import { NameStatusRow, NumstatRow } from './pure/tasks/gitPlan';
 import { TaskRecord } from './pure/tasks/taskState';
-import { agentCardsOf, agentsBlockedSentence, emptySentence, modelChoicesOf, newTaskNote, rowOf, summaryOf, TasksState } from './pure/tasks/words';
+import { agentCardsOf, agentsBlockedSentence, emptySentence, modelChoicesOf, newTaskNote, routineNote, routineRowsOf, rowOf, summaryOf, TasksState, whenChoicesOf } from './pure/tasks/words';
+import { triggerSentence, WHEN_CHOICES } from './pure/routines';
+import { titleOf } from './pure/history';
+import { Routines } from './routines';
 import { AgentCatalog, Agents } from './agents';
 import { agentModel, BUILT_IN_AGENTS, TaskAgent } from './pure/agents';
 import type { ModelFace } from './pure/models';
@@ -73,6 +76,8 @@ export class TasksWindow implements vscode.Disposable {
 	private faces: readonly ModelFace[] = [];
 	/** The agent picked for the next task, by id; none where undefined. */
 	private agentId: string | undefined;
+	/** When the next start runs: now, or a routine's trigger, by the choice's id. */
+	private when = 'now';
 	/** The agents there are, read each time the window opens. */
 	private catalog: AgentCatalog = { agents: BUILT_IN_AGENTS, blocked: false };
 	/** The files of the selected task, asked of git again only when something it counts has moved. */
@@ -81,9 +86,10 @@ export class TasksWindow implements vscode.Disposable {
 	constructor(
 		private readonly tasks: TaskManager,
 		private readonly host: TasksHost,
-		private readonly agents: Agents = new Agents(),
+		private readonly agents: Agents,
+		private readonly routines: Routines,
 	) {
-		this.disposables.push(tasks.onDidChange(() => this.push()));
+		this.disposables.push(tasks.onDidChange(() => this.push()), routines.onDidChange(() => this.push()));
 	}
 
 	dispose(): void {
@@ -123,6 +129,16 @@ export class TasksWindow implements vscode.Disposable {
 				// Read again at the start, so an agent file edited since the window opened runs as it is now.
 				const agent = this.agentId ? await this.agents.find(this.agentId) : undefined;
 				const model = this.nextModel(agent).model;
+				const trigger = WHEN_CHOICES.find(one => one.id === this.when)?.trigger;
+				if (trigger) {
+					const refused = model ? await this.routines.add({ prompt: text, model, ...(agent ? { agent } : {}), trigger }) : newTaskNote('');
+					if (!refused) {
+						// Back to now: the next sentence typed is most likely a task, not a second routine.
+						this.when = 'now';
+						void this.push();
+					}
+					return refused;
+				}
 				const outcome = await this.tasks.start({ text, ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
 				if (outcome.started) {
 					// The task just asked for is the one the reader wants to watch start.
@@ -140,6 +156,21 @@ export class TasksWindow implements vscode.Disposable {
 				void this.push();
 			}),
 			vscode.commands.registerCommand('nexusAi.tasks.newAgent', () => this.agents.create()),
+			vscode.commands.registerCommand('nexusAi.tasks.chooseWhen', (id: string) => {
+				this.when = WHEN_CHOICES.some(one => one.id === id) ? id : 'now';
+				void this.push();
+			}),
+			vscode.commands.registerCommand('nexusAi.tasks.routineToggle', (id: string) => this.routines.toggle(id)),
+			vscode.commands.registerCommand('nexusAi.tasks.routineRun', (id: string) => this.routines.runNow(id)),
+			vscode.commands.registerCommand('nexusAi.tasks.routineDelete', async (id: string) => {
+				const title = this.routines.list().find(one => one.id === id)?.prompt ?? '';
+				const remove = vscode.l10n.t('Delete');
+				// The one question here: a routine is a standing decision, and deleting it is not undone.
+				const pressed = await vscode.window.showWarningMessage(vscode.l10n.t('Delete the routine "{0}"?', titleOf(title)), { modal: true, detail: vscode.l10n.t('Tasks it already started are kept.') }, remove);
+				if (pressed === remove) {
+					await this.routines.remove(id);
+				}
+			}),
 			vscode.commands.registerCommand('nexusAi.tasks.select', (id: string | undefined) => {
 				this.select(id && this.tasks.find(id) ? id : undefined, true);
 			}),
@@ -328,6 +359,7 @@ export class TasksWindow implements vscode.Disposable {
 		const agent = this.agentId ? this.catalog.agents.find(one => one.id === this.agentId) : undefined;
 		const next = this.nextModel(agent);
 		const model = next.model;
+		const routineTrigger = WHEN_CHOICES.find(one => one.id === this.when)?.trigger;
 		const maxSteps = readAgentSettings().maxSteps;
 		if (this.selected && !records.some(one => one.id === this.selected)) {
 			this.select(records[0]?.id, false);
@@ -343,7 +375,12 @@ export class TasksWindow implements vscode.Disposable {
 			agent: agent?.id ?? '',
 			agents: agentCardsOf(this.catalog.agents),
 			agentsNote: this.catalog.blocked ? agentsBlockedSentence() : '',
-			newTaskNote: newTaskNote(model, this.taskModel === undefined && !next.fromAgent, agent ? { name: agent.name, ...(next.because ? { because: next.because } : {}) } : undefined),
+			when: this.when,
+			whens: whenChoicesOf(),
+			routines: routineRowsOf(this.routines.list(), this.catalog.agents, now),
+			newTaskNote: routineTrigger && model
+				? routineNote(triggerSentence(routineTrigger), model, agent?.name)
+				: newTaskNote(model, this.taskModel === undefined && !next.fromAgent, agent ? { name: agent.name, ...(next.because ? { because: next.because } : {}) } : undefined),
 		};
 	}
 

@@ -261,6 +261,7 @@ suite('Nexus AI - the row of a task', () => {
 			step: '',
 			agent: '',
 			agentIcon: '',
+			routine: '',
 		});
 	});
 

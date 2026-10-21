@@ -50,6 +50,8 @@ import { ModelGate } from './pure/tasks/scheduler';
 import { TasksIndicator } from './tasksIndicator';
 import { TasksNotifier } from './tasksNotifier';
 import { TasksWindow } from './tasksWindow';
+import { Agents } from './agents';
+import { Routines } from './routines';
 import { GatedProvider } from './tasks/gatedProvider';
 import { TaskManager } from './tasks/taskManager';
 import { TaskBaseProvider, TaskReview, TASK_BASE_SCHEME } from './tasks/taskReview';
@@ -164,13 +166,15 @@ export function activate(context: vscode.ExtensionContext): void {
 		ollamaAddress: () => vscode.workspace.getConfiguration('nexusAi').get<string>('ollama.baseUrl', 'http://localhost:11434'),
 		approvals: chatView.approvalServer,
 	});
+	const agents = new Agents();
+	const routines = new Routines(context, tasks, agents);
 	const tasksWindow = new TasksWindow(tasks, {
 		shownConversation: () => chatView.shownConversation(),
 		openConversation: id => chatView.openConversation(id),
 		chosenModel: () => chatView.chosenModel,
 		conversationTurns: id => chatView.conversationStore.find(id)?.turns ?? [],
 		models: () => chatView.modelFaces(),
-	});
+	}, agents, routines);
 	const tasksIndicator = new TasksIndicator(
 		tasks, tasksWindow,
 		badge => chatView.setBadge(badge),
@@ -183,6 +187,9 @@ export function activate(context: vscode.ExtensionContext): void {
 	void tasks.reconcile().then(() => {
 		tasksIndicator.draw();
 		tasksNotifier.sayAboutInterrupted();
+		// After the ledger is in order, so a routine due while the editor was closed sees which of its
+		// tasks are really still going.
+		void routines.start();
 	});
 	const mcpWindow = new McpWindow(mcp, tools, context.workspaceState, () => chatView.currentMode, browser);
 	const library = new ModelLibrary(catalog, installer, local, connections, {
@@ -341,6 +348,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		taskReview,
 		vscode.workspace.registerTextDocumentContentProvider(TASK_BASE_SCHEME, new TaskBaseProvider(git, id => tasks.find(id)?.worktreePath)),
 		tasksWindow,
+		routines,
 		tasksNotifier,
 		tasksInPanel,
 		...tasksWindow.register(),

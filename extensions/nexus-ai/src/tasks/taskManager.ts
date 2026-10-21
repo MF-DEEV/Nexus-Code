@@ -141,6 +141,8 @@ export class TaskManager implements vscode.Disposable {
 
 	private ledger: TaskRecord[] = [];
 	private readonly live = new Map<string, Live>();
+	/** Applies under way, which a routine's save trigger looks at. */
+	private applying = 0;
 	private readonly watchers = new Map<string, Set<() => void>>();
 	private readonly changed = new vscode.EventEmitter<TaskEvent>();
 	/** One hold for all the tasks on local models, given back when the last of them ends. */
@@ -184,6 +186,18 @@ export class TaskManager implements vscode.Disposable {
 		return this.ledger.find(one => one.conversationId === conversationId);
 	}
 
+	/** True while an Apply is writing into the reader's checkout, so a routine does not take it for the reader saving. */
+	get isApplying(): boolean {
+		return this.applying > 0;
+	}
+
+	/** The repository open in this window, as the main checkout's real path, or nothing where there is none. */
+	async repositoryHere(): Promise<string | undefined> {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		const top = folder ? await this.deps.git.topLevel(folder.uri.fsPath) : undefined;
+		return top ? await this.deps.git.realRoot(top) : undefined;
+	}
+
 	/** The live conversation of a running task, which the panel mirrors rather than reads from storage. */
 	liveTurns(id: string): readonly Turn[] | undefined {
 		return this.live.get(id)?.run.turns;
@@ -221,7 +235,7 @@ export class TaskManager implements vscode.Disposable {
 
 	// --- starting --------------------------------------------------------------------------------
 
-	async start(request: { readonly model?: string; readonly text: string; readonly said?: string; readonly command?: Turn['command']; readonly named?: readonly string[]; readonly agent?: TaskAgent }): Promise<StartOutcome> {
+	async start(request: { readonly model?: string; readonly text: string; readonly said?: string; readonly command?: Turn['command']; readonly named?: readonly string[]; readonly agent?: TaskAgent; readonly routine?: { readonly id: string; readonly name: string } }): Promise<StartOutcome> {
 		const model = request.model || this.deps.panelModel();
 		const folder = vscode.workspace.workspaceFolders?.[0];
 		const repoRoot = folder ? await this.deps.git.topLevel(folder.uri.fsPath) : undefined;
@@ -265,6 +279,7 @@ export class TaskManager implements vscode.Disposable {
 			counts: { files: 0, added: 0, removed: 0 },
 			lastLabel: '',
 			...(request.agent ? { agent: agentRefOf(request.agent) } : {}),
+			...(request.routine ? { routine: request.routine } : {}),
 		};
 		this.ledger = [...this.ledger, record];
 		// As an agent, the task's model is sent the agent's brief with what was typed; the title and the
@@ -356,6 +371,16 @@ export class TaskManager implements vscode.Disposable {
 	 * and applied twice does not read its own first Apply as the reader's uncommitted work.
 	 */
 	async apply(id: string): Promise<string> {
+		this.applying++;
+		try {
+			return await this.applyNow(id);
+		} finally {
+			// A save the apply set off arrives a moment after it; the flag outlives it by that much.
+			setTimeout(() => { this.applying = Math.max(0, this.applying - 1); }, 1500);
+		}
+	}
+
+	private async applyNow(id: string): Promise<string> {
 		const record = this.find(id);
 		if (!record) {
 			return 'That task is no longer here.';
@@ -804,7 +829,7 @@ export class TaskManager implements vscode.Disposable {
 		let snapshot = { tracked: 0, untracked: 0 };
 		try {
 			const dirty = await git.status(record.repoRoot);
-			if (dirty.length > 0 && await this.mayCarry(record.repoRoot, dirty.filter(one => one.index === '?').map(one => one.path))) {
+			if (dirty.length > 0 && await this.mayCarry(record.repoRoot, dirty.filter(one => one.index === '?').map(one => one.path), record.routine !== undefined)) {
 				this.patch(id, { lastLabel: setupLabel('carry') });
 				const carried = await git.carryIn(record.repoRoot, worktreePath);
 				const committed = await git.commitAll(worktreePath, BASE_MESSAGE);
@@ -841,7 +866,7 @@ export class TaskManager implements vscode.Disposable {
 	}
 
 	/** Whether an unusually large set of untracked files travels. A start is a gesture, so it may ask. */
-	private async mayCarry(repoRoot: string, untracked: readonly string[]): Promise<boolean> {
+	private async mayCarry(repoRoot: string, untracked: readonly string[], unattended: boolean): Promise<boolean> {
 		if (untracked.length === 0) {
 			return true;
 		}
@@ -855,6 +880,11 @@ export class TaskManager implements vscode.Disposable {
 		}
 		if (untracked.length <= MOST_CARRIED_FILES && bytes <= MOST_CARRIED_BYTES) {
 			return true;
+		}
+		// A routine starts with nobody there to answer a modal: it starts from the last commit, which
+		// the task's base line then says.
+		if (unattended) {
+			return false;
 		}
 		const asked = carryQuestion(untracked.length, Math.round(bytes / 1e6));
 		const answer = await vscode.window.showWarningMessage(asked.message, { modal: true, detail: asked.detail }, asked.carry, asked.fromHead);

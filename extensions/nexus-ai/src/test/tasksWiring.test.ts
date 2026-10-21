@@ -127,7 +127,7 @@ suite('Nexus AI - what a background task is wired to', () => {
 	// changes the day somebody opens the settings editor and presses nothing.
 	test('every task setting is declared where it is read, with the same default', () => {
 		const manifest = JSON.parse(read('package.json')) as { contributes: { configuration: { properties: Record<string, { default?: unknown }> } } };
-		const sources = ['src/tasks/taskManager.ts', 'src/tasks/taskSetup.ts', 'src/extension.ts']
+		const sources = ['src/tasks/taskManager.ts', 'src/tasks/taskSetup.ts', 'src/extension.ts', 'src/routines.ts']
 			.map(one => read(...one.split('/'))).join('\n');
 		const read_ = [...sources.matchAll(/get<[^>]+>\('tasks\.([\w.]+)',\s*([^)]+)\)/g)].map(one => ({ key: `nexusAi.tasks.${one[1]}`, fallback: one[2].trim() }));
 		// `setting()` in the manager reads them by name, so the names it is called with count too.

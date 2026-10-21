@@ -7,6 +7,8 @@ import { countLabel, filesLabel } from '../changes';
 import { drivesAgentHere, isAgentItself, splitModel } from '../cloud';
 import type { ModelFace } from '../models';
 import type { TaskAgent } from '../agents';
+import { titleOf } from '../history';
+import { lastSentence, nextSentence, Routine, triggerIcon, triggerSentence, WHEN_CHOICES } from '../routines';
 import { isLive, TASK_STATUSES, TaskCounts, TaskQuestion, TaskRecord, TaskStatus, TaskVerb, verbsFor } from './taskState';
 
 // Every word a person reads or hears about a background task.
@@ -334,6 +336,8 @@ export interface TaskRow {
 	/** The named agent it runs as, and the codicon it wears; both empty where it runs as none. */
 	readonly agent: string;
 	readonly agentIcon: string;
+	/** The routine that started it, by name; empty where it was started by hand. */
+	readonly routine: string;
 }
 
 /** The whole window as it crosses to core: the rows, and the sentences around them. */
@@ -354,7 +358,59 @@ export interface TasksState {
 	readonly agents: readonly TaskAgentCard[];
 	/** Why the project's own agents are missing, where they are; empty otherwise. */
 	readonly agentsNote: string;
+	/** When the next task runs: `now`, or a routine's trigger. */
+	readonly when: string;
+	readonly whens: readonly TaskChoice[];
+	/** This repository's routines. */
+	readonly routines: readonly RoutineRow[];
 	readonly newTaskNote: string;
+}
+
+/** One routine, as the window lists it above the tasks. */
+export interface RoutineRow {
+	readonly id: string;
+	readonly title: string;
+	/** `Every weekday at 09:00`. */
+	readonly trigger: string;
+	readonly icon: string;
+	/** When it runs next, or what it waits for, or why it is paused. */
+	readonly next: string;
+	readonly last: string;
+	readonly enabled: boolean;
+	readonly paused: boolean;
+	readonly agent: string;
+	readonly agentIcon: string;
+	readonly model: string;
+}
+
+/** The routines, as the window lists them. */
+export function routineRowsOf(routines: readonly Routine[], agents: readonly TaskAgent[], now: number): RoutineRow[] {
+	return routines.map(one => {
+		const agent = agents.find(candidate => candidate.id === one.agent);
+		return {
+			id: one.id,
+			title: titleOf(one.prompt),
+			trigger: triggerSentence(one.trigger),
+			icon: triggerIcon(one.trigger),
+			next: nextSentence(one, now),
+			last: lastSentence(one),
+			enabled: one.enabled && !one.paused,
+			paused: !!one.paused,
+			agent: one.agentName,
+			agentIcon: agent?.icon ?? (one.agent ? 'hubot' : ''),
+			model: one.model,
+		};
+	});
+}
+
+/** The "When" picker's choices. */
+export function whenChoicesOf(): TaskChoice[] {
+	return WHEN_CHOICES.map(one => ({ id: one.id, label: one.label, detail: one.trigger ? 'routine' : '', disabled: false, because: '' }));
+}
+
+/** The note under the field while the next start saves a routine rather than starting a task. */
+export function routineNote(trigger: string, model: string, agent?: string): string {
+	return `Saves a routine: ${trigger.charAt(0).toLowerCase()}${trigger.slice(1)}, a fresh worktree each time${agent ? `, as ${agent}` : ''}, with ${model}. It runs while the editor is open.`;
 }
 
 /** One agent as the window draws it: in the picker, and as a card on the welcome. */
@@ -430,6 +486,7 @@ export function rowOf(record: TaskRecord, now: number, current: boolean, maxStep
 		step: progress?.label ?? '',
 		agent: record.agent ? `${record.agent.name}${record.agent.readOnly ? ' (read-only)' : ''}` : '',
 		agentIcon: record.agent?.icon ?? '',
+		routine: record.routine?.name ?? '',
 	};
 }
 
