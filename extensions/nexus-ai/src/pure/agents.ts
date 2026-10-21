@@ -156,9 +156,9 @@ export function mergeAgents(bySource: readonly (readonly TaskAgent[])[]): TaskAg
 	return merged;
 }
 
-function builtIn(id: string, name: string, icon: string, description: string, starter: string, readOnly: boolean, body: readonly string[]): TaskAgent {
+function builtIn(id: string, name: string, icon: string, description: string, starter: string, readOnly: boolean, body: readonly string[], delegates: readonly string[] = []): TaskAgent {
 	const text = body.join('\n');
-	return { id, name, description, source: 'builtIn', from: '', icon, readOnly, delegates: [], starter, body: text, hash: hashOf(text) };
+	return { id, name, description, source: 'builtIn', from: '', icon, readOnly, delegates, starter, body: text, hash: hashOf(text) };
 }
 
 /** The agents every project has, which a project's own file of the same id replaces. */
@@ -167,7 +167,8 @@ export const BUILT_IN_AGENTS: readonly TaskAgent[] = [
 		'You fix failing tests. Run the project\'s tests first and read what fails before changing anything.',
 		'Fix the code under test, not the test, unless the test itself is plainly wrong - and then say so.',
 		'Run the tests again after every change. Stop when they pass, or after three rounds, and say what is still failing and why.',
-	]),
+		'Before you finish, ask the reviewer to look at your fix, and act on what it finds.',
+	], ['reviewer']),
 	builtIn('reviewer', 'Reviewer', 'eye', 'Reads the code and reports problems in order of how much they matter. Changes nothing.', 'Review the code for bugs and risky changes', true, [
 		'You review code. You change nothing: you read, and you report.',
 		'Look for bugs first - wrong results, unhandled errors, races, security problems - then for what will be hard to maintain.',
@@ -182,7 +183,7 @@ export const BUILT_IN_AGENTS: readonly TaskAgent[] = [
 		'You remove dead code: exports nothing imports, functions nothing calls, branches that can never run.',
 		'Search for every use before removing anything, including dynamic ones (strings, reflection, configuration).',
 		'Run the build and the tests after removing. List what you removed and anything you suspected but kept.',
-	]),
+	], ['reviewer']),
 ];
 
 /** What a file's words are framed as, so they cannot widen what the task may do. */

@@ -152,6 +152,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	// The two know about each other: the review reads the worktrees the manager owns, and the
 	// manager opens the review. Annotated so the cycle is a cycle in the types as well as in the code.
 	const taskReview: TaskReview = new TaskReview(git, chatView.review, () => tasks.records().map((one: { worktreePath: string }) => one.worktreePath));
+	const agents = new Agents();
 	const tasks: TaskManager = new TaskManager({
 		context,
 		provider,
@@ -165,8 +166,8 @@ export function activate(context: vscode.ExtensionContext): void {
 		panelModel: () => chatView.chosenModel,
 		ollamaAddress: () => vscode.workspace.getConfiguration('nexusAi').get<string>('ollama.baseUrl', 'http://localhost:11434'),
 		approvals: chatView.approvalServer,
+		agents,
 	});
-	const agents = new Agents();
 	const routines = new Routines(context, tasks, agents);
 	const tasksWindow = new TasksWindow(tasks, {
 		shownConversation: () => chatView.shownConversation(),

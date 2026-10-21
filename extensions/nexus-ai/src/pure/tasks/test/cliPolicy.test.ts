@@ -71,10 +71,13 @@ suite('Nexus AI - what a task lets Claude Code do without asking', () => {
 			judge('mcp__github__create_issue', {}),
 			judge('TodoWrite', { todos: [] }),
 			judge('Task', { description: 'look around' }),
+			// The task's own delegation tool, whose helper is held to these same rules.
+			judge('mcp__nexus__delegate_task', { agent: 'reviewer', task: 'look' }),
 		], [
 			'ask fetch https://example.com/docs (always)',
 			'ask use a web search for "vitest retries" (always)',
 			'ask use mcp__github__create_issue (always)',
+			'allow',
 			'allow',
 			'allow',
 		]);

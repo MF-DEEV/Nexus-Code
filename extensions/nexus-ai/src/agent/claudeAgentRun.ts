@@ -11,7 +11,7 @@ import { claudeInput } from '../providers/cliProvider';
 import { CompletionStats } from '../providers/modelProvider';
 import { ChatImage } from '../pure/images';
 import { approvalConfig, claudeAgentArgs, claudeAgentEnv, ClaudeAgentHooks, ClaudeAgentReader } from '../pure/claudeAgent';
-import { ApprovalHandler, ApprovalServer } from './approvalServer';
+import { ApprovalHandler, ApprovalServer, RunTools } from './approvalServer';
 
 export interface ClaudeAgentRun {
 	/** The model as Claude Code names it: `haiku`, `opus[1m]`. */
@@ -26,6 +26,8 @@ export interface ClaudeAgentRun {
 	readonly signal: AbortSignal;
 	readonly ask: ApprovalHandler;
 	readonly hooks: ClaudeAgentHooks;
+	/** Tools served to this run beside the approval tool, where it has any. */
+	readonly tools?: RunTools;
 }
 
 export interface ClaudeAgentOutcome {
@@ -46,7 +48,7 @@ export interface ClaudeAgentOutcome {
  */
 export async function runClaudeAgent(server: ApprovalServer, run: ClaudeAgentRun): Promise<ClaudeAgentOutcome> {
 	const port = await server.port();
-	const registration = server.register(run.ask);
+	const registration = server.register(run.ask, run.tools);
 	const config = path.join(os.tmpdir(), `nexus-claude-${registration.token.slice(0, 16)}.json`);
 	const reader = new ClaudeAgentReader(run.hooks);
 	try {

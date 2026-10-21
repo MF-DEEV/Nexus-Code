@@ -31,6 +31,8 @@ import { TaskCounts, TaskRecord } from '../pure/tasks/taskState';
 import { promptFor } from '../pure/modes';
 import { answerStep, splitReasoning, Step, stoppedStep } from '../pure/reasoning';
 import { describeTests, TestsHook, testsPrompt } from '../pure/testLoop';
+import { HELPER_STEPS } from '../pure/tasks/delegation';
+import { addUsage, UsageCounts } from '../pure/usage';
 import { toolProtocol, ToolSpec } from '../pure/tools';
 import { Read } from '../projectRules';
 import { Turn } from '../turn';
@@ -148,6 +150,9 @@ export class TaskRun {
 	private aborter: AbortController | undefined;
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private readonly committer: TurnCommitter;
+	/** What helpers this turn handed work to spent, and the files they wrote. */
+	private asideUsage: UsageCounts | undefined;
+	private readonly asideWrote = new Set<string>();
 
 	constructor(
 		private readonly deps: TaskRunDeps,
@@ -194,28 +199,15 @@ export class TaskRun {
 		this.hooks.patch({ stepsTaken: 0 });
 		this.hooks.turns();
 
+		this.asideUsage = undefined;
+		this.asideWrote.clear();
 		const taught = await this.deps.taught();
 		const read = await this.deps.rules();
-		const rules = read.prompt;
 		const tests = await this.deps.tests?.(read);
-		const listing = (await this.deps.tools.listing('', 2, 200)).join('\n');
 		const limits = this.deps.limits();
 		const capable = await this.deps.contextLimit?.(this.deps.model);
 		const messages: ChatMessage[] = [
-			{
-				role: 'system',
-				content: promptFor('agent', {
-					shell: shellName(),
-					root: this.deps.repoName,
-					checkout: this.deps.checkout(),
-					...(listing ? { listing } : {}),
-					...(rules ? { rules } : {}),
-					...(tests?.known ? { tests: testsPrompt(tests.known) } : {}),
-					// `false`: nothing in a worktree is in a tab, so no language server looks at it and
-					// no errors arrive after a change. Promised and then silent, the model reads the
-					// silence as the change having been clean.
-				}, toolProtocol(taught, false)),
-			},
+			await this.systemFor(taught, read, tests),
 			...history,
 			{ role: 'user', content: `${question.said ?? question.text}${namedFilesNote(named)}` },
 		];
@@ -259,10 +251,11 @@ export class TaskRun {
 		const outOfSteps = outcome.steps.some(one => one.state === 'failed' && one.label.startsWith('Used all '));
 		const status = outcome.error ? 'failed' : outcome.stopped ? 'stopped' : 'done';
 		answer.text = outcome.text;
-		answer.stats = outcome.stats;
+		// What a helper this turn handed work to spent and wrote is this turn's too.
+		answer.stats = this.asideUsage ? addUsage(outcome.stats, this.asideUsage) : outcome.stats;
 		answer.error = outcome.error;
 		answer.stopped = outcome.stopped;
-		answer.wrote = outcome.wrote;
+		answer.wrote = [...new Set([...outcome.wrote, ...this.asideWrote])];
 		answer.tests = outcome.tests;
 		const ending = outcome.stopped ? 'stopped' : undefined;
 		const ended: Step = outcome.error
@@ -279,7 +272,67 @@ export class TaskRun {
 			outOfSteps,
 			...(outcome.stopped ? { stoppedBy: outOfSteps ? 'steps' as const : 'you' as const } : {}),
 			counts,
+			wrote: answer.wrote,
+		};
+	}
+
+	/** The system message of a run in this worktree, taught `taught`. */
+	private async systemFor(taught: readonly ToolSpec[], read?: Read, tests?: TestsHook): Promise<ChatMessage> {
+		const rules = (read ?? await this.deps.rules()).prompt;
+		const listing = (await this.deps.tools.listing('', 2, 200)).join('\n');
+		return {
+			role: 'system',
+			content: promptFor('agent', {
+				shell: shellName(),
+				root: this.deps.repoName,
+				checkout: this.deps.checkout(),
+				...(listing ? { listing } : {}),
+				...(rules ? { rules } : {}),
+				...(tests?.known ? { tests: testsPrompt(tests.known) } : {}),
+				// `false`: nothing in a worktree is in a tab, so no language server looks at it and
+				// no errors arrive after a change. Promised and then silent, the model reads the
+				// silence as the change having been clean.
+			}, toolProtocol(taught, false)),
+		};
+	}
+
+	/**
+	 * Another agent's answer to one question, in this same worktree, while this turn waits in the
+	 * tool call that asked for it (`pure/tasks/delegation.ts`). A run of its own - a session of its
+	 * own and `HELPER_STEPS` steps - on the same provider and the same tools, so it takes turns at
+	 * the gate and asks on the row like the task does. Nothing is committed here: what it changed
+	 * goes into this turn's commit.
+	 */
+	async aside(asked: string, taught: readonly ToolSpec[], signal: AbortSignal, onLabel: (label: string) => void): Promise<{ readonly text: string; readonly steps: readonly AgentStep[]; readonly wrote: readonly string[]; readonly failure?: string }> {
+		const limits = this.deps.limits();
+		const capable = await this.deps.contextLimit?.(this.deps.model);
+		const session = new AgentSession(this.deps.provider, this.deps.tools);
+		let usage: UsageCounts | undefined;
+		const outcome = await session.run(this.deps.model, [await this.systemFor(taught), { role: 'user', content: asked }], {
+			maxSteps: HELPER_STEPS,
+			contextWindow: capable ? Math.min(capable, limits.contextWindow) : limits.contextWindow,
+			replyTokens: REPLY_TOKENS,
+			tools: taught,
+		}, {
+			onText: () => { /* The helper's words come back whole, as the tool's result. */ },
+			onThought: () => { /* Its own. */ },
+			onSteps: next => {
+				const label = [...next].reverse().find(one => one.state === 'running')?.label;
+				if (label) {
+					onLabel(label);
+				}
+			},
+			onUsage: counted => { usage = counted; },
+		}, signal);
+		this.asideUsage = addUsage(this.asideUsage, outcome.stats ?? usage);
+		for (const one of outcome.wrote) {
+			this.asideWrote.add(one);
+		}
+		return {
+			text: outcome.text,
+			steps: outcome.steps,
 			wrote: outcome.wrote,
+			...(outcome.error ? { failure: outcome.error } : outcome.stopped ? { failure: 'it was stopped' } : {}),
 		};
 	}
 }

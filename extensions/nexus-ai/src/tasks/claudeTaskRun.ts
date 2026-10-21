@@ -18,7 +18,7 @@
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { ApprovalServer } from '../agent/approvalServer';
+import { ApprovalServer, RunTools } from '../agent/approvalServer';
 import { runClaudeAgent } from '../agent/claudeAgentRun';
 import { Approval } from '../agent/toolRunner';
 import { promptFrom } from '../providers/cliProvider';
@@ -28,6 +28,10 @@ import { answerStep, Step, stoppedStep } from '../pure/reasoning';
 import { judgeClaudeAction, linesTakenOut, pathOf, WriteFacts, writes } from '../pure/tasks/cliPolicy';
 import { claudeTaskNote, namedFilesNote } from '../pure/tasks/taskPrompt';
 import { QuestionKind } from '../pure/tasks/taskState';
+import { CompletionStats } from '../providers/modelProvider';
+import { agentMessage, TaskAgent } from '../pure/agents';
+import { DELEGATE_TOOL, delegateBody, delegateLabel, delegateSpec, whyNotDelegate } from '../pure/tasks/delegation';
+import { addUsage } from '../pure/usage';
 import { Turn } from '../turn';
 import { historyOf, TaskRunHooks, TurnOutcome } from './taskRun';
 import { TurnCommitter } from './turnCommit';
@@ -51,6 +55,8 @@ export interface ClaudeTaskRunDeps {
 	readonly allowedCommands: () => readonly string[];
 	/** Started as an agent whose tools that write were taken away. */
 	readonly readOnly: boolean;
+	/** The agents it may hand work to; none where it runs as no agent or one that lists none. */
+	readonly helpers: readonly TaskAgent[];
 	/** Puts a question on the task's row and waits for the reader. */
 	readonly ask: (kind: QuestionKind, what: string, because: string, offerAlways: boolean) => Promise<Approval>;
 	/** The rows setup wrote, drawn above the first turn's own. */
@@ -128,7 +134,8 @@ export class ClaudeTaskRun {
 		};
 		const timer = setInterval(draw, FLUSH_MS);
 
-		const ask = async (request: { readonly tool_name: string; readonly input: Record<string, unknown> }) => {
+		// What may happen unasked, for the task and - narrower where it is read-only - for a helper.
+		const askAs = (readOnly: boolean) => async (request: { readonly tool_name: string; readonly input: Record<string, unknown> }) => {
 			const writeFacts = async (): Promise<WriteFacts> => {
 				const named = pathOf(request.tool_name, request.input);
 				const relative = named ? inside(named) : undefined;
@@ -141,7 +148,7 @@ export class ClaudeTaskRun {
 			};
 			const changing = writes(request.tool_name);
 			const write: WriteFacts = changing ? await writeFacts() : { inside: undefined, creating: false, removed: 0 };
-			const verdict = judgeClaudeAction(request, { allowedCommands: this.deps.allowedCommands(), inside, write: () => write, readOnly: this.deps.readOnly });
+			const verdict = judgeClaudeAction(request, { allowedCommands: this.deps.allowedCommands(), inside, write: () => write, readOnly });
 			if (verdict.verdict === 'deny') {
 				return approvalReply(false, request.input);
 			}
@@ -160,14 +167,98 @@ export class ClaudeTaskRun {
 			return approvalReply(true, request.input);
 		};
 
+		const ask = askAs(this.deps.readOnly);
+		// One trail row per action; a helper's are prefixed with its name, under the row that asked it.
+		const stepHooks = (prefix: string) => ({
+			started: (use: ClaudeToolUse) => {
+				uses.set(use.id, { use, step: steps.length, at: Date.now() });
+				const label = `${prefix}${claudeStepLabel(use, root, false)}`;
+				steps.push({ kind: 'tool', label, state: 'running' });
+				this.hooks.patch({ lastLabel: label, stepsTaken: steps.length });
+				dirty = true;
+			},
+			ended: (id: string, ok: boolean, output: string) => {
+				const known = uses.get(id);
+				if (known) {
+					steps[known.step] = {
+						kind: 'tool',
+						label: `${prefix}${claudeStepLabel(known.use, root, true)}`,
+						...(output.trim() ? { detail: output.slice(0, 4000) } : {}),
+						ms: Date.now() - known.at,
+						state: ok ? 'done' : 'failed',
+					};
+					dirty = true;
+				}
+			},
+		});
+
 		const said = [...history, { role: 'user' as const, content: `${question.said ?? question.text}${namedFilesNote(named)}` }];
 		const frame = `${this.deps.checkout()} ${claudeTaskNote()}`;
+		const model = splitModel(this.deps.model)?.model ?? this.deps.model;
+
+		// Handing work to another agent (`pure/tasks/delegation.ts`): a session of its own in this same
+		// worktree, on the same model, while this one waits in the tool call. Never offered to the
+		// helper itself, so it goes one level deep and no further.
+		const helpers = this.deps.helpers;
+		let delegated = 0;
+		let helperStats: CompletionStats | undefined;
+		const tools: RunTools | undefined = helpers.length === 0 ? undefined : {
+			tools: [{
+				name: DELEGATE_TOOL,
+				description: delegateSpec(helpers).summary,
+				inputSchema: {
+					type: 'object',
+					properties: {
+						agent: { type: 'string', enum: helpers.map(one => one.id), description: 'the id of the agent to ask' },
+						task: { type: 'string', description: 'what you want it to do, as a sentence it can act on alone' },
+					},
+					required: ['agent', 'task'],
+				},
+			}],
+			call: async (_name, args) => {
+				const asked = typeof args['agent'] === 'string' ? args['agent'] : '';
+				const task = typeof args['task'] === 'string' ? args['task'] : '';
+				const refused = whyNotDelegate(asked, task, helpers, delegated);
+				if (refused) {
+					return { text: refused, isError: true };
+				}
+				delegated++;
+				const helper = helpers.find(one => one.id === asked.trim().toLowerCase())!;
+				const at = steps.length;
+				steps.push({ kind: 'tool', label: delegateLabel(helper.name, task, 'running'), state: 'running' });
+				dirty = true;
+				const started = Date.now();
+				let text = '';
+				const done = await runClaudeAgent(this.deps.server, {
+					model,
+					session: randomUUID(),
+					resume: false,
+					cwd: root,
+					prompt: promptFrom([{ role: 'system', content: frame }, { role: 'user', content: agentMessage(helper, task) }]).stdin,
+					images: [],
+					signal: aborter.signal,
+					ask: askAs(this.deps.readOnly || helper.readOnly),
+					hooks: { text: delta => { text += delta; }, thought: () => { /* its own */ }, ...stepHooks(`${helper.name} · `) },
+				});
+				helperStats = addUsage(helperStats, done.stats);
+				const failure = done.cancelled ? 'it was stopped' : done.failure;
+				steps[at] = {
+					kind: 'tool',
+					label: delegateLabel(helper.name, task, failure ? 'failed' : 'done'),
+					...(text.trim() ? { detail: text.slice(0, 4000) } : {}),
+					ms: Date.now() - started,
+					state: failure ? 'failed' : 'done',
+				};
+				dirty = true;
+				return { text: delegateBody(helper.name, text, [], failure), ...(failure ? { isError: true } : {}) };
+			},
+		};
 		// A resumed session already holds the earlier turns; only the new one goes. A new one - the
 		// first, or the one started because the old is gone - is sent the whole of it.
 		const attempt = (session: string, resume: boolean) => {
 			const asked = resume ? promptFrom(said.slice(-1)) : promptFrom([{ role: 'system', content: frame }, ...said]);
 			return runClaudeAgent(this.deps.server, {
-				model: splitModel(this.deps.model)?.model ?? this.deps.model,
+				model,
 				session,
 				resume,
 				cwd: root,
@@ -175,32 +266,14 @@ export class ClaudeTaskRun {
 				images: [],
 				signal: aborter.signal,
 				ask,
+				...(tools ? { tools } : {}),
 				hooks: {
 					text: delta => {
 						answer.text += delta;
 						dirty = true;
 					},
 					thought: () => { /* A task's thinking is its own; the trail shows what it did. */ },
-					started: use => {
-						uses.set(use.id, { use, step: steps.length, at: Date.now() });
-						const label = claudeStepLabel(use, root, false);
-						steps.push({ kind: 'tool', label, state: 'running' });
-						this.hooks.patch({ lastLabel: label, stepsTaken: steps.length });
-						dirty = true;
-					},
-					ended: (id, ok, output) => {
-						const known = uses.get(id);
-						if (known) {
-							steps[known.step] = {
-								kind: 'tool',
-								label: claudeStepLabel(known.use, root, true),
-								...(output.trim() ? { detail: output.slice(0, 4000) } : {}),
-								ms: Date.now() - known.at,
-								state: ok ? 'done' : 'failed',
-							};
-							dirty = true;
-						}
-					},
+					...stepHooks(''),
 				},
 			});
 		};
@@ -225,7 +298,7 @@ export class ClaudeTaskRun {
 		const stopped = outcome.cancelled;
 		const error = stopped ? undefined : outcome.failure;
 		const status = error ? 'failed' : stopped ? 'stopped' : 'done';
-		answer.stats = outcome.stats;
+		answer.stats = helperStats ? addUsage(outcome.stats, helperStats) : outcome.stats;
 		answer.error = error;
 		answer.stopped = stopped || undefined;
 		answer.wrote = [...wrote];

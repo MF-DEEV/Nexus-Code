@@ -5,6 +5,8 @@
 
 import { judgeCommand } from '../commandSafety';
 import { judgeAgentWrite } from '../safety';
+import { APPROVAL_SERVER } from '../claudeAgent';
+import { DELEGATE_TOOL } from './delegation';
 import { QuestionKind } from './taskState';
 
 // What a background task lets Claude Code do without asking.
@@ -101,7 +103,9 @@ export function judgeClaudeAction(
 	const name = request.tool_name;
 	const input = request.input;
 
-	if (OWN.has(name)) {
+	// Claude Code's own planning, and the task's own delegation tool, which is served by this task
+	// and holds its helper to the same rules.
+	if (OWN.has(name) || name === `mcp__${APPROVAL_SERVER}__${DELEGATE_TOOL}`) {
 		return { verdict: 'allow' };
 	}
 

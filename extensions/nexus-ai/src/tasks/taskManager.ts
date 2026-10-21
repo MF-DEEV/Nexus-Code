@@ -65,6 +65,9 @@ import { ApprovalServer } from '../agent/approvalServer';
 import { ClaudeTaskRun } from './claudeTaskRun';
 import { TaskRun, TaskRunHooks } from './taskRun';
 import { agentMessage, TaskAgent } from '../pure/agents';
+import { DELEGATE_TOOL, delegateBody, delegateDetail, delegateLabel, delegatesOf, delegateSpec, whyNotDelegate } from '../pure/tasks/delegation';
+import { ToolCall } from '../pure/tools';
+import { ToolOutcome } from '../pure/agentLoop';
 import { TaskReview } from './taskReview';
 import { WorktreeGit } from './worktreeGit';
 import { WorktreeTools } from './worktreeTools';
@@ -119,6 +122,8 @@ export interface TaskManagerDeps {
 	readonly ollamaAddress: () => string;
 	/** The panel's approval server, which a task on Claude Code asks through too: one token per run. */
 	readonly approvals: ApprovalServer;
+	/** The named agents there are, for the ones an agent may hand work to. */
+	readonly agents: { catalog(): Promise<{ readonly agents: readonly TaskAgent[] }> };
 }
 
 /** The tools a read-only agent is not taught. */
@@ -682,6 +687,9 @@ export class TaskManager implements vscode.Disposable {
 			patch: (fields: Partial<TaskRecord>) => this.patch(id, fields),
 			turns: () => this.tellWatchers(id),
 		};
+		// Who this task's agent may hand work to, read now so an agent file edited since applies.
+		const catalog = settled.agent ? (await this.deps.agents.catalog().catch(() => ({ agents: [] as TaskAgent[] }))).agents : [];
+		const helpers = delegatesOf(catalog.find(one => one.id === settled.agent?.id), catalog);
 		// Claude Code does the work itself, so a task on it is Claude Code in the worktree; any other
 		// model is driven by the panel's own loop there.
 		const run = drivesAgentHere(settled.model)
@@ -696,10 +704,11 @@ export class TaskManager implements vscode.Disposable {
 				checkout,
 				allowedCommands: () => readAgentSettings().allowedCommands,
 				readOnly: settled.agent?.readOnly === true,
+				helpers,
 				ask: (kind, what, because, offerAlways) => this.ask(id, what, because, offerAlways, kind),
 				setupSteps,
 			}, hooks)
-			: this.loopRun(id, settled, commands, checkout, setupSteps, hooks);
+			: this.loopRun(id, settled, commands, checkout, setupSteps, hooks, helpers);
 		run.turnCount = settled.turns;
 
 		const one: Live = { run, commands, aborter };
@@ -744,14 +753,46 @@ export class TaskManager implements vscode.Disposable {
 	}
 
 	/** The panel's own loop in the worktree, behind the gate that takes turns with the panel. */
-	private loopRun(id: string, settled: TaskRecord, commands: CommandRunner, checkout: () => string, setupSteps: Step[], hooks: TaskRunHooks): TaskRun {
-		const tools = this.toolsFor(settled, commands, id);
+	private loopRun(id: string, settled: TaskRecord, commands: CommandRunner, checkout: () => string, setupSteps: Step[], hooks: TaskRunHooks, helpers: readonly TaskAgent[]): TaskRun {
+		const readOnly = settled.agent?.readOnly === true;
+		const searchable = () => this.deps.index?.searchable() === true;
+		// The tools a run in this worktree is taught: none that write for a read-only agent, and the
+		// delegation tool only for the task itself - a helper is never taught it, so no cycle forms.
+		const taughtFor = (writes: boolean, delegates: readonly TaskAgent[]) => backgroundTools(searchable(), delegates.length ? [delegateSpec(delegates)] : [])
+			.filter(one => writes || !WRITING_TOOLS.has(one.name));
+		let delegated = 0;
+		// Called only once the run below is answering a turn, by which time `run` is there.
+		const delegate = async (call: ToolCall, signal: AbortSignal): Promise<ToolOutcome | undefined> => {
+			if (call.name !== DELEGATE_TOOL) {
+				return undefined;
+			}
+			const asked = call.args['agent'] ?? '';
+			const task = call.args['task'] ?? '';
+			const refused = whyNotDelegate(asked, task, helpers, delegated);
+			if (refused) {
+				return { ok: false, body: refused, label: `Could not hand work on: ${refused}` };
+			}
+			delegated++;
+			const helper = helpers.find(one => one.id === asked.trim().toLowerCase())!;
+			const started = Date.now();
+			// A helper is never given more than the task: a read-only task's helper reads too.
+			const done = await run.aside(agentMessage(helper, task), taughtFor(!readOnly && !helper.readOnly, []), signal,
+				label => this.patch(id, { lastLabel: delegateLabel(helper.name, task, 'running', label) }));
+			return {
+				ok: done.failure === undefined,
+				body: delegateBody(helper.name, done.text, done.wrote, done.failure),
+				label: delegateLabel(helper.name, task, done.failure === undefined ? 'done' : 'failed'),
+				detail: delegateDetail(done.steps, done.text),
+				ms: Date.now() - started,
+			};
+		};
+		const tools = this.toolsFor(settled, commands, id, delegate);
 		const provider = new GatedProvider(this.deps.provider, this.deps.gate, { id, title: `"${settled.title}"` }, {
 			waiting: (model, heldBy) => this.patch(id, { status: 'waiting', waitingOn: { model, heldBy: heldBy?.title ?? 'the panel' } }),
 			acquired: () => this.patch(id, { status: 'running', waitingOn: undefined, busy: undefined }),
 			busy: (attempt, nextInMs) => this.patch(id, { busy: { attempt, nextInMs } }),
 		});
-		return new TaskRun({
+		const run: TaskRun = new TaskRun({
 			worktreePath: settled.worktreePath,
 			repoName: path.basename(settled.repoRoot),
 			branch: settled.branch,
@@ -767,7 +808,7 @@ export class TaskManager implements vscode.Disposable {
 			},
 			// A read-only agent is not taught the tools that write: a call to one is then a tool it was
 			// never given, which the loop already refuses.
-			taught: async () => backgroundTools(this.deps.index?.searchable() === true, []).filter(one => settled.agent?.readOnly !== true || !WRITING_TOOLS.has(one.name)),
+			taught: async () => taughtFor(!readOnly, helpers),
 			rules: () => this.deps.rules.read(undefined, 8000, vscode.workspace.isTrusted),
 			// Handed the rules this turn already read: `read` walks 26 candidate paths, which is a
 			// round trip each over a remote file system, and reading them twice a turn buys nothing.
@@ -776,6 +817,7 @@ export class TaskManager implements vscode.Disposable {
 			...(this.deps.provider.contextLimit ? { contextLimit: (model: string) => this.deps.provider.contextLimit!(model) } : {}),
 			setupSteps,
 		}, hooks);
+		return run;
 	}
 
 	private async finish(id: string, kind: TaskEvent['kind']): Promise<void> {
@@ -921,7 +963,7 @@ export class TaskManager implements vscode.Disposable {
 	 * either, in this first version - the agreements they run under are the panel's, and a task
 	 * running unattended is not the panel.
 	 */
-	private toolsFor(record: TaskRecord, commands: CommandRunner, id: string): WorktreeTools {
+	private toolsFor(record: TaskRecord, commands: CommandRunner, id: string, elsewhere?: (call: ToolCall, signal: AbortSignal) => Promise<ToolOutcome | undefined>): WorktreeTools {
 		const searchable = this.deps.index?.searchable() === true ? this.deps.index : undefined;
 		return new WorktreeTools(
 			record.worktreePath,
@@ -931,7 +973,7 @@ export class TaskManager implements vscode.Disposable {
 			// The prefix is written down where the decision is made, so that an "always" answered on
 			// a row and an "always" answered in the panel's own modal are the same one setting.
 			async () => { /* see `answer` */ },
-			undefined,
+			elsewhere,
 			searchable,
 		);
 	}
