@@ -108,11 +108,11 @@ export class ClaudeTaskRun {
 
 		// Claude Code names files by the folder's real path, so a worktree reached through a symlink -
 		// `/tmp` on macOS - is compared by its real one too, or every write looks to be outside it.
-		const root = await fs.realpath(this.deps.worktreePath).catch(() => this.deps.worktreePath);
-		const inside = (file: string) => insideRoot([root, this.deps.worktreePath], file);
-
+		// Made before the first await, so a Stop pressed at once is not lost.
 		const aborter = new AbortController();
 		this.aborter = aborter;
+		const root = await fs.realpath(this.deps.worktreePath).catch(() => this.deps.worktreePath);
+		const inside = (file: string) => insideRoot([root, this.deps.worktreePath], file);
 		const steps: Step[] = [];
 		const uses = new Map<string, { readonly use: ClaudeToolUse; readonly step: number; readonly at: number }>();
 		const wrote = new Set<string>();

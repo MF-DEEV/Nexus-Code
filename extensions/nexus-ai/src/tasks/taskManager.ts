@@ -132,7 +132,7 @@ const WRITING_TOOLS = new Set(['edit_file', 'write_file']);
 
 /** One task while it is running: everything that dies with the window. */
 interface Live {
-	/** The panel's own loop in the worktree, or Claude Code there, which answer a turn the same way. */
+	/** The panel's own loop in the worktree, or Claude Code or Codex there, which answer a turn the same way. */
 	readonly run: TaskRun | ClaudeTaskRun | CodexTaskRun;
 	readonly commands: CommandRunner;
 	readonly aborter: AbortController;
@@ -704,6 +704,7 @@ export class TaskManager implements vscode.Disposable {
 				model: settled.model,
 				baseCommit: settled.baseCommit,
 				git: this.deps.git,
+				repoRoot: settled.repoRoot,
 				checkout,
 				readOnly: settled.agent?.readOnly === true,
 				briefNamesHelpers: helpers.length > 0,

@@ -434,7 +434,7 @@ suite('Nexus AI - the head and foot of the tasks window', () => {
 			'Runs as Reviewer with qwen2.5-coder:7b in a fresh worktree of this repository.',
 			'Runs as Reviewer with qwen2.5-coder:7b in a fresh worktree of this repository. Reviewer asks for another model, but sonnet is not installed.',
 			// Codex cannot ask, and says so before it starts.
-			'Runs with codex-cli/gpt-5.6-luna, the model chosen in the panel, in a fresh worktree of this repository. Codex works in its own sandbox: no network, no questions.',
+			'Runs with codex-cli/gpt-5.6-luna, the model chosen in the panel, in a fresh worktree of this repository. Codex works in a sandbox: it writes only to this copy, has no network and asks nothing. It can still read files outside the copy.',
 			// The note does not promise what Start would refuse.
 			'gemini-cli/pro cannot run a background task: it does not report its steps. Pick another model.',
 		]);
@@ -726,7 +726,7 @@ suite('Nexus AI - why a task cannot start', () => {
 			{ because: 'This repository has submodules, and git calls a second checkout of such a repository experimental. Run this task in the panel instead.', offerPanel: true },
 			{ because: 'This workspace is not trusted, and a background task would run its setup and commands unattended. Trust the workspace, or run it in the panel instead.', offerPanel: true },
 			{ because: 'Choose a model in the panel first.', offerPanel: false },
-			{ because: 'gemini-cli/pro cannot run a background task: it does not report its steps or ask before acting. Pick Claude Code, Codex, a local model or a service connected with an API key.', offerPanel: false },
+			{ because: 'gemini-cli/pro cannot run a background task: it does not report its steps. Pick Claude Code, Codex, a local model or a service connected with an API key.', offerPanel: false },
 			{ because: 'Ollama is not answering at http://localhost:11434, so the task cannot start. Start Ollama and try again.', offerPanel: true },
 			{ because: 'There are already 10 task worktrees, which is the most nexusAi.tasks.maxWorktrees allows. Keep or discard a finished task first.', offerPanel: true },
 			{ because: 'There are already 12 task worktrees, more than the 10 nexusAi.tasks.maxWorktrees allows. Keep or discard a finished task first.', offerPanel: true },
@@ -741,7 +741,7 @@ suite('Nexus AI - why a task cannot start', () => {
 		], [
 			'There is no folder open, so there is nowhere to make a worktree.',
 			'This repository has no commits yet, so there is nothing to make a worktree from. Make a first commit, or run it in the panel instead.',
-			'gemini-cli/pro cannot run a background task: it does not report its steps or ask before acting. Pick Claude Code, Codex, a local model or a service connected with an API key.',
+			'gemini-cli/pro cannot run a background task: it does not report its steps. Pick Claude Code, Codex, a local model or a service connected with an API key.',
 		]);
 	});
 

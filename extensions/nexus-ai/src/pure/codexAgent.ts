@@ -29,7 +29,23 @@ export interface CodexLaunch {
 	/** The thread the next question resumes; a new one where absent. */
 	readonly thread?: string;
 	readonly readOnly: boolean;
+	/**
+	 * The repository the worktree belongs to, by its real path. A `workspace-write` run otherwise
+	 * writes `[projects."<it>"] trust_level = "trusted"` into the reader's own `~/.codex/config.toml`,
+	 * even with that file not read (measured, once per repository: a worktree is filed under its main
+	 * checkout); said trusted for this run instead, the file is left alone.
+	 */
+	readonly trustRoot?: string;
 }
+
+/**
+ * Codex's own ways off the machine besides a command, each measured reaching PyPI from a sandbox
+ * whose commands had no network: `codex_apps` (the ChatGPT connectors, with a web search of their
+ * own), the reader's plugins, and the browser and computer it can drive. Its `web_search` tool is
+ * the fifth, turned off by `web_search=disabled`; the reader's MCP servers the sixth, which no `-c`
+ * empties (`mcp_servers={}` left them running), so the reader's config is not read at all.
+ */
+const OFF = ['apps', 'plugins', 'browser_use', 'browser_use_external', 'computer_use', 'in_app_browser'];
 
 /**
  * The arguments, the question going on stdin (`-`). The sandbox is set with `-c` rather than
@@ -41,10 +57,16 @@ export interface CodexLaunch {
 export function codexAgentArgs(launch: CodexLaunch): string[] {
 	const fenced = [
 		'--json',
+		'--ignore-user-config',
+		...OFF.flatMap(feature => ['--disable', feature]),
 		'--model', launch.model,
 		'-c', `sandbox_mode=${launch.readOnly ? 'read-only' : 'workspace-write'}`,
 		'-c', 'sandbox_workspace_write.network_access=false',
+		'-c', 'web_search=disabled',
 		'-c', 'approval_policy=never',
+		// A TOML literal string, single-quoted because a `"` is what cmd.exe acts on; one that holds a
+		// `'` cannot be written so and is left to Codex.
+		...(launch.trustRoot && !launch.trustRoot.includes('\'') ? ['-c', `projects={'${launch.trustRoot}'={trust_level='trusted'}}`] : []),
 	];
 	return launch.thread ? ['exec', 'resume', ...fenced, launch.thread, '-'] : ['exec', ...fenced, '-'];
 }
@@ -102,11 +124,26 @@ export function codexFailureOf(message: string): string {
 	}
 }
 
-/** `codex exec --json`, read into actions, words, the thread's id, tokens and why it failed. */
+/**
+ * `codex exec --json`, read into actions, words, the thread's id, tokens and why it failed.
+ *
+ * Two things it prints are not what they look like. `turn.completed` carries the **thread's**
+ * running total, not the turn's (codex 0.163.0, `usage_from_last_total`; measured, a resumed turn
+ * reported 36725 input tokens after a first turn of 18354) - `turnUsage` takes the turn's own out of
+ * it. And a top-level `error` is also what a request that is about to be retried prints
+ * ("Reconnecting... 1/5"), after which the turn goes on and completes: it is the failure only of a
+ * turn that never completed.
+ */
 export class CodexAgentReader {
 	thread: string | undefined;
-	failure = '';
 	stats: CompletionStats | undefined;
+	private failed = '';
+	private warned = '';
+	private completed = false;
+
+	get failure(): string {
+		return this.failed || (this.completed ? '' : this.warned);
+	}
 
 	constructor(private readonly hooks: CodexAgentHooks) { }
 
@@ -142,6 +179,9 @@ export class CodexAgentReader {
 			return;
 		}
 		// One per turn, tokens and no price: what it cost the plan is not something Codex says.
+		if (event.type === 'turn.completed') {
+			this.completed = true;
+		}
 		if (event.type === 'turn.completed' && event.usage) {
 			this.stats = addUsage(this.stats, {
 				promptTokens: event.usage.input_tokens,
@@ -153,13 +193,32 @@ export class CodexAgentReader {
 			return;
 		}
 		if (event.type === 'turn.failed' && event.error?.message) {
-			this.failure = codexFailureOf(event.error.message);
+			this.failed = codexFailureOf(event.error.message);
 			return;
 		}
 		if (event.type === 'error' && event.message) {
-			this.failure ||= codexFailureOf(event.message);
+			this.warned = codexFailureOf(event.message);
 		}
 	}
+}
+
+/**
+ * A turn's own tokens, out of the thread's total its `turn.completed` reported and the total the
+ * turns before it on the same thread came to. A turn that was stopped before it completed reported
+ * nothing, so what it used is counted with the next one - spent all the same.
+ */
+export function turnUsage(total: CompletionStats | undefined, before: CompletionStats | undefined): CompletionStats | undefined {
+	if (!total || !before) {
+		return total;
+	}
+	const keys = ['promptTokens', 'cachedPromptTokens', 'cacheWriteTokens', 'replyTokens'] as const;
+	const own: { -readonly [K in keyof CompletionStats]: CompletionStats[K] } = { ...total };
+	for (const key of keys) {
+		if (total[key] !== undefined) {
+			own[key] = Math.max(0, total[key]! - (before[key] ?? 0));
+		}
+	}
+	return own;
 }
 
 /**
@@ -213,7 +272,7 @@ export function codexStepLabel(item: CodexItem, root: string, done: boolean): st
 			const files = changes.map(one => shownIn(root, one.path)).join(', ');
 			const every = (kind: string) => changes.length > 0 && changes.every(one => one.kind === kind);
 			const verb = every('add') ? (done ? 'Created' : 'Creating') : every('delete') ? (done ? 'Deleted' : 'Deleting') : done ? 'Changed' : 'Changing';
-			return `${verb} ${files}`;
+			return `${verb} ${files || 'files'}`;
 		}
 		case 'web_search':
 			return `${done ? 'Searched the web for' : 'Searching the web for'} ${line(item.query ?? '')}`;
@@ -249,8 +308,8 @@ export function codexListed(raw: string): string[] {
 	} catch {
 		return [];
 	}
-	return (Array.isArray(table.models) ? table.models : [])
-		.filter(one => typeof one.slug === 'string' && one.slug.length > 0 && (one.visibility === undefined || one.visibility === 'list'))
+	return (table !== null && typeof table === 'object' && Array.isArray(table.models) ? table.models : [])
+		.filter(one => one !== null && typeof one === 'object' && typeof one.slug === 'string' && one.slug.length > 0 && (one.visibility === undefined || one.visibility === 'list'))
 		.map((one, index) => ({ slug: one.slug as string, rank: typeof one.priority === 'number' ? one.priority : 1000 + index }))
 		.sort((a, b) => a.rank - b.rank)
 		.map(one => one.slug);

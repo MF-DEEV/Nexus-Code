@@ -231,8 +231,12 @@ export function agentModel(agent: TaskAgent | undefined, current: string, listed
 	if (!wanted) {
 		return { model: current };
 	}
-	const onClaude = splitModel(current)?.service === 'claude-cli';
-	const named = onClaude && CLAUDE_ALIASES.has(wanted.toLowerCase()) ? `claude-cli/${wanted.toLowerCase()}` : wanted;
+	const service = splitModel(current)?.service;
+	// And one written for Codex names its model as Codex does, `gpt-5.6-luna`, read as Codex's own
+	// where the task is already going to Codex.
+	const named = service === 'claude-cli' && CLAUDE_ALIASES.has(wanted.toLowerCase()) ? `claude-cli/${wanted.toLowerCase()}`
+		: service === 'codex-cli' && !wanted.includes('/') ? `codex-cli/${wanted}`
+			: wanted;
 	return modelFor(named, current, listed);
 }
 

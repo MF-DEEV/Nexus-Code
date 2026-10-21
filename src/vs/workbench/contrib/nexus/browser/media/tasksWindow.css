@@ -879,12 +879,15 @@
 	color: var(--vscode-descriptionForeground);
 }
 
+/* Two lines before it is cut: the second sentence is where a model's limits are said (Codex's sandbox). */
 .nexus-tasks-new-note {
 	flex: 0 1 auto;
 	min-width: 0;
 	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
 }
 
 .nexus-tasks-footer {

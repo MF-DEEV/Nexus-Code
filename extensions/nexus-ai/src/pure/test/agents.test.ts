@@ -129,6 +129,7 @@ suite('Nexus AI - named agents', () => {
 			{ name: 'llama3.2:1b', chats: true },
 			{ name: 'claude-cli/sonnet', chats: true },
 			{ name: 'anthropic/claude-sonnet-4', chats: true },
+			{ name: 'codex-cli/gpt-5.6-luna', chats: true },
 		];
 		const wants = (model: string) => agent(`---\nmodel: ${model}\n---\nBody.`);
 
@@ -140,12 +141,15 @@ suite('Nexus AI - named agents', () => {
 			// The same alias from a local model would move the code to another company: not granted.
 			agentModel(wants('sonnet'), 'qwen2.5-coder:7b', listed),
 			agentModel(wants('anthropic/claude-sonnet-4'), 'qwen2.5-coder:7b', listed),
+			// One written for Codex names its model as Codex does, read as Codex's on a Codex task.
+			agentModel(wants('gpt-5.6-luna'), 'codex-cli/gpt-6-luna', listed),
 		], [
 			{ model: 'qwen2.5-coder:7b' },
 			{ model: 'llama3.2:1b' },
 			{ model: 'claude-cli/sonnet' },
 			{ model: 'qwen2.5-coder:7b', because: 'sonnet is not installed' },
 			{ model: 'qwen2.5-coder:7b', because: 'anthropic/claude-sonnet-4 would send this question to Anthropic' },
+			{ model: 'codex-cli/gpt-5.6-luna' },
 		]);
 	});
 

@@ -39,7 +39,7 @@ suite('Nexus AI - what a background task is wired to', () => {
 	// The loop, the tools and the gate all run in the node test lane and in the eval, where there is
 	// no `vscode` module at all. An import added for one convenience takes all three with it.
 	test('nothing on a task\'s own path reaches for the workbench', () => {
-		const files = ['taskRun.ts', 'claudeTaskRun.ts', 'turnCommit.ts', 'worktreeTools.ts', 'worktreeGit.ts', 'gatedProvider.ts'];
+		const files = ['taskRun.ts', 'claudeTaskRun.ts', 'codexTaskRun.ts', 'turnCommit.ts', 'worktreeTools.ts', 'worktreeGit.ts', 'gatedProvider.ts'];
 		assert.deepStrictEqual(
 			files.map(one => `${one}: ${/from 'vscode'/.test(read('src', 'tasks', one)) ? 'imports vscode' : 'clean'}`),
 			files.map(one => `${one}: clean`));
@@ -63,6 +63,22 @@ suite('Nexus AI - what a background task is wired to', () => {
 			askedByDefault: true,
 			rowsNotModals: true,
 		});
+	});
+
+	// Codex cannot ask, so what holds it is the sandbox it is started in. The switch that skips the
+	// sandbox, or a way off the machine left on, would take that away unseen.
+	test('a task on Codex is chosen for a Codex model and always started inside its sandbox', () => {
+		const manager = read('src', 'tasks', 'taskManager.ts');
+		const run = read('src', 'tasks', 'codexTaskRun.ts') + read('src', 'agent', 'codexAgentRun.ts');
+		const source = read('src', 'pure', 'codexAgent.ts');
+		const start = source.indexOf('export function codexAgentArgs');
+		const args = source.slice(source.indexOf('const OFF'), source.indexOf('\n}\n', start));
+		assert.deepStrictEqual({
+			chosen: /service === 'codex-cli'\) \{\s*run = new CodexTaskRun\(/.test(manager),
+			bypasses: /dangerously|danger-full-access|--full-auto|approve-for-me|network_access=true/.test(run + source),
+			fenced: ['sandbox_mode=', 'network_access=false', 'web_search=disabled', 'approval_policy=never', '--ignore-user-config', '\'apps\'', '\'plugins\'', '\'browser_use\''].every(word => args.includes(word)),
+			rowsNotModals: !/showWarningMessage|showInformationMessage|modal: true/.test(run),
+		}, { chosen: true, bypasses: false, fenced: true, rowsNotModals: true });
 	});
 
 	// Writing through the editor is what the panel does so that one Ctrl+Z takes a change back. A

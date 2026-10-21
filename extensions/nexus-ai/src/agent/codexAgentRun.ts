@@ -17,6 +17,8 @@ export interface CodexAgentRun {
 	readonly cwd: string;
 	readonly prompt: string;
 	readonly readOnly: boolean;
+	/** The repository the worktree belongs to, by its real path, which Codex keys its trust by. */
+	readonly trustRoot?: string;
 	readonly signal: AbortSignal;
 	readonly hooks: CodexAgentHooks;
 }
@@ -33,9 +35,12 @@ export interface CodexAgentOutcome {
  * Runs `codex exec` headless in a task's worktree for one turn. The question goes on stdin, never on
  * the command line; Stop kills the process tree. There is nothing to approve - see `pure/codexAgent.ts`.
  */
+/** How long Codex has to stop on SIGINT before it is sent SIGTERM. */
+const STOP_GRACE_MS = 3000;
+
 export async function runCodexAgent(run: CodexAgentRun): Promise<CodexAgentOutcome> {
 	const reader = new CodexAgentReader(run.hooks);
-	const args = codexAgentArgs({ model: run.model, ...(run.thread ? { thread: run.thread } : {}), readOnly: run.readOnly });
+	const args = codexAgentArgs({ model: run.model, ...(run.thread ? { thread: run.thread } : {}), readOnly: run.readOnly, ...(run.trustRoot ? { trustRoot: run.trustRoot } : {}) });
 	const windows = process.platform === 'win32';
 	// npm installs `codex` as a `.cmd` shim on Windows, which Node starts only through a shell, and a
 	// shell reads the words again: each is checked, and quoted where it holds a space.
@@ -46,12 +51,17 @@ export async function runCodexAgent(run: CodexAgentRun): Promise<CodexAgentOutco
 	const stderr: string[] = [];
 	const code = await new Promise<number | null | Error>(resolve => {
 		const child = spawn('codex', words as string[], { cwd: run.cwd, env: process.env, shell: windows, windowsHide: true });
+		// Codex runs each command in a process group of its own, which SIGTERM leaves behind: measured,
+		// a `sleep` was still running, its parent gone, after Codex was. SIGINT is Codex's own Ctrl+C,
+		// which takes the command down with it; SIGTERM follows for a Codex that does not stop.
 		const stop = () => {
 			if (windows && child.pid) {
 				spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
-			} else {
-				child.kill();
+				return;
 			}
+			child.kill('SIGINT');
+			const late = setTimeout(() => child.kill('SIGTERM'), STOP_GRACE_MS);
+			child.on('close', () => clearTimeout(late));
 		};
 		if (run.signal.aborted) {
 			stop();
@@ -59,8 +69,10 @@ export async function runCodexAgent(run: CodexAgentRun): Promise<CodexAgentOutco
 		run.signal.addEventListener('abort', stop, { once: true });
 		child.on('close', () => run.signal.removeEventListener('abort', stop));
 		let partial = '';
-		child.stdout.on('data', (chunk: Buffer) => {
-			partial += chunk.toString('utf8');
+		// Decoded across chunks, so a character split between two of them arrives whole.
+		child.stdout.setEncoding('utf8');
+		child.stdout.on('data', (chunk: string) => {
+			partial += chunk;
 			let at = partial.indexOf('\n');
 			while (at >= 0) {
 				reader.line(partial.slice(0, at));
@@ -89,6 +101,7 @@ export async function runCodexAgent(run: CodexAgentRun): Promise<CodexAgentOutco
 		return { thread: undefined, failure: `Codex could not be started: ${code.message}`, stats: undefined, cancelled: false };
 	}
 	const said = codexStderrFailure(stderr);
-	const failure = reader.failure || (code !== 0 ? `Codex stopped (exit ${code})${said ? `: ${said}` : '.'}` : undefined);
+	const exit = code === null ? 'Codex stopped' : `Codex stopped (exit ${code})`;
+	const failure = reader.failure || (code !== 0 ? `${exit}${said ? `: ${said}` : '.'}` : undefined);
 	return { thread: reader.thread, failure, stats: reader.stats, cancelled: false };
 }

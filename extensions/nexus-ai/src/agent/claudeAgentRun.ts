@@ -79,8 +79,10 @@ export async function runClaudeAgent(server: ApprovalServer, run: ClaudeAgentRun
 			run.signal.addEventListener('abort', stop, { once: true });
 			child.on('close', () => run.signal.removeEventListener('abort', stop));
 			let partial = '';
-			child.stdout.on('data', (chunk: Buffer) => {
-				partial += chunk.toString('utf8');
+			// Decoded across chunks, so a character split between two of them arrives whole.
+			child.stdout.setEncoding('utf8');
+			child.stdout.on('data', (chunk: string) => {
+				partial += chunk;
 				let at = partial.indexOf('\n');
 				while (at >= 0) {
 					reader.line(partial.slice(0, at));

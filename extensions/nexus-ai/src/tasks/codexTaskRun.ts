@@ -16,8 +16,10 @@
 import { promises as fs } from 'fs';
 import { runCodexAgent } from '../agent/codexAgentRun';
 import { promptFrom } from '../providers/cliProvider';
+import { CompletionStats } from '../providers/modelProvider';
 import { splitModel } from '../pure/cloud';
-import { CodexItem, codexItemOk, codexStepLabel, threadGone } from '../pure/codexAgent';
+import { CodexItem, codexItemOk, codexStepLabel, threadGone, turnUsage } from '../pure/codexAgent';
+import { addUsage } from '../pure/usage';
 import { answerStep, Step, stoppedStep } from '../pure/reasoning';
 import { insideRoot } from '../pure/tasks/cliPolicy';
 import { codexTaskNote, namedFilesNote } from '../pure/tasks/taskPrompt';
@@ -39,6 +41,8 @@ export interface CodexTaskRunDeps {
 	readonly git: WorktreeGit;
 	/** The paragraph about the checkout the task's own loop is given, said to Codex too. */
 	readonly checkout: () => string;
+	/** The repository the worktree was made from, which Codex is told is trusted (`CodexLaunch`). */
+	readonly repoRoot: string;
 	/** Started as an agent whose tools that write were taken away: Codex's read-only sandbox. */
 	readonly readOnly: boolean;
 	/** Whether the agent's brief names agents to hand work to, which nothing here can reach. */
@@ -88,12 +92,14 @@ export class CodexTaskRun {
 		this.hooks.patch({ stepsTaken: 0 });
 		this.hooks.turns();
 
-		// Codex names files by the folder's real path, `/private/tmp/…` for a `/tmp/…` worktree.
-		const root = await fs.realpath(this.deps.worktreePath).catch(() => this.deps.worktreePath);
-		const inside = (file: string) => insideRoot([root, this.deps.worktreePath], file);
-
+		// Made before the first await, so a Stop pressed at once is not lost.
 		const aborter = new AbortController();
 		this.aborter = aborter;
+
+		// Codex names files by the folder's real path, `/private/tmp/…` for a `/tmp/…` worktree.
+		const root = await fs.realpath(this.deps.worktreePath).catch(() => this.deps.worktreePath);
+		const trustRoot = await fs.realpath(this.deps.repoRoot).catch(() => this.deps.repoRoot);
+		const inside = (file: string) => insideRoot([root, this.deps.worktreePath], file);
 		const steps: Step[] = [];
 		const started = new Map<string, { readonly step: number; readonly at: number }>();
 		const wrote = new Set<string>();
@@ -160,6 +166,7 @@ export class CodexTaskRun {
 			cwd: root,
 			prompt: thread ? promptFrom(said.slice(-1)).stdin : promptFrom([{ role: 'system', content: frame }, ...said]).stdin,
 			readOnly: this.deps.readOnly,
+			trustRoot,
 			signal: aborter.signal,
 			hooks,
 		});
@@ -184,7 +191,11 @@ export class CodexTaskRun {
 		const stopped = outcome.cancelled;
 		const error = stopped ? undefined : outcome.failure;
 		const status = error ? 'failed' : stopped ? 'stopped' : 'done';
-		answer.stats = outcome.stats;
+		// What the turns before this one on the same thread came to, which the thread's total includes.
+		const before = outcome.thread === undefined ? undefined : this.turns
+			.filter(one => one !== answer && one.role === 'assistant' && one.codexThread === outcome.thread)
+			.reduce<CompletionStats | undefined>((sum, one) => one.stats ? addUsage(sum, one.stats) : sum, undefined);
+		answer.stats = turnUsage(outcome.stats, before);
 		answer.error = error;
 		answer.stopped = stopped || undefined;
 		answer.wrote = [...wrote];

@@ -223,6 +223,10 @@ export class CloudConnections implements CloudBackends {
 			return;
 		}
 		const live = (await provider.listModels().catch(() => [])).map(one => one.name);
+		// Disconnected, or connected afresh, while it read: that is the list now.
+		if (this.providers.get(service.id) !== provider) {
+			return;
+		}
 		const kept = this.listed.get(service.id) ?? [];
 		if (live.length === 0 || (live.length === kept.length && live.every((one, index) => one === kept[index]))) {
 			return;

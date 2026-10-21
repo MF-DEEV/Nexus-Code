@@ -12,8 +12,8 @@ import { WorktreeGit } from './worktreeGit';
 
 // The commit at the end of every turn of a background task, whoever answered it.
 //
-// The panel's own loop and Claude Code both end a turn here, so the review means the same thing for
-// either: a task's changes are always `baseCommit..HEAD`, whatever happened in between and however
+// The panel's own loop, Claude Code and Codex all end a turn here, so the review means the same thing
+// for each: a task's changes are always `baseCommit..HEAD`, whatever happened in between and however
 // the turn ended. Nothing here imports `vscode`, for the reason nothing in a task's run does.
 
 export interface TurnCommitDeps {

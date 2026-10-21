@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { codexAgentArgs, CodexAgentReader, codexFailureOf, CodexItem, codexItemOk, codexListed, codexStderrFailure, codexStepLabel, threadGone, unwrapShell } from '../codexAgent';
+import { codexAgentArgs, CodexAgentReader, codexFailureOf, CodexItem, codexItemOk, codexListed, codexStderrFailure, codexStepLabel, threadGone, turnUsage, unwrapShell } from '../codexAgent';
 import { runsTaskItself, taskRefused } from '../cloud';
 
 /** Feeds lines of `codex exec --json` to a reader and writes down everything it passed on, in order. */
@@ -52,17 +52,30 @@ suite('Nexus AI - a background task on Codex', () => {
 
 	// The sandbox is said on every run, resumed ones too, since `exec resume` takes no `--sandbox`.
 	test('every run is fenced in the same words, new or resumed, and read-only where the agent is', () => {
+		// Every way off the machine Codex has besides a command is turned off, and the reader's own config
+		// (their MCP servers among it) is not read.
+		const START = [
+			'exec', '--json', '--ignore-user-config',
+			'--disable', 'apps', '--disable', 'plugins', '--disable', 'browser_use', '--disable', 'browser_use_external', '--disable', 'computer_use', '--disable', 'in_app_browser',
+			'--model', 'gpt-5.6-luna',
+			'-c', 'sandbox_mode=workspace-write', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'web_search=disabled', '-c', 'approval_policy=never',
+		];
 		assert.deepStrictEqual({
 			fresh: codexAgentArgs({ model: 'gpt-5.6-luna', readOnly: false }),
 			resumed: codexAgentArgs({ model: 'gpt-5.6-luna', thread: 't1', readOnly: false }),
-			reading: codexAgentArgs({ model: 'gpt-5.6-luna', readOnly: true }).slice(4, 6),
+			reading: codexAgentArgs({ model: 'gpt-5.6-luna', readOnly: true }).filter(word => word.startsWith('sandbox_mode')),
+			trusted: codexAgentArgs({ model: 'gpt-5.6-luna', readOnly: false, trustRoot: '/work/repo' }).slice(-3, -1),
+			// A literal string cannot hold a quote of its own kind, so that one is left to Codex.
+			quoted: codexAgentArgs({ model: 'gpt-5.6-luna', readOnly: false, trustRoot: '/work/o\'brien' }).some(word => word.startsWith('projects=')),
 		}, {
-			fresh: ['exec', '--json', '--model', 'gpt-5.6-luna', '-c', 'sandbox_mode=workspace-write', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'approval_policy=never', '-'],
-			resumed: ['exec', 'resume', '--json', '--model', 'gpt-5.6-luna', '-c', 'sandbox_mode=workspace-write', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'approval_policy=never', 't1', '-'],
-			reading: ['-c', 'sandbox_mode=read-only'],
+			fresh: [...START, '-'],
+			resumed: ['exec', 'resume', ...START.slice(1), 't1', '-'],
+			reading: ['sandbox_mode=read-only'],
+			trusted: ['-c', 'projects={\'/work/repo\'={trust_level=\'trusted\'}}'],
+			quoted: false,
 		});
 		// Nothing cmd.exe would act on, so the npm shim can be started through it on Windows.
-		assert.ok(codexAgentArgs({ model: 'm', thread: 't', readOnly: false }).every(word => !/["%^&|<>!]/.test(word)));
+		assert.ok(codexAgentArgs({ model: 'm', thread: 't', readOnly: false, trustRoot: 'C:\\work\\repo' }).every(word => !/["%^&|<>!]/.test(word)));
 	});
 
 	test('a run is read into its actions, its words, its thread and its tokens; warnings filed as items are not actions', () => {
@@ -95,6 +108,32 @@ suite('Nexus AI - a background task on Codex', () => {
 		]);
 	});
 
+	// "Reconnecting... 1/5" is printed as an error and the turn goes on; only a turn that never
+	// completed failed.
+	test('an error a retry got past is not the turn\'s failure, and one that never completed is', () => {
+		const retried = { type: 'error', message: 'Reconnecting... 1/5 (stream disconnected before completion)' };
+		assert.deepStrictEqual([
+			read([{ type: 'thread.started', thread_id: 't' }, retried, { type: 'item.completed', item: { id: 'a', type: 'agent_message', text: 'All done.' } }, { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }]).failure,
+			read([{ type: 'thread.started', thread_id: 't' }, retried]).failure,
+		], ['', 'Reconnecting... 1/5 (stream disconnected before completion)']);
+	});
+
+	// `turn.completed` carries the thread's total, so a resumed turn's own is that less the turns before.
+	test('a resumed turn counts its own tokens, not the thread\'s', () => {
+		const first = { promptTokens: 18354, cachedPromptTokens: 18176, replyTokens: 5, requests: 0, counted: 1 };
+		assert.deepStrictEqual([
+			turnUsage({ promptTokens: 36725, cachedPromptTokens: 36352, replyTokens: 10, requests: 0, counted: 1 }, first),
+			turnUsage(first, undefined),
+			turnUsage(undefined, first),
+			turnUsage({ promptTokens: 5, requests: 0 }, { promptTokens: 9, replyTokens: 3 }),
+		], [
+			{ promptTokens: 18371, cachedPromptTokens: 18176, replyTokens: 5, requests: 0, counted: 1 },
+			first,
+			undefined,
+			{ promptTokens: 0, requests: 0 },
+		]);
+	});
+
 	test('what fails before any event is read off stderr, past the noise Codex writes there', () => {
 		const gone = 'Error: thread/resume: thread/resume failed: no rollout found for thread id 01a15f05-0000 (code -32600)\n';
 		assert.deepStrictEqual({
@@ -122,6 +161,7 @@ suite('Nexus AI - a background task on Codex', () => {
 			codexStepLabel(item({ type: 'mcp_tool_call', server: 'github', tool: 'search' }), ROOT, false),
 			codexStepLabel(item({ type: 'todo_list' }), ROOT, true),
 			codexStepLabel(item({ type: 'something_new' }), ROOT, true),
+			codexStepLabel(item({ type: 'file_change', changes: [] }), ROOT, true),
 		], [
 			'Running `git status --short`',
 			'Ran `python3 -c "print(1)"`',
@@ -134,6 +174,7 @@ suite('Nexus AI - a background task on Codex', () => {
 			'Using github.search',
 			'Updated its plan',
 			'Used something new',
+			'Changed files',
 		]);
 		assert.deepStrictEqual([unwrapShell('/bin/zsh -lc \'echo "a"\''), unwrapShell('ls -la')], ['echo "a"', 'ls -la']);
 	});
@@ -160,10 +201,12 @@ suite('Nexus AI - a background task on Codex', () => {
 				{ slug: 'codex-auto-review', visibility: 'hide', priority: 43 },
 			],
 		});
-		assert.deepStrictEqual([codexListed(table), codexListed('not json'), codexListed('{}'), codexListed(JSON.stringify({ models: [{ slug: 'b' }, { slug: 'a' }, { slug: '' }] }))], [
+		assert.deepStrictEqual([codexListed(table), codexListed('not json'), codexListed('{}'), codexListed('null'), codexListed(JSON.stringify({ models: [{ slug: 'b' }, null, { slug: 'a' }, { slug: '' }] }))], [
 			['gpt-6-luna', 'gpt-5.6-terra', 'gpt-5.6-luna'],
 			[],
 			[],
+			[],
+			// One bad entry does not cost the good ones.
 			['b', 'a'],
 		]);
 	});

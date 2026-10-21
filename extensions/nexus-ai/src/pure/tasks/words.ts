@@ -410,7 +410,15 @@ export function whenChoicesOf(): TaskChoice[] {
 
 /** The note under the field while the next start saves a routine rather than starting a task. */
 export function routineNote(trigger: string, model: string, agent?: string): string {
-	return `Saves a routine: ${trigger.charAt(0).toLowerCase()}${trigger.slice(1)}, a fresh worktree each time${agent ? `, as ${agent}` : ''}, with ${model}. It runs while the editor is open.`;
+	return `Saves a routine: ${trigger.charAt(0).toLowerCase()}${trigger.slice(1)}, a fresh worktree each time${agent ? `, as ${agent}` : ''}, with ${model}. It runs while the editor is open.${codexFence(model)}`;
+}
+
+/**
+ * Codex cannot ask, so it is fenced in instead, and the reader is told before it starts - including
+ * the one thing the fence does not cover: measured, its sandbox lets it read outside the copy.
+ */
+function codexFence(model: string): string {
+	return splitModel(model)?.service === 'codex-cli' ? ' Codex works in a sandbox: it writes only to this copy, has no network and asks nothing. It can still read files outside the copy.' : '';
 }
 
 /** One agent as the window draws it: in the picker, and as a card on the welcome. */
@@ -641,8 +649,7 @@ export function newTaskNote(model: string, fromPanel = true, agent?: { readonly 
 	if (taskRefused(model)) {
 		return `${model} cannot run a background task: it does not report its steps. Pick another model.`;
 	}
-	// Codex cannot ask, so it is fenced in instead, and the reader is told before it starts.
-	const fenced = splitModel(model)?.service === 'codex-cli' ? ' Codex works in its own sandbox: no network, no questions.' : '';
+	const fenced = codexFence(model);
 	if (agent) {
 		const runs = `Runs as ${agent.name} with ${model} in a fresh worktree of this repository.${fenced}`;
 		return agent.because ? `${runs} ${agent.name} asks for another model, but ${agent.because}.` : runs;
@@ -1002,7 +1009,7 @@ export function whyNotBackground(check: BackgroundCheck): Refusal | undefined {
 		return { because: 'Choose a model in the panel first.', offerPanel: false };
 	}
 	if (taskRefused(check.model)) {
-		return { because: `${check.model} cannot run a background task: it does not report its steps or ask before acting. Pick Claude Code, Codex, a local model or a service connected with an API key.`, offerPanel: false };
+		return { because: `${check.model} cannot run a background task: it does not report its steps. Pick Claude Code, Codex, a local model or a service connected with an API key.`, offerPanel: false };
 	}
 	if (!check.modelAnswers && splitModel(check.model) === undefined) {
 		return { because: `Ollama is not answering at ${check.ollamaAddress}, so the task cannot start. Start Ollama and try again.`, offerPanel: true };
