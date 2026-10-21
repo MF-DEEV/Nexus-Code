@@ -118,7 +118,7 @@ export async function runClaudeAgent(server: ApprovalServer, run: ClaudeAgentRun
 }
 
 /** One word as cmd.exe will read it back, or nothing where it holds what cmd.exe acts on. */
-function winWord(word: string): string | undefined {
+export function winWord(word: string): string | undefined {
 	if (/["%^&|<>!\r\n]/.test(word)) {
 		return undefined;
 	}

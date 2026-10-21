@@ -204,10 +204,35 @@ export class CloudConnections implements CloudBackends {
 			}
 			this.providers.set(service, this.build(definition, connection.baseUrl));
 			void this.readVersions(definition);
+			void this.relist(definition);
 		}
 		if (this.providers.size > 0 || this.searchers.size > 0) {
 			this.changed.fire();
 		}
+	}
+
+	/**
+	 * A signed-in CLI's list read again when its connection is put back, since what the sign-in
+	 * reaches changes without anyone pressing Connect: Codex's table follows the plan and the release
+	 * (`CliProvider.listModels`). Free - a file Codex keeps - so it is read every time; the stored
+	 * list stands where it says nothing.
+	 */
+	private async relist(service: CloudService): Promise<void> {
+		const provider = this.providers.get(service.id);
+		if (service.kind !== 'cli' || !provider) {
+			return;
+		}
+		const live = (await provider.listModels().catch(() => [])).map(one => one.name);
+		const kept = this.listed.get(service.id) ?? [];
+		if (live.length === 0 || (live.length === kept.length && live.every((one, index) => one === kept[index]))) {
+			return;
+		}
+		this.listed.set(service.id, live);
+		const stored = this.stored()[service.id];
+		if (stored) {
+			await this.remember(service.id, { ...stored, models: live });
+		}
+		this.changed.fire();
 	}
 
 	/**

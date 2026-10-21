@@ -2911,12 +2911,12 @@
 	}
 
 	/**
-	 * Whether the chosen model is a CLI whose agent opens in a terminal (Codex, Gemini CLI), which no
-	 * background task can run on. Claude Code runs a task itself, in the task's worktree.
+	 * Whether the chosen model is a CLI no background task can run on (Gemini CLI). Claude Code and
+	 * Codex run a task themselves, in the task's worktree, though Codex's Agent mode opens a terminal.
 	 */
 	function cliChosen() {
 		const face = models.find(one => one.name === current);
-		return !!face && !!face.away;
+		return !!face && !!face.noTask;
 	}
 
 	function drawMode() {
@@ -2932,8 +2932,8 @@
 		// write to your files should be visible without opening anything.
 		document.body.classList.toggle('is-writing', !!here.edits);
 		document.body.classList.toggle('is-agent', !!here.tools);
-		// A background task is the panel's own loop in a worktree, or Claude Code there; a CLI that
-		// opens in a terminal can run neither, and the offer goes rather than being refused.
+		// A background task is the panel's own loop in a worktree, or Claude Code or Codex there; a
+		// CLI that can run neither (Gemini CLI) has the offer taken away rather than refused.
 		backgroundButton.hidden = !here.tools || cliChosen();
 		if (backgroundButton.hidden) {
 			closeSendMenu();

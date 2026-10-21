@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { countLabel, filesLabel } from '../changes';
-import { agentInTerminal, splitModel } from '../cloud';
+import { runsTaskItself, splitModel, taskRefused } from '../cloud';
 import type { ModelFace } from '../models';
 import type { TaskAgent } from '../agents';
 import { titleOf } from '../history';
@@ -492,11 +492,13 @@ export function rowOf(record: TaskRecord, now: number, current: boolean, maxStep
 
 /**
  * How far into its step budget the current turn is, for the bar on the card. Undefined where there
- * is no budget to be part of: before the first step, and once it is not running.
+ * is no budget to be part of: before the first step, once it is not running, and on Claude Code or
+ * Codex, which take as many steps as they take - `maxSteps` is the panel's own loop's, and a bar
+ * saying "Step 14 of 25" over Codex was a limit nothing enforced.
  */
 export function progressOf(record: TaskRecord, maxSteps: number): { readonly value: number; readonly label: string } | undefined {
 	const taken = record.stepsTaken ?? 0;
-	if (record.status !== 'running' || taken <= 0 || maxSteps <= 0) {
+	if (record.status !== 'running' || taken <= 0 || maxSteps <= 0 || runsTaskItself(record.model)) {
 		return undefined;
 	}
 	const step = Math.min(taken, maxSteps);
@@ -636,16 +638,18 @@ export function newTaskNote(model: string, fromPanel = true, agent?: { readonly 
 	if (!model) {
 		return 'Choose a model in the panel first.';
 	}
-	if (agentInTerminal(model)) {
-		return `${model} opens in a terminal of its own and cannot run a background task. Pick another model.`;
+	if (taskRefused(model)) {
+		return `${model} cannot run a background task: it does not report its steps. Pick another model.`;
 	}
+	// Codex cannot ask, so it is fenced in instead, and the reader is told before it starts.
+	const fenced = splitModel(model)?.service === 'codex-cli' ? ' Codex works in its own sandbox: no network, no questions.' : '';
 	if (agent) {
-		const runs = `Runs as ${agent.name} with ${model} in a fresh worktree of this repository.`;
+		const runs = `Runs as ${agent.name} with ${model} in a fresh worktree of this repository.${fenced}`;
 		return agent.because ? `${runs} ${agent.name} asks for another model, but ${agent.because}.` : runs;
 	}
 	return fromPanel
-		? `Runs with ${model}, the model chosen in the panel, in a fresh worktree of this repository.`
-		: `Runs with ${model} in a fresh worktree of this repository.`;
+		? `Runs with ${model}, the model chosen in the panel, in a fresh worktree of this repository.${fenced}`
+		: `Runs with ${model} in a fresh worktree of this repository.${fenced}`;
 }
 
 /** One model the window's picker offers for the next task. */
@@ -667,13 +671,13 @@ export interface TaskChoice {
 export function modelChoicesOf(faces: readonly ModelFace[]): TaskChoice[] {
 	return faces.filter(one => one.chats).map(one => {
 		const split = splitModel(one.name);
-		const away = agentInTerminal(one.name);
+		const refused = taskRefused(one.name);
 		return {
 			id: one.name,
 			label: one.name,
 			detail: split ? split.service : [one.parameters, one.size].filter(Boolean).join(' · '),
-			disabled: away,
-			because: away ? `${one.name} opens in a terminal of its own, so it cannot run a background task.` : '',
+			disabled: refused,
+			because: refused ? `${one.name} does not report its steps, so it cannot run a background task.` : '',
 		};
 	});
 }
@@ -997,8 +1001,8 @@ export function whyNotBackground(check: BackgroundCheck): Refusal | undefined {
 		// The panel needs one too, so it is not offered.
 		return { because: 'Choose a model in the panel first.', offerPanel: false };
 	}
-	if (agentInTerminal(check.model)) {
-		return { because: `${check.model} is a coding agent in its own right and opens in a terminal of its own, so it cannot run a background task. Pick Claude Code, a local model or a service connected with an API key.`, offerPanel: false };
+	if (taskRefused(check.model)) {
+		return { because: `${check.model} cannot run a background task: it does not report its steps or ask before acting. Pick Claude Code, Codex, a local model or a service connected with an API key.`, offerPanel: false };
 	}
 	if (!check.modelAnswers && splitModel(check.model) === undefined) {
 		return { because: `Ollama is not answering at ${check.ollamaAddress}, so the task cannot start. Start Ollama and try again.`, offerPanel: true };

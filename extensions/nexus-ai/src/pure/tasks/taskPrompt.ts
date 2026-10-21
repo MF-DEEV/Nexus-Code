@@ -59,6 +59,17 @@ export function claudeTaskNote(): string {
 }
 
 /**
+ * Codex's half of the same: the sandbox it runs in said to it, so a command the sandbox refuses is
+ * read as the fence it is rather than a fault to work around - and, where its agent's brief says to
+ * ask another agent, that there is nobody to ask here, since `exec` has no tool of ours to call.
+ */
+export function codexTaskNote(briefNamesHelpers: boolean): string {
+	const fenced = 'You run in a sandbox: you can change files only in this folder, and there is no network. A command it refuses is not something to work around; say so and carry on without it.';
+	const alone = briefNamesHelpers ? ' There is no way to hand work to another agent here: where your instructions say to ask one, do that check yourself.' : '';
+	return `${claudeTaskNote()} ${fenced}${alone}`;
+}
+
+/**
  * The files the reader named when they started the task, as a note on the end of the question.
  *
  * A task's first message carries no gathered context - the worktree is the truth and the listing

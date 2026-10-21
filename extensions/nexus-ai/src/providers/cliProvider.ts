@@ -22,8 +22,12 @@
 //   - Everything runs through one injected `run`. A test can drive every path in this file without
 //     any of these tools being installed, which is the only way this is testable at all.
 
+import { promises as fs } from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { ChatMessage, CompletionOptions, CompletionStats, ModelInfo, ModelProvider, ProviderStatus, PullProgress } from './modelProvider';
 import { CloudWire } from '../pure/cloud';
+import { codexListed } from '../pure/codexAgent';
 import { ChatImage } from '../pure/images';
 import { addUsage } from '../pure/usage';
 
@@ -76,6 +80,8 @@ export class CliProvider implements ModelProvider {
 		 */
 		private readonly where: () => string | undefined = () => undefined,
 		private readonly detectMs: number = DETECT_MS,
+		/** Codex's own table of the models its sign-in reaches; `''` where there is none. */
+		private readonly codexModels: () => Promise<string> = readCodexModels,
 	) { }
 
 	/**
@@ -108,9 +114,16 @@ export class CliProvider implements ModelProvider {
 		}
 	}
 
-	/** These tools do not enumerate what they can answer with; the curated list is the list. */
+	/**
+	 * Claude Code and Gemini CLI do not enumerate what they can answer with, and their curated list is
+	 * the list. Codex keeps a table of what the account that is signed in can reach (`codexListed`),
+	 * which outranks the curated one: a ChatGPT sign-in is refused models an API key is not.
+	 */
 	async listModels(): Promise<ModelInfo[]> {
-		return [];
+		if (this.wire !== 'codexCli') {
+			return [];
+		}
+		return codexListed(await this.codexModels().catch(() => '')).map(name => ({ name }));
 	}
 
 	async pullModel(_model: string, _onProgress: (progress: PullProgress) => void, _signal: AbortSignal): Promise<void> {
@@ -541,4 +554,10 @@ function codexReader(onToken: (token: string) => void, onThought?: (text: string
 		failure: () => wrong,
 		usage: () => counts,
 	};
+}
+
+/** `$CODEX_HOME/models_cache.json`, which Codex writes for itself and refreshes as it runs. */
+async function readCodexModels(): Promise<string> {
+	const home = process.env['CODEX_HOME'] || path.join(os.homedir(), '.codex');
+	return fs.readFile(path.join(home, 'models_cache.json'), 'utf8');
 }

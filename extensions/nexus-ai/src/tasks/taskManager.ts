@@ -63,6 +63,7 @@ import { GatedProvider } from './gatedProvider';
 import { refusedSentence, setUpWorktree, tearDownLinks } from './taskSetup';
 import { ApprovalServer } from '../agent/approvalServer';
 import { ClaudeTaskRun } from './claudeTaskRun';
+import { CodexTaskRun } from './codexTaskRun';
 import { TaskRun, TaskRunHooks } from './taskRun';
 import { agentMessage, TaskAgent } from '../pure/agents';
 import { DELEGATE_TOOL, delegateBody, delegateDetail, delegateLabel, delegatesOf, delegateSpec, whyNotDelegate } from '../pure/tasks/delegation';
@@ -132,7 +133,7 @@ const WRITING_TOOLS = new Set(['edit_file', 'write_file']);
 /** One task while it is running: everything that dies with the window. */
 interface Live {
 	/** The panel's own loop in the worktree, or Claude Code there, which answer a turn the same way. */
-	readonly run: TaskRun | ClaudeTaskRun;
+	readonly run: TaskRun | ClaudeTaskRun | CodexTaskRun;
 	readonly commands: CommandRunner;
 	readonly aborter: AbortController;
 	/** The reader's answer to what the task is asking, where it is asking. */
@@ -692,10 +693,24 @@ export class TaskManager implements vscode.Disposable {
 		// Who this task's agent may hand work to, read now so an agent file edited since applies.
 		const catalog = settled.agent ? (await this.deps.agents.catalog().catch(() => ({ agents: [] as TaskAgent[] }))).agents : [];
 		const helpers = delegatesOf(catalog.find(one => one.id === settled.agent?.id), catalog);
-		// Claude Code does the work itself, so a task on it is Claude Code in the worktree; any other
-		// model is driven by the panel's own loop there.
-		const run = drivesAgentHere(settled.model)
-			? new ClaudeTaskRun({
+		// Claude Code and Codex do the work themselves, so a task on either is that agent in the
+		// worktree; any other model is driven by the panel's own loop there.
+		let run: Live['run'];
+		if (splitModel(settled.model)?.service === 'codex-cli') {
+			run = new CodexTaskRun({
+				worktreePath: settled.worktreePath,
+				branch: settled.branch,
+				title: settled.title,
+				model: settled.model,
+				baseCommit: settled.baseCommit,
+				git: this.deps.git,
+				checkout,
+				readOnly: settled.agent?.readOnly === true,
+				briefNamesHelpers: helpers.length > 0,
+				setupSteps,
+			}, hooks);
+		} else if (drivesAgentHere(settled.model)) {
+			run = new ClaudeTaskRun({
 				worktreePath: settled.worktreePath,
 				branch: settled.branch,
 				title: settled.title,
@@ -709,8 +724,10 @@ export class TaskManager implements vscode.Disposable {
 				helpers,
 				ask: (kind, what, because, offerAlways) => this.ask(id, what, because, offerAlways, kind),
 				setupSteps,
-			}, hooks)
-			: this.loopRun(id, settled, commands, checkout, setupSteps, hooks, helpers);
+			}, hooks);
+		} else {
+			run = this.loopRun(id, settled, commands, checkout, setupSteps, hooks, helpers);
+		}
 		run.turnCount = settled.turns;
 
 		const one: Live = { run, commands, aborter };
