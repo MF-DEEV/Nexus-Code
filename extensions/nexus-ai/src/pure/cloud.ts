@@ -392,6 +392,20 @@ export function isAgentItself(name: string): boolean {
 }
 
 /**
+ * Whether Agent mode is answered in the panel by this CLI's own headless agent. Claude Code alone
+ * says which actions need the reader (`--permission-prompt-tool`), so it alone can be run where the
+ * panel cannot see the screen and still ask before each one (`pure/claudeAgent.ts`).
+ */
+export function drivesAgentHere(name: string): boolean {
+	return splitModel(name)?.service === 'claude-cli';
+}
+
+/** Whether Agent mode hands this model's questions to its own agent in a terminal instead. */
+export function agentInTerminal(name: string): boolean {
+	return isAgentItself(name) && !drivesAgentHere(name);
+}
+
+/**
  * Whether a reply from this model stops at the `maxTokens` it was asked for.
  *
  * Everything this product talks to over HTTP is sent the limit - Ollama as `num_predict`, the two

@@ -295,7 +295,7 @@ function plainReader(onToken: (token: string) => void): Reader {
 	};
 }
 
-interface IClaudeEvent {
+export interface IClaudeEvent {
 	readonly type?: string;
 	readonly event?: { readonly type?: string; readonly delta?: { readonly type?: string; readonly text?: string; readonly thinking?: string } };
 	readonly message?: { readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }> };
@@ -395,7 +395,7 @@ function claudeReader(onToken: (token: string) => void, onThought?: (text: strin
  * tool itself called it: `list` is arithmetic about a subscription and never money that was spent,
  * and everything downstream reads that word rather than the number's size.
  */
-function claudeCounts(event: IClaudeEvent): CompletionStats | undefined {
+export function claudeCounts(event: IClaudeEvent): CompletionStats | undefined {
 	const usage = event.usage;
 	if (!usage) {
 		return undefined;

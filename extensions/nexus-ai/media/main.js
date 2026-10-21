@@ -2901,13 +2901,19 @@
 	// --- what the panel may do ---------------------------------------------------------------------
 
 	/**
-	 * The service whose own agent Agent mode hands the question to, where the chosen model is a
-	 * signed-in CLI: such a model cannot drive the panel's loop, so the extension opens it in a
-	 * terminal instead. Read off the list the extension sent, which says what each model is.
+	 * The service whose own agent Agent mode hands the question to in a terminal, where the chosen
+	 * model is one of those (Codex, Gemini CLI). Claude Code is answered here, in the panel. Read off
+	 * the list the extension sent, which says what each model is.
 	 */
 	function awayTo() {
 		const face = models.find(one => one.name === current);
-		return face && face.kind === 'cli' ? face.via || face.title : '';
+		return face && face.away ? face.via || face.title : '';
+	}
+
+	/** Whether the chosen model is a signed-in CLI, which no background task can run on. */
+	function cliChosen() {
+		const face = models.find(one => one.name === current);
+		return !!face && face.kind === 'cli';
 	}
 
 	function drawMode() {
@@ -2923,9 +2929,9 @@
 		// write to your files should be visible without opening anything.
 		document.body.classList.toggle('is-writing', !!here.edits);
 		document.body.classList.toggle('is-agent', !!here.tools);
-		// A CLI is handed the question in a terminal, which is no background task: there is nothing
-		// for the panel to run or bring home, so the offer goes rather than being refused.
-		backgroundButton.hidden = !here.tools || !!away;
+		// A background task is the panel's own loop in a worktree, which no CLI can run: the offer
+		// goes rather than being refused.
+		backgroundButton.hidden = !here.tools || cliChosen();
 		if (backgroundButton.hidden) {
 			closeSendMenu();
 		}
@@ -3685,7 +3691,7 @@
 			return;
 		}
 		// The shortcut still reaches here with the caret hidden: it goes where Send goes.
-		if (awayTo()) {
+		if (cliChosen()) {
 			ask(promptText());
 			return;
 		}

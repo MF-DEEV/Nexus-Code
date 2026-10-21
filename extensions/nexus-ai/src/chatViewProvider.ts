@@ -70,7 +70,12 @@ import {
 import { whyNoTools } from './pure/toolPolicy';
 import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure/tools';
 import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
-import { cliFollowUp, CliHandoff, cliHandoff, isAgentItself, serviceOf, splitModel } from './pure/cloud';
+import { cliFollowUp, CliHandoff, cliHandoff, drivesAgentHere, isAgentItself, serviceOf, splitModel } from './pure/cloud';
+import { approvalReply, claudeStepLabel, ClaudeToolUse, fileChangedBy } from './pure/claudeAgent';
+import { ApprovalServer } from './agent/approvalServer';
+import { runClaudeAgent } from './agent/claudeAgentRun';
+import { randomUUID } from 'crypto';
+import * as path from 'path';
 import { describeTerminal, lastFailure, lastFinished, questionAbout, RanCommand } from './pure/terminal';
 import { explainQuestion, Pinned, pinnedLabel, samePinned } from './pure/picked';
 import { Scopes, scopesOf } from './pure/scopes';
@@ -365,6 +370,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * runs whenever the sidebar hides the panel: the terminal and the agent in it keep going.
 	 */
 	private readonly cliSessions = new Map<string, CliSession>();
+	/** Where Claude Code asks for leave in Agent mode; started the first time it is asked a question. */
+	private readonly approvals = new ApprovalServer();
+	/**
+	 * What the reader allowed for the rest of a conversation with Claude Code, by conversation: a
+	 * tool by name, or for Bash the exact command, since "always" for a shell is everything.
+	 */
+	private readonly claudeAllowed = new Map<string, Set<string>>();
 	/**
 	 * The list of past conversations, and the only thing that writes it. Public because a task
 	 * running in the background keeps its conversation in the same list, through this same store.
@@ -540,6 +552,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// the one that keeps copies.
 		const holdNextEdit = nextEdit ? () => nextEdit.aiIsEditing() : undefined;
 		this.edits = new EditService(checkpoints, holdNextEdit);
+		context.subscriptions.push({ dispose: () => this.approvals.dispose() });
 		this.inlineReview = new InlineReview((message, block, applied) => this.markEdit(message, block, applied
 			? { state: 'applied', because: '' }
 			: { state: 'discarded', because: '' }), checkpoints);
@@ -3747,6 +3760,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// whole of the way out. The alternative, sending the words with the pictures quietly
 				// left off, is the one failure here that looks exactly like a success.
 				failure = blind;
+			} else if (working && drivesAgentHere(model)) {
+				// Claude Code is answered here, in the panel, as the panel's own agent is: its own
+				// agent does the work and asks for leave on the same card any other tool does.
+				const outcome = await this.askClaudeAgent(run, answerIndex, question.id!, model, expanded, question.attached ?? []);
+				if (run !== this.run) {
+					return;
+				}
+				stats = outcome.stats ?? NO_USAGE;
+				failure = outcome.failure;
+				cancelled = outcome.cancelled;
+				changed = outcome.wrote;
 			} else if (working && isAgentItself(model)) {
 				// The vendor's own agent cannot drive this loop - asked through it, it reads the tool
 				// protocol as a persona somebody pasted at it - and a run through here would change files
@@ -4111,6 +4135,145 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			signal.removeEventListener('abort', stopping);
 			cancellation.dispose();
 		}
+	}
+
+	/**
+	 * Agent mode on Claude Code, answered in the panel.
+	 *
+	 * Claude Code runs headless on the workspace and does the work itself; what it does is drawn as
+	 * the panel's own agent draws it - its words as the answer, each tool as a step in the trail -
+	 * and every action that needs leave comes to the reader as a card (`pure/claudeAgent.ts` says how
+	 * it is asked). A file is kept as it was the moment its change is allowed, before Claude Code
+	 * writes it, so the change can be gone back on like any other; one allowed by the reader's own
+	 * Claude Code settings never reaches the card and so is not kept. The session is kept on the
+	 * answer, so the next question of the conversation - after a reload too - resumes it.
+	 */
+	private async askClaudeAgent(run: number, answerIndex: number, turn: string, model: string, question: string, attached: readonly string[]): Promise<{ stats?: CompletionStats; failure?: string; cancelled: boolean; wrote: string[] }> {
+		const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+		const signal = this.chatAbort?.signal;
+		if (!root || !signal) {
+			return { failure: vscode.l10n.t('Claude Code works on a folder. Open one, then ask again.'), cancelled: false, wrote: [] };
+		}
+		const conversation = this.conversation;
+		const allowed = this.claudeAllowed.get(conversation) ?? new Set<string>();
+		this.claudeAllowed.set(conversation, allowed);
+		const earlier = [...this.turns].reverse().find(one => one.role === 'assistant' && one.claudeSession);
+		const steps: AgentStep[] = [];
+		const uses = new Map<string, { readonly use: ClaudeToolUse; readonly step: number; readonly at: number }>();
+		const cards = new Map<string, ToolTurn>();
+		const wrote = new Set<string>();
+		const settling: Promise<void>[] = [];
+		const live = () => run === this.run && this.stream !== undefined;
+		const publish = () => {
+			if (live() && this.stream) {
+				this.stream.tools = steps.map(one => ({ ...one }));
+				this.flush();
+			}
+		};
+		const relative = (file: string) => {
+			const inside = path.relative(root, path.resolve(root, file));
+			return inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? inside.split(path.sep).join('/') : undefined;
+		};
+		const ask = async (request: { readonly tool_name: string; readonly input: Record<string, unknown>; readonly tool_use_id?: string }) => {
+			const key = request.tool_name === 'Bash' ? `Bash:${String(request.input['command'] ?? '')}` : request.tool_name;
+			const file = fileChangedBy({ name: request.tool_name, input: request.input });
+			const keep = async () => {
+				const inside = file ? relative(file) : undefined;
+				if (inside) {
+					await this.checkpoints.touch(turn, inside, await this.edits.textOfPath(inside));
+					wrote.add(inside);
+				}
+			};
+			if (allowed.has(key)) {
+				await keep();
+				return approvalReply(true, request.input);
+			}
+			const card: ToolTurn = {
+				id: request.tool_use_id ?? nextCallId(), server: 'claude-code', serverName: 'Claude Code', name: request.tool_name, tool: request.tool_name,
+				input: request.input, inputText: JSON.stringify(request.input, undefined, 2), state: 'awaiting',
+			};
+			const decision = await this.askTool(answerIndex, card);
+			if (signal.aborted || !live()) {
+				this.recordCall(answerIndex, { ...card, state: 'cancelled' });
+				return approvalReply(false, request.input);
+			}
+			if (decision === 'deny') {
+				this.recordCall(answerIndex, { ...card, state: 'denied', because: vscode.l10n.t('you said no') });
+				return approvalReply(false, request.input);
+			}
+			if (decision === 'always') {
+				allowed.add(key);
+			}
+			await keep();
+			const running: ToolTurn = { ...card, state: 'running' };
+			cards.set(card.id, running);
+			this.recordCall(answerIndex, running);
+			return approvalReply(true, request.input);
+		};
+		const outcome = await runClaudeAgent(this.approvals, {
+			model: splitModel(model)?.model ?? model,
+			session: earlier?.claudeSession ?? randomUUID(),
+			resume: earlier !== undefined,
+			cwd: root,
+			prompt: attached.length ? `${question}\n\n(${vscode.l10n.t('Open in the editor: {0}', attached.join(', '))})` : question,
+			signal,
+			ask,
+			hooks: {
+				text: delta => {
+					if (live() && this.stream) {
+						this.stream.raw += delta;
+					}
+				},
+				thought: delta => {
+					if (live() && this.stream) {
+						this.stream.thought += delta;
+					}
+				},
+				started: use => {
+					uses.set(use.id, { use, step: steps.length, at: Date.now() });
+					steps.push({ label: claudeStepLabel(use, root, false), state: 'running' });
+					publish();
+				},
+				ended: (id, ok, output) => {
+					const known = uses.get(id);
+					if (known) {
+						steps[known.step] = {
+							label: claudeStepLabel(known.use, root, true),
+							...(ok ? {} : { detail: output.split('\n').find(line => line.trim())?.slice(0, 200) }),
+							ms: Date.now() - known.at,
+							state: ok ? 'done' : 'failed',
+						};
+						const file = fileChangedBy(known.use);
+						const inside = file ? relative(file) : undefined;
+						const uri = inside ? this.edits.uriOf(inside) : undefined;
+						if (ok && inside && uri && wrote.has(inside)) {
+							// Written to disk by another process: an open editor takes it in only when
+							// the file watcher says so, and the copy kept is read from that editor.
+							settling.push(new Promise<void>(resolve => setTimeout(resolve, 400)).then(() => this.checkpoints.settle(turn, inside, uri)));
+						}
+					}
+					const card = cards.get(id);
+					if (card) {
+						cards.delete(id);
+						this.recordCall(answerIndex, { ...card, state: ok ? 'done' : 'failed', output: output.slice(0, 4000), isError: !ok });
+					}
+					publish();
+				},
+			},
+		});
+		await Promise.all(settling);
+		const answer = this.turns[answerIndex];
+		if (answer?.role === 'assistant' && outcome.session) {
+			answer.claudeSession = outcome.session;
+		}
+		// A run that ended - stopped, failed - with steps still going leaves none of them spinning.
+		for (const [index, step] of steps.entries()) {
+			if (step.state === 'running') {
+				steps[index] = { ...step, state: 'failed' };
+			}
+		}
+		publish();
+		return { stats: outcome.stats, failure: outcome.failure, cancelled: outcome.cancelled, wrote: [...wrote] };
 	}
 
 	/**

@@ -101,7 +101,8 @@ suite('Nexus AI - Agent mode handing the question to a CLI', () => {
 		const chooser = /function drawChooser\(\) \{[\s\S]*?\n\t\}/.exec(panel)?.[0] ?? '';
 		const background = /function runInBackground\(\) \{[\s\S]*?\n\t\}/.exec(panel)?.[0] ?? '';
 		assert.deepStrictEqual({
-			onlyForACli: away.includes(`face.kind === 'cli'`),
+			// Codex and Gemini CLI: Claude Code is answered in the panel and wears no mark.
+			onlyForATerminalCli: away.includes('face.away'),
 			onTheButton: /const away = here\.tools \? awayTo\(\) : '';/.test(panel) && panel.includes(`glyph('away', 'mode-away')] : []`),
 			inTheMenu: /const away = one\.tools \? awayTo\(\) : '';\s*if \(away\) \{\s*title\.append\(glyph\('away', 'mode-away'\)\);/.test(panel),
 			// The mark has no words beside it, so a screen reader is told what it means.
@@ -109,8 +110,27 @@ suite('Nexus AI - Agent mode handing the question to a CLI', () => {
 			redrawnWithTheModel: chooser.includes('drawMode();'),
 			// A background task is the panel's own loop, which a CLI cannot drive: the caret is not
 			// offered, and its shortcut sends as Send does rather than coming back refused.
-			noBackgroundCaret: panel.includes('backgroundButton.hidden = !here.tools || !!away;'),
-			shortcutSends: /if \(awayTo\(\)\) \{\s*ask\(promptText\(\)\);\s*return;/.test(background),
-		}, { onlyForACli: true, onTheButton: true, inTheMenu: true, said: true, redrawnWithTheModel: true, noBackgroundCaret: true, shortcutSends: true });
+			noBackgroundCaret: panel.includes('backgroundButton.hidden = !here.tools || cliChosen();'),
+			shortcutSends: /if \(cliChosen\(\)\) \{\s*ask\(promptText\(\)\);\s*return;/.test(background),
+		}, { onlyForATerminalCli: true, onTheButton: true, inTheMenu: true, said: true, redrawnWithTheModel: true, noBackgroundCaret: true, shortcutSends: true });
+	});
+
+	// Claude Code in Agent mode is answered here: before the terminal hand-off, so it never reaches
+	// it; every action that needs leave is a card the reader answers; the file is kept before a write
+	// is allowed, so it can be gone back on; and the session is kept on the answer for the next one.
+	test('Claude Code in Agent mode is answered in the panel, asking on the card', () => {
+		const provider = read('src', 'chatViewProvider.ts');
+		const method = /private async askClaudeAgent\([\s\S]*?\n\t\}\n/.exec(provider)?.[0] ?? '';
+		const keep = /const keep = async \(\) => \{[\s\S]*?\n\t\t\t\};/.exec(method)?.[0] ?? '';
+		assert.deepStrictEqual({
+			beforeTheTerminal: provider.indexOf('} else if (working && drivesAgentHere(model)) {') < provider.indexOf('} else if (working && isAgentItself(model)) {') && provider.includes('} else if (working && drivesAgentHere(model)) {'),
+			onTheCard: method.includes('const decision = await this.askTool(answerIndex, card);'),
+			deniedSaysNo: /if \(decision === 'deny'\) \{[\s\S]*?return approvalReply\(false, request\.input\);/.test(method),
+			keptBeforeAllowed: keep.includes('this.checkpoints.touch(turn, inside, await this.edits.textOfPath(inside))') && /await keep\(\);\s*const running/.test(method),
+			settledAfter: method.includes('this.checkpoints.settle(turn, inside, uri)'),
+			sessionKept: method.includes('answer.claudeSession = outcome.session') && method.includes('resume: earlier !== undefined'),
+			// Stop settles a card still waiting as a no, and the run as stopped.
+			stopSettles: /if \(signal\.aborted \|\| !live\(\)\) \{\s*this\.recordCall\(answerIndex, \{ \.\.\.card, state: 'cancelled' \}\);/.test(method),
+		}, { beforeTheTerminal: true, onTheCard: true, deniedSaysNo: true, keptBeforeAllowed: true, settledAfter: true, sessionKept: true, stopSettles: true });
 	});
 });

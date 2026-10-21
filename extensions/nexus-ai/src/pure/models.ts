@@ -15,6 +15,7 @@
 // is exactly what the old picker showed.
 
 import { ModelInfo } from '../providers/modelProvider';
+import { agentInTerminal } from './cloud';
 import { isNextEditModel } from './nextEditPrompt';
 
 /** What a model is for. It decides the glyph, and whether it is offered for chat at all. */
@@ -46,6 +47,8 @@ export interface ModelFace {
 	readonly via?: string;
 	/** Whether that service is a signed-in CLI or an API key, where it said. */
 	readonly kind?: 'cli' | 'key';
+	/** Agent mode hands this model's questions to its own agent in a terminal (`agentInTerminal`). */
+	readonly away?: true;
 	/** `5.5`: the release an alias such as `opus` stands for today, where the service said. */
 	readonly version?: string;
 }
@@ -208,6 +211,7 @@ export function faceOf(model: ModelInfo): ModelFace {
 		remote: model.remote === true,
 		via: model.via,
 		kind: model.kind,
+		...(agentInTerminal(full) ? { away: true } : {}),
 		...(model.version ? { version: model.version } : {}),
 	};
 }
