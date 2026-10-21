@@ -286,7 +286,7 @@ interface Carrying {
  * screenshot is the most ordinary thing there is - so the moment the reader switches to a model
  * with no vision, every later question would carry images that model cannot read. Measured against
  * Ollama 0.32.15 that is an HTTP 400 naming no way out, which is the exact failure this feature
- * exists to replace; on a signed-in CLI it is a refusal about an image the reader did not attach.
+ * exists to replace; on Codex or Gemini CLI it is a refusal about an image the reader did not attach.
  *
  * They are removed rather than left, and the turn *says* they were - because a model reading
  * "what about the button below it?" with no picture and nothing explaining why answers from

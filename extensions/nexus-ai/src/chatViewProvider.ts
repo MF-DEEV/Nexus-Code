@@ -4233,8 +4233,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			return approvalReply(true, request.input);
 		};
 		// A resumed session already holds the earlier turns and their pictures; only the new one goes.
-		const asked = promptFrom(earlier ? said.slice(-1) : said);
-		const attempt = (session: string, resume: boolean) => runClaudeAgent(this.approvals, {
+		// A new one - the first, or the one started because the old is gone - is sent the whole of it.
+		const attempt = (session: string, resume: boolean, asked = promptFrom(resume ? said.slice(-1) : said)) => runClaudeAgent(this.approvals, {
 			model: splitModel(model)?.model ?? model,
 			session,
 			resume,
@@ -4430,7 +4430,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private sendBrowser(): void {
 		const settings = browserSettingsOf();
 		const readiness = this.browserServer?.readiness();
-		const vision = this.seeing.get(this.model);
+		// Claude Code works with its own tools, never the panel's browser, so whether it reads a
+		// picture says nothing about the pictures the agent takes of the page.
+		const vision = drivesAgentHere(this.model) ? undefined : this.seeing.get(this.model);
 		// A server the agent started during the run is known here without a probe: the runner holds
 		// it, and the chip said "no server" through a whole run that had started one.
 		const started = this.commands.running().filter(one => one.url).map(one => ({ url: one.url!, source: 'agent' as const, command: one.command }));
