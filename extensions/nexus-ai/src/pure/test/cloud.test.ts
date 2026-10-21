@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { baseUrlFor, checkCredential, cliHandoff, CLOUD_SERVICES, isAgentItself, isModelService, mergeModels, qualify, serviceOf, spawnable, splitModel, stopsAtMaxTokens } from '../cloud';
+import { baseUrlFor, checkCredential, cliFollowUp, cliHandoff, CLOUD_SERVICES, isAgentItself, isModelService, mergeModels, qualify, serviceOf, spawnable, splitModel, stopsAtMaxTokens } from '../cloud';
 import { faceOf, MAKERS } from '../models';
 
 function service(id: string) {
@@ -272,26 +272,82 @@ suite('Nexus AI - the services a question can be sent to', () => {
 	});
 });
 
-suite('Nexus AI - the way out of a refusal', () => {
+suite('Nexus AI - Agent mode handing a question to a CLI', () => {
 
-	// Agent mode says no to a signed-in CLI, and is right to: that tool has its own tools, its own
-	// permissions and its own idea of the workspace, so a run through the panel would change files
-	// the panel could not then put back. But `no` on its own sends somebody to look for the thing
-	// they were already paying for. The refusal carries the way there.
-	test('a signed-in CLI is offered on this folder, with the model that was picked', () => {
+	// A signed-in CLI cannot drive the panel's loop: that tool has its own tools, its own permissions
+	// and its own idea of the workspace, so a run through the panel would change files the panel could
+	// not then put back. What somebody picking Agent with it wants is that agent on this folder, so
+	// the question goes to it, as the terminal's own process, with the model that was picked.
+	test('a signed-in CLI is run with the model that was picked and asked the question', () => {
 		assert.deepStrictEqual({
-			claude: cliHandoff('claude-cli/opus'),
-			codex: cliHandoff('codex-cli/gpt-5.5'),
-			gemini: cliHandoff('gemini-cli/gemini-3-pro'),
+			claude: cliHandoff('claude-cli/opus', 'fix the tests'),
+			codex: cliHandoff('codex-cli/gpt-5.5', 'fix the tests'),
+			// Gemini CLI takes its opening prompt as an option's value, not as a bare argument.
+			gemini: cliHandoff('gemini-cli/gemini-3-pro', 'fix the tests'),
+			// A question starting with a dash would be read as an option without the `--`.
+			dashed: cliHandoff('claude-cli/opus', '-v is too loud')?.args,
+			nothingAsked: cliHandoff('claude-cli/opus'),
 		}, {
-			claude: { command: 'claude --model opus', title: 'Claude Code' },
-			codex: { command: 'codex --model gpt-5.5', title: 'Codex' },
-			gemini: { command: 'gemini --model gemini-3-pro', title: 'Gemini CLI' },
+			claude: { executable: 'claude', args: ['--model', 'opus', '--', 'fix the tests'], title: 'Claude Code', asked: true },
+			codex: { executable: 'codex', args: ['--model', 'gpt-5.5', '--', 'fix the tests'], title: 'Codex', asked: true },
+			gemini: { executable: 'gemini', args: ['--model', 'gemini-3-pro', '--prompt-interactive=fix the tests'], title: 'Gemini CLI', asked: true },
+			dashed: ['--model', 'opus', '--', '-v is too loud'],
+			nothingAsked: { executable: 'claude', args: ['--model', 'opus'], title: 'Claude Code', asked: false },
+		});
+	});
+
+	// No shell reads these: what a shell would have acted on - a quote, `$(...)`, a backtick, a glob,
+	// a tab, a line break - arrives as written. Only the control characters a terminal program would
+	// take as keys are dropped, escape among them.
+	test('the question is one argument, as written', () => {
+		const said = `it's $(touch PWNED) \`id\`; a\\b "q" !! *\nnext\tline`;
+		assert.deepStrictEqual({
+			hostile: cliHandoff('claude-cli/opus', said)?.args,
+			bracketed: cliHandoff('claude-cli/opus[1m]', 'hi')?.args,
+			controls: cliHandoff('claude-cli/opus', 'fix\x03 it\x1b[2J\r\nnow')?.args.at(-1),
+			blank: cliHandoff('claude-cli/opus', ' \n '),
+		}, {
+			hostile: ['--model', 'opus', '--', `it's $(touch PWNED) \`id\`; a\\b "q" !! *\nnext    line`],
+			bracketed: ['--model', 'opus[1m]', '--', 'hi'],
+			controls: 'fix it[2J\nnow',
+			blank: { executable: 'claude', args: ['--model', 'opus'], title: 'Claude Code', asked: false },
+		});
+	});
+
+	// npm installs these as `.cmd` shims on Windows, whose arguments cmd.exe reads again: a question
+	// that holds what it acts on is left off, and the agent still opens.
+	test('on Windows a question cmd.exe would act on is left off', () => {
+		assert.deepStrictEqual({
+			plain: cliHandoff('claude-cli/opus', `fix the "tests"`, true)?.asked,
+			ampersand: cliHandoff('claude-cli/opus', 'this & that', true),
+			percent: cliHandoff('claude-cli/opus', 'echo %PATH%', true)?.asked,
+			lines: cliHandoff('claude-cli/opus', 'one\ntwo', true)?.asked,
+			fine: cliHandoff('claude-cli/opus', `it's fine (really)`, true)?.args,
+		}, {
+			plain: false,
+			ampersand: { executable: 'claude', args: ['--model', 'opus'], title: 'Claude Code', asked: false },
+			percent: false,
+			lines: false,
+			fine: ['--model', 'opus', '--', `it's fine (really)`],
+		});
+	});
+
+	// The next question of the same conversation is typed into the agent that is already running, as
+	// a paste: the line break stays in it, and nothing in it can end the paste early.
+	test('a follow-up is pasted into the running agent', () => {
+		assert.deepStrictEqual({
+			multiline: cliFollowUp('which number?\nonly the number'),
+			escape: cliFollowUp('a\x1b[201~b'),
+			blank: cliFollowUp('  \n'),
+		}, {
+			multiline: '\x1b[200~which number?\nonly the number\x1b[201~',
+			escape: '\x1b[200~a[201~b\x1b[201~',
+			blank: undefined,
 		});
 	});
 
 	// Only the tools that *are* an agent. Everything else either drives Agent mode perfectly well or
-	// has no terminal to be opened in, and a button offering to open one would be a button that lies.
+	// has no terminal to be opened in, and a question sent to one would go nowhere.
 	test('nothing else is offered a terminal', () => {
 		assert.deepStrictEqual([
 			cliHandoff('anthropic/claude-opus-5'),
@@ -302,23 +358,16 @@ suite('Nexus AI - the way out of a refusal', () => {
 		], [undefined, undefined, undefined, undefined, undefined]);
 	});
 
-	// This becomes a line in a shell, so a metacharacter in the model id is not a bad argument, it
-	// is a second command. The same guard the provider spends on the same words, and anything it
-	// refuses runs bare - the tool's own default, which is never the wrong tool.
-	test('a model id that cannot be spelled in a shell line is left off it, not escaped', () => {
+	// The model id is the one argument not checked by anything else, and `spawnable` is the guard the
+	// provider spends on the same words. Anything it refuses runs without it - the tool's own default.
+	test('a model id the provider would refuse is left off', () => {
 		assert.deepStrictEqual({
-			// The bracket form Claude Code really uses is on the list and survives.
-			bracketed: cliHandoff('claude-cli/opus[1m]')?.command,
-			semicolon: cliHandoff('claude-cli/opus; rm -rf /')?.command,
-			backtick: cliHandoff('claude-cli/o`whoami`')?.command,
-			dollar: cliHandoff('claude-cli/o$(id)')?.command,
-			// Still the tool, still openable - only the model is given up.
+			semicolon: cliHandoff('claude-cli/opus; rm -rf /')?.args,
+			dollar: cliHandoff('claude-cli/o$(id)')?.args,
 			stillOffered: cliHandoff('claude-cli/opus; rm -rf /')?.title,
 		}, {
-			bracketed: 'claude --model opus[1m]',
-			semicolon: 'claude',
-			backtick: 'claude',
-			dollar: 'claude',
+			semicolon: [],
+			dollar: [],
 			stillOffered: 'Claude Code',
 		});
 	});

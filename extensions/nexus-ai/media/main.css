@@ -522,13 +522,6 @@ rail on the leading edge is the same device the Blueprint uses to mark a node's 
 	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
 }
 
-/* A refusal that names the way out draws it, and always on a line of its own: the message is a
-paragraph, and beside it at the 170px floor the button would be two characters wide. */
-.error-actions {
-	flex-basis: 100%;
-	margin-top: var(--s-2);
-}
-
 .block-error .glyph {
 	flex: 0 0 auto;
 	width: 11px;
@@ -2192,6 +2185,18 @@ handled - and because that is where the eye already is before pressing send. */
 .mode-tick {
 	flex: 0 0 auto;
 	margin-top: 2px;
+}
+
+/* Agent with a model that is an agent of its own: the question opens that agent elsewhere. Beside
+the word it qualifies, smaller than the mode's own glyph so the two are not read as a pair. */
+.mode-away,
+.mode-row .mode-away {
+	display: inline-block;
+	width: 11px;
+	height: 11px;
+	margin: 0 0 0 var(--s-1);
+	vertical-align: -1px;
+	color: inherit;
 }
 
 /* A mode that can write to the workspace should be visible without opening anything. */

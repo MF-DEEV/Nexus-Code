@@ -51,6 +51,7 @@ import { DEFAULT_MODE, ModeId, modeOf, MODES, promptFor, Surroundings } from './
 import { defaultModel, facesOf } from './pure/models';
 import { PickerTab, pickerViews } from './pure/picker';
 import { ChatMessage, CompletionStats, ModelInfo, ModelProvider, ToolCall } from './providers/modelProvider';
+import { promptFrom } from './providers/cliProvider';
 import { addUsage, ModelSpend, NO_USAGE, Purse, report as usageReport, Thresholds, TurnLine, turnLine, UsageCounts, warningFor } from './pure/usage';
 import { PriceOverrides, priceFor } from './pure/prices';
 import { AttachedImage, ChatImage, IMAGE_TYPES, MOST_IMAGES, MOST_IMAGE_BYTES, MOST_IMAGE_EDGE, NOT_AN_IMAGE, cannotSee, describeImages, dataUrl, base64From, extensionOf, imageNote, mediaTypeOf, megabytes, refuseImage, withImageBudget, withoutImages } from './pure/images';
@@ -71,7 +72,13 @@ import {
 import { whyNoTools } from './pure/toolPolicy';
 import { ToolCall as AgentToolCall, TOOLS, ToolSpec, toolProtocol } from './pure/tools';
 import { agentToolsFromMcp, mcpInputFromTags } from './pure/mcpAgentTools';
-import { CliHandoff, cliHandoff, isAgentItself, serviceOf, splitModel } from './pure/cloud';
+import { cliFollowUp, CliHandoff, cliHandoff, drivesAgentHere, isAgentItself, serviceOf, splitModel } from './pure/cloud';
+import { approvalReply, claudeStepLabel, ClaudeToolUse, fileChangedBy, sessionGone } from './pure/claudeAgent';
+import { ApprovalServer } from './agent/approvalServer';
+import { runClaudeAgent } from './agent/claudeAgentRun';
+import { randomUUID } from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import { describeTerminal, lastFailure, lastFinished, questionAbout, RanCommand } from './pure/terminal';
 import { explainQuestion, Pinned, pinnedLabel, samePinned } from './pure/picked';
 import { Scopes, scopesOf } from './pure/scopes';
@@ -112,6 +119,14 @@ const MOST_MODELS_ASKED = 20;
 /** How often the panel is told about a growing reply. Long enough to coalesce a fast local model
  * into one repaint a frame, short enough that nobody sees it arrive in steps. */
 const STREAM_INTERVAL_MS = 60;
+
+/** A CLI that Agent mode opened in a terminal for one conversation. */
+interface CliSession {
+	readonly terminal: vscode.Terminal;
+	readonly model: string;
+	/** Forgets the session when its terminal is closed. */
+	readonly closing: vscode.Disposable;
+}
 
 /**
  * The share of a message a terminal transcript may take.
@@ -233,7 +248,6 @@ type FromPanel =
 	| { type: 'background'; text: string; named?: readonly string[]; pinned?: readonly Pinned[] }
 	| { type: 'taskAction'; action: string }
 	| { type: 'openTasks' }
-	| { type: 'openCli' }
 	| { type: 'clear' }
 	/** The chip saying which function on the Blueprint the conversation is changing was taken away. */
 	| { type: 'dropBlueprintTarget' };
@@ -284,11 +298,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * else, which is exactly what a background task exists not to do.
 	 */
 	private mirror: { readonly task: string; blocks: readonly Block[]; readonly watching: vscode.Disposable } | undefined;
-	/**
-	 * The terminal line that would open the model's own agent on this folder, where the model that
-	 * was just refused Agent mode has one. Set with the refusal and read when its button is pressed.
-	 */
-	private handoff: CliHandoff | undefined;
 	private chatAbort: AbortController | undefined;
 	private history: ChatMessage[] = [];
 	private readonly disposables: vscode.Disposable[] = [];
@@ -358,6 +367,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	private lastEditor: vscode.TextEditor | undefined;
 	/** Which conversation is on screen. A fresh one is only written down once it has been used. */
 	private conversation = newId();
+	/**
+	 * The CLI each conversation handed Agent mode's questions to, by conversation id, so its next
+	 * question goes to the same session rather than opening another. Not cleared in `dispose()`, which
+	 * runs whenever the sidebar hides the panel: the terminal and the agent in it keep going.
+	 */
+	private readonly cliSessions = new Map<string, CliSession>();
+	/** Where Claude Code asks for leave in Agent mode; started the first time it is asked a question. */
+	private readonly approvals = new ApprovalServer();
+	/**
+	 * What the reader allowed for the rest of a conversation with Claude Code, by conversation: a
+	 * tool by name, or for Bash the exact command, since "always" for a shell is everything.
+	 */
+	private readonly claudeAllowed = new Map<string, Set<string>>();
 	/**
 	 * The list of past conversations, and the only thing that writes it. Public because a task
 	 * running in the background keeps its conversation in the same list, through this same store.
@@ -533,6 +555,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		// the one that keeps copies.
 		const holdNextEdit = nextEdit ? () => nextEdit.aiIsEditing() : undefined;
 		this.edits = new EditService(checkpoints, holdNextEdit);
+		context.subscriptions.push({ dispose: () => this.approvals.dispose() });
 		this.inlineReview = new InlineReview((message, block, applied) => this.markEdit(message, block, applied
 			? { state: 'applied', because: '' }
 			: { state: 'discarded', because: '' }), checkpoints);
@@ -1501,9 +1524,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'undoPreview':
 				this.post({ type: 'undoPreview', index: message.index, preview: await this.undoPreview(message.index) });
-				return;
-			case 'openCli':
-				this.openCliTerminal();
 				return;
 			case 'openSessionWindow':
 				await this.openSessionWindow();
@@ -3717,8 +3737,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 		messages.splice(0, messages.length, ...withImageBudget(messages));
 		this.stream.timer = setInterval(() => this.flush(), STREAM_INTERVAL_MS);
 
-		// `NO_USAGE`, not `{}`. Two branches below refuse the question before any request is made -
-		// a picture handed to a model that cannot see, and Agent mode handed a signed-in CLI - and an
+		// `NO_USAGE`, not `{}`. Two branches below answer without a request being made - a picture
+		// handed to a model that cannot see, and Agent mode handing Codex or Gemini CLI to a terminal - and an
 		// empty object folds in as one request that reported nothing, which marks the conversation as
 		// a floor and says "1 of 2 requests reported no count" where nothing at all is missing.
 		let stats: CompletionStats = NO_USAGE;
@@ -3741,19 +3761,50 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 				// whole of the way out. The alternative, sending the words with the pictures quietly
 				// left off, is the one failure here that looks exactly like a success.
 				failure = blind;
+			} else if (working && drivesAgentHere(model)) {
+				// Claude Code is answered here, in the panel, as the panel's own agent is: its own
+				// agent does the work and asks for leave on the same card any other tool does.
+				const outcome = await this.askClaudeAgent(run, answerIndex, question.id!, model, messages);
+				if (run !== this.run) {
+					return;
+				}
+				stats = outcome.stats ?? NO_USAGE;
+				failure = outcome.failure;
+				cancelled = outcome.cancelled;
+				changed = outcome.wrote;
 			} else if (working && isAgentItself(model)) {
-				// Said here rather than left to the model, because what comes back otherwise is the
-				// vendor's own agent politely explaining that it does not recognise this conversation -
-				// which reads as a bug in the panel.
-				//
-				// And it carries the way out rather than only the reason. What this reader wanted is
-				// an agent working on this folder, and they are already paying for one; it just
-				// cannot be driven from in here without the panel losing track of what it changed.
-				// The button opens it where it does work, in a terminal on this workspace.
-				this.handoff = cliHandoff(model);
-				failure = this.handoff
-					? vscode.l10n.t('{0} is a coding agent in its own right, with its own tools and its own permissions, so Agent mode cannot drive it — a run through here would change files the panel could not then put back. It answers Chat, Edit, Auto and Plan perfectly well, and for agent work it can be opened on this folder directly:', model)
-					: vscode.l10n.t('{0} answers through a coding agent of its own, which has its own tools and its own idea of what it is working on, so it cannot drive Agent mode. Use it in Chat, Edit, Auto or Plan, or pick a model that answers directly — anything local, or a service connected with an API key.', model);
+				// The vendor's own agent cannot drive this loop - asked through it, it reads the tool
+				// protocol as a persona somebody pasted at it - and a run through here would change files
+				// the panel could not then put back. What this reader wanted is an agent working on this
+				// folder, and they are already paying for one, so the question goes to it, in a terminal
+				// on this workspace, and the answer here says where it went rather than refusing.
+				const handoff = cliHandoff(model, expanded, process.platform === 'win32');
+				// The same conversation, the same model, and that agent still running in its terminal:
+				// the question is its next message there. A new chat, another model, or an agent that
+				// has since exited starts a session of its own.
+				const session = this.cliSessions.get(this.conversation);
+				const next = session && session.model === model && !session.terminal.exitStatus ? cliFollowUp(expanded) : undefined;
+				if (handoff && session && next) {
+					session.terminal.show();
+					session.terminal.sendText(next, true);
+					if (this.stream) {
+						this.stream.raw = vscode.l10n.t('Sent to {0} in its terminal.', handoff.title);
+					}
+				} else if (handoff) {
+					this.openCliTerminal(handoff, model);
+					// A shell the question could not be spelled for still gets the agent, and the
+					// question is where a paste will find it.
+					if (!handoff.asked) {
+						await vscode.env.clipboard.writeText(expanded);
+					}
+					if (run === this.run && this.stream) {
+						this.stream.raw = handoff.asked
+							? vscode.l10n.t('Asked {0} in a terminal on this folder.', handoff.title)
+							: vscode.l10n.t('Opened {0} in a terminal on this folder. The question is on the clipboard, to paste there.', handoff.title);
+					}
+				} else {
+					failure = vscode.l10n.t('{0} answers through a coding agent of its own, which has its own tools and its own idea of what it is working on, so it cannot drive Agent mode. Use it in Chat, Edit, Auto or Plan, or pick a model that answers directly — anything local, or a service connected with an API key.', model);
+				}
 			} else if (working) {
 				// The loop writes the whole visible answer each time rather than appending a token,
 				// because what is visible is the prose with the tool calls taken out - and a call is
@@ -3872,8 +3923,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			answer.stopped = cancelled;
 			answer.tests = verdict;
 		}
-		// Only ever alongside the refusal that set it, and cleared with it: a button offering to open
-		// Claude Code under an answer that came back fine is a button about nothing.
 		// Worked out once the numbers are on the turn, so the line under the answer and the strip
 		// above the composer are the same arithmetic rather than two attempts at it.
 		const spent = answer?.role === 'assistant' && answer.model ? this.spendFor(answer.model, stats) : undefined;
@@ -3897,7 +3946,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 			tests: verdict ? describeTests(verdict) : undefined,
 			error: failure,
 			cancelled,
-			handoff: failure ? this.handoff?.title : undefined,
 		});
 		this.sendUsage();
 		await this.settleEdits(this.turns.length - 1);
@@ -4091,6 +4139,203 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/**
+	 * Agent mode on Claude Code, answered in the panel.
+	 *
+	 * Claude Code runs headless on the workspace and does the work itself; what it does is drawn as
+	 * the panel's own agent draws it - its words as the answer, each tool as a step in the trail -
+	 * and every action that needs leave comes to the reader as a card (`pure/claudeAgent.ts` says how
+	 * it is asked). A file is kept as it was the moment its change is allowed, before Claude Code
+	 * writes it, so the change can be gone back on like any other; one allowed by the reader's own
+	 * Claude Code settings never reaches the card and so is not kept. The session is kept on the
+	 * answer, so the next question of the conversation - after a reload too - resumes it.
+	 *
+	 * What it is asked is what any other model would be, less the panel's own system prompt, which
+	 * teaches a tool protocol Claude Code does not use: the question with what was gathered for it
+	 * (a selection, `@terminal`, `@problems`), and where no session holds the conversation yet - its
+	 * earlier turns were asked in Chat, say - those turns written out above it, as the CLI provider
+	 * writes them.
+	 */
+	private async askClaudeAgent(run: number, answerIndex: number, turn: string, model: string, messages: readonly ChatMessage[]): Promise<{ stats?: CompletionStats; failure?: string; cancelled: boolean; wrote: string[] }> {
+		const opened = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+		const signal = this.chatAbort?.signal;
+		if (!opened || !signal) {
+			return { failure: vscode.l10n.t('Claude Code works on a folder. Open one, then ask again.'), cancelled: false, wrote: [] };
+		}
+		// Claude Code names files by the folder's real path, so a folder opened through a symlink -
+		// `/tmp` on macOS, a linked project - is compared by its real one too, or every write it makes
+		// looks to be outside the workspace and none is kept.
+		const root = await fs.promises.realpath(opened).catch(() => opened);
+		const conversation = this.conversation;
+		const allowed = this.claudeAllowed.get(conversation) ?? new Set<string>();
+		this.claudeAllowed.set(conversation, allowed);
+		const earlier = [...this.turns].reverse().find(one => one.role === 'assistant' && one.claudeSession);
+		const said = messages.filter(one => one.role !== 'system');
+		const steps: AgentStep[] = [];
+		const uses = new Map<string, { readonly use: ClaudeToolUse; readonly step: number; readonly at: number }>();
+		const cards = new Map<string, ToolTurn>();
+		const wrote = new Set<string>();
+		const settling: Promise<void>[] = [];
+		const live = () => run === this.run && this.stream !== undefined;
+		const publish = () => {
+			if (live() && this.stream) {
+				this.stream.tools = steps.map(one => ({ ...one }));
+				this.flush();
+			}
+		};
+		const relative = (file: string) => {
+			for (const base of new Set([root, opened])) {
+				const inside = path.relative(base, path.resolve(base, file));
+				if (inside && !inside.startsWith('..') && !path.isAbsolute(inside)) {
+					return inside.split(path.sep).join('/');
+				}
+			}
+			return undefined;
+		};
+		const ask = async (request: { readonly tool_name: string; readonly input: Record<string, unknown>; readonly tool_use_id?: string }) => {
+			const key = request.tool_name === 'Bash' ? `Bash:${String(request.input['command'] ?? '')}` : request.tool_name;
+			const file = fileChangedBy({ name: request.tool_name, input: request.input });
+			const keep = async () => {
+				const inside = file ? relative(file) : undefined;
+				if (inside) {
+					await this.checkpoints.touch(turn, inside, await this.edits.textOfPath(inside));
+					wrote.add(inside);
+				}
+			};
+			if (allowed.has(key)) {
+				await keep();
+				return approvalReply(true, request.input);
+			}
+			const card: ToolTurn = {
+				id: request.tool_use_id ?? nextCallId(), server: 'claude-code', serverName: 'Claude Code', name: request.tool_name, tool: request.tool_name,
+				input: request.input, inputText: JSON.stringify(request.input, undefined, 2), state: 'awaiting',
+			};
+			const decision = await this.askTool(answerIndex, card);
+			if (signal.aborted || !live()) {
+				// Only into the conversation that asked: after another was opened, the turn at this
+				// index is somebody else's question.
+				if (run === this.run) {
+					this.recordCall(answerIndex, { ...card, state: 'cancelled' });
+				}
+				return approvalReply(false, request.input);
+			}
+			if (decision === 'deny') {
+				this.recordCall(answerIndex, { ...card, state: 'denied', because: vscode.l10n.t('you said no') });
+				return approvalReply(false, request.input);
+			}
+			if (decision === 'always') {
+				allowed.add(key);
+			}
+			await keep();
+			const running: ToolTurn = { ...card, state: 'running' };
+			cards.set(card.id, running);
+			this.recordCall(answerIndex, running);
+			return approvalReply(true, request.input);
+		};
+		const attempt = (session: string, resume: boolean) => runClaudeAgent(this.approvals, {
+			model: splitModel(model)?.model ?? model,
+			session,
+			resume,
+			cwd: root,
+			prompt: promptFrom(earlier ? said.slice(-1) : said).stdin,
+			signal,
+			ask,
+			hooks: {
+				text: delta => {
+					if (live() && this.stream) {
+						this.stream.raw += delta;
+					}
+				},
+				thought: delta => {
+					if (live() && this.stream) {
+						this.stream.thought += delta;
+					}
+				},
+				started: use => {
+					uses.set(use.id, { use, step: steps.length, at: Date.now() });
+					steps.push({ label: claudeStepLabel(use, root, false), state: 'running' });
+					publish();
+				},
+				ended: (id, ok, output) => {
+					const known = uses.get(id);
+					if (known) {
+						steps[known.step] = {
+							label: claudeStepLabel(known.use, root, true),
+							...(ok ? {} : { detail: output.split('\n').find(line => line.trim())?.slice(0, 200) }),
+							ms: Date.now() - known.at,
+							state: ok ? 'done' : 'failed',
+						};
+						const file = fileChangedBy(known.use);
+						const inside = file ? relative(file) : undefined;
+						const uri = inside ? this.edits.uriOf(inside) : undefined;
+						if (ok && inside && uri && wrote.has(inside)) {
+							// Written to disk by another process: an open editor takes it in only when
+							// the file watcher says so, and the copy kept is read from that editor.
+							settling.push(new Promise<void>(resolve => setTimeout(resolve, 400)).then(() => this.checkpoints.settle(turn, inside, uri)));
+						}
+					}
+					const card = cards.get(id);
+					if (card && live()) {
+						cards.delete(id);
+						this.recordCall(answerIndex, { ...card, state: ok ? 'done' : 'failed', output: output.slice(0, 4000), isError: !ok });
+					}
+					publish();
+				},
+			},
+		});
+		let outcome = await attempt(earlier?.claudeSession ?? randomUUID(), earlier !== undefined);
+		if (earlier && sessionGone(outcome.failure) && !signal.aborted) {
+			outcome = await attempt(randomUUID(), false);
+		}
+		await Promise.all(settling);
+		const answer = run === this.run ? this.turns[answerIndex] : undefined;
+		if (answer?.role === 'assistant' && outcome.session && !sessionGone(outcome.failure)) {
+			answer.claudeSession = outcome.session;
+		}
+		// A run that ended - stopped, failed - with steps still going leaves none of them spinning.
+		for (const [index, step] of steps.entries()) {
+			if (step.state === 'running') {
+				steps[index] = { ...step, state: 'failed' };
+			}
+		}
+		publish();
+		return { stats: outcome.stats, failure: outcome.failure, cancelled: outcome.cancelled, wrote: [...wrote] };
+	}
+
+	/**
+	 * Opens the vendor's own agent in a terminal on this workspace, as that terminal's own process.
+	 *
+	 * A real terminal and not the `Nexus Agent` pseudoterminal the runner mirrors into: that one
+	 * shows what a spawned command printed and takes no input, and this is a thing the reader is
+	 * about to talk to. No shell in front of it (`cliHandoff` says why), so when the agent exits the
+	 * terminal says so and its `exitStatus` is set - which is how the next question knows whether it
+	 * can still be sent there.
+	 *
+	 * Nothing here pretends the panel is watching: what happens in that terminal is between the
+	 * reader and that tool, which is the whole reason this is a terminal and not a mode.
+	 */
+	private openCliTerminal(handoff: CliHandoff, model: string): void {
+		const terminal = vscode.window.createTerminal({
+			name: handoff.title,
+			cwd: vscode.workspace.workspaceFolders?.[0]?.uri,
+			iconPath: new vscode.ThemeIcon('terminal'),
+			shellPath: handoff.executable,
+			shellArgs: [...handoff.args],
+		});
+		terminal.show();
+		const conversation = this.conversation;
+		this.cliSessions.get(conversation)?.closing.dispose();
+		const closing = vscode.window.onDidCloseTerminal(closed => {
+			if (closed === terminal) {
+				closing.dispose();
+				if (this.cliSessions.get(conversation)?.terminal === terminal) {
+					this.cliSessions.delete(conversation);
+				}
+			}
+		});
+		this.cliSessions.set(conversation, { terminal, model, closing });
+	}
+
+	/**
 	 * The tools this agent run may call: the built-in ones this window can honour, and the
 	 * connected servers' too.
 	 *
@@ -4099,32 +4344,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 	 * purpose: the agent already searches and reads by itself, and a second way to look things up
 	 * is a second thing for a 7b model to get wrong.
 	 */
-	/**
-	 * Opens the vendor's own agent in a terminal on this workspace.
-	 *
-	 * A real terminal and not the `Nexus Agent` pseudoterminal the runner mirrors into: that one
-	 * shows what a spawned command printed and takes no input, and this is a thing the reader is
-	 * about to talk to. It is shown and left at the prompt rather than run and forgotten - `sendText`
-	 * with the newline, because a command a person has to press Enter on is a command half of them
-	 * will think did not work.
-	 *
-	 * Nothing here pretends the panel is watching: what happens in that terminal is between the
-	 * reader and that tool, which is the whole reason this is a terminal and not a mode.
-	 */
-	private openCliTerminal(): void {
-		const handoff = this.handoff;
-		if (!handoff) {
-			return;
-		}
-		const terminal = vscode.window.createTerminal({
-			name: handoff.title,
-			cwd: vscode.workspace.workspaceFolders?.[0]?.uri,
-			iconPath: new vscode.ThemeIcon('terminal'),
-		});
-		terminal.show();
-		terminal.sendText(handoff.command);
-	}
-
 	private agentTools(offered: Offered, browser: readonly ToolSpec[] = []): readonly ToolSpec[] {
 		const connected = offered.offer?.all ?? [];
 		// The browser's tools stand with the built-ins: taught in the same voice, and reserved

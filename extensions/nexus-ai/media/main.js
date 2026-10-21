@@ -105,6 +105,8 @@
 		close: 'M3.5 3.5l7 7M10.5 3.5l-7 7',
 		chevron: 'M3.5 5.5L7 9l3.5-3.5',
 		// A row that opens somewhere else: the chevron turned to point where it goes.
+		// Leaving the panel: an arrow out of the corner of a frame, the mark every link outward wears.
+		away: 'M8.2 2.2h3.6v3.6M11.8 2.2L6.8 7.2M10.2 8.4v3.4H2.2V3.8h3.4',
 		right: 'M5.5 3.5L9 7l-3.5 3.5',
 		// The whole workspace, searched: a magnifier, which is the one shape nobody mistakes.
 		search: 'M6.2 2.4a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zM9.1 9.1l2.7 2.7',
@@ -1592,28 +1594,12 @@
 		return note;
 	}
 
-	function errorLine(text, handoff) {
+	function errorLine(text) {
 		// Whatever did arrive stays: an answer cut short is still most of an answer, and throwing it
 		// away to show a message is the thing every chat panel gets wrong.
 		const line = document.createElement('div');
 		line.className = 'block-paragraph block-error';
 		line.append(glyph('close'), document.createTextNode(text));
-		// A refusal that names the way out draws it. `handoff` is the service's own name, decided
-		// extension-side like everything else here - the panel is told there is somewhere to go and
-		// what to call it, and never how to get there.
-		if (handoff) {
-			const open = document.createElement('button');
-			open.type = 'button';
-			open.className = 'filled';
-			open.textContent = `Open ${handoff} in a terminal here`;
-			open.addEventListener('click', () => vscode.postMessage({ type: 'openCli' }));
-			// A row of its own. The message is a paragraph, and at the 170px floor a button beside
-			// it is a button two characters wide.
-			const actions = document.createElement('div');
-			actions.className = 'error-actions';
-			actions.appendChild(open);
-			line.appendChild(actions);
-		}
 		return line;
 	}
 
@@ -2380,6 +2366,8 @@
 			}
 		}
 		modelButton.append(glyph('chevron'));
+		// Whether Agent leads out of the panel follows the model, wherever it was picked.
+		drawMode();
 	}
 
 	function text(className, value) {
@@ -2912,20 +2900,39 @@
 
 	// --- what the panel may do ---------------------------------------------------------------------
 
+	/**
+	 * The service whose own agent Agent mode hands the question to in a terminal, where the chosen
+	 * model is one of those (Codex, Gemini CLI). Claude Code is answered here, in the panel. Read off
+	 * the list the extension sent, which says what each model is.
+	 */
+	function awayTo() {
+		const face = models.find(one => one.name === current);
+		return face && face.away ? face.via || face.title : '';
+	}
+
+	/** Whether the chosen model is a signed-in CLI, which no background task can run on. */
+	function cliChosen() {
+		const face = models.find(one => one.name === current);
+		return !!face && face.kind === 'cli';
+	}
+
 	function drawMode() {
 		const here = modes.find(one => one.id === mode) || modes[0];
 		modeButton.replaceChildren();
 		if (!here) {
 			return;
 		}
-		modeButton.append(glyph(here.glyph), text('mode-name', here.label), glyph('chevron', 'chooser-caret'));
-		modeButton.setAttribute('aria-label', `Mode: ${here.label}`);
+		const away = here.tools ? awayTo() : '';
+		modeButton.append(glyph(here.glyph), text('mode-name', here.label), ...(away ? [glyph('away', 'mode-away')] : []), glyph('chevron', 'chooser-caret'));
+		modeButton.setAttribute('aria-label', away ? `Mode: ${here.label}, opens ${away}` : `Mode: ${here.label}`);
 		// The one thing the panel says about itself that is not about this message: a mode that can
 		// write to your files should be visible without opening anything.
 		document.body.classList.toggle('is-writing', !!here.edits);
 		document.body.classList.toggle('is-agent', !!here.tools);
-		backgroundButton.hidden = !here.tools;
-		if (!here.tools) {
+		// A background task is the panel's own loop in a worktree, which no CLI can run: the offer
+		// goes rather than being refused.
+		backgroundButton.hidden = !here.tools || cliChosen();
+		if (backgroundButton.hidden) {
 			closeSendMenu();
 		}
 	}
@@ -2943,7 +2950,13 @@
 			button.append(glyph(one.glyph));
 			const main = document.createElement('div');
 			main.className = 'mode-main';
-			main.append(text('mode-title', one.label), text('mode-detail', one.detail));
+			const title = text('mode-title', one.label);
+			const away = one.tools ? awayTo() : '';
+			if (away) {
+				title.append(glyph('away', 'mode-away'));
+				button.setAttribute('aria-label', `${one.label}, opens ${away}. ${one.detail}`);
+			}
+			main.append(title, text('mode-detail', one.detail));
 			button.append(main);
 			if (one.id === mode) {
 				button.append(glyph('check', 'mode-tick'));
@@ -3675,6 +3688,11 @@
 		}
 		if (!current) {
 			say(models.length ? 'Choose a model first' : 'Install a model first', true);
+			return;
+		}
+		// The shortcut still reaches here with the caret hidden: it goes where Send goes.
+		if (cliChosen()) {
+			ask(promptText());
 			return;
 		}
 		if (!trimmed) {
@@ -4576,7 +4594,7 @@
 					entry.done = true;
 					live.body.querySelector('.thinking')?.remove();
 					if (message.error) {
-						live.body.appendChild(errorLine(message.error, message.handoff));
+						live.body.appendChild(errorLine(message.error));
 					} else if (!entry.text) {
 						live.body.appendChild(quietLine(message.cancelled ? 'Stopped before it said anything.' : 'The model returned nothing.'));
 					}

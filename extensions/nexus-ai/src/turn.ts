@@ -146,6 +146,8 @@ export interface Turn {
 	/** For an answer: which model gave it, and what it cost. */
 	model?: string;
 	stats?: CompletionStats;
+	/** For an answer Claude Code gave in Agent mode: its session, which the next question resumes. */
+	claudeSession?: string;
 	error?: string;
 	/**
 	 * What a checkpoint is filed under. An index is not an identity here: a retry slices the array,
