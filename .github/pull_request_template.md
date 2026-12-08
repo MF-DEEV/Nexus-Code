@@ -1,7 +1,5 @@
-<!-- Thank you for submitting a Pull Request. Please:
-* Read our Pull Request guidelines:
-  https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests
-* Associate an issue with the Pull Request.
-* Ensure that the code is up-to-date with the `main` branch.
-* Include a description of the proposed changes and how to test them.
+<!-- Thanks for the pull request. Before you send it:
+* Describe what changes and how you checked it, with a screenshot or short recording if it shows in the editor.
+* Run the checks listed in CONTRIBUTING.md.
+* Update the feature note in extensions/<extension>/notes/ if the behaviour it describes changed.
 -->
