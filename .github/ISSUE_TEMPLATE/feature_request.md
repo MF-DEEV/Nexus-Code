@@ -1,14 +1,13 @@
 ---
 name: Feature request
-about: Suggest an idea for this project
-title: ''
-labels: ''
-assignees: ''
-
+about: An idea for Nexus Code
+labels: enhancement
 ---
 
-<!-- ⚠️⚠️ Do Not Delete This! feature_request_template ⚠️⚠️ -->
-<!-- Please read our Rules of Conduct: https://opensource.microsoft.com/codeofconduct/ -->
-<!-- Please search existing issues to avoid creating duplicates. -->
+**What you're trying to do**
 
-<!-- Describe the feature you'd like. -->
+<!-- The task, in your own words. Not the feature yet. -->
+
+**What gets in the way today**
+
+**What you'd like to happen**
