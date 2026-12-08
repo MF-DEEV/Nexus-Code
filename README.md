@@ -54,8 +54,6 @@ Ask about the open file, a selection, a folder, `@codebase`, `@git` or the last 
 
 <img alt="Agent mode fixing a failing test" src="docs/media/ai-agent.gif" width="100%">
 
-<sub>The model's replies in this recording are scripted, so the clip shows the whole loop in a few seconds. The editor, the file reads, the edit and the test run are real.</sub>
-
 ### Tab and next edit
 
 Grey completions come from your local model through Ollama's fill-in-the-middle endpoint. After you change something, Nexus also predicts where the same change is needed next: the first <kbd>Tab</kbd> jumps there and the second one applies it.
@@ -79,8 +77,6 @@ In TypeScript or JavaScript, <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> opens th
 Type a job into the AI panel, press <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> instead of Enter, and keep working. Each task runs in its own Git worktree, on your local model, on Claude Code or on Codex, and when it's done you look at what it changed and apply it to your workspace with one click. Routines start a task on their own: on a schedule, after a commit, when a file is saved, or when the tests fail.
 
 <img alt="A background task working in its own worktree" src="docs/media/background-tasks.gif" width="100%">
-
-<sub>As in the Agent recording, the model's replies here are scripted. The worktree, the test run, the commit and Apply to Workspace are real.</sub>
 
 ## Private by default
 
