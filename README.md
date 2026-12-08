@@ -1,56 +1,113 @@
-# Nexus Code
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/media/logo-light.png">
+    <img alt="Nexus Code" src="docs/media/logo-light.png" width="420">
+  </picture>
+</p>
 
-**Nexus Code** is a standalone code editor — a fork of [Visual Studio Code](https://github.com/microsoft/vscode) (built on the free VSCodium base) that rethinks how developers navigate and interact with code.
+<p align="center">
+  A code editor that shows how your project fits together, with an AI that runs on your own machine.
+</p>
 
-Instead of relying only on text files and folder trees, Nexus Code treats **code architecture as a first-class object**:
+<p align="center">
+  <a href="LICENSE.txt"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-454c56?style=flat-square&labelColor=24292f"></a>
+  <img alt="macOS, Windows, Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-454c56?style=flat-square&labelColor=24292f">
+  <img alt="Based on VS Code 1.126" src="https://img.shields.io/badge/based%20on-VS%20Code%201.126-454c56?style=flat-square&labelColor=24292f">
+  <a href="https://ollama.com"><img alt="Local models through Ollama" src="https://img.shields.io/badge/models-Ollama-454c56?style=flat-square&labelColor=24292f"></a>
+  <a href="https://open-vsx.org"><img alt="Extensions from Open VSX" src="https://img.shields.io/badge/extensions-Open%20VSX-454c56?style=flat-square&labelColor=24292f"></a>
+  <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-454c56?style=flat-square&labelColor=24292f">
+</p>
 
-- 🕸️ **Architecture-First Explorer** — an interactive dependency graph that lives alongside the classic file tree, with two-way sync between them.
-- 🧩 **Node-Code** — turn any selection of code into a visual node with named inputs/outputs, read from a real parse of the code; nodes nest, expand inline, and stay on their code when the file changes outside the editor.
-- 🤖 **Local-first AI** — a context-aware assistant powered entirely by **your own local models** via [Ollama](https://ollama.com), with one-click model install and automatic detection of models already on your machine.
+<p align="center">
+  <a href="#features">Features</a>&nbsp;&nbsp;&nbsp;
+  <a href="#private-by-default">Privacy</a>&nbsp;&nbsp;&nbsp;
+  <a href="#build-from-source">Build from source</a>&nbsp;&nbsp;&nbsp;
+  <a href="#documentation">Docs</a>
+</p>
 
-No telemetry, and nothing leaves your machine by default: your code and your models stay here. A cloud model, a CLI subscription, or a [SearXNG](https://docs.searxng.org) instance for `@web` web search is used only after you connect it yourself in the AI panel's **Cloud** tab.
+<p align="center">
+  <img alt="Nexus Code: the dependency graph, a block folded into a node, and the AI panel" src="docs/media/hero.gif" width="100%">
+</p>
 
-> **Status:** ✅ MVP functional (phases 0–3). The editor builds and runs (Windows, Linux and macOS) with the AI panel (Ollama) and the dependency graph working end-to-end. **This repository is the editor** — a fork of [`microsoft/vscode`](https://github.com/microsoft/vscode) on branch `main`, with all planning and docs under [`docs/`](docs/). Remaining for formal MVP: the Windows installer. See [`docs/ROADMAP.md`](docs/ROADMAP.md) for phase status.
+Nexus Code is a desktop editor built on VS Code 1.126, so the editor, the terminal, debugging, Git and extensions from [Open VSX](https://open-vsx.org) work the way you're used to. It adds a dependency graph of your project that stays in step with the file tree, Node-Code, which folds a block of code into a card naming what goes in and what comes out, and an AI panel that answers with models running on your machine through [Ollama](https://ollama.com).
+
+## Features
+
+### Dependency graph
+
+The **Architecture** tab next to Explorer draws your project as a graph of files and the imports between them, laid out in layers. Click a file to see what it imports and what imports it, double-click to open it, and open any file to have the graph move to it. Imports are read by a lexer for each language, with resolvers for JavaScript and TypeScript (including `tsconfig` paths and workspace packages), Python, Go, Rust and Java, and the graph updates as files change.
+
+<img alt="The dependency graph following the open file" src="docs/media/graph.gif" width="100%">
+
+### Node-Code
+
+Select a block and press <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> on Windows and Linux). The block folds into a card listing the values it reads and the ones it hands on, worked out from a real parse of the code with every name resolved through its scope. Nodes can sit inside other nodes, open in place with <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>, and find their code again after a checkout or an edit made outside the editor.
+
+<img alt="A block of code folded into a node with its inputs and outputs" src="docs/media/node-code.gif" width="100%">
+
+### AI panel and Agent mode
+
+Ask about the open file, a selection, a folder, `@codebase`, `@git` or the last terminal command. In Agent mode the assistant reads files on its own, makes changes, runs the tests named in your `AGENTS.md`, reads the output and tries again until they pass. Before a turn writes to a file, a copy is kept, so you can see what each answer changed and put any of it back.
+
+<img alt="Agent mode fixing a failing test" src="docs/media/ai-agent.gif" width="100%">
+
+<sub>The model's replies in this recording and the next one are scripted, so the clip shows the whole loop in a few seconds. The editor, the file reads, the edit and the test run are real.</sub>
+
+### Tab and next edit
+
+Grey completions come from your local model through Ollama's fill-in-the-middle endpoint. After you change something, Nexus also predicts where the same change is needed next: the first <kbd>Tab</kbd> jumps there and the second one applies it.
+
+<img alt="A Tab completion followed by a next-edit jump" src="docs/media/tab.gif" width="100%">
+
+### Ask in the file
+
+Select some code, press <kbd>Cmd</kbd>+<kbd>K</kbd>, and say what should change. The answer is written straight into the file as a diff you can keep or throw away. The same shortcut works in a terminal: describe what you want and the command lands on the line for you to read before you run it.
+
+<img alt="Cmd+K rewriting a selection in place" src="docs/media/inline-prompt.gif" width="100%">
+
+### Blueprint
+
+<kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> opens the function you're in as a graph of nodes with execution and data wires. It works in both directions: change a node or a wire and the code changes with it, edit the code and the graph follows. Every edit is checked to still parse and compile before it is written.
+
+<img alt="A function drawn as a Blueprint graph" src="docs/media/blueprint.gif" width="100%">
+
+### Background tasks
+
+Hand off a job with <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> and keep working. Each task runs in its own Git worktree, on your local model, on Claude Code or on Codex, and when it's done you look at what it changed and apply it to your workspace with one click. Routines start a task on their own: on a schedule, after a commit, when a file is saved, or when the tests fail.
+
+<img alt="A background task working in its own worktree" src="docs/media/background-tasks.gif" width="100%">
+
+## Private by default
+
+Nexus Code sends no telemetry. With nothing connected, every question is answered on your machine and the editor makes no request to any model API. A cloud model (by API key, or through the Claude Code, Codex or Gemini CLI you're already signed in to) and a [SearXNG](https://docs.searxng.org) instance for `@web` search are used only after you connect them yourself in the AI panel's **Cloud** tab. API keys are kept in the OS keychain, never in a settings file.
+
+## Build from source
+
+You need Node.js 24 (see `.nvmrc`), Python 3 and a C++ toolchain (the Xcode command line tools on macOS, Visual Studio 2022 with the C++ workload on Windows).
+
+```sh
+git clone https://github.com/MF-DEEV/Nexus-Code.git
+cd Nexus-Code
+npm install
+npm run compile
+./scripts/code.sh          # .\scripts\code.bat on Windows
+```
+
+Then install [Ollama](https://ollama.com) and pull a coding model, for example `ollama pull qwen2.5-coder:7b`. It shows up in the AI panel's model picker on its own. The full runbook, including the Windows traps we've hit, is in [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md).
 
 ## Documentation
 
-| Doc                                                 | Purpose                                                          |
-| --------------------------------------------------- | ---------------------------------------------------------------- |
-| [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md) | **Start here** — zero-to-running-dev-build runbook (new machine)  |
-| [`docs/MVP.md`](docs/MVP.md)                        | What the first shippable version does, and how we know it's done |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md)                | Full phased plan (Phase 0 → 6)                                   |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)      | Technical architecture and design decisions                      |
-| [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md)    | How to set up the Windows build environment                      |
-| [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md) | Guidance for AI coding agents working in this repo               |
-
-## Moving your setup to another machine
-
-Nexus Code has no account and no background sync, so your settings only leave the machine when you move them yourself:
-
-1. On the machine you're leaving, run **Profiles: Export Current Profile...** from the Command Palette, or press **Export Profile** in the *Get started with Nexus Code* walkthrough. If you're on the Default profile you'll be asked to name it first; pick a name other than *Default*. Then pick **Local** and save the `.code-profile` file. (Picking **GitHub** saves it as a secret gist instead, and asks you to sign in to GitHub.)
-2. On the other machine, run **Profiles: Import Profile from File...** and choose that file. Nexus Code shows what's in it and makes a new profile from it when you press **Create**, first asking you to trust any extension publisher you haven't trusted before. To switch to the new profile, press the check mark next to its name (**Use this Profile for Current Window**) or pick it from the Manage (gear) menu. Your other profiles stay as they were, with one exception: if a profile with the same name already exists there, the button says **Replace**, and confirming it overwrites that profile. Change the name before pressing it to keep both.
-
-The file carries your settings (apart from ones that only make sense on one machine), keyboard shortcuts, snippets, tasks, UI state, and the extensions you installed from Open VSX, which download again on import.
-
-It doesn't carry:
-
-- API keys you gave Nexus AI. They're stored encrypted with a key from the OS keychain, never in a settings file.
-- Services connected in the Nexus AI **Cloud** tab, or the model picked in the panel. Connect them again by hand on the new machine.
-- Ollama models. Pull them again there. `nexusAi.ollama.baseUrl` does travel, so change it if it points at the old machine.
-- Other extensions' saved state and sign-ins, your `mcp.json`, and (usually) extensions installed from a VSIX file.
-
-Worth knowing:
-
-- Keyboard shortcuts are copied as written: `ctrl` doesn't become `cmd` when you move from Windows to macOS.
-- Application-wide settings such as `nexusAi.inlinePrompt.useCtrlK` are only read from the Default profile, so an imported profile ignores them. Set them again in Default if you need them.
-- A profile can set things like `nexusAi.agent.allowedCommands`, so only import files you made or trust.
-
-To keep two machines in step automatically, the [Sync Settings](https://open-vsx.org/extension/zokugun/sync-settings) extension on Open VSX syncs through a local folder, a git repository, rsync or WebDAV, with no account. It's third-party and we haven't audited it. (The older *Settings Sync* by Shan is deprecated on Open VSX and can't be installed.)
-
-## Platform
-
-Windows first (Windows 10/11, x64). macOS and Linux follow after MVP.
+| Doc                                                  | What's in it                                          |
+| ---------------------------------------------------- | ----------------------------------------------------- |
+| [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md) | From a clean machine to a running dev build           |
+| [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md)     | Setting up the Windows build environment              |
+| [`docs/MOVING-SETUP.md`](docs/MOVING-SETUP.md)       | Moving your settings to another machine               |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)       | How the editor is put together and why                |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md)                 | What's done and what comes next                       |
+| [`docs/MVP.md`](docs/MVP.md)                         | What the first release covers                         |
+| [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md)  | Notes for AI coding agents working in this repository |
 
 ## License
 
-Nexus Code is MIT licensed (see [`LICENSE.txt`](LICENSE.txt)). It builds on `microsoft/vscode`, which is MIT licensed. The official Microsoft VS Code Marketplace and Microsoft branding are **not** redistributable in a fork — Nexus Code ships its own branding and uses the [Open VSX](https://open-vsx.org) extension registry.
+Nexus Code is MIT licensed (see [`LICENSE.txt`](LICENSE.txt)) and builds on [`microsoft/vscode`](https://github.com/microsoft/vscode), which is MIT licensed too. Microsoft's Marketplace and branding can't be redistributed in a fork, so Nexus Code ships its own branding and gets extensions from [Open VSX](https://open-vsx.org).
