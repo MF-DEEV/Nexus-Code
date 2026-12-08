@@ -169,7 +169,7 @@
 - Auto-update (własny serwer aktualizacji lub mechanizm oparty o GitHub Releases).
 - Podpisywanie kodu (certyfikat code-signing — **koszt**, do zaplanowania).
 - Instalatory (Windows na start; potem macOS/Linux).
-- Własna galeria rozszerzeń (Open VSX) i strona/README dla użytkowników.
+- Własna galeria rozszerzeń (Open VSX) i strona dla użytkowników. README dla użytkowników: ✅ (logo, nagrania każdej funkcji, budowanie ze źródeł).
 - Przenoszenie ustawień między maszynami: ✅ eksport i import profilu `.code-profile` z palety i z walkthrough „Get started” (#43). Własnego serwera Settings Sync świadomie nie ma; do synchronizacji w tle `docs/MOVING-SETUP.md` wskazuje rozszerzenie `zokugun.sync-settings` z Open VSX. Klucze API i połączenia chmurowe nie przechodzą.
 
 **Definition of Done:** użytkownik pobiera instalator, instaluje Nexus Code, dostaje aktualizacje.

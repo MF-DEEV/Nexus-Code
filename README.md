@@ -27,12 +27,14 @@
 </p>
 
 <p align="center">
-  <img alt="Nexus Code: the dependency graph, a block folded into a node, and the AI panel" src="docs/media/hero.gif" width="100%">
+  <img alt="Nexus Code: the dependency graph, a block folded into a node, a function edited as a Blueprint graph, and Cmd+K rewriting a selection" src="docs/media/hero.gif" width="100%">
 </p>
 
 Nexus Code is a desktop editor built on VS Code 1.126, so the editor, the terminal, debugging, Git and extensions from [Open VSX](https://open-vsx.org) work the way you're used to. It adds a dependency graph of your project that stays in step with the file tree, Node-Code, which folds a block of code into a card naming what goes in and what comes out, and an AI panel that answers with models running on your machine through [Ollama](https://ollama.com).
 
 ## Features
+
+Shortcuts are written for macOS. On Windows and Linux, use <kbd>Ctrl</kbd> where they say <kbd>Cmd</kbd>.
 
 ### Dependency graph
 
@@ -42,17 +44,17 @@ The **Architecture** tab next to Explorer draws your project as a graph of files
 
 ### Node-Code
 
-Select a block and press <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> on Windows and Linux). The block folds into a card listing the values it reads and the ones it hands on, worked out from a real parse of the code with every name resolved through its scope. Nodes can sit inside other nodes, open in place with <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>, and find their code again after a checkout or an edit made outside the editor.
+Select a block and press <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd>. The block folds into a card listing the values it reads and the ones it hands on. In TypeScript, JavaScript, Python, Go, Rust and Java these come from a real parse with every name resolved through its scope; in other languages the card marks them as a guess. Nodes can sit inside other nodes, open in place with <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>, and find their code again after a checkout or an edit made outside the editor.
 
 <img alt="A block of code folded into a node with its inputs and outputs" src="docs/media/node-code.gif" width="100%">
 
 ### AI panel and Agent mode
 
-Ask about the open file, a selection, a folder, `@codebase`, `@git` or the last terminal command. In Agent mode the assistant reads files on its own, makes changes, runs the tests named in your `AGENTS.md`, reads the output and tries again until they pass. Before a turn writes to a file, a copy is kept, so you can see what each answer changed and put any of it back.
+Ask about the open file, a selection, a folder, `@codebase`, `@git` or the last terminal command. In Agent mode the assistant reads files on its own, makes changes, runs the tests named in your `AGENTS.md`, reads the output and tries again, for up to three rounds, until they pass. Before a turn writes to a file, a copy is kept, so you can see what each answer changed and put any of it back.
 
 <img alt="Agent mode fixing a failing test" src="docs/media/ai-agent.gif" width="100%">
 
-<sub>The model's replies in this recording and the next one are scripted, so the clip shows the whole loop in a few seconds. The editor, the file reads, the edit and the test run are real.</sub>
+<sub>The model's replies in this recording are scripted, so the clip shows the whole loop in a few seconds. The editor, the file reads, the edit and the test run are real.</sub>
 
 ### Tab and next edit
 
@@ -68,15 +70,17 @@ Select some code, press <kbd>Cmd</kbd>+<kbd>K</kbd>, and say what should change.
 
 ### Blueprint
 
-<kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> opens the function you're in as a graph of nodes with execution and data wires. It works in both directions: change a node or a wire and the code changes with it, edit the code and the graph follows. Every edit is checked to still parse and compile before it is written.
+In TypeScript or JavaScript, <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> opens the function you're in as a graph of nodes with execution and data wires. It works in both directions: change a node or a wire and the code changes with it, edit the code and the graph follows. Every edit is checked to still parse and compile before it is written.
 
 <img alt="A function drawn as a Blueprint graph" src="docs/media/blueprint.gif" width="100%">
 
 ### Background tasks
 
-Hand off a job with <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> and keep working. Each task runs in its own Git worktree, on your local model, on Claude Code or on Codex, and when it's done you look at what it changed and apply it to your workspace with one click. Routines start a task on their own: on a schedule, after a commit, when a file is saved, or when the tests fail.
+Type a job into the AI panel, press <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> instead of Enter, and keep working. Each task runs in its own Git worktree, on your local model, on Claude Code or on Codex, and when it's done you look at what it changed and apply it to your workspace with one click. Routines start a task on their own: on a schedule, after a commit, when a file is saved, or when the tests fail.
 
 <img alt="A background task working in its own worktree" src="docs/media/background-tasks.gif" width="100%">
+
+<sub>As in the Agent recording, the model's replies here are scripted. The worktree, the test run, the commit and Apply to Workspace are real.</sub>
 
 ## Private by default
 
@@ -84,7 +88,7 @@ Nexus Code sends no telemetry. With nothing connected, every question is answere
 
 ## Build from source
 
-You need Node.js 24 (see `.nvmrc`), Python 3 and a C++ toolchain (the Xcode command line tools on macOS, Visual Studio 2022 with the C++ workload on Windows).
+There are no installers yet, so for now you build Nexus Code yourself. You need Node.js 24 (see `.nvmrc`), npm older than 12, Python 3 and a C++ toolchain: the Xcode command line tools on macOS, or Visual Studio 2022 with the C++ workload plus the Spectre-mitigated libraries and ATL on Windows.
 
 ```sh
 git clone https://github.com/MF-DEEV/Nexus-Code.git
@@ -98,6 +102,8 @@ Then install [Ollama](https://ollama.com) and pull a coding model, for example `
 
 ## Documentation
 
+The planning docs are written in Polish.
+
 | Doc                                                  | What's in it                                          |
 | ---------------------------------------------------- | ----------------------------------------------------- |
 | [`docs/GETTING-STARTED.md`](docs/GETTING-STARTED.md) | From a clean machine to a running dev build           |
@@ -106,6 +112,7 @@ Then install [Ollama](https://ollama.com) and pull a coding model, for example `
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)       | How the editor is put together and why                |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md)                 | What's done and what comes next                       |
 | [`docs/MVP.md`](docs/MVP.md)                         | What the first release covers                         |
+| [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md)       | The measurements behind the numbers in the code       |
 | [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md)  | Notes for AI coding agents working in this repository |
 
 ## License
