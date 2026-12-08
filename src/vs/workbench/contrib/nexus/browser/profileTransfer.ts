@@ -54,7 +54,7 @@ registerAction2(class NexusExportCurrentProfileAction extends Action2 {
 	// The same call the Profiles editor's Export... button makes, so the file is the same file. For
 	// the Default profile it asks for a name first; then Local or GitHub. The choice is left to the
 	// reader: GitHub needs a sign-in they would have to give on purpose, and forcing Local would
-	// mean patching two upstream files. The README says to pick Local.
+	// mean patching two upstream files. docs/MOVING-SETUP.md says to pick Local.
 	async run(accessor: ServicesAccessor): Promise<void> {
 		const userDataProfileImportExportService = accessor.get(IUserDataProfileImportExportService);
 		const userDataProfileService = accessor.get(IUserDataProfileService);
